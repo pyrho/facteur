@@ -1,0 +1,83 @@
+# wow_lua_lint, flavor=forever, WOW_ADDON_PATH=C:\Users\black\wow-addons\quartermaster\src
+# files: 13
+
+===== Quartermaster/Core/Core.lua =====
+Core.lua: no issues found (WoW Forever (Camelot), 193 lines, 74 calls checked).
+
+===== Quartermaster/Data/Prices.lua =====
+Prices.lua: no issues found (WoW Forever (Camelot), 145 lines, 43 calls checked).
+
+===== Quartermaster/Data/Professions.lua =====
+Professions.lua: no issues found (WoW Forever (Camelot), 62 lines, 2 calls checked).
+
+===== Quartermaster/Logic/Alts.lua =====
+Alts.lua: no issues found (WoW Forever (Camelot), 77 lines, 23 calls checked).
+
+===== Quartermaster/Logic/Gold.lua =====
+Gold.lua: no issues found (WoW Forever (Camelot), 115 lines, 45 calls checked).
+
+===== Quartermaster/Logic/Judge.lua =====
+Judge.lua: no issues found (WoW Forever (Camelot), 387 lines, 94 calls checked).
+
+===== Quartermaster/Logic/Mail.lua =====
+Mail.lua: no issues found (WoW Forever (Camelot), 254 lines, 95 calls checked).
+
+===== Quartermaster/Logic/Scan.lua =====
+Scan.lua: no issues found (WoW Forever (Camelot), 157 lines, 47 calls checked).
+
+===== Quartermaster/UI/Eui.lua =====
+Eui.lua: no issues found (WoW Forever (Camelot), 97 lines, 30 calls checked).
+
+===== Quartermaster/UI/Gold.lua =====
+Gold.lua  [WoW Forever (Camelot)]
+
+  96:13  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  137:15  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+
+0 error(s), 0 warning(s), 2 note(s) across 203 lines.
+
+===== Quartermaster/UI/Main.lua =====
+Main.lua  [WoW Forever (Camelot)]
+
+  222:12  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  266:22  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  287:21  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  572:13  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  650:14  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  663:15  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+
+0 error(s), 0 warning(s), 6 note(s) across 1011 lines.
+
+===== Quartermaster/UI/Minimap.lua =====
+Minimap.lua  [WoW Forever (Camelot)]
+
+  44:14  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  81:14  info    onupdate-string-alloc
+      OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
+  88:14  info    onupdate-string-alloc
+      OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
+
+0 error(s), 0 warning(s), 3 note(s) across 120 lines.
+
+===== Quartermaster/UI/Settings.lua =====
+Settings.lua  [WoW Forever (Camelot)]
+
+  95:12  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  205:17  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  264:13  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  327:21  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+
+0 error(s), 0 warning(s), 4 note(s) across 603 lines.
