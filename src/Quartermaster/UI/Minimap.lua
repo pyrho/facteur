@@ -1,0 +1,119 @@
+-- UI/Minimap.lua
+-- The round minimap button: left-click opens the bag verdicts, right-click the
+-- who-is-who window. Its angle is remembered, and it drags around the ring the
+-- way every other addon's does.
+--
+-- Self-contained on purpose: no LibDataBroker, no external texture, no
+-- dependency on any other addon's minimap handling.
+
+local _, ns = ...
+
+local ICON = "Interface\\Icons\\INV_Misc_Bag_08"
+local BORDER = "Interface\\Minimap\\MiniMap-TrackingBorder"
+local RING = "Interface\\Minimap\\UI-Minimap-Background"
+local GLOW = "Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight"
+
+local button
+
+local atan2 = math.atan2 or function(y, x) return math.atan(y, x) end
+
+local function Place(angle)
+    if not button or not Minimap then return end
+    local radius = 80
+    local x = math.cos(angle) * radius
+    local y = math.sin(angle) * radius
+    button:ClearAllPoints()
+    button:SetPoint("CENTER", Minimap, "CENTER", x, y)
+end
+
+local function AngleAtCursor()
+    if not (button and Minimap) then return nil end
+    local mx, my = Minimap:GetCenter()
+    local cx, cy = GetCursorPosition()
+    local scale = Minimap:GetEffectiveScale()
+    if not (mx and my and cx and cy and scale) or scale == 0 then return nil end
+    cx, cy = cx / scale, cy / scale
+    return atan2(cy - my, cx - mx)
+end
+
+function ns.MinimapButton()
+    if button and button.IsShown and button:IsShown() then return button end
+    if button then return button end
+    if not Minimap then return nil end
+
+    button = CreateFrame("Button", "QuartermasterMinimapButton", Minimap)
+    button:SetSize(32, 32)
+    button:SetFrameStrata("MEDIUM")
+    button:SetFrameLevel((Minimap:GetFrameLevel() or 0) + 8)
+    button:RegisterForClicks("AnyUp")
+    button:RegisterForDrag("LeftButton")
+
+    local ring = button:CreateTexture(nil, "BACKGROUND")
+    ring:SetTexture(RING)
+    ring:SetSize(52, 52)
+    ring:SetPoint("CENTER", 0, 0)
+
+    local icon = button:CreateTexture(nil, "ARTWORK")
+    icon:SetTexture(ICON)
+    icon:SetSize(20, 20)
+    icon:SetPoint("CENTER", 0, 1)
+    icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    button.icon = icon
+
+    local border = button:CreateTexture(nil, "OVERLAY")
+    border:SetTexture(BORDER)
+    border:SetSize(54, 54)
+    border:SetPoint("TOPLEFT", -2, 2)
+
+    local glow = button:CreateTexture(nil, "HIGHLIGHT")
+    glow:SetTexture(GLOW)
+    glow:SetAllPoints(icon)
+
+    button:SetScript("OnClick", function(_, mouseButton)
+        if mouseButton == "RightButton" then
+            if ns.Settings and ns.Settings.Open then ns.Settings:Open() end
+        elseif ns.Main then
+            ns.Main:Toggle()
+        end
+    end)
+
+    button:SetScript("OnDragStart", function(self)
+        self:SetScript("OnUpdate", function()
+            local angle = AngleAtCursor()
+            if angle then Place(angle) end
+        end)
+    end)
+
+    button:SetScript("OnDragStop", function(self)
+        self:SetScript("OnUpdate", nil)
+        local angle = AngleAtCursor()
+        if angle then
+            ns.db.minimapAngle = angle
+            Place(angle)
+        end
+    end)
+
+    button:SetScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:AddLine("Quartermaster")
+        GameTooltip:AddLine("Left-click: bag verdicts", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("Right-click: who is who", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("Drag: move around the minimap", 0.5, 0.5, 0.5)
+        GameTooltip:Show()
+    end)
+    button:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+
+    Place(tonumber(ns.db.minimapAngle) or math.rad(200))
+    return button
+end
+
+ns.MinimapButtonPos = function() return button end
+
+local boot = CreateFrame("Frame")
+boot:RegisterEvent("PLAYER_LOGIN")
+boot:SetScript("OnEvent", function()
+    pcall(ns.MinimapButton)
+end)
