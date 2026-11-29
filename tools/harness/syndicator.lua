@@ -1,0 +1,439 @@
+-- syndicator.lua -- QM-012 evidence: destination awareness from Syndicator's
+-- READ-ONLY API (hints only), and the one-line fill summary.
+--
+--   node run.js <addonDir> harness.lua syndicator.lua
+--
+-- What it proves:
+--   [1] Syndicator.API present -> mail rows carry "Coppergate has 40 [already
+--       stocked]", the verdict/reason/to are unchanged, the row widget draws the
+--       hint, and no ns.Call error or miss was recorded.
+--   [2] Syndicator absent -> no hint at all, Status() == "off" AND the ns.Call
+--       counters stay at zero (a hint must never move /qm debug's numbers).
+--   [3] Syndicator's API throws -> silent degrade: no hint, no throw, counters
+--       still zero, Status() still reports the API as present.
+--   [4] The 2x rule is the boundary: held = 2x send hints, held = 2x send - 1
+--       does not.
+--   [5] A real Fill (real pickup/attach path, modelled on MailFrame.lua) prints
+--       ONE summary line whose counts come from the fill: "2 attached for
+--       Coppergate: 2 stacks (x12 Linen Cloth)".
+--   [6] Mail:FillSummary itself: names, aggregation, "+N more", nil when empty.
+
+unpack = unpack or table.unpack
+
+local out = print
+local failures, passes = 0, 0
+local function check(name, cond, detail)
+    if cond then
+        passes = passes + 1
+        out("PASS  " .. name)
+    else
+        failures = failures + 1
+        out("FAIL  " .. name .. (detail and ("  :: " .. tostring(detail)) or ""))
+    end
+end
+local function has(text, needle) return type(text) == "string" and text:find(needle, 1, true) ~= nil end
+
+local baseline = {}
+for k in pairs(_G) do baseline[k] = true end
+local originals = {}
+local function override(name, value)
+    if originals[name] == nil then
+        originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
+    end
+    _G[name] = value
+end
+local function reset()
+    for name, o in pairs(originals) do _G[name] = o.had and o.value or nil end
+    originals = {}
+    for k in pairs(_G) do
+        if not baseline[k] then _G[k] = nil end
+    end
+    _G.SlashCmdList = {}
+    _G.UISpecialFrames = {}
+    _G.QuartermasterDB = nil
+end
+
+local made = {}
+local function loadFresh(files)
+    made = {}
+    local realCreate = _G.CreateFrame
+    override("CreateFrame", function(...)
+        local w = realCreate(...)
+        made[#made + 1] = w
+        return w
+    end)
+    local ns = {}
+    for _, f in ipairs(files) do
+        local chunk, err = load(f.code, "@" .. f.name)
+        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
+        local ok, e = pcall(chunk, "Quartermaster", ns)
+        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
+    end
+    return ns
+end
+
+-- --------------------------------------------------------------- the worlds
+
+--- Plant Syndicator's documented read-only API. `answer` is called as
+--- answer(itemID) and returns whatever GetInventoryInfoByItemID returns.
+local function plantSyndicator(answer, opts)
+    opts = opts or {}
+    override("Syndicator", {
+        API = {
+            GetInventoryInfoByItemID = function(itemID)
+                if opts.throws then error("syndicator exploded") end
+                if opts.calls then opts.calls[#opts.calls + 1] = itemID end
+                return answer(itemID)
+            end,
+            IsReady = function() return opts.ready ~= false end,
+        },
+    })
+end
+
+--- A holding record the way Syndicator's ItemSummaries:GetTooltipInfo builds it.
+local function holds(toon, bags, bank, mail)
+    return { characters = {
+        { character = toon, realmNormalized = "Realm", className = "PALADIN", race = "Human",
+          sex = 2, bags = bags or 0, bank = bank or 0, mail = mail or 0,
+          equipped = 0, void = 0, auctions = 0 },
+    }, guilds = {}, warband = { 0 } }
+end
+
+--- A small live bag + cursor + Send Mail page, modelled on the calls Mail:Fill
+--- makes (C_Container, CursorHasItem/ClearCursor, ClickSendMailItemButton,
+--- HasSendMailItem/GetSendMailItem). Enough for whole stacks, no splitting.
+local function buildMailWorld(slots, chat)
+    local bags = { [0] = { size = 8, slots = slots or {} }, [1] = { size = 4, slots = {} } }
+    local timers, tick = {}, 0
+    local cursor, attached = nil, {}
+    local ITEM = { [2589] = "Linen Cloth", [2770] = "Copper Ore", [765] = "Silverleaf" }
+    local function link(id) return ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, ITEM[id] or "?") end
+
+    override("GetTime", function() return 1000 + tick end)
+    override("InCombatLockdown", function() return false end)
+    override("C_Timer", { After = function(_, fn) timers[#timers + 1] = fn end })
+    override("print", function(...)
+        local parts = {}
+        for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
+        chat[#chat + 1] = table.concat(parts, " ")
+    end)
+    override("C_Container", {
+        GetContainerNumSlots = function(b) return bags[b] and bags[b].size or 0 end,
+        GetContainerNumFreeSlots = function(b)
+            local free = 0
+            for s = 1, (bags[b] and bags[b].size or 0) do
+                if not bags[b].slots[s] then free = free + 1 end
+            end
+            return free, 0
+        end,
+        GetContainerItemLink = function(b, s)
+            local st = bags[b] and bags[b].slots[s]
+            return st and link(st.id) or nil
+        end,
+        GetContainerItemInfo = function(b, s)
+            local st = bags[b] and bags[b].slots[s]
+            if not st then return nil end
+            return { itemID = st.id, stackCount = st.count, quality = 1,
+                isLocked = st.locked == true, hyperlink = link(st.id) }
+        end,
+        PickupContainerItem = function(b, s)
+            local st = bags[b] and bags[b].slots[s]
+            if cursor or not st or st.locked then return end
+            st.locked = true
+            cursor = { bag = b, slot = s, id = st.id, count = st.count }
+        end,
+    })
+    override("GetItemInfo", function(id)
+        local name = ITEM[id]
+        if not name then return nil end
+        return name, link(id), 1, 1, 1, "Trade Goods", "x", 20, "", "icon", 1, 7, 5, 0, 0, 0, false
+    end)
+    override("CursorHasItem", function() return cursor ~= nil end)
+    override("ClearCursor", function()
+        if cursor and cursor.bag then
+            local st = bags[cursor.bag].slots[cursor.slot]
+            if st then st.locked = false end
+        end
+        cursor = nil
+    end)
+    override("HasSendMailItem", function(i) return attached[i] ~= nil end)
+    override("GetSendMailItem", function(i)
+        local a = attached[i]
+        if not a then return nil end
+        return ITEM[a.id] or "?", a.id, "icon", a.count, 1
+    end)
+    override("ClickSendMailItemButton", function(i)
+        if not cursor or attached[i] then return end
+        attached[i] = { id = cursor.id, count = cursor.count, fromBag = cursor.bag,
+            fromSlot = cursor.slot }
+        cursor = nil
+    end)
+    _G.CreateFrame("Frame", "MailFrame", UIParent)
+    _G.CreateFrame("EditBox", "SendMailNameEditBox", UIParent)
+    _G.CreateFrame("EditBox", "SendMailSubjectEditBox", UIParent)
+
+    return {
+        bags = bags,
+        attached = attached,
+        pump = function(maxTicks)
+            for _ = 1, (maxTicks or 80) do
+                local fn = table.remove(timers, 1)
+                if not fn then return end
+                tick = tick + 1
+                fn()
+            end
+        end,
+    }
+end
+
+--- Every row widget the window built, by the text it drew (#N rows on screen).
+local function drawnRows()
+    local rows = {}
+    for _, w in ipairs(made) do
+        local hint, reason = w.hint, w.reason
+        if hint and reason and type(reason.GetText) == "function" then
+            rows[#rows + 1] = { hint = hint, reason = reason, label = w.label }
+        end
+    end
+    return rows
+end
+
+local function hintFor(rows, reasonNeedle, labelNeedle)
+    for _, r in ipairs(rows) do
+        if has(r.reason:GetText(), reasonNeedle)
+            and (not labelNeedle or has(r.label:GetText(), labelNeedle)) then
+            return r
+        end
+    end
+end
+
+--- Run fn and say whether it moved the ns.Call counters at all (errors and
+--- misses). A hint read must never move them -- that is the house rule.
+local function quietRun(ns, fn)
+    local before = ns.CallStats()
+    local e0, m0 = before.errors, before.missing
+    local ok, err = pcall(fn)
+    local after = ns.CallStats()
+    local dE, dM = after.errors - e0, after.missing - m0
+    return dE == 0 and dM == 0 and ok, ("%+d errors %+d misses%s"):format(dE, dM,
+        ok and "" or (" (threw: " .. tostring(err) .. ")"))
+end
+
+
+-- ------------------------------------------------------------------- cases
+
+local function run(files)
+    -- ================================================================== 1
+    -- API present: two 6-stacks of cloth pile up for Coppergate, who holds 40.
+    reset()
+    do
+        local chat = {}
+        local calls = {}
+        plantSyndicator(function() return holds("Coppergate", 40, 0, 0) end, { calls = calls })
+        local w = buildMailWorld({ [1] = { id = 2589, count = 6 }, [2] = { id = 2589, count = 6 } }, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+
+        check("[1] Syndicator is detected", ns.Synd.Available() == true, tostring(ns.Synd.Available()))
+        check("[1] Status names the API", ns.Synd.Status() == "on", ns.Synd.Status())
+
+        local rows = ns.Judge:Verdicts()
+        local hinted, plain = 0, 0
+        for _, row in ipairs(rows) do
+            if row.verdict == "mail" and row.to == "Coppergate" then
+                if row.stockHint then hinted = hinted + 1 else plain = plain + 1 end
+            end
+        end
+        check("[1] both cloth stacks carry the hint", hinted == 2 and plain == 0,
+            tostring(hinted) .. "/" .. tostring(plain))
+        local clothRow
+        for _, row in ipairs(rows) do
+            if row.entry.itemID == 2589 then clothRow = row break end
+        end
+        check("[1] the hint reads 'Coppergate has 40 [already stocked]'",
+            clothRow and clothRow.stockHint == "Coppergate has 40 [already stocked]",
+            clothRow and clothRow.stockHint)
+        check("[1] verdict, reason and target are untouched",
+            clothRow and clothRow.verdict == "mail" and clothRow.reason == "bank alt"
+            and clothRow.to == "Coppergate",
+            clothRow and (clothRow.verdict .. "/" .. tostring(clothRow.reason)))
+        check("[1] one API call per (toon, item), not per stack", #calls == 1, #calls)
+        local quiet, detail = quietRun(ns, function() ns.Synd:Annotate(ns.Judge.last.rows) end)
+        check("[1] reading the hint moves no ns.Call counter", quiet, detail)
+        check("[1] the API call is never recorded as a miss",
+            ns.CallStats().missingNames["Syndicator.API.GetInventoryInfoByItemID"] == nil)
+
+        -- The window: the row draws the hint, a keep row does not.
+        ns.Main:Toggle()
+        local drawn = drawnRows()
+        local clothRowWidget = hintFor(drawn, "bank alt", "Linen Cloth")
+        -- QM-017: the grouped Linen row now carries its stack subtext after the
+        -- stock hint; the stock hint itself is unchanged and still first.
+        check("[1] the mail row widget draws the hint",
+            clothRowWidget and clothRowWidget.hint:IsShown()
+            and has(clothRowWidget.hint:GetText(), "Coppergate has 40 [already stocked]")
+            and has(clothRowWidget.hint:GetText(), "12 total in 2 stacks"),
+            clothRowWidget and tostring(clothRowWidget.hint:GetText()))
+        check("[1] the reason column still says why", clothRowWidget
+            and clothRowWidget.reason:GetText() == "bank alt",
+            clothRowWidget and clothRowWidget.reason:GetText())
+
+        -- The /qm debug paste carries it too.
+        local dbg = ns.Debug.Build()
+        check("[1] /qm debug rows prints the hint after the reason",
+            has(dbg, "bank alt Coppergate has 40 [already stocked]"), "no hint in the verdicts section")
+        check("[1] /qm debug mail says synd=on", has(dbg, "synd=on"), "no synd= line")
+    end
+
+    -- ================================================================== 2
+    -- Syndicator absent: the feature vanishes, and so do its counters.
+    reset()
+    do
+        local chat = {}
+        buildMailWorld({ [1] = { id = 2589, count = 6 } }, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+
+        check("[2] Syndicator is not detected", ns.Synd.Available() == false,
+            tostring(ns.Synd.Available()))
+        check("[2] Status says off", ns.Synd.Status() == "off", ns.Synd.Status())
+        local rows = ns.Judge:Verdicts()
+        local hinted = 0
+        for _, row in ipairs(rows) do if row.stockHint then hinted = hinted + 1 end end
+        check("[2] no row is hinted", hinted == 0, hinted)
+        check("[2] still judges + mails as before", rows[1] and rows[1].verdict == "mail"
+            and rows[1].to == "Coppergate", rows[1] and rows[1].verdict)
+        local quiet, detail = quietRun(ns, function() ns.Synd:Annotate(ns.Judge.last.rows) end)
+        check("[2] an absent Syndicator moves no ns.Call counter", quiet, detail)
+        check("[2] the absent API is never recorded as a miss",
+            ns.CallStats().missingNames["Syndicator.API.GetInventoryInfoByItemID"] == nil,
+            tostring(ns.CallStats().missingNames["Syndicator.API.GetInventoryInfoByItemID"]))
+        check("[2] an absent API is never even asked for",
+            ns.Synd.Held("Coppergate", 2589) == nil
+            and ns.CallStats().missingNames["Syndicator.API.GetInventoryInfoByItemID"] == nil,
+            ns.CallStats().missing)
+        check("[2] /qm debug mail says synd=off", has(ns.Debug.Build(), "synd=off"), "no synd= line")
+    end
+
+    -- ================================================================== 3
+    -- Syndicator present but throwing: silent degrade.
+    reset()
+    do
+        local chat = {}
+        plantSyndicator(nil, { throws = true })
+        buildMailWorld({ [1] = { id = 2589, count = 6 } }, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+
+        local ok, rows = pcall(function() return ns.Judge:Verdicts() end)
+        check("[3] a throwing API does not break the scan", ok and type(rows) == "table", tostring(rows))
+        local hinted = 0
+        for _, row in ipairs(rows or {}) do if row.stockHint then hinted = hinted + 1 end end
+        check("[3] no hint from a broken API", hinted == 0, hinted)
+        local quiet, detail = quietRun(ns, function() ns.Synd:Annotate(ns.Judge.last.rows) end)
+        check("[3] the throw is not counted as an ns.Call error", quiet, detail)
+        check("[3] nothing was printed into chat", #chat == 0,
+            table.concat(chat, " | "))
+        check("[3] the verdict is still the plain one",
+            rows and rows[1] and rows[1].verdict == "mail" and rows[1].reason == "bank alt",
+            rows and rows[1] and tostring(rows[1].reason))
+    end
+
+    -- ================================================================== 4
+    -- The 2x boundary: 12 held for a 6-stack hints, 11 does not.
+    reset()
+    do
+        local chat = {}
+        local held = 12
+        plantSyndicator(function() return holds("Coppergate", held, 0, 0) end)
+        buildMailWorld({ [1] = { id = 2589, count = 6 } }, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        local rows = ns.Judge:Verdicts()
+        check("[4] held = 2x send -> hinted", rows[1].stockHint ~= nil, rows[1].stockHint)
+        check("[4] ...and says 12", has(rows[1].stockHint or "", "has 12"), rows[1].stockHint)
+
+        held = 11
+        ns.Synd.Invalidate()
+        local again = ns.Judge:Verdicts()
+        check("[4] held = 2x send - 1 -> not hinted", again[1].stockHint == nil,
+            again[1].stockHint)
+
+        held = 0
+        ns.Synd.Invalidate()
+        local zero = ns.Judge:Verdicts()
+        check("[4] a target with none held is never hinted", zero[1].stockHint == nil,
+            zero[1].stockHint)
+    end
+
+    -- ================================================================== 5
+    -- A real Fill prints ONE line, and its counts come from the fill.
+    reset()
+    do
+        local chat = {}
+        plantSyndicator(function() return holds("Coppergate", 0, 0, 0) end)
+        local w = buildMailWorld({ [1] = { id = 2589, count = 6 }, [2] = { id = 2589, count = 6 } }, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+
+        ns.Main:Toggle()
+        ns.Main.FillMail()
+        w.pump()
+
+        check("[5] both stacks are on the mail page", w.attached[1] and w.attached[2]
+            and w.attached[1].count == 6 and w.attached[2].count == 6,
+            tostring(w.attached[1] and w.attached[1].count) .. "/"
+            .. tostring(w.attached[2] and w.attached[2].count))
+        local summary
+        for _, line in ipairs(chat) do
+            if has(line, "attached for Coppergate") then summary = line end
+        end
+        check("[5] one confirmation line names the fill's stacks and counts",
+            has(summary, "2 attached for Coppergate: 2 stacks (x12 Linen Cloth)"), summary)
+        local count = 0
+        for _, line in ipairs(chat) do
+            if has(line, "attached for") then count = count + 1 end
+        end
+        check("[5] exactly one such line, not one per stack", count == 1, count)
+    end
+
+    -- ================================================================== 6
+    -- Mail:FillSummary on its own: names, aggregation, cap, empty.
+    reset()
+    do
+        plantSyndicator(function() return holds("Coppergate", 0, 0, 0) end)
+        buildMailWorld({}, {})
+        local ns = loadFresh(files)
+        local function step(name, count, result)
+            return { link = ("|cff9d9d9d|Hitem:1::::::::::|h[%s]|h|r"):format(name),
+                result = result or "attached", attachedCount = count }
+        end
+        check("[6] names and counts come from the steps",
+            ns.Mail:FillSummary({ step("Feathered Arrow", 27), step("Linen Cloth", 5) })
+            == "2 stacks (x27 Feathered Arrow, x5 Linen Cloth)",
+            tostring(ns.Mail:FillSummary({ step("Feathered Arrow", 27), step("Linen Cloth", 5) })))
+        check("[6] the same item twice is one entry, summed",
+            ns.Mail:FillSummary({ step("Linen Cloth", 6), step("Linen Cloth", 6) })
+            == "2 stacks (x12 Linen Cloth)",
+            tostring(ns.Mail:FillSummary({ step("Linen Cloth", 6), step("Linen Cloth", 6) })))
+        check("[6] a pulled-back or skipped stack is not counted",
+            ns.Mail:FillSummary({ step("Linen Cloth", 6),
+                step("Linen Cloth", 6, "pulled back: attached 47, wanted 6") })
+            == "1 stack (x6 Linen Cloth)",
+            tostring(ns.Mail:FillSummary({ step("Linen Cloth", 6),
+                step("Linen Cloth", 6, "pulled back: attached 47, wanted 6") })))
+        local five = { step("A", 1), step("B", 1), step("C", 1), step("D", 1), step("E", 1) }
+        check("[6] more than four names ends in '+1 more'",
+            ns.Mail:FillSummary(five) == "5 stacks (x1 A, x1 B, x1 C, x1 D, +1 more)",
+            tostring(ns.Mail:FillSummary(five)))
+        check("[6] nothing attached -> nil", ns.Mail:FillSummary({}) == nil,
+            tostring(ns.Mail:FillSummary({})))
+        check("[6] a nil step list -> nil", ns.Mail:FillSummary(nil) == nil,
+            tostring(ns.Mail:FillSummary(nil)))
+    end
+
+    out(("\n%d passed, %d failed"):format(passes, failures))
+    if failures > 0 then error("syndicator failures: " .. failures) end
+end
+
+_G.RUN = run

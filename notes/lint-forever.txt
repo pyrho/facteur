@@ -1,11 +1,11 @@
 # wow_lua_lint, flavor=forever, WOW_ADDON_PATH=C:\Users\black\wow-addons\quartermaster\src
-# files: 13
+# files: 14
 
 ===== Quartermaster/Core/Core.lua =====
-Core.lua: no issues found (WoW Forever (Camelot), 193 lines, 74 calls checked).
+Core.lua: no issues found (WoW Forever (Camelot), 326 lines, 118 calls checked).
 
 ===== Quartermaster/Data/Prices.lua =====
-Prices.lua: no issues found (WoW Forever (Camelot), 145 lines, 43 calls checked).
+Prices.lua: no issues found (WoW Forever (Camelot), 231 lines, 74 calls checked).
 
 ===== Quartermaster/Data/Professions.lua =====
 Professions.lua: no issues found (WoW Forever (Camelot), 62 lines, 2 calls checked).
@@ -13,17 +13,29 @@ Professions.lua: no issues found (WoW Forever (Camelot), 62 lines, 2 calls check
 ===== Quartermaster/Logic/Alts.lua =====
 Alts.lua: no issues found (WoW Forever (Camelot), 77 lines, 23 calls checked).
 
+===== Quartermaster/Logic/Debug.lua =====
+Debug.lua  [WoW Forever (Camelot)]
+
+  665:15  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  706:20  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  710:18  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+
+0 error(s), 0 warning(s), 3 note(s) across 816 lines.
+
 ===== Quartermaster/Logic/Gold.lua =====
-Gold.lua: no issues found (WoW Forever (Camelot), 115 lines, 45 calls checked).
+Gold.lua: no issues found (WoW Forever (Camelot), 156 lines, 59 calls checked).
 
 ===== Quartermaster/Logic/Judge.lua =====
-Judge.lua: no issues found (WoW Forever (Camelot), 387 lines, 94 calls checked).
+Judge.lua: no issues found (WoW Forever (Camelot), 402 lines, 100 calls checked).
 
 ===== Quartermaster/Logic/Mail.lua =====
-Mail.lua: no issues found (WoW Forever (Camelot), 254 lines, 95 calls checked).
+Mail.lua: no issues found (WoW Forever (Camelot), 417 lines, 175 calls checked).
 
 ===== Quartermaster/Logic/Scan.lua =====
-Scan.lua: no issues found (WoW Forever (Camelot), 157 lines, 47 calls checked).
+Scan.lua: no issues found (WoW Forever (Camelot), 169 lines, 48 calls checked).
 
 ===== Quartermaster/UI/Eui.lua =====
 Eui.lua: no issues found (WoW Forever (Camelot), 97 lines, 30 calls checked).
@@ -31,12 +43,14 @@ Eui.lua: no issues found (WoW Forever (Camelot), 97 lines, 30 calls checked).
 ===== Quartermaster/UI/Gold.lua =====
 Gold.lua  [WoW Forever (Camelot)]
 
-  96:13  info    global-frame-name
+  110:13  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  137:15  info    global-frame-name
+  152:15  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  180:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 2 note(s) across 203 lines.
+0 error(s), 0 warning(s), 3 note(s) across 246 lines.
 
 ===== Quartermaster/UI/Main.lua =====
 Main.lua  [WoW Forever (Camelot)]
@@ -54,7 +68,7 @@ Main.lua  [WoW Forever (Camelot)]
   663:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 6 note(s) across 1011 lines.
+0 error(s), 0 warning(s), 6 note(s) across 1010 lines.
 
 ===== Quartermaster/UI/Minimap.lua =====
 Minimap.lua  [WoW Forever (Camelot)]
@@ -80,4 +94,4 @@ Settings.lua  [WoW Forever (Camelot)]
   327:21  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 4 note(s) across 603 lines.
+0 error(s), 0 warning(s), 4 note(s) across 604 lines.

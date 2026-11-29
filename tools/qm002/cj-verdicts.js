@@ -136,7 +136,7 @@ console.log(`cross-check   : Prices.Covered()=${covered} vs independent ${jsMin.
 // 1b. bulk: every priced item that also has a vendor price, as a 1-stack and a 20-stack, once as
 //     a Trade Good (class 7: never "vendor") and once as plain loot (class 15). Judge:Verdict
 //     must agree with an independent JS statement of the same rule on all of them.
-const AH_CUT = 0.95, MIN_NET = 1000, VENDOR_RATIO = 3, TRADE_GOODS = 7;
+const AH_CUT = 0.95, MIN_NET = 1000, VENDOR_RATIO = 2, TRADE_GOODS = 7; // ratio 2: matches Prices.lua (user decision 2026-11-29)
 function expectedVerdict(id, count, classID) {
   const e = jsMin.get(id);
   const vend = (sell.get(id) || 0) * count;

@@ -1,6 +1,8 @@
 -- UI/Settings.lua
--- Assign each profession role (and the bank alt) to one of your toons, saved
--- account wide. /qms (or /qm s) opens it.
+-- The one settings page: who is who (every profession role and the bank alt,
+-- saved account wide) and the Gold column (every recorded purse, the account
+-- keep-amount and this toon's own). /qms (or /qm s) opens it; /gold opens the
+-- same window with the Gold column called out (QM-014).
 --
 -- Names in this client are "Firstname Lastname" with a space, so every box
 -- has an autocomplete list. THE LIST IS A CHILD OF THIS WINDOW, never a frame
@@ -21,11 +23,25 @@ local Alts, Professions = ns.Alts, ns.Professions
 local Settings = {}
 local frame
 local boxes = {}
+-- The Gold column's widgets (QM-014). File scope so RefreshGold can redraw
+-- them when money changes, not only when the window is built.
+local ledgerRows, accountBox, toonBox, goldStatus, goldTotal, goldTitle = {}, nil, nil, nil, nil, nil
 
-local FRAME_W, FRAME_H = 420, 560
-local ROW_TOP, ROW_STEP = 104, 30
+local FRAME_W, FRAME_H = 700, 600
+local HEAD_H = 38                    -- title band, same height as /qm's
+local FOOT_H = 96                    -- footer band behind the bottom buttons
+local ROW_TOP, ROW_STEP = 96, 28
 local LIST_W, LIST_ROW_H = 210, 20
 local LIST_MAX = 6
+
+-- The Gold column (QM-014): the ledger the deleted /gold window used to draw,
+-- on the same page as who-is-who. Everything here is exact (Gold.BoxMoney):
+-- a purse the player cannot retype is a bug, not a rounding choice.
+local COL_G = 420                    -- gold column's left edge
+local GOLD_TOP = 112                 -- first ledger row, from the window top
+local GOLD_STEP = 18
+local GOLD_ROWS = 10                 -- drawn before "+N more"
+local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
 
 -- ------------------------------------------------------------ name matching
 
@@ -96,13 +112,19 @@ local function EnsureList()
     list:SetSize(LIST_W, LIST_ROW_H + 6)
     list:SetFrameLevel((frame:GetFrameLevel() or 1) + 20)
     list:EnableMouse(true)
-    list:SetBackdrop({
-        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        tile = true, tileSize = 8, edgeSize = 12,
-        insets = { left = 3, right = 3, top = 3, bottom = 3 },
-    })
-    list:SetBackdropColor(0, 0, 0, 0.92)
+    -- QM-013: the list wears the same black glass and hairline outline as the
+    -- window it hangs under; without the skin layer it keeps the tooltip look.
+    if ns.Skin and ns.Skin.Popup then
+        ns.Skin.Popup(list)
+    else
+        list:SetBackdrop({
+            bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true, tileSize = 8, edgeSize = 12,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        list:SetBackdropColor(0, 0, 0, 0.92)
+    end
     list:Hide()
     return list
 end
@@ -174,7 +196,8 @@ local function ShowList(box, role, label, rowY)
             row.text = t
             local hl = row:CreateTexture(nil, "HIGHLIGHT")
             hl:SetAllPoints(row)
-            hl:SetColorTexture(1, 1, 1, 0.12)
+            local hv = (ns.Skin and ns.Skin.T and ns.Skin.T.hover) or { 1, 1, 1, 0.12 }
+            hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4])
             row:SetScript("OnMouseDown", function(self) Accept(self.__name) end)
             listRows[i] = row
         end
@@ -254,9 +277,216 @@ local function RoleBox(role, label, rowY)
     return box
 end
 
-function Settings:Open()
+-- ------------------------------------------------------------- the gold column
+
+--- A one-pixel rule, so the two columns read apart without a second backdrop.
+local function Hairline(parent, x, topY, bottomY)
+    local t = parent:CreateTexture(nil, "BORDER")
+    t:SetTexture(WHITE8X8)
+    local col = (ns.Skin and ns.Skin.T and ns.Skin.T.divider) or { 1, 1, 1, 0.10 }
+    t:SetVertexColor(col[1], col[2], col[3], col[4] or 0.10)
+    t:SetWidth(1)
+    t:SetPoint("TOPLEFT", parent, "TOPLEFT", x, topY)
+    t:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", x, bottomY)
+    return t
+end
+
+--- Ledger row i: the character's name left, its exact purse right.
+local function LedgerRow(i)
+    local row = ledgerRows[i]
+    if row then return row end
+    row = CreateFrame("Frame", nil, frame)
+    row:SetHeight(GOLD_STEP)
+    row:SetPoint("TOPLEFT", frame, "TOPLEFT", COL_G, -(GOLD_TOP + (i - 1) * GOLD_STEP))
+    row:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -20, -(GOLD_TOP + (i - 1) * GOLD_STEP))
+    row.name = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    row.name:SetPoint("LEFT", 0, 0)
+    row.name:SetWidth(150)
+    row.name:SetJustifyH("LEFT")
+    row.name:SetWordWrap(false)
+    row.money = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    row.money:SetPoint("RIGHT", 0, 0)
+    row.money:SetJustifyH("RIGHT")
+    row.money:SetWordWrap(false)
+    ledgerRows[i] = row
+    return row
+end
+
+--- Redraw the Gold column from saved state: every recorded purse, both keep
+--- boxes, the rule that is in force and what it would send on. Called on show,
+--- after a keep edit and on PLAYER_MONEY, so the page never shows a stale purse.
+local function RefreshGold()
+    if not frame or not ns.Gold then return end
+    local rows, total = ns.Gold:Ledger()
+    local shown = math.min(#rows, GOLD_ROWS)
+    for i = 1, shown do
+        local row = LedgerRow(i)
+        local entry = rows[i]
+        row.name:SetText(entry.isMe and (entry.name .. " (you)") or entry.name)
+        row.name:SetTextColor(0.95, 0.95, 0.97)
+        row.money:SetText(ns.Gold.BoxMoney(entry.copper))
+        row.money:SetTextColor(1.0, 0.82, 0.25)
+        row:Show()
+        -- QM-013: the ledger wears the same alternating band as the list rows
+        -- when the skin layer is present (guarded: the page works without it).
+        if ns.Skin and ns.Skin.RowStripe then ns.Skin.RowStripe(row, i) end
+    end
+    for i = shown + 1, #ledgerRows do ledgerRows[i]:Hide() end
+    if shown == 0 then
+        local row = LedgerRow(1)
+        row.name:SetText("no character recorded yet")
+        row.name:SetTextColor(0.55, 0.55, 0.55)
+        row.money:SetText("")
+        row:Show()
+    end
+    if goldTotal then
+        local more = #rows > GOLD_ROWS and (" (+%d more)"):format(#rows - GOLD_ROWS) or ""
+        goldTotal:SetText(("total %s across %d toon(s)%s"):format(
+            ns.Gold.BoxMoney(total), #rows, more))
+    end
+
+    local account = ns.Gold.AccountKeep()
+    if accountBox then
+        accountBox:SetText(account > 0 and ns.Gold.BoxMoney(account) or "")
+    end
+    local toon = ns.Gold.ToonKeep()
+    if toonBox then
+        toonBox:SetText(toon and ns.Gold.BoxMoney(toon) or "")
+    end
+
+    if not goldStatus then return end
+    local keep = ns.Gold.Keep()
+    local bank = ns.Alts and ns.Alts:Bank()
+    if ns.Gold.IsBank() then
+        goldStatus:SetText(ns.Gold.BankLine())
+    elseif keep <= 0 then
+        goldStatus:SetText("set a keep amount - a Fill mail to the bank alt then carries whatever is over it")
+    elseif not bank or bank == "" then
+        goldStatus:SetText("set a bank alt above - a Fill mail to it carries whatever is over the keep")
+    else
+        local excess, carried = ns.Gold:Excess()
+        local which = ns.Gold.KeepSource() == "toon" and "this toon's amount" or "the account amount"
+        goldStatus:SetText(("you carry %s - %s over the keep (%s), for %s"):format(
+            ns.Gold.BoxMoney(carried), ns.Gold.BoxMoney(excess or 0), which, bank))
+    end
+end
+Settings.RefreshGold = RefreshGold
+
+--- The Gold column: ledger + both keep boxes + the rule in force. Its own
+--- function so Settings:Build stays under the Lua 5.1 upvalue budget.
+local function BuildGold()
+    goldTitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    goldTitle:SetPoint("TOPLEFT", COL_G, -74)
+    goldTitle:SetText("GOLD")
+    goldTitle:SetTextColor(0.95, 0.95, 0.97)
+    -- QM-013: the same accent underline as WHO IS WHO.
+    if ns.Skin then ns.Skin.TitleRule(frame, goldTitle) end
+
+    local sub = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    sub:SetPoint("TOPLEFT", COL_G, -94)
+    sub:SetText("each character's purse, richest first")
+    sub:SetTextColor(0.55, 0.55, 0.55)
+
+    -- Ledger rows are made on demand by LedgerRow; the pool tops out at
+    -- GOLD_ROWS and the total line says how many are not drawn.
+    goldTotal = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    goldTotal:SetPoint("TOPLEFT", COL_G, -(GOLD_TOP + GOLD_ROWS * GOLD_STEP + 4))
+    goldTotal:SetJustifyH("LEFT")
+    goldTotal:SetTextColor(0.7, 0.7, 0.7)
+
+    local accountY = GOLD_TOP + GOLD_ROWS * GOLD_STEP + 26
+    local accountLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    accountLabel:SetPoint("TOPLEFT", COL_G, -accountY)
+    accountLabel:SetText("keep on each toon")
+    accountLabel:SetTextColor(0.9, 0.9, 0.9)
+
+    accountBox = CreateFrame("EditBox", "QuartermasterKeepGold", frame, "InputBoxTemplate")
+    accountBox:SetSize(100, 22)
+    accountBox:SetPoint("TOPLEFT", COL_G, -(accountY + 16))
+    accountBox:SetAutoFocus(false)
+    accountBox:SetMaxLetters(12)
+    accountBox:SetScript("OnEnterPressed", function(self)
+        local copper = ns.Gold.SetKeep(self:GetText())
+        if copper == nil then
+            ns.Print("couldn't read that amount - type 500, 5g 41s, 150s20c or 1c")
+        else
+            ns.Print(copper > 0
+                and ("keeping %s on every toon"):format(ns.Prices.Money(copper))
+                or "keep-amount cleared")
+        end
+        self:ClearFocus()
+        RefreshGold()
+    end)
+    accountBox:SetScript("OnEscapePressed", function(self)
+        self:ClearFocus()
+        RefreshGold()
+    end)
+    ns.Eui.EditBox(accountBox)
+
+    local accountHint = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    accountHint:SetPoint("LEFT", accountBox, "RIGHT", 8, 0)
+    accountHint:SetText("e.g. 500 / 5g 41s / 1c")
+    accountHint:SetTextColor(0.55, 0.55, 0.55)
+
+    local toonY = accountY + 52
+    local toonLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    toonLabel:SetPoint("TOPLEFT", COL_G, -toonY)
+    toonLabel:SetText("keep on this toon")
+    toonLabel:SetTextColor(0.9, 0.9, 0.9)
+
+    toonBox = CreateFrame("EditBox", "QuartermasterKeepToon", frame, "InputBoxTemplate")
+    toonBox:SetSize(100, 22)
+    toonBox:SetPoint("TOPLEFT", COL_G, -(toonY + 16))
+    toonBox:SetAutoFocus(false)
+    toonBox:SetMaxLetters(12)
+    toonBox:SetScript("OnEnterPressed", function(self)
+        local copper = ns.Gold.SetToonKeep(self:GetText())
+        if copper == nil then
+            ns.Print("couldn't save this toon's amount - type 200, 2g 30s or 1c (0 clears it)")
+        end
+        self:ClearFocus()
+        RefreshGold()
+    end)
+    toonBox:SetScript("OnEscapePressed", function(self)
+        self:ClearFocus()
+        RefreshGold()
+    end)
+    ns.Eui.EditBox(toonBox)
+
+    local toonHint = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    toonHint:SetPoint("LEFT", toonBox, "RIGHT", 8, 0)
+    toonHint:SetText("blank = the account amount")
+    toonHint:SetTextColor(0.55, 0.55, 0.55)
+
+    goldStatus = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    goldStatus:SetPoint("TOPLEFT", COL_G, -(toonY + 52))
+    goldStatus:SetWidth(FRAME_W - COL_G - 20)
+    goldStatus:SetJustifyH("LEFT")
+    goldStatus:SetTextColor(0.7, 0.7, 0.7)
+
+    local foot = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    foot:SetPoint("TOPLEFT", COL_G, -(toonY + 120))
+    foot:SetWidth(FRAME_W - COL_G - 20)
+    foot:SetJustifyH("LEFT")
+    foot:SetText("nothing is sent until you press Send in the mailbox")
+    foot:SetTextColor(0.45, 0.45, 0.45)
+end
+
+--- Open the page. `where == "gold"` (/gold) puts the eye on the Gold column:
+--- the layout is fixed, so nothing scrolls -- the header takes the accent for a
+--- moment and fades back.
+function Settings:Open(where)
     if not frame then Settings:Build() end
     frame:Show()
+    RefreshGold()
+    if where == "gold" and goldTitle then
+        goldTitle:SetTextColor(1.0, 0.82, 0.25)
+        if C_Timer and C_Timer.After then
+            C_Timer.After(2, function()
+                if goldTitle then goldTitle:SetTextColor(0.95, 0.95, 0.97) end
+            end)
+        end
+    end
 end
 
 function Settings:Build()
@@ -272,12 +502,25 @@ function Settings:Build()
     frame:RegisterForDrag("LeftButton")
     frame:SetScript("OnDragStart", function(self) self:StartMoving() end)
     frame:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
-    frame:SetBackdrop({
-        bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-        edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-        tile = true, tileSize = 32, edgeSize = 32,
-        insets = { left = 11, right = 12, top = 12, bottom = 11 },
-    })
+
+    -- QM-013: the same black glass, hairline outline, title band, accent rule
+    -- and footer band the /qm window wears, from UI/Skin.lua. Without the skin
+    -- layer the page keeps the plain dialog backdrop it always had.
+    local px = 1
+    if ns.Skin then
+        px = ns.Skin.Px and ns.Skin.Px(frame) or 1
+        ns.Skin.Ground(frame, px)
+        ns.Skin.HeaderBar(frame, HEAD_H, px)
+        ns.Skin.AccentRule(frame, HEAD_H, px)
+        ns.Skin.FooterBar(frame, FOOT_H, px)
+    else
+        frame:SetBackdrop({
+            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+            tile = true, tileSize = 32, edgeSize = 32,
+            insets = { left = 11, right = 12, top = 12, bottom = 11 },
+        })
+    end
     frame:SetScript("OnShow", function() ns.Eui.PaintShell(frame) end)
     frame:SetScript("OnHide", function()
         HideList()
@@ -293,15 +536,29 @@ function Settings:Build()
 
     local title = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
     title:SetPoint("TOP", 0, -14)
-    title:SetText("Quartermaster - Who is who")
+    title:SetText("Quartermaster - Settings")
+    -- QM-013: the version chip on the title band, left of the close button.
+    -- It never takes a click, so a drag on the band still moves the window.
+    if ns.Skin then ns.Skin.VersionChip(frame, close) end
 
     local help = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    help:SetPoint("TOPLEFT", 20, -42)
+    help:SetPoint("TOPLEFT", 20, -40)
     help:SetJustifyH("LEFT")
-    help:SetWidth(FRAME_W - 40)
+    help:SetWidth(COL_G - 40)
     help:SetText("Click a box: the list shows toons you have used here (or type any name). "
         .. "Down/Up cycles, Tab or a click fills it, Enter saves, Esc cancels.")
     help:SetTextColor(0.7, 0.7, 0.7)
+
+    -- One page, two columns: who-is-who on the left, gold on the right (QM-014).
+    Hairline(frame, COL_G - 20, -70, 70)
+
+    local whoTitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    whoTitle:SetPoint("TOPLEFT", 20, -74)
+    whoTitle:SetText("WHO IS WHO")
+    whoTitle:SetTextColor(0.95, 0.95, 0.97)
+    -- QM-013: a one-pixel accent underline, the same treatment the /qm section
+    -- headers wear (the label itself is QM-008's, untouched).
+    if ns.Skin then ns.Skin.TitleRule(frame, whoTitle) end
 
     listRows = {}
     local y = ROW_TOP
@@ -312,82 +569,23 @@ function Settings:Build()
 
     local me = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     me:SetPoint("TOPLEFT", 20, -y - 2)
-    me:SetText(("You are: %s"):format((ns.PlayerName and ns.PlayerName())
-        or ns.Call({ "UnitName" }, "player") or "?"))
+    me:SetText((("You are: %s"):format((ns.PlayerName and ns.PlayerName())
+        or ns.Call({ "UnitName" }, "player") or "?")))
     me:SetTextColor(0.7, 0.7, 0.7)
 
     -- ---------------------------------------------------------------- gold
-    local goldY = y + 30
-    local goldLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    goldLabel:SetPoint("TOPLEFT", 20, -goldY + 4)
-    goldLabel:SetWidth(150)
-    goldLabel:SetJustifyH("LEFT")
-    goldLabel:SetText("Keep on each toon")
-
-    local goldBox = CreateFrame("EditBox", "QuartermasterKeepGold", frame, "InputBoxTemplate")
-    goldBox:SetSize(100, 22)
-    goldBox:SetPoint("TOPLEFT", 175, -goldY)
-    goldBox:SetAutoFocus(false)
-    goldBox:SetMaxLetters(12)
-    goldBox:SetText(ns.Gold and ns.Gold.Keep() > 0 and tostring(ns.Gold.Keep() / 10000) or "")
-    goldBox:SetScript("OnEnterPressed", function(self)
-        local copper = ns.Gold:SetKeep(self:GetText())
-        if copper == nil then
-            ns.Print("couldn't read that amount - try 500 or 500g")
-            self:SetText("")
-        else
-            self:SetText(copper > 0 and tostring(copper / 10000) or "")
-            ns.Print(copper > 0
-                and ("keeping %s on every toon"):format(ns.Prices.Money(copper))
-                or "keep-amount cleared")
-        end
-        self:ClearFocus()
-    end)
-    goldBox:SetScript("OnEscapePressed", function(self)
-        self:SetText(ns.Gold and ns.Gold.Keep() > 0 and tostring(ns.Gold.Keep() / 10000) or "")
-        self:ClearFocus()
-    end)
-    ns.Eui.EditBox(goldBox)
-
-    local goldHint = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    goldHint:SetPoint("LEFT", goldBox, "RIGHT", 8, 0)
-    goldHint:SetText("gold, e.g. 500")
-    goldHint:SetTextColor(0.55, 0.55, 0.55)
-    frame.goldHint = goldHint
-
-    local mailGold = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    mailGold:SetSize(150, 22)
-    mailGold:SetPoint("BOTTOMLEFT", 20, 68)
-    mailGold:SetText("Mail the extra")
-    mailGold:SetScript("OnClick", function()
-        local ok, why = ns.Gold:MailExcess()
-        if not ok then ns.Print(why or "couldn't fill the mail") end
-    end)
-    ns.Eui.Button(mailGold)
-
-    local ledgerLine = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    ledgerLine:SetPoint("TOPLEFT", 20, -goldY - 26)
-    ledgerLine:SetWidth(FRAME_W - 40)
-    ledgerLine:SetJustifyH("LEFT")
-    ledgerLine:SetTextColor(0.7, 0.7, 0.7)
-    frame.ledgerLine = ledgerLine
-
-    local function RefreshLedger()
-        if not (ns.Gold and frame.ledgerLine) then return end
-        local rows, total = ns.Gold:Ledger()
-        frame.ledgerLine:SetText(("tracked: %d toon(s), %s"):format(#rows, ns.Prices.Money(total)))
-    end
-    frame.RefreshLedger = RefreshLedger
+    -- The column the standalone /gold window used to own (QM-014).
+    BuildGold()
 
     -- ------------------------------------------------------- your toons
     -- The same names the popup offers, but drawn IN the window: assigning a
     -- toon must never depend on a popup that might not appear.
     local chipsTitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    chipsTitle:SetPoint("TOPLEFT", 20, -goldY - 48)
+    chipsTitle:SetPoint("TOPLEFT", 20, -(y + 22))
     chipsTitle:SetText("Your toons - click one to fill the role box you last clicked")
     chipsTitle:SetTextColor(0.55, 0.55, 0.55)
 
-    local chipTop = goldY + 66
+    local chipTop = y + 38
     local chipButtons = {}
 
     local function RoleLabelFor(key)
@@ -436,7 +634,8 @@ function Settings:Build()
                 chip.text = text
                 local highlight = chip:CreateTexture(nil, "HIGHLIGHT")
                 highlight:SetAllPoints(chip)
-                highlight:SetColorTexture(1, 1, 1, 0.08)
+                local hv = (ns.Skin and ns.Skin.T and ns.Skin.T.hover) or { 1, 1, 1, 0.08 }
+                highlight:SetColorTexture(hv[1], hv[2], hv[3], hv[4])
                 chip:SetScript("OnClick", function(self)
                     if self.__name then AssignToChip(self.__name) end
                 end)
@@ -463,10 +662,10 @@ function Settings:Build()
     local shown = frame.GetScript and frame:GetScript("OnShow")
     frame:SetScript("OnShow", function(self)
         if shown then shown(self) end
-        RefreshLedger()
+        RefreshGold()
         RefreshChips()
     end)
-    RefreshLedger()
+    RefreshGold()
     RefreshChips()
 
     local foot = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -504,13 +703,31 @@ function Settings:Build()
     end)
     ns.Eui.Button(clearBtn)
 
+    -- QM-016: quest items never showed anything actionable, so the window
+    -- hides them by default. This is the one switch that says otherwise, and it
+    -- is saved account wide like every other setting.
+    local questBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    questBtn:SetSize(170, 22)
+    questBtn:SetPoint("BOTTOMLEFT", 20, 68)
+    local function PaintQuest()
+        questBtn:SetText("Quest items: " .. (ns.db.showQuestItems and "shown" or "hidden"))
+    end
+    questBtn:SetScript("OnClick", function()
+        ns.db.showQuestItems = not ns.db.showQuestItems or nil
+        PaintQuest()
+        if ns.Main and ns.Main.Refresh then pcall(ns.Main.Refresh) end
+    end)
+    ns.Eui.Button(questBtn)
+    PaintQuest()
+
+    -- The full state dump: chat summary + a read-only copy window. The old
+    -- autocomplete diagnostics moved to /qm debug settings and /qm debug open.
     local debugBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    debugBtn:SetSize(90, 22)
-    debugBtn:SetPoint("BOTTOMRIGHT", -20, 40)
-    debugBtn:SetText("Debug")
+    debugBtn:SetSize(150, 22)
+    debugBtn:SetPoint("BOTTOMRIGHT", -20, 68)
+    debugBtn:SetText("Copy debug")
     debugBtn:SetScript("OnClick", function()
-        for _, line in ipairs(ns.Settings:DebugReport()) do ns.Print(line) end
-        for _, line in ipairs(ns.Settings:DebugOpen()) do ns.Print("  " .. line) end
+        if ns.Debug and ns.Debug.Run then ns.Debug.Run() else ns.Print("debug module missing") end
     end)
     ns.Eui.Button(debugBtn)
 
@@ -523,6 +740,12 @@ end
 -- registered /qms on the MAIN handler, so /qms opened the bag window.
 SLASH_QUARTERMASTERSETTINGS1 = "/qms"
 SlashCmdList["QUARTERMASTERSETTINGS"] = function() Settings:Open() end
+
+-- /gold lands on the same page with the Gold column called out (QM-014: the
+-- standalone gold window and its "Mail the extra" button are gone; the ledger
+-- and both keep boxes live here now).
+SLASH_QUARTERMASTERGOLD1 = "/gold"
+SlashCmdList["QUARTERMASTERGOLD"] = function() Settings:Open("gold") end
 
 --------------------------------------------------------------------------------
 -- Diagnostics: report what the settings window and its autocomplete actually

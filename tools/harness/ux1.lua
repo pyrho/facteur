@@ -1,0 +1,992 @@
+-- ux1.lua -- QM-008 evidence: the grouped list, verdict chips, summary bar,
+-- filter row and empty states of UI/Main.lua. Run AFTER harness.lua (it uses
+-- that strict widget/API stub); it replaces RUN, so it runs on its own:
+--
+--   node run.js <addonDir> harness.lua ux1.lua
+--
+-- Every scenario loads the addon files into a fresh namespace over a fake bag
+-- world and puts the stub world back afterwards. CreateFrame is wrapped (after
+-- the addon files load) so the suite can read what the stub does not record:
+-- vertex colours, alpha, size, anchor points and who created what.
+
+unpack = unpack or table.unpack
+
+local out = print           -- harness.lua's print; scenarios capture _G.print
+local failures, passes = 0, 0
+local function check(name, cond, detail)
+    if cond then
+        passes = passes + 1
+        out("PASS  " .. name)
+    else
+        failures = failures + 1
+        out("FAIL  " .. name .. (detail and ("  :: " .. tostring(detail)) or ""))
+    end
+end
+
+local function has(text, needle) return type(text) == "string" and text:find(needle, 1, true) ~= nil end
+
+local DOT = "\194\183"
+local DASH = "\226\128\148"
+
+-- ----------------------------------------------------------------- the world
+local baseline = {}
+for k in pairs(_G) do baseline[k] = true end
+local originals = {}
+
+local function override(name, value)
+    if originals[name] == nil then
+        originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
+    end
+    _G[name] = value
+end
+
+local function reset()
+    for name, o in pairs(originals) do
+        _G[name] = o.had and o.value or nil
+    end
+    originals = {}
+    for k in pairs(_G) do
+        if not baseline[k] then _G[k] = nil end
+    end
+    _G.SlashCmdList = {}
+    _G.UISpecialFrames = {}
+    _G.QuartermasterDB = nil
+end
+
+local function loadFresh(files)
+    local ns = {}
+    for _, f in ipairs(files) do
+        local chunk, err = load(f.code, "@" .. f.name)
+        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
+        local ok, e = pcall(chunk, "Quartermaster", ns)
+        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
+    end
+    return ns
+end
+
+-- id -> item. `stack` is the bag stack size; `uncached` means GetItemInfo
+-- answers nil (the client has not got the item yet) while the Instant call works.
+local ITEMS = {
+    [1234] = { name = "Quest MacGuffin", classID = 12, sub = 0, ilvl = 1, q = 1, sell = 0 },
+    [3322] = { name = "Soulbound Plate", classID = 4, sub = 4, ilvl = 40, q = 4, sell = 90, bind = 1,
+        equip = "INVTYPE_CHEST" },
+    [2318] = { name = "Light Leather", classID = 7, sub = 6, ilvl = 1, q = 1, sell = 2 },
+    [2770] = { name = "Copper Ore", classID = 7, sub = 7, ilvl = 1, q = 1, sell = 1 },
+    [2771] = { name = "Tin Ore", classID = 7, sub = 7, ilvl = 1, q = 3, sell = 1 },
+    [2589] = { name = "Linen Cloth", classID = 7, sub = 5, ilvl = 1, q = 1, sell = 1, stack = 6 },
+    [7001] = { name = "Tattered Rag", classID = 15, sub = 0, ilvl = 1, q = 0, sell = 40 },
+    [9999] = { name = "Mystery Thing", classID = 15, sub = 0, ilvl = 1, q = 1, sell = 0, uncached = true },
+}
+
+--- Put a bag world in place: contents = { [bag] = { itemID, ... } }. Returns a
+--- table that counts every Judge read, so a test can prove typing in the filter
+--- box rescans nothing.
+local function installBags(contents)
+    local reads = { info = 0 }
+    local function link(id)
+        return ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, ITEMS[id].name)
+    end
+    override("C_Container", {
+        GetContainerNumSlots = function(bag) return #(contents[bag] or {}) end,
+        GetContainerItemLink = function(bag, slot)
+            local id = (contents[bag] or {})[slot]
+            return id and link(id) or nil
+        end,
+        GetContainerItemInfo = function(bag, slot)
+            reads.info = reads.info + 1
+            local id = (contents[bag] or {})[slot]
+            if not id then return nil end
+            local it = ITEMS[id]
+            return { itemID = id, stackCount = it.stack or 1, quality = it.q,
+                isBound = it.bind == 1, hasNoValue = it.sell == 0,
+                questID = (it.classID == 12) and 1 or nil }
+        end,
+        PickupContainerItem = function() return nil end,
+    })
+    override("GetItemInfo", function(id)
+        local it = ITEMS[id]
+        if not it or it.uncached then return nil end
+        return it.name, link(id), it.q, it.ilvl, 1, "x", "x", it.stack or 1, it.equip or "",
+            "icon", it.sell, it.classID, it.sub, it.bind or 0, 0, 0, false
+    end)
+    override("GetItemInfoInstant", function(id)
+        local it = ITEMS[id]
+        if not it then return nil end
+        return id, "x", "x", it.equip or "", "icon", it.classID, it.sub
+    end)
+    -- QM-016: a warrior with empty slots, so the fixture's bound plate is a
+    -- real upgrade and the keep section these layout tests pin still exists.
+    override("UnitClass", function() return "Warrior", "WARRIOR" end)
+    override("GetInventorySlotInfo", function(name) return 5, name end)
+    override("GetInventoryItemLink", function() return nil end)
+    return reads
+end
+
+local EIGHT = { [0] = { 1234, 3322, 2318, 2770, 2771, 2589, 2589, 7001 } }
+
+--- Crafter's Journal scan: Linen Cloth at 5g each (see harness.lua).
+local function installPrices()
+    override("CraftersJournalDB", { track = { ["gm14-Alliance"] = {
+        v = 3, time = 1795821523, packed = ";2589:5:250000:?=1;" } } })
+end
+
+-- --------------------------------------------------------------- instrument
+-- What the stub widgets do not keep: colour, alpha, size, anchors, creators.
+local created
+local function instrument()
+    created = {}
+    local base = _G.CreateFrame
+    override("CreateFrame", function(kind, name, parent, template)
+        local w = base(kind, name, parent, template)
+        created[#created + 1] = w
+        local ct = w.CreateTexture
+        w.CreateTexture = function(self, ...)
+            local t = ct(self, ...)
+            t.SetVertexColor = function(s, r, g, b, a) rawset(s, "__vc", { r, g, b, a }) end
+            t.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+            -- QM-017: the caret arms are placed by their centres and turned by
+            -- SetRotation, so the suite has to see a texture's points too.
+            t.SetPoint = function(s, ...)
+                local pts = rawget(s, "__pts") or {}
+                pts[#pts + 1] = { ... }
+                rawset(s, "__pts", pts)
+            end
+            t.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
+            return t
+        end
+        w.SetAlpha = function(s, a) rawset(s, "__alpha", a) end
+        w.GetAlpha = function(s) return rawget(s, "__alpha") or 1 end
+        w.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+        w.SetHeight = function(s, hh) rawset(s, "__h", hh) end
+        w.SetPoint = function(s, ...)
+            local pts = rawget(s, "__pts") or {}
+            pts[#pts + 1] = { ... }
+            rawset(s, "__pts", pts)
+        end
+        w.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
+        return w
+    end)
+end
+
+local function kids(w) return rawget(w, "__children") or {} end
+local function text(fs) return fs and fs:GetText() or nil end
+
+--- Shown rows / headers inside the scroll content, top to bottom.
+local function yOf(w)
+    local pts = rawget(w, "__pts")
+    local p = pts and pts[#pts]
+    return p and -(p[5] or 0) or nil
+end
+local function shown(pred)
+    local list = {}
+    for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+        if rawget(k, "__shown") and pred(k) then list[#list + 1] = k end
+    end
+    table.sort(list, function(a, b) return (yOf(a) or 0) < (yOf(b) or 0) end)
+    return list
+end
+local function shownRows() return shown(function(k) return rawget(k, "__entry") ~= nil end) end
+local function shownHeaders() return shown(function(k) return rawget(k, "__key") ~= nil end) end
+
+local function rowFor(name)
+    for _, r in ipairs(shownRows()) do
+        if has(text(r.label), name) then return r end
+    end
+end
+local function headerFor(key)
+    for _, h in ipairs(shownHeaders()) do
+        if rawget(h, "__key") == key then return h end
+    end
+end
+
+--- "keep:2 mail:Brigid:2 ..." from what the window last drew.
+local function sectionKeys(ns)
+    local info = ns.Main.LayoutInfo()
+    local parts = {}
+    for _, s in ipairs(info and info.sections or {}) do
+        parts[#parts + 1] = s.key .. "=" .. s.count .. (s.collapsed and "(folded)" or "")
+    end
+    return table.concat(parts, " ")
+end
+
+--- A window over `contents`, built and shown. roles: { key = toon }.
+local shift = false          -- what IsShiftKeyDown() answers
+local function openWindow(files, contents, roles, withPrices)
+    reset()
+    override("IsShiftKeyDown", function() return shift end)
+    local reads = installBags(contents)
+    if withPrices then installPrices() end
+    local ns = loadFresh(files)
+    for key, toon in pairs(roles or {}) do ns.Alts:Set(key, toon) end
+    -- QM-016: quest items are hidden by default; the hide rule is pinned in
+    -- qm016.lua, and this fixture needs its quest row to keep the row indices
+    -- these drawing tests use meaningful.
+    ns.db.showQuestItems = true
+    instrument()
+    ns.Main:Toggle()
+    return ns, reads
+end
+
+local function clickChip(row, button)
+    row.chip.__scripts.OnClick(row.chip, button or "LeftButton")
+end
+
+-- ---------------------------------------------------------------------- RUN
+local function run(files)
+    local chat
+    local function capture()
+        chat = {}
+        override("print", function(...)
+            local parts = {}
+            for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
+            chat[#chat + 1] = table.concat(parts, " ")
+        end)
+    end
+    local function said(needle)
+        local n = 0
+        for _, line in ipairs(chat or {}) do
+            if has(line, needle) then n = n + 1 end
+        end
+        return n
+    end
+    local ROLES = { leatherworking = "Zephyrine", blacksmithing = "Brigid", bank = "Coppergate" }
+
+    -- ============================================================= 1 grouping
+    do
+        local ns = openWindow(files, EIGHT, ROLES, true)
+        local win = _G.QuartermasterFrame
+        check("[1] Main builds and shows with 8 items over 4 verdicts", win ~= nil and win:IsShown() == true)
+        local info = ns.Main.LayoutInfo()
+        -- QM-017: rows are grouped by itemID per destination, so the two Linen
+        -- stacks (auction) are ONE drawn row, and a section count is rows
+        -- drawn, not bag stacks. The bag still holds 8 stacks.
+        check("[1] sections in the required order, with the right counts",
+            sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Zephyrine=1 auction=1 vendor=1",
+            sectionKeys(ns))
+        local labels = {}
+        for _, h in ipairs(shownHeaders()) do labels[#labels + 1] = text(h.label) .. text(h.count) end
+        check("[1] header rows read label + count, in that order",
+            table.concat(labels, " | ") == "Keep(2) | Mail to Brigid(2) | Mail to Zephyrine(1) | Auction house(1) | Vendor(1)",
+            table.concat(labels, " | "))
+        check("[1] the mail sections are sorted by item count, biggest first",
+            info.sections[2].to == "Brigid" and info.sections[3].to == "Zephyrine")
+        check("[1] each header carries the verdict chip (TAG in COLOR)",
+            has(text(headerFor("keep").chip.label), "|cff4dd44dKEEP|r")
+            and has(text(headerFor("mail:Brigid").chip.label), "|cffffd200MAIL|r")
+            and has(text(headerFor("auction").chip.label), "|cff6bd999AH|r")
+            and has(text(headerFor("vendor").chip.label), "|cffa2a5a9VEND|r"))
+        -- QM-017: the caret is Hairline's open chevron drawn from two hairlines
+        -- (angles +45/-45, turned by the fold), plus its dart -- not a glyph.
+        local caret = headerFor("keep").caret
+        check("[1] the header draws an open chevron caret (two turned arms + dart)",
+            type(caret) == "table" and caret.open == true and #caret.arms == 2
+            and caret.dart ~= nil
+            and math.abs(math.abs(caret.arms[1].__rot) - math.pi / 4) < 0.01
+            and math.abs(math.abs(caret.arms[2].__rot) - math.pi / 4) < 0.01,
+            type(caret) == "table" and tostring(caret.open) or type(caret))
+        check("[1] the grouped bag draws 7 rows (8 stacks, Linen is two)",
+            #shownRows() == 7, #shownRows())
+
+        local summaryFS
+        for _, k in ipairs(kids(_G.QuartermasterFrame)) do
+            if rawget(k, "__name") == "QuartermasterSummary" then summaryFS = k end
+        end
+        local summary = text(summaryFS)
+        check("[1] the summary bar is a FontString on the window", summaryFS ~= nil)
+        -- QM-017: the summary counts DRAWN rows too (7: 8 stacks, Linen pairs).
+        check("[1] summary says 7 rows", has(summary, "7 items"), summary)
+        check("[1] summary carries each verdict count",
+            has(summary, "keep 2") and has(summary, "mail 3") and has(summary, "AH 1")
+            and has(summary, "vendor 1") and has(summary, "look 0"), summary)
+        check("[1] summary names each mail target with its count",
+            has(summary, "(Brigid 2, Zephyrine 1)"), summary)
+        check("[1] summary joins the parts with the middle dot",
+            has(summary, "7 items " .. DOT .. " keep 2 " .. DOT .. " mail 3"), summary)
+        -- The coin is summed over every BAG STACK, grouped or not: two Linen
+        -- stacks of 6 at 5g net 28g 50s each, the rag 40c. Grouping must not
+        -- lose the second stack's money.
+        check("[1] a priced AH/vendor pile adds ~ the total", has(summary, DOT .. " ~57g 0s"), summary)
+        check("[1] the layout record carries the same line", info.summary == summary)
+
+        -- Every row is a pooled frame: same widget set after another refresh.
+        local before = {}
+        for _, r in ipairs(shownRows()) do before[r] = true end
+        ns.Main.Refresh()
+        local reused = true
+        for _, r in ipairs(shownRows()) do if not before[r] then reused = false end end
+        check("[1] rows are pooled: a refresh reuses the same frames", reused and #shownRows() == 7)
+
+        -- QM-017: spaced, not packed. From each section's own record: 8px gap
+        -- between sections, a 28px header, 4px under its rule, then 30px rows
+        -- 2px apart (no trailing gap after the last row of a section).
+        local ordered = {}
+        for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+            if rawget(k, "__shown") and (rawget(k, "__entry") or rawget(k, "__key")) then ordered[#ordered + 1] = k end
+        end
+        table.sort(ordered, function(a, b) return yOf(a) < yOf(b) end)
+        local expected, ey = {}, 0
+        for n, s in ipairs(info.sections) do
+            if n > 1 then ey = ey + 8 end
+            expected[#expected + 1] = ey
+            ey = ey + 28
+            if not s.collapsed then
+                ey = ey + 4
+                for _ = 1, s.count do
+                    expected[#expected + 1] = ey
+                    ey = ey + 32
+                end
+                ey = ey - 2
+            end
+        end
+        local actual = {}
+        for _, k in ipairs(ordered) do actual[#actual + 1] = yOf(k) end
+        local tidy, at = #actual == #expected and #expected > 0, 0
+        if tidy then
+            for i = 1, #expected do
+                if actual[i] ~= expected[i] then tidy = false end
+            end
+            at = ey
+        end
+        check("[1] headers (28px) and rows (30px + 2px gaps) stack with 8px between sections",
+            tidy and #ordered == 12, #ordered .. " lines at " .. table.concat(actual, ","))
+        check("[1] the scroll content is tall enough for every drawn line (" .. at .. "px)",
+            (rawget(_G.QuartermasterScrollContent, "__h") or 0) >= at, tostring(rawget(_G.QuartermasterScrollContent, "__h")))
+        check("[1] the scroll content is 592 wide (620 less the 28px gutter), as the scroll maths expects",
+            rawget(_G.QuartermasterScrollContent, "__size")[1] == 592)
+
+        -- Row anatomy.
+        local rag = rowFor("Tattered Rag")
+        check("[1] a row has an icon, a name, a reason and a 44x18 chip",
+            rag and rag.icon and rag.label and rag.reason and rag.chip
+            and rawget(rag.chip, "__size")[1] == 44 and rawget(rag.chip, "__size")[2] == 18)
+        check("[1] the chip shows TAG[verdict] in COLOR[verdict]",
+            rag and text(rag.chip.label) == "|cffa2a5a9VEND|r", rag and text(rag.chip.label))
+        check("[1] the row icon is 16px", rag and rawget(rag.icon, "__size")[1] == 16)
+        local rare, common = rowFor("Tin Ore"), rowFor("Light Leather")
+        local vc = rare and rawget(rare.iconBorder, "__vc")
+        check("[1] a rare item gets a rare-blue icon border (entry.quality, 3rd GetItemInfo return)",
+            vc and math.abs(vc[3] - 0.867) < 0.01 and vc[1] == 0, vc and table.concat(vc, ","))
+        local cvc = common and rawget(common.iconBorder, "__vc")
+        check("[1] a common item keeps a dim hairline border", cvc and cvc[4] < 0.5,
+            cvc and table.concat(cvc, ","))
+        local stack = rowFor("Linen Cloth")
+        -- QM-017: the two 6-stacks are one row showing the summed 12.
+        check("[1] a grouped stack shows the summed xN after the name", stack and has(text(stack.label), "x12"),
+            stack and text(stack.label))
+        check("[1] ...and its subtext says how the total was built",
+            stack and has(text(stack.hint), "12 total in 2 stacks"), stack and text(stack.hint))
+        check("[1] a single item shows no xN", rag and not has(text(rag.label), " x"), rag and text(rag.label))
+        check("[1] the reason column is filled", rag and has(text(rag.reason), "Vendor"), rag and text(rag.reason))
+
+        -- Window frame facts.
+        check("[1] the window is 620x560", rawget(win, "__size")[1] == 620 and rawget(win, "__size")[2] == 560,
+            table.concat(rawget(win, "__size") or {}, "x"))
+    end
+
+    -- ============================================================== 2 folding
+    do
+        local ns = openWindow(files, EIGHT, ROLES, true)
+        local before = #shownRows()
+        -- QM-017: folding turns the chevron 90 degrees (open points down, folded
+        -- points right). The two poses are the same bars with their centres
+        -- moved round the apex, so the arms' anchors are what changes.
+        local caret = headerFor("keep").caret
+        local function armXY(c, i)
+            local p = rawget(c.arms[i], "__pts") or {}
+            p = p[#p]
+            return p and p[4], p and p[5]   -- SetPoint(anchor, frame, anchor, x, y)
+        end
+        local openX, openY = armXY(caret, 1)
+        check("[2] the open chevron's first arm sits right of and above the apex",
+            openX and openY and openX > 18 and math.abs(openY + 0.13) < 0.1,
+            tostring(openX) .. "/" .. tostring(openY))
+        headerFor("keep").__scripts.OnClick(headerFor("keep"))
+        check("[2] collapsing Keep drops exactly its rows", #shownRows() == before - 2, #shownRows())
+        local foldX, foldY = armXY(caret, 1)
+        check("[2] the header stays and its chevron turns to the folded pose",
+            caret.open == false and math.abs(math.abs(caret.arms[1].__rot) - math.pi / 4) < 0.01,
+            tostring(caret.open))
+        check("[2] fold = open turned 90 degrees (the arm's centre moves round the apex)",
+            foldX and foldY and math.abs(foldY + 2.47) < 0.1 and math.abs(foldX - 16.13) < 0.1
+            and math.abs(openY + 0.13) < 0.1,
+            tostring(foldX) .. "/" .. tostring(foldY) .. " was " .. tostring(openX) .. "/" .. tostring(openY))
+        check("[2] the layout record marks it folded", has(sectionKeys(ns), "keep=2(folded)"), sectionKeys(ns))
+        check("[2] the header count still reads (2) while folded", text(headerFor("keep").count) == "(2)")
+        local ok, err = pcall(ns.Main.Refresh)
+        check("[2] a full Refresh with a folded section does not error", ok, err)
+        check("[2] the fold survives a Refresh", #shownRows() == before - 2 and has(sectionKeys(ns), "keep=2(folded)"))
+        headerFor("mail:Brigid").__scripts.OnClick(headerFor("mail:Brigid"))
+        check("[2] a second fold drops its own rows too", #shownRows() == before - 4, #shownRows())
+        headerFor("keep").__scripts.OnClick(headerFor("keep"))
+        headerFor("mail:Brigid").__scripts.OnClick(headerFor("mail:Brigid"))
+        check("[2] unfolding both restores every row", #shownRows() == before, #shownRows())
+        check("[2] fold state is not saved (session only)",
+            ns.db.collapsed == nil and ns.db.folded == nil and ns.db.muted == nil and ns.db.filter == nil)
+    end
+
+    -- =============================================================== 3 chips
+    do
+        local ns = openWindow(files, EIGHT, ROLES, true)
+        capture()
+        local calls = {}
+        local real = ns.Judge.SetOverride
+        ns.Judge.SetOverride = function(self, id, verdict, to)
+            calls[#calls + 1] = { id = id, verdict = verdict, to = to }
+            return real(self, id, verdict, to)
+        end
+
+        -- Light Leather: mail (Zephyrine) -> AH -> VEND -> LOOK -> KEEP -> MAIL
+        local leather = rowFor("Light Leather")
+        check("[3] the leather starts under Mail to Zephyrine",
+            leather and leather.__verdict == "mail" and leather.__to == "Zephyrine")
+        clickChip(leather)
+        check("[3] a left click calls Judge:SetOverride with the next verdict (AH)",
+            #calls == 1 and calls[1].id == 2318 and calls[1].verdict == "auction" and calls[1].to == nil,
+            #calls .. ":" .. tostring(calls[1] and calls[1].verdict))
+        check("[3] the item moved to the AH section on that Refresh",
+            has(sectionKeys(ns), "auction=2") and not has(sectionKeys(ns), "mail:Zephyrine"), sectionKeys(ns))
+        check("[3] the chip now reads AH", has(text(rowFor("Light Leather").chip.label), "AH"))
+        clickChip(rowFor("Light Leather"))
+        clickChip(rowFor("Light Leather"))
+        check("[3] two more clicks walk VEND then LOOK",
+            calls[2].verdict == "vendor" and calls[3].verdict == "look", calls[2].verdict .. "," .. calls[3].verdict)
+        check("[3] the Look section appears, last", has(sectionKeys(ns), "vendor=1 look=1"), sectionKeys(ns))
+        clickChip(rowFor("Light Leather"))
+        check("[3] LOOK wraps around to KEEP", calls[4].verdict == "keep")
+        clickChip(rowFor("Light Leather"))
+        check("[3] KEEP goes to MAIL with a target (the leather's own toon)",
+            calls[5].verdict == "mail" and calls[5].to == "Zephyrine", tostring(calls[5].verdict) .. "/" .. tostring(calls[5].to))
+        shift = true
+        clickChip(rowFor("Light Leather"))
+        shift = false
+        check("[3] shift-click goes backwards (MAIL -> KEEP)", calls[6].verdict == "keep", calls[6].verdict)
+        shift = true
+        clickChip(rowFor("Light Leather"))
+        shift = false
+        check("[3] shift-click again goes KEEP -> LOOK", calls[7].verdict == "look", calls[7].verdict)
+        check("[3] each click prints one confirmation line", said("Light Leather ->") == 7, said("Light Leather ->"))
+        check("[3] right-click on a chip opens the row menu, not a cycle",
+            (function()
+                local n = #calls
+                local r = rowFor("Light Leather")
+                clickChip(r, "RightButton")
+                return #calls == n and _G.QuartermasterMenu and _G.QuartermasterMenu:IsShown() == true
+            end)())
+
+        -- Trade goods go to their own profession toon; anything else to the bank alt.
+        local e = { itemID = 1, classID = 15, subclassID = 0 }
+        local v1, t1 = ns.Main.NextVerdict(e, "keep", false)
+        check("[3] a plain item's MAIL target is the bank alt", v1 == "mail" and t1 == "Coppergate", tostring(t1))
+        local ore = { itemID = 2, classID = 7, subclassID = 7 }
+        local v2, t2 = ns.Main.NextVerdict(ore, "keep", false)
+        check("[3] ore's MAIL target is the blacksmith", v2 == "mail" and t2 == "Brigid", tostring(t2))
+        -- Never the toon you are on.
+        ns.Alts:Set("blacksmithing", "Nocturne")
+        local v3, t3 = ns.Main.NextVerdict(ore, "keep", false)
+        check("[3] ...but never the toon you are on (falls back to the bank alt)",
+            v3 == "mail" and t3 == "Coppergate", tostring(t3))
+        ns.Alts:Set("blacksmithing", "Brigid")
+        local full = {}
+        local at = "keep"
+        for _ = 1, 5 do
+            local v = ns.Main.NextVerdict(e, at, false)
+            full[#full + 1] = v
+            at = v
+        end
+        check("[3] the full forward cycle is mail, auction, vendor, look, keep",
+            table.concat(full, ",") == "mail,auction,vendor,look,keep", table.concat(full, ","))
+        local back, bat = {}, "keep"
+        for _ = 1, 5 do
+            local v = ns.Main.NextVerdict(e, bat, true)
+            back[#back + 1] = v
+            bat = v
+        end
+        check("[3] the backward cycle is look, vendor, auction, mail, keep",
+            table.concat(back, ",") == "look,vendor,auction,mail,keep", table.concat(back, ","))
+    end
+
+    -- ====================================== 3b no mail role: MAIL is skipped
+    for _, scenario in ipairs({
+        { "no role is configured", {} },
+        { "the only role is the toon you are on", { bank = "Nocturne" } },
+    }) do
+        local ns = openWindow(files, EIGHT, scenario[2], false)
+        capture()
+        local calls = {}
+        local real = ns.Judge.SetOverride
+        ns.Judge.SetOverride = function(self, id, verdict, to)
+            calls[#calls + 1] = { verdict = verdict, to = to }
+            return real(self, id, verdict, to)
+        end
+        local mac = rowFor("Quest MacGuffin")
+        check("[3b] (" .. scenario[1] .. ") the quest item starts on KEEP", mac and mac.__verdict == "keep")
+        clickChip(mac)
+        check("[3b] (" .. scenario[1] .. ") keep -> next skips MAIL and lands on AH",
+            #calls == 1 and calls[1].verdict == "auction" and calls[1].to == nil, tostring(calls[1] and calls[1].verdict))
+        check("[3b] (" .. scenario[1] .. ") it says so in chat", said("skips MAIL") == 1, said("skips MAIL"))
+        shift = true
+        clickChip(rowFor("Quest MacGuffin"))
+        shift = false
+        check("[3b] (" .. scenario[1] .. ") going back from AH skips MAIL and lands on KEEP",
+            calls[2].verdict == "keep", tostring(calls[2] and calls[2].verdict))
+        clickChip(rowFor("Quest MacGuffin"))
+        check("[3b] (" .. scenario[1] .. ") the notice is said once, not on every click",
+            said("skips MAIL") == 1, said("skips MAIL"))
+        local mailed = false
+        for _, c in ipairs(calls) do if c.verdict == "mail" then mailed = true end end
+        check("[3b] (" .. scenario[1] .. ") no override was ever set to mail", not mailed)
+        check("[3b] (" .. scenario[1] .. ") nothing is stored with a nil mail target",
+            (function()
+                for _, o in pairs(ns.db.overrides or {}) do
+                    if o.verdict == "mail" and not o.to then return false end
+                end
+                return true
+            end)())
+    end
+
+    -- ================================================================ 4 filter
+    do
+        local ns, reads = openWindow(files, EIGHT, ROLES, true)
+        capture()
+        local box = _G.QuartermasterFilterBox
+        check("[4] the filter box exists, 180px wide", box ~= nil and rawget(box, "__size")[1] == 180)
+        local verdictCalls = 0
+        local realV = ns.Judge.Verdicts
+        ns.Judge.Verdicts = function(self) verdictCalls = verdictCalls + 1 return realV(self) end
+        local readsBefore = reads.info
+
+        box:SetText("linen")
+        box.__scripts.OnTextChanged(box, true)
+        local rows = shownRows()
+        local names = {}
+        for _, r in ipairs(rows) do names[#names + 1] = text(r.label) end
+        -- QM-017: the two matching stacks are one grouped row now.
+        check("[4] typing 'linen' leaves the one grouped Linen row", #rows == 1
+            and has(names[1], "Linen Cloth"), table.concat(names, " | "))
+        check("[4] only the section that still has rows is drawn", sectionKeys(ns) == "auction=1", sectionKeys(ns))
+        check("[4] typing does not rescan the bags", verdictCalls == 0 and reads.info == readsBefore,
+            verdictCalls .. "/" .. (reads.info - readsBefore))
+        local summary = ns.Main.LayoutInfo().summary
+        check("[4] the summary keeps the whole-bag totals and adds what is shown",
+            has(summary, "7 items") and has(summary, "keep 2") and has(summary, DOT .. " showing 1"), summary)
+
+        box:SetText("LINEN ")
+        box.__scripts.OnTextChanged(box, true)
+        check("[4] the match ignores case and trailing space", #shownRows() == 1, #shownRows())
+        box:SetText("zzzz")
+        box.__scripts.OnTextChanged(box, true)
+        check("[4] no match -> no rows, no sections", #shownRows() == 0 and #shownHeaders() == 0)
+        check("[4] ...and the empty state says so", ns.Main.LayoutInfo().empty == "Nothing matches that filter",
+            tostring(ns.Main.LayoutInfo().empty))
+        box:SetText("")
+        box.__scripts.OnTextChanged(box, true)
+        check("[4] clearing the box restores all 7 rows", #shownRows() == 7, #shownRows())
+        check("[4] ...and every section", sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Zephyrine=1 auction=1 vendor=1",
+            sectionKeys(ns))
+        check("[4] a pattern character in the box is matched literally", (function()
+            box:SetText("%")
+            box.__scripts.OnTextChanged(box, true)
+            local n = #shownRows()
+            box:SetText("")
+            box.__scripts.OnTextChanged(box, true)
+            return n == 0
+        end)())
+
+        -- Mute chips: dimmed, listed under "Muted", never hidden.
+        local chips = ns.Main.filterChips
+        local order = {}
+        for _, v in ipairs({ "keep", "mail", "auction", "vendor", "look" }) do
+            order[#order + 1] = text(chips[v].label)
+        end
+        check("[4] five chips in the filter row: KEEP MAIL AH VEND LOOK",
+            table.concat(order, " ") == "|cff4dd44dKEEP|r |cffffd200MAIL|r |cff6bd999AH|r |cffa2a5a9VEND|r |cff7a7d82LOOK|r",
+            table.concat(order, " "))
+        chips.auction.__scripts.OnClick(chips.auction, "LeftButton")
+        check("[4] muting AH keeps every row on screen", #shownRows() == 7, #shownRows())
+        check("[4] the muted rows sit under a Muted header, last",
+            sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Zephyrine=1 vendor=1 muted=1", sectionKeys(ns))
+        local linen = rowFor("Linen Cloth")
+        check("[4] a muted row is dimmed", linen and rawget(linen, "__alpha") and rawget(linen, "__alpha") < 0.6,
+            linen and tostring(rawget(linen, "__alpha")))
+        check("[4] a muted row still shows its real verdict chip",
+            linen and has(text(linen.chip.label), "AH"))
+        check("[4] a row that is not muted is full strength", rawget(rowFor("Tattered Rag"), "__alpha") == 1)
+        check("[4] the muted chip is dimmed", rawget(chips.auction, "__alpha") < 0.6
+            and rawget(chips.keep, "__alpha") == 1)
+        check("[4] the Muted header says MUTED",
+            has(text(headerFor("muted").chip.label), "MUTED") and text(headerFor("muted").label) == "Muted")
+        check("[4] the summary still counts a muted verdict", has(ns.Main.LayoutInfo().summary, "AH 1"))
+        chips.auction.__scripts.OnClick(chips.auction, "LeftButton")
+        check("[4] un-muting puts them back", sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Zephyrine=1 auction=1 vendor=1"
+            and rawget(rowFor("Linen Cloth"), "__alpha") == 1, sectionKeys(ns))
+        chips.mail.__scripts.OnClick(chips.mail, "LeftButton")
+        check("[4] muting MAIL files every target's rows under the one Muted header",
+            sectionKeys(ns) == "keep=2 auction=1 vendor=1 muted=3", sectionKeys(ns))
+        chips.mail.__scripts.OnClick(chips.mail, "LeftButton")
+        check("[4] mute is session-only", ns.db.muted == nil and ns.db.mutedVerdict == nil)
+    end
+
+    -- ============================================================ 5 empty states
+    do
+        -- Empty bags, no mailbox.
+        local ns = openWindow(files, { [0] = {} }, ROLES, false)
+        local win = _G.QuartermasterFrame
+        check("[5] empty bags + no mailbox: the window still builds and shows", win and win:IsShown() == true)
+        local info = ns.Main.LayoutInfo()
+        check("[5] 'Bags are empty' is reachable (QM-014: no Rescan button to point at)",
+            has(info.empty, "Bags are empty"), tostring(info.empty))
+        check("[5] 'No mailbox open (Fill mail needs one)' is reachable",
+            has(info.empty, "No mailbox open (Fill mail needs one)"), tostring(info.empty))
+        local emptyFS
+        for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+            if rawget(k, "__name") == "QuartermasterEmpty" then emptyFS = k end
+        end
+        check("[5] the text is on screen in the content area",
+            emptyFS ~= nil and rawget(emptyFS, "__shown") == true and has(text(emptyFS), "Bags are empty"))
+        check("[5] no rows and no headers are drawn", #shownRows() == 0 and #shownHeaders() == 0)
+        check("[5] the summary reads 0 items", has(ns.Main.LayoutInfo().summary, "0 items"), info.summary)
+        check("[5] Fill mail has nothing to name", ns.Main.LayoutInfo().mailButton == "Fill mail",
+            tostring(ns.Main.LayoutInfo().mailButton))
+
+        -- A mailbox open: only the first line.
+        _G.MailFrame = CreateFrame("Frame", "MailFrame")
+        _G.MailFrame:Show()
+        ns.Main.Refresh()
+        check("[5] with a mailbox open the second line goes away",
+            has(ns.Main.LayoutInfo().empty, "Bags are empty") and not has(ns.Main.LayoutInfo().empty, "No mailbox"),
+            tostring(ns.Main.LayoutInfo().empty))
+        _G.MailFrame:Hide()
+
+        -- Items but nothing worth a price: no ~ total.
+        local ns2 = openWindow(files, { [0] = { 1234, 3322 } }, ROLES, false)
+        local s2 = ns2.Main.LayoutInfo().summary
+        check("[5] no price in the AH/vendor piles -> no ~ total", not has(s2, "~"), s2)
+        check("[5] two keeps read as 2 items", has(s2, "2 items") and has(s2, "keep 2"), s2)
+        check("[5] empty state is blank while rows exist", ns2.Main.LayoutInfo().empty == nil)
+
+        -- Unpriced vendor pile still totals (the rag is 40c at the vendor).
+        local ns3 = openWindow(files, { [0] = { 7001 } }, ROLES, false)
+        check("[5] a vendor pile with a sell price shows its total", has(ns3.Main.LayoutInfo().summary, "~40c"),
+            ns3.Main.LayoutInfo().summary)
+        check("[5] one item reads '1 item'", has(ns3.Main.LayoutInfo().summary, "1 item "), ns3.Main.LayoutInfo().summary)
+
+        -- A garbage scan never breaks the window.
+        local ns4 = openWindow(files, { [0] = { 1234 } }, ROLES, false)
+        ns4.Judge.Verdicts = function() return { "junk", { verdict = {}, entry = "x" }, {} } end
+        local okRef, errRef = pcall(ns4.Main.Refresh)
+        check("[5] junk verdict rows still render without an error", okRef, errRef)
+        ns4.Judge.Verdicts = function() error("scan boom") end
+        local okRef2, errRef2 = pcall(ns4.Main.Refresh)
+        check("[5] a scan that throws leaves an empty, working window", okRef2, errRef2)
+    end
+
+    -- =========================================================== 6 frame facts
+    do
+        local ns = openWindow(files, EIGHT, ROLES, true)
+        local win = _G.QuartermasterFrame
+        -- Open the row menu and the keep prompt too: they are created lazily.
+        local row = rowFor("Light Leather")
+        row.__scripts.OnMouseUp(row, "RightButton")
+        local m = _G.QuartermasterMenu
+        local labels = {}
+        local keepBtn
+        for _, kid in ipairs(kids(m)) do
+            if kid.__kind == "Button" and kid:IsShown() then
+                labels[#labels + 1] = kid.label:GetText()
+                if kid.label:GetText() == "Keep N here..." then keepBtn = kid end
+            end
+        end
+        local joined = table.concat(labels, "|")
+        check("[6] the right-click menu still offers its choices",
+            has(joined, "Keep it") and has(joined, "Keep N here...") and has(joined, "Mail to Coppergate (bank)")
+            and has(joined, "Mail to Zephyrine") and has(joined, "Sell on the AH") and has(joined, "Vendor it")
+            and has(joined, "Leave it"), joined)
+        if keepBtn then keepBtn:Click() end
+        check("[6] 'Keep N here...' still opens its prompt", _G.QuartermasterKeepPrompt
+            and _G.QuartermasterKeepPrompt:IsShown() == true)
+        local stray = {}
+        for _, w in ipairs(created) do
+            if w ~= win then
+                local p, hops = rawget(w, "__parent"), 0
+                local inside = false
+                while p and hops < 20 do
+                    if p == win then inside = true break end
+                    p, hops = rawget(p, "__parent"), hops + 1
+                end
+                if not inside then stray[#stray + 1] = tostring(rawget(w, "__name") or rawget(w, "__kind")) end
+            end
+        end
+        check("[6] every frame the window created is a descendant of the window",
+            #stray == 0 and #created > 30, #created .. " created; stray: " .. table.concat(stray, ","))
+        local esc = {}
+        for _, n in ipairs(UISpecialFrames) do esc[n] = true end
+        check("[6] ESC still closes the window", esc["QuartermasterFrame"] == true)
+        check("[6] ESC closes the menu first (registered after the window)", (function()
+            local iw, im
+            for i, n in ipairs(UISpecialFrames) do
+                if n == "QuartermasterFrame" then iw = i end
+                if n == "QuartermasterMenu" then im = i end
+            end
+            return iw and im and im > iw
+        end)())
+        check("[6] the scroll frame keeps its name",
+            _G.QuartermasterScrollFrame ~= nil and _G.QuartermasterScrollContent ~= nil)
+        row = rowFor("Light Leather")
+        row.__scripts.OnMouseUp(row, "RightButton")
+        check("[6] the menu is open before the window closes", m:IsShown() == true)
+        win:Hide()
+        check("[6] hiding the window closes the menu", m:IsShown() == false)
+    end
+
+    -- ================================================================ 7 buttons
+    do
+        local ns = openWindow(files, EIGHT, ROLES, true)
+        capture()
+        local names = {}
+        local byLabel = {}
+        for _, w in ipairs(created) do
+            if rawget(w, "__kind") == "Button" and w.label and w.label.GetText then
+                local t = w.label:GetText()
+                if has(t, "Fill mail") or t == "Settings" or t == "Copy debug" or t == "Gold" then
+                    names[#names + 1] = t
+                    byLabel[#byLabel + 1] = w
+                end
+            end
+        end
+        -- QM-014: no Rescan button (the window scans when it opens) and no Gold
+        -- button (the settings page carries the gold column); Settings sits where
+        -- Who is who used to.
+        check("[7] the footer buttons, in order: Fill mail, Settings, Copy debug",
+            #names == 3 and has(names[1], "Fill mail") and names[2] == "Settings"
+            and names[3] == "Copy debug", table.concat(names, " | "))
+        check("[7] Fill mail names the biggest pile and its count", names[1] == "Fill mail: Brigid (2)", names[1])
+        local function anchoredTo(w)
+            local p = rawget(w, "__pts")
+            return p and p[#p] and p[#p][2]
+        end
+        check("[7] Settings chains left from Fill mail, no Rescan gap",
+            anchoredTo(byLabel[2]) == byLabel[1] and anchoredTo(byLabel[3]) == byLabel[2])
+
+        -- Copy debug is the QM-006 dump.
+        local ran = 0
+        ns.Debug.Run = function() ran = ran + 1 end
+        byLabel[3].__scripts.OnClick(byLabel[3])
+        check("[7] Copy debug runs the /qm debug dump", ran == 1, ran)
+
+        -- QM-014: the Settings button is the one door to the gold column.
+        _G.QuartermasterSettings = nil
+        ns.Settings = ns.Settings or {}
+        byLabel[2].__scripts.OnClick(byLabel[2])
+        check("[7] the Settings button opens the settings page, not a second window",
+            _G.QuartermasterSettings ~= nil and _G.QuartermasterSettings:IsShown() == true
+            and _G.QuartermasterGold == nil,
+            tostring(_G.QuartermasterSettings and _G.QuartermasterSettings:IsShown()))
+
+        -- Fill mail keeps its guards: no mailbox -> Mail:Fill's own refusal.
+        byLabel[1].__scripts.OnClick(byLabel[1])
+        check("[7] Fill mail without a mailbox is refused with the reason", said("open a mailbox first") == 1,
+            table.concat(chat, " / "))
+
+        -- With a mailbox: it fills for the first section (Brigid), nothing else.
+        local delivery
+        ns.Mail.Fill = function(self, d) delivery = d return true end
+        byLabel[1].__scripts.OnClick(byLabel[1])
+        check("[7] Fill mail fills for the first Mail section (Brigid), not another pile",
+            delivery and delivery.to == "Brigid" and #delivery.items == 2, delivery and (delivery.to .. "/" .. #delivery.items))
+        local only = true
+        for _, it in ipairs(delivery and delivery.items or {}) do
+            if not (has(it.link, "Copper Ore") or has(it.link, "Tin Ore")) then only = false end
+        end
+        check("[7] ...with only that toon's stacks attached", only)
+        delivery = nil
+        SlashCmdList.QUARTERMASTER("mail")
+        check("[7] /qm mail goes through the same path", delivery and delivery.to == "Brigid")
+
+        -- A bag with nothing to mail: said, nothing attempted.
+        local ns2 = openWindow(files, { [0] = { 1234 } }, ROLES, false)
+        capture()
+        local called = false
+        ns2.Mail.Fill = function() called = true return true end
+        for _, w in ipairs(created) do
+            if rawget(w, "__kind") == "Button" and w.label and w.label.GetText and w.label:GetText() == "Fill mail" then
+                w.__scripts.OnClick(w)
+            end
+        end
+        check("[7] with nothing to mail the button says so and does not fill",
+            said("Nothing to mail right now.") == 1 and not called, tostring(called))
+
+        -- Tooltip: the mailbox note.
+        local ns3 = openWindow(files, EIGHT, ROLES, true)
+        local tips = {}
+        _G.GameTooltip = _G.GameTooltip
+        local realAdd = _G.GameTooltip.AddLine
+        _G.GameTooltip.AddLine = function(self, line) tips[#tips + 1] = line end
+        for _, w in ipairs(created) do
+            if rawget(w, "__kind") == "Button" and w.label and w.label.GetText and has(w.label:GetText(), "Fill mail") then
+                w.__scripts.OnEnter(w)
+            end
+        end
+        _G.GameTooltip.AddLine = nil
+        check("[7] the Fill mail tooltip carries 'No mailbox open (Fill mail needs one)' when it is closed",
+            has(table.concat(tips, "|"), "No mailbox open (Fill mail needs one)"), table.concat(tips, "|"))
+    end
+
+    -- ====================================== 8 priority: keep-cap + overrides
+    do
+        local ns = openWindow(files, EIGHT, ROLES, true)
+        capture()
+        -- A chip click on an item with an existing override walks from that verdict.
+        ns.Judge:SetOverride(1234, "vendor")
+        ns.Main.Refresh()
+        local mac = rowFor("Quest MacGuffin")
+        check("[8] an overridden item reports its override as the current verdict", mac and mac.__verdict == "vendor")
+        clickChip(mac)
+        check("[8] the click continues from the override (VEND -> LOOK)", ns.db.overrides[1234].verdict == "look",
+            ns.db.overrides[1234].verdict)
+        check("[8] the override is stored per item in QuartermasterDB", _G.QuartermasterDB.overrides[1234] ~= nil)
+    end
+
+    -- ================================================== 9 /qm debug reports it
+    do
+        -- Never opened: says so, and does not draw anything itself.
+        reset()
+        installBags(EIGHT)
+        installPrices()
+        local ns0 = loadFresh(files)
+        for key, toon in pairs(ROLES) do ns0.Alts:Set(key, toon) end
+        local text0 = ns0.Debug.Build()
+        check("[9] /qm debug has a 'sections' line, between verdicts and prices",
+            (function()
+                local a = text0:find("\nverdicts   :", 1, true)
+                local b = text0:find("\nsections   :", 1, true)
+                local c = text0:find("\nprices     :", 1, true)
+                return a and b and c and a < b and b < c
+            end)(), text0)
+        check("[9] before the window is ever drawn it says so",
+            has(text0, "sections   : (window not drawn yet - open /qm)"), text0:match("sections   : ([^\n]*)"))
+        check("[9] building the dump did not create the window", _G.QuartermasterFrame == nil)
+
+        local ns = openWindow(files, EIGHT, ROLES, true)
+        local text = ns.Debug.Build()
+        check("[9] after a draw: one count per section, in display order",
+            has(text, "sections   : keep 2, mail:Brigid 2, mail:Zephyrine 1, auction 1, vendor 1 (rows drawn=7)"),
+            text:match("sections   : ([^\n]*)"))
+        check("[9] ...with folds, mutes and the filter on the next line",
+            has(text, "folded=none muted=none filter=none"), text)
+        check("[9] ...and the window's summary line", has(text, "window: 7 items " .. DOT .. " keep 2 "), text)
+
+        headerFor("keep").__scripts.OnClick(headerFor("keep"))
+        ns.Main.filterChips.vendor.__scripts.OnClick(ns.Main.filterChips.vendor, "LeftButton")
+        local box = _G.QuartermasterFilterBox
+        box:SetText("o")
+        box.__scripts.OnTextChanged(box, true)
+        local t2 = ns.Debug.Build()
+        check("[9] a fold, a mute and a filter all show up",
+            has(t2, "folded=keep muted=vendor filter=\"o\""), t2:match("folded=[^\n]*"))
+        check("[9] a folded section keeps its count, its rows are not drawn; the filter narrows the counts",
+            has(t2, "sections   : keep 1, mail:Brigid 2, auction 1 (rows drawn=3)"), t2:match("sections   : ([^\n]*)"))
+
+        -- Reading the dump moves nothing: not the bag reads, not the draw.
+        local verdictCalls, layoutBefore = 0, ns.Main.LayoutInfo()
+        local realV = ns.Judge.Verdicts
+        ns.Judge.Verdicts = function(self) verdictCalls = verdictCalls + 1 return realV(self) end
+        ns.Debug.Build()
+        check("[9] the dump does not rescan or redraw", verdictCalls == 0 and ns.Main.LayoutInfo() == layoutBefore)
+
+        -- Chat gets the section line too.
+        capture()
+        ns.Debug.Run()
+        check("[9] /qm debug in chat carries the section counts", said("sections   : keep 2") >= 1
+            or said("sections") >= 1, table.concat(chat, " / "))
+
+        -- A window that throws while being read cannot take the dump down.
+        ns.Main.LayoutInfo = function() error("layout boom") end
+        local okB, t3 = pcall(ns.Debug.Build)
+        check("[9] a failing LayoutInfo still leaves a complete dump",
+            okB and has(t3, "<section failed:") and has(t3, "=== end ==="), tostring(t3))
+    end
+
+    -- ============================================ 10 the card's 58-item bag
+    do
+        -- 12 keep, 18 to the bank alt, 13 to the blacksmith, 4 AH, 6 vendor, 5 unknown:
+        -- the exact example line from the card.
+        local bag, nextId, packed = {}, 30000, { ";" }
+        local function addItems(n, proto, extra)
+            for _ = 1, n do
+                nextId = nextId + 1
+                local it = {}
+                for k, v in pairs(proto) do it[k] = v end
+                it.name = proto.name .. " " .. nextId
+                ITEMS[nextId] = it
+                bag[#bag + 1] = nextId
+                if extra then extra(nextId) end
+            end
+        end
+        addItems(12, { name = "Quest Thing", classID = 12, sub = 0, ilvl = 1, q = 1, sell = 0 })
+        addItems(13, { name = "Rich Ore", classID = 7, sub = 7, ilvl = 1, q = 1, sell = 1 })
+        addItems(18, { name = "Spare Cloth", classID = 7, sub = 5, ilvl = 1, q = 1, sell = 1 })
+        addItems(4, { name = "Fine Silk", classID = 7, sub = 5, ilvl = 1, q = 2, sell = 1 },
+            function(id) packed[#packed + 1] = id .. ":1:100000:?=1;" end)
+        addItems(6, { name = "Old Rag", classID = 15, sub = 0, ilvl = 1, q = 0, sell = 40 })
+        addItems(5, { name = "Odd Thing", classID = 15, sub = 0, ilvl = 1, q = 1, sell = 5, uncached = true })
+        check("[10] fixture: 58 stacks", #bag == 58, #bag)
+
+        reset()
+        override("IsShiftKeyDown", function() return shift end)
+        installBags({ [0] = bag })
+        override("CraftersJournalDB", { track = { ["gm14-Alliance"] = {
+            v = 3, time = 1795821523, packed = table.concat(packed) } } })
+        local ns = loadFresh(files)
+        for key, toon in pairs(ROLES) do ns.Alts:Set(key, toon) end
+        -- QM-016: this is the card's 58-item example bag, whose keep pile is
+        -- made of quest items; the hide rule is pinned in qm016.lua, and the
+        -- fold/count cases here need all six sections present.
+        ns.db.showQuestItems = true
+        instrument()
+        local okOpen, errOpen = pcall(ns.Main.Toggle, ns.Main)
+        check("[10] 58 items: the window builds and draws", okOpen, errOpen)
+        local info = ns.Main.LayoutInfo()
+        check("[10] 6 sections: Keep, Mail to Coppergate, Mail to Brigid, AH, Vendor, Look",
+            sectionKeys(ns) == "keep=12 mail:Coppergate=18 mail:Brigid=13 auction=4 vendor=6 look=5", sectionKeys(ns))
+        -- 4 Fine Silk at 100000c each, minus the 5% cut = 95000c each; 6 rags at 40c each.
+        check("[10] the summary is the card's line, with the total",
+            info.summary == "58 items " .. DOT .. " keep 12 " .. DOT .. " mail 31 (Coppergate 18, Brigid 13) " .. DOT
+            .. " AH 4 " .. DOT .. " vendor 6 " .. DOT .. " look 5 " .. DOT .. " ~38g 2s", info.summary)
+        check("[10] Fill mail reads 'Fill mail: Coppergate (18)'", info.mailButton == "Fill mail: Coppergate (18)",
+            tostring(info.mailButton))
+        check("[10] all 58 rows are drawn", #shownRows() == 58, #shownRows())
+        -- Fold everything: no row left, headers stay, and nothing errors.
+        for _, h in ipairs(shownHeaders()) do h.__scripts.OnClick(h) end
+        check("[10] folding every section leaves 6 headers and 0 rows", #shownRows() == 0 and #shownHeaders() == 6,
+            #shownRows() .. "/" .. #shownHeaders())
+        for _, h in ipairs(shownHeaders()) do h.__scripts.OnClick(h) end
+        check("[10] unfolding brings all 58 back", #shownRows() == 58, #shownRows())
+        -- Filter down and back: the pool shrinks and regrows without a stray row.
+        local box = _G.QuartermasterFilterBox
+        box:SetText("ore")
+        box.__scripts.OnTextChanged(box, true)
+        check("[10] 'ore' leaves only the 13 ore rows (Spare Cloth, Fine Silk... do not match)",
+            #shownRows() == 13 and sectionKeys(ns) == "mail:Brigid=13", #shownRows() .. " " .. sectionKeys(ns))
+        local visible = 0
+        for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+            if rawget(k, "__entry") and rawget(k, "__shown") then visible = visible + 1 end
+        end
+        check("[10] pooled rows beyond the match are hidden, not left on screen", visible == 13, visible)
+        box:SetText("")
+        box.__scripts.OnTextChanged(box, true)
+        check("[10] clearing the filter restores 58", #shownRows() == 58, #shownRows())
+        -- A chip click on a stack in a 58-row list moves exactly that item.
+        local silk = rowFor("Fine Silk")
+        local itemId = silk.__entry.itemID
+        capture()
+        clickChip(silk)
+        check("[10] AH -> VEND moves that one item and nothing else",
+            sectionKeys(ns) == "keep=12 mail:Coppergate=18 mail:Brigid=13 auction=3 vendor=7 look=5"
+            and ns.db.overrides[itemId].verdict == "vendor", sectionKeys(ns))
+    end
+
+    out(("\n%d passed, %d failure(s)"):format(passes, failures))
+    if failures > 0 then error("ux1 failures: " .. failures) end
+end
+
+_G.RUN = run

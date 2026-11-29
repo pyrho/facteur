@@ -1,0 +1,13 @@
+QM-009 lint (wow_lua_lint, flavor forever, run 2026-11-29 after the final edit)
+
+Main.lua  [WoW Forever (Camelot)]   2555 lines
+  0 error(s), 0 warning(s), 13 note(s)
+  - global-frame-name x9 (named frames: QuartermasterFrame, ...Menu, ...KeepPrompt, ...KeepCountBox,
+    ...BulkMailMenu (new), ...BulkBar (new), ...FilterBox, ...ScrollFrame, ...ScrollContent). All prefixed.
+  - frame-strata-tooltip x1 (the drag ghost). The card asks for TOOLTIP strata so the ghost floats over the
+    menus; it is a plain 180x22 frame with the mouse off, never a tooltip.
+  - onupdate-string-alloc x3 (ghost / drag watcher OnUpdate). Heuristic: neither hot path concatenates or
+    formats; the cancel strings are constants passed once when a drag ends.
+
+Debug.lua  [WoW Forever (Camelot)]  850 lines
+  0 error(s), 0 warning(s), 3 note(s)  (global-frame-name only)

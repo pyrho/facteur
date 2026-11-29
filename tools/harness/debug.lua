@@ -1,0 +1,651 @@
+-- debug.lua -- QM-006 evidence: /qm debug. Run AFTER harness.lua (it uses that
+-- strict widget/API stub):
+--
+--   node run.js <addonDir> harness.lua debug.lua
+--
+-- Four card checks, then the things the card's rules imply (read-only, never
+-- throws, window + button + slash wiring). Every scenario loads the addon files
+-- into a fresh namespace and puts the stub world back afterwards.
+
+unpack = unpack or table.unpack
+
+local out = print           -- harness.lua's print; scenarios capture _G.print
+local failures, passes = 0, 0
+local function check(name, cond, detail)
+    if cond then
+        passes = passes + 1
+        out("PASS  " .. name)
+    else
+        failures = failures + 1
+        out("FAIL  " .. name .. (detail and ("  :: " .. tostring(detail)) or ""))
+    end
+end
+
+local function has(text, needle) return text:find(needle, 1, true) ~= nil end
+
+-- ----------------------------------------------------------------- the world
+local baseline = {}
+for k in pairs(_G) do baseline[k] = true end
+local originals = {}
+
+--- Replace (or add) a global for one scenario; reset() puts it back.
+local function override(name, value)
+    if originals[name] == nil then
+        originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
+    end
+    _G[name] = value
+end
+
+local function reset()
+    for name, o in pairs(originals) do
+        _G[name] = o.had and o.value or nil
+    end
+    originals = {}
+    for k in pairs(_G) do
+        if not baseline[k] then _G[k] = nil end
+    end
+    _G.SlashCmdList = {}
+    _G.UISpecialFrames = {}
+    _G.QuartermasterDB = nil
+end
+
+local function loadFresh(files)
+    local ns = {}
+    for _, f in ipairs(files) do
+        local chunk, err = load(f.code, "@" .. f.name)
+        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
+        local ok, e = pcall(chunk, "Quartermaster", ns)
+        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
+    end
+    return ns
+end
+
+local function serialize(v, seen)
+    seen = seen or {}
+    if type(v) ~= "table" then return type(v) .. ":" .. tostring(v) end
+    if seen[v] then return "<cycle>" end
+    seen[v] = true
+    local keys = {}
+    for k in pairs(v) do keys[#keys + 1] = k end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    local parts = {}
+    for _, k in ipairs(keys) do
+        parts[#parts + 1] = tostring(k) .. "=" .. serialize(v[k], seen)
+    end
+    return "{" .. table.concat(parts, ",") .. "}"
+end
+
+--- A bag world: contents = { [bag] = { itemID, ... } }. Counts every read so a
+--- test can prove the dump touched none of it. Slot "locked" flags follow the
+--- mail attachments the way the client locks a stack that is on the mail.
+local ITEMS = {
+    [1234] = { name = "Quest MacGuffin", classID = 12, sub = 0, ilvl = 1, q = 1, sell = 0 },
+    [2770] = { name = "Copper Ore", classID = 7, sub = 7, ilvl = 1, q = 1, sell = 1 },
+}
+local NAMES = { [99999] = "Mystery Thing" }   -- bag link carries a name GetItemInfo does not know yet
+
+local function installBags(contents)
+    local reads = { slots = 0, info = 0, link = 0, itemInfo = 0, instant = 0, pickup = 0 }
+    local locked = {}
+    local function link(id)
+        local it = ITEMS[id]
+        return ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, it and it.name or NAMES[id] or "?")
+    end
+    override("C_Container", {
+        GetContainerNumSlots = function(bag) reads.slots = reads.slots + 1; return #(contents[bag] or {}) end,
+        GetContainerItemLink = function(bag, slot)
+            reads.link = reads.link + 1
+            local id = (contents[bag] or {})[slot]
+            return id and link(id) or nil
+        end,
+        GetContainerItemInfo = function(bag, slot)
+            reads.info = reads.info + 1
+            local id = (contents[bag] or {})[slot]
+            if not id then return nil end
+            local it = ITEMS[id]
+            return { itemID = id, stackCount = 1, quality = it and it.q or 1, isBound = false,
+                hasNoValue = it and it.sell == 0 or false, questID = (it and it.classID == 12) and 1 or nil,
+                isLocked = locked[bag .. ":" .. slot] == true }
+        end,
+        PickupContainerItem = function(bag, slot) reads.pickup = reads.pickup + 1; _G.__cursor = { bag, slot } end,
+    })
+    override("GetItemInfo", function(id)
+        reads.itemInfo = reads.itemInfo + 1
+        local it = ITEMS[id]
+        if not it then return nil end
+        return it.name, link(id), it.q, it.ilvl, 1, "Trade Goods", "x", 20, "", "icon",
+            it.sell, it.classID, it.sub, 0, 0, 0, false
+    end)
+    override("GetItemInfoInstant", function(id)
+        reads.instant = reads.instant + 1
+        local it = ITEMS[id]
+        if not it then return nil end
+        return id, "x", "x", "", "icon", it.classID, it.sub
+    end)
+    return reads, locked
+end
+
+local SECTION_HEADERS = {
+    "client     :", "player     :", "zone       :", "roles      :", "keep       :",
+    "scan       :", "verdicts   :", "sections   :", "prices     :", "mail       :",
+    "vendor     :", "money      :", "frames     :", "overrides  :", "errors     :",
+}
+
+--- Every header present, in the card's order, between the opening and closing line.
+local function inOrder(text)
+    local pos = text:find("=== Quartermaster ", 1, true)
+    if not pos then return false, "no opening line" end
+    for _, h in ipairs(SECTION_HEADERS) do
+        local at = text:find("\n" .. h, pos, true)
+        if not at then return false, "missing or out of order: " .. h end
+        pos = at
+    end
+    local last = text:find("\n=== end ===", pos, true)
+    if not last then return false, "no closing line" end
+    return true
+end
+
+local function hasWord(text, word)
+    return text:find("%f[%w]" .. word .. "%f[%W]") ~= nil
+end
+
+-- -------------------------------------------------------------------- RUN
+local function run(files)
+    local clock = 1000
+    local inCombat = false
+
+    -- ================================================================== 1
+    -- Nothing configured: no roles, no bags, no mailbox, cold prices, no scan.
+    reset()
+    override("C_Container", {
+        GetContainerNumSlots = function() return 0 end,
+        GetContainerItemLink = function() return nil end,
+        GetContainerItemInfo = function() return nil end,
+    })
+    override("GetTime", function() return clock end)
+    override("GetZoneText", function() return "Stormwind City" end)
+    override("GetRealmName", function() return "Forever-Test" end)
+    override("InCombatLockdown", function() return inCombat end)
+    override("C_AddOns", { GetAddOnMetadata = function(addon, field)
+        -- what the client reads out of the .toc: the same version the code carries
+        if addon == "Quartermaster" and field == "Version" then return _G.__tocVersion end
+    end })
+    do
+        local ns = loadFresh(files)
+        _G.__tocVersion = ns.version
+        check("[1] Debug module is wired as ns.Debug",
+            type(ns.Debug) == "table" and type(ns.Debug.Build) == "function")
+        local ok, text = pcall(ns.Debug.Build)
+        check("[1] nothing configured: dump builds without error", ok and type(text) == "string", text)
+        text = ok and text or ""
+        local ordered, why = inOrder(text)
+        check("[1] every section header, in the card's order", ordered, why)
+        local major, minor = tostring(ns.version):match("^(%d+)%.(%d+)")
+        check("[1] version is 0.12.0 or later (QM-006 bumped it from 0.11.0)",
+            tonumber(major) == 0 and tonumber(minor) >= 12, ns.version)
+        check("[1] opens with the version header",
+            text:sub(1, #("=== Quartermaster " .. ns.version .. " debug ===")) == "=== Quartermaster " .. ns.version .. " debug ===",
+            text:match("^[^\n]*"))
+        _G.__tocVersion = "9.9.9"
+        check("[1] a .toc/code version mismatch is visible in the header",
+            has(ns.Debug.Build(), "=== Quartermaster 9.9.9 (core " .. ns.version .. ") debug ==="),
+            ns.Debug.Build():match("^[^\n]*"))
+        _G.__tocVersion = ns.version
+        check("[1] client line reads interface 16001", has(text, "interface 16001"),
+            text:match("client     : ([^\n]*)"))
+        check("[1] no roles prints dashes", has(text, "blacksmith=- leatherworker=- tailor=- cook=-")
+            and has(text, "alchemist=- enchanter=- bank=-"))
+        check("[1] never scanned says so instead of guessing",
+            has(text, "scan       : bags=? slots=?/? items=? unclassified=? unknownItemInfo=?")
+            and has(text, "no scan yet"), text:match("scan       : ([^\n]*)"))
+        check("[1] cold price source prints", has(text, "prices     : source=none"))
+        check("[1] mailbox closed: canFill=false with a reason",
+            has(text, "canFill=false reason=open a mailbox first"), text:match("mail       : ([^\n]*)"))
+        check("[1] money prints method=none", has(text, "prepared=0 method=none"))
+        check("[1] errors: 0 handled", has(text, "errors     : 0 handled by ns.Call since login"),
+            text:match("errors     : ([^\n]*)"))
+        check("[1] no 'nil' leaks into the text", not hasWord(text, "nil"), text:match("[^\n]*%f[%w]nil%f[%W][^\n]*"))
+
+        -- Scanned, but the bags are empty: normal, and printed as zeros.
+        ns.Judge:Verdicts()
+        local ok2, text2 = pcall(ns.Debug.Build)
+        check("[1] empty bags after a scan still dump", ok2 and has(text2, "bags=0 slots=0/0 items=0 unclassified=0 unknownItemInfo=0"),
+            ok2 and text2:match("scan       : ([^\n]*)") or text2)
+    end
+
+    -- ================================================================== 2
+    -- Hostile: every game call throws and the saved data is garbage. The dump
+    -- must still return every header.
+    reset()
+    override("GetTime", function() return clock end)
+    for _, name in ipairs({ "GetBuildInfo", "GetZoneText", "GetRealmName", "InCombatLockdown",
+        "UnitName", "GetProfessions", "GetProfessionInfo", "HasSendMailItem", "GetSendMailMoney" }) do
+        override(name, function() error("boom from " .. name) end)
+    end
+    override("C_AddOns", { GetAddOnMetadata = function() error("boom metadata") end })
+    do
+        local ns = loadFresh(files)
+        ns.db.roles = "garbage"
+        ns.db.overrides = 42
+        ns.db.keepCounts = "x"
+        ns.db.goldKeep = "lots"
+        ns.Judge.last = { at = "never", layout = "bad", rows = { "junk", { entry = "junk" },
+            { verdict = {}, entry = { count = "many", itemID = {} } }, {} } }
+        ns.Prices.Status = function() error("price boom") end
+        ns.Mail.CanFill = function() error("mail boom") end
+        ns.Mail.lastFill = "x"
+        ns.Mail.lastMoney = 7
+        ns.CallStats = function() error("stats boom") end
+        _G.UISpecialFrames = "oops"
+        local ok, text = pcall(ns.Debug.Build, "mail")
+        check("[2] hostile client + garbage data: Build still returns", ok and type(text) == "string", text)
+        local ordered, why = inOrder(ok and text or "")
+        check("[2] every header survives, failed sections say so", ordered, why)
+        check("[2] a failed section is reported, not hidden", has(text, "<section failed:"))
+        ns.db = nil
+        local ok3, text3 = pcall(ns.Debug.Build)
+        check("[2] even with ns.db gone", ok3 and (inOrder(ok3 and text3 or "")), text3)
+        local realPrint = _G.print
+        _G.print = function() end
+        local ok4 = pcall(ns.Debug.Run, "mail")
+        _G.print = realPrint
+        check("[2] Run (chat + window) does not throw either", ok4)
+    end
+
+    -- ================================================================== 3
+    -- A fake bag of three items: one keepable, one mail, one the client has not cached.
+    reset()
+    override("GetTime", function() return clock end)
+    override("GetZoneText", function() return "Ironforge" end)
+    override("GetRealmName", function() return "Forever-Test" end)
+    override("InCombatLockdown", function() return inCombat end)
+    local reads = installBags({ [0] = { 1234, 2770, 99999 }, [1] = {}, [2] = {}, [3] = {}, [4] = {} })
+    -- Crafter's Journal's last scan, 36 hours old (time() is the client's unix clock).
+    override("time", function() return 1795821523 + 36 * 3600 end)
+    override("CraftersJournalDB", { track = { ["gm14-Alliance"] = {
+        v = 3, time = 1795821523, packed = ";2770:2:100:?=1;" } } })
+    local nsBag
+    do
+        local ns = loadFresh(files)
+        nsBag = ns
+        ns.Alts:Set("blacksmithing", "Brigid")
+        local cold = ns.Debug.Build()
+        check("[3] cold price cache: reported cold with the scan's age",
+            has(cold, "prices     : source=CraftersJournal entries=? cache=cold (scan 1.5d old, not parsed yet)"),
+            cold:match("prices     : ([^\n]*)"))
+        check("[3] READ-ONLY: building the dump did not parse the price scan", ns.Prices.Status().parsed == false)
+        clock = 2000
+        ns.Judge:Verdicts()                 -- the window's Rescan
+        clock = 2034
+        for k in pairs(reads) do reads[k] = 0 end
+        local before = serialize(ns.db)
+        local text = ns.Debug.Build()
+        local after = serialize(ns.db)
+
+        check("[3] keepable item: keep line", has(text, "keep 1x 1234 Quest MacGuffin -> - [Quest item]"),
+            text:match("verdicts[^\n]*\n([^\n]*)"))
+        check("[3] mail item: routed to the blacksmith",
+            has(text, "mail 1x 2770 Copper Ore -> Brigid [Brigid (Blacksmithing)]"))
+        check("[3] unknown item: still listed, left alone",
+            has(text, "look 1x 99999 Mystery Thing -> - [Leave it]"))
+        check("[3] scan line: layout, items, unclassified, unknownItemInfo, age",
+            has(text, "bags=1 slots=3/3 items=3 unclassified=1 unknownItemInfo=1  age=34s"),
+            text:match("scan       : ([^\n]*)"))
+        check("[3] verdicts header says how many were judged", has(text, "(first 40, one line each)  judged=3"))
+        check("[3] warm price cache: entry count and the scan's age",
+            has(text, "prices     : source=CraftersJournal entries=1 cache=1.5d"),
+            text:match("prices     : ([^\n]*)"))
+        check("[3] roles line names the blacksmith", has(text, "blacksmith=Brigid"))
+        check("[3] READ-ONLY: the dump read no bag, link or item info",
+            reads.slots == 0 and reads.info == 0 and reads.link == 0 and reads.itemInfo == 0
+            and reads.instant == 0 and reads.pickup == 0,
+            serialize(reads))
+        check("[3] READ-ONLY: saved variables identical before and after", before == after)
+
+        -- Rows past the first 40 are counted, not printed.
+        local many = {}
+        for i = 1, 45 do many[i] = { verdict = "keep", reason = "r", entry = { itemID = i, count = 1, name = "N" .. i, infoCached = true, classID = 7 } } end
+        ns.Judge.last = { rows = many, at = 2000, layout = { bags = 1, total = 45, used = 45 } }
+        local textMany = ns.Debug.Build()
+        check("[3] 45 rows: first 40 printed, judged=45", has(textMany, "judged=45")
+            and has(textMany, "keep 1x 40 N40") and not has(textMany, "keep 1x 41 N41"))
+
+        -- Settings the dump reports.
+        ns.Judge.last = nil
+        ns.Judge:Verdicts()
+        ns.Judge:SetOverride(765, "keep")
+        ns.Judge:SetOverride(2770, "mail", "Mara")
+        ns.Judge:SetKeepCount(2589, 5)
+        ns.Gold.SetKeep("100")
+        local text2 = ns.Debug.Build()
+        check("[3] overrides listed by item id", has(text2, "overrides  : 2 (first 10: 765 -> keep [-]; 2770 -> mail [Mara])"),
+            text2:match("overrides  : ([^\n]*)"))
+        check("[3] keep line: caps and account gold-keep",
+            has(text2, "keep       : 1 per character   gold-keep=1000000 (account; 100g 0s)"),
+            text2:match("keep       : ([^\n]*)"))
+        if type(ns.Gold.SetToonKeep) == "function" then
+            -- Per-character keep (QM-001) wins over the account amount; the dump says which applies.
+            ns.Gold.SetToonKeep("200")
+            check("[3] keep line: this toon's own amount wins, source named",
+                has(ns.Debug.Build(), "gold-keep=2000000 (toon; 200g 0s)  account=1000000"),
+                ns.Debug.Build():match("keep       : ([^\n]*)"))
+        end
+    end
+
+    -- ================================================================== 4
+    -- ns.Call failures are recorded and surface in errors:.
+    reset()
+    override("GetTime", function() return clock end)
+    -- A price scan present, so the dump's price section runs the real lookup
+    -- (which asks the client for its auction-house key through ns.Call).
+    override("CraftersJournalDB", { track = { ["gm14-Alliance"] = {
+        v = 3, time = 1795821523, packed = ";2770:2:100:?=1;" } } })
+    do
+        local ns = loadFresh(files)
+        local stats = ns.CallStats()
+        check("[4] a clean start has no failures", stats.errors == 0 and stats.missing == 0)
+
+        local a, b, c = ns.Call(function() return 1, nil, 3 end)
+        check("[4] ns.Call keeps a nil in the middle of the returns", a == 1 and b == nil and c == 3,
+            tostring(a) .. "," .. tostring(b) .. "," .. tostring(c))
+        check("[4] ns.Call on a throwing function returns nil", ns.Call(function() error("kaboom", 0) end) == nil)
+        local text = ns.Debug.Build()
+        check("[4] the failure appears in errors:", has(text, "errors     : 1 handled by ns.Call since login"),
+            text:match("errors     : ([^\n]*)"))
+        check("[4] ...with its message", has(text, "last: <function>: kaboom"), text:match("last: ([^\n]*)"))
+
+        local function boom() error("same", 0) end
+        ns.Call(boom) ns.Call(boom)
+        local ring = ns.CallStats().ring
+        check("[4] a repeated failure is one entry counted twice",
+            #ring == 2 and ring[2].n == 2 and ns.CallStats().errors == 3,
+            #ring .. "/" .. tostring(ring[#ring] and ring[#ring].n) .. "/" .. ns.CallStats().errors)
+        check("[4] ...and printed as x2", has(ns.Debug.Build(), "last: <function>: same x2"))
+
+        for i = 1, 12 do ns.Call(function() error("distinct " .. i, 0) end) end
+        ring = ns.CallStats().ring
+        local text3 = ns.Debug.Build()
+        check("[4] the ring keeps only the last 10", #ring == 10, #ring)
+        check("[4] the counter keeps counting past the ring", ns.CallStats().errors == 15, ns.CallStats().errors)
+        check("[4] the newest is the one printed as last", has(text3, "last: <function>: distinct 12"))
+        check("[4] older ones are listed as prev:", has(text3, "prev: <function>: distinct 11"))
+
+        ns.Call("Definitely_Not_An_API")
+        ns.Call({ "C_Nope.Missing", "Also_Missing" })
+        ns.Call("Definitely_Not_An_API")
+        local text4 = ns.Debug.Build()
+        check("[4] a missing API is counted apart from errors",
+            has(text4, "missing-api calls=3") and has(text4, "Definitely_Not_An_API(2x)")
+            and has(text4, "C_Nope.Missing/Also_Missing(1x)"), text4:match("missing: ([^\n]*)"))
+
+        local before = ns.CallStats().errors + ns.CallStats().missing
+        ns.Debug.Build() ns.Debug.Build("mail")
+        check("[4] building the dump does not change the counts it reports",
+            ns.CallStats().errors + ns.CallStats().missing == before)
+
+        local okP, errP = ns.PCall(function() error("pc", 0) end)
+        local okQ, valQ = ns.PCall(function() return 42 end)
+        check("[4] ns.PCall tells throw from success", okP == false and errP == "pc" and okQ == true and valQ == 42)
+
+        -- Who called: the first stack line that is not Core.lua (debugstack's text
+        -- is undocumented on 16001, so this only trims).
+        override("debugstack", function()
+            return "Interface\\AddOns\\Quartermaster\\Core\\Core.lua:140: in function <Interface\\AddOns\\Quartermaster\\Core\\Core.lua:130>\n"
+                .. "[C]: in function `pcall'\n"
+                .. "Interface\\AddOns\\Quartermaster\\Logic\\Mail.lua:245: in function <Interface\\AddOns\\Quartermaster\\Logic\\Mail.lua:200>\n"
+        end)
+        ns.Call(function() error("traced", 0) end)
+        check("[4] the caller is named, past Core.lua and [C]",
+            has(ns.Debug.Build(), "last: <function>: traced  @ Logic\\Mail.lua:245"),
+            ns.Debug.Build():match("last: ([^\n]*)"))
+        override("debugstack", function() error("no stack for you") end)
+        ns.Call(function() error("untraced", 0) end)
+        check("[4] a throwing debugstack costs nothing but the caller line",
+            has(ns.Debug.Build(), "last: <function>: untraced") and not has(ns.Debug.Build(), "untraced  @"))
+    end
+
+    -- ================================================================== 5
+    -- The mail block with the mailbox closed (reuses the bag world: Brigid is due mail).
+    do
+        local ns = nsBag
+        local ok, text = pcall(ns.Debug.Build, "mail")
+        check("[5] mail block, mailbox closed: no error", ok and type(text) == "string", text)
+        text = ok and text or ""
+        check("[5] canFill=false with the reason", has(text, "canFill=false reason=open a mailbox first attachments=0/12 to=Brigid"),
+            text:match("mail       : ([^\n]*)"))
+        check("[5] the extra block is appended after the dump", text:find("=== end ===\n--- mail: last Fill() attempt ---", 1, true) ~= nil)
+        check("[5] no attempt yet is said plainly", has(text, "attempt    : none yet this session"))
+        check("[5] and so is the money path", has(text, "money      : no money mail prepared yet this session"))
+        local okF, whyF = ns.Mail:Fill({ to = "Brigid", items = {} })
+        check("[5] Fill refuses with the mailbox closed", okF == false and whyF == "open a mailbox first", tostring(whyF))
+        local text2 = ns.Debug.Build({ mail = true })
+        check("[5] the refused attempt is recorded", has(text2, "result     : refused: open a mailbox first"),
+            text2:match("result     : ([^\n]*)"))
+        check("[5] a plain dump carries no mail block", not has(ns.Debug.Build(), "--- mail:"))
+    end
+
+    -- ================================================================== 6
+    -- Mailbox open: the driver, its record, the money path.
+    reset()
+    override("GetTime", function() return clock end)
+    override("InCombatLockdown", function() return inCombat end)
+    local reads6, locked6 = installBags({ [0] = { 2770, 2770, 1234 }, [1] = {}, [2] = {}, [3] = {}, [4] = {} })
+    local timers = {}
+    override("C_Timer", { After = function(_, fn) timers[#timers + 1] = fn end })
+    local realPrint6 = _G.print
+    _G.print = function() end          -- ns.Print chatter from Fill/FillMoney
+    local function pump() for _ = 1, 40 do local t = table.remove(timers, 1) if not t then return end t() end end
+    local attached, clickMode = {}, "take"
+    override("CursorHasItem", function() return _G.__cursor ~= nil end)
+    override("ClearCursor", function() _G.__cursor = nil end)
+    override("HasSendMailItem", function(i) return attached[i] ~= nil end)
+    override("ClickSendMailItemButton", function(i)
+        if clickMode == "throw" then error("click exploded", 0) end
+        if clickMode == "take" and _G.__cursor then
+            attached[i] = _G.__cursor
+            locked6[_G.__cursor[1] .. ":" .. _G.__cursor[2]] = true
+            _G.__cursor = nil
+        end
+    end)
+    do
+        local ns = loadFresh(files)
+        ns.Alts:Set("blacksmithing", "Brigid")
+        _G.MailFrame = CreateFrame("Frame", "MailFrame", UIParent)
+        _G.SendMailNameEditBox = CreateFrame("EditBox", "SendMailNameEditBox", UIParent)
+        _G.SendMailSubjectEditBox = CreateFrame("EditBox", "SendMailSubjectEditBox", UIParent)
+        local to, items = ns.Judge:FirstDelivery()
+        check("[6] two ore stacks are due to the blacksmith", to == "Brigid" and #items == 2, tostring(to) .. "/" .. tostring(items and #items))
+        local before = ns.CallStats().errors
+
+        local text0 = ns.Debug.Build()
+        check("[6] mailbox open, idle: canFill=true", has(text0, "canFill=true reason=ok attachments=0/12 to=Brigid"),
+            text0:match("mail       : ([^\n]*)"))
+        check("[6] Build with the mailbox open touched no mail API", reads6.pickup == 0 and next(attached) == nil)
+
+        local okFill = ns.Mail:Fill({ to = to, items = items })
+        pump()
+        local rec = ns.Mail.lastFill
+        check("[6] Fill ran both stacks", okFill == true and rec and rec.attached == 2 and rec.result == "done: 2 attached",
+            rec and tostring(rec.result))
+        local text = ns.Debug.Build("mail")
+        check("[6] attachments counted from the live mail page", has(text, "attachments=2/12"),
+            text:match("mail       : ([^\n]*)"))
+        check("[6] slot 1: bag/slot, pickup, click result, cursor, outcome",
+            has(text, "slot       : #1 bag 0 slot 1 [Copper Ore]  picked=true  mail slot 1  ClickSendMailItemButton(1) ran  cursor-after=empty  -> attached"),
+            text:match("slot       : ([^\n]*)"))
+        check("[6] slot 2 went to the second stack (the first was locked)",
+            has(text, "slot       : #2 bag 0 slot 2 [Copper Ore]  picked=true  mail slot 2  ClickSendMailItemButton(2) ran  cursor-after=empty  -> attached"))
+        check("[6] the outcome line", has(text, "result     : done: 2 attached"))
+        check("[6] filled-after reading", has(text, "filled right after the fill: 2/12"))
+        check("[6] a clean fill swallowed no ns.Call errors", ns.CallStats().errors == before,
+            ns.CallStats().errors .. " vs " .. before)
+
+        -- The click that throws: recorded, counted, the driver unlocks.
+        for i in pairs(attached) do attached[i] = nil end
+        for k in pairs(locked6) do locked6[k] = nil end
+        clickMode = "throw"
+        ns.Mail:Fill({ to = to, items = items })
+        pump()
+        local textT = ns.Debug.Build("mail")
+        check("[6] a throwing click is shown as THREW", has(textT, "ClickSendMailItemButton(1) THREW: click exploded"))
+        check("[6] ...and counted in errors:", has(textT, "ClickSendMailItemButton") and ns.CallStats().errors == before + 1,
+            ns.CallStats().errors)
+        check("[6] ...the driver is not left locked", ns.Mail.filling == false)
+
+        -- The click that does nothing: cursor still holds the stack.
+        clickMode = "ignore"
+        ns.Mail:Fill({ to = to, items = items })
+        pump()
+        local textI = ns.Debug.Build("mail")
+        check("[6] a click that leaves the cursor full is stated",
+            has(textI, "cursor-after=HELD  -> cursor still holding the item: not attached")
+            and has(textI, "result     : stopped: the click did not take the stack"))
+        clickMode = "take"
+
+        -- Money path.
+        local setMoney
+        override("SetSendMailMoney", function(c) setMoney = c end)
+        override("GetSendMailMoney", function() return setMoney or 0 end)
+        local okM = ns.Mail:FillMoney("Brigid", 12345)
+        local textM = ns.Debug.Build()
+        check("[6] money via the setter: method=setter, copper prepared",
+            okM == true and has(textM, "prepared=12345 method=setter") and setMoney == 12345,
+            textM:match("money      : ([^\n]*)"))
+        check("[6] money line shows what the client says it holds", has(textM, "live: GetSendMailMoney()=12345"))
+        override("SetSendMailMoney", nil)
+        local boxes = {}
+        for _, name in ipairs({ "Gold", "Silver", "Copper" }) do
+            boxes[name] = CreateFrame("EditBox", "SendMailMoney" .. name, UIParent)
+        end
+        ns.Mail:FillMoney("Brigid", 10203)
+        local textB = ns.Debug.Build()
+        check("[6] no setter: method=inputframe and the boxes are read back",
+            has(textB, "prepared=10203 method=inputframe") and has(textB, "boxes=1g 2s 3c"),
+            textB:match("money      : ([^\n]*)") .. " || " .. tostring(textB:match("live: ([^\n]*)")))
+        inCombat = true
+        local okC, whyC = ns.Mail:FillMoney("Brigid", 5)
+        local textC = ns.Debug.Build("mail")
+        check("[6] refused money (combat) is reported in the block",
+            okC == false and has(textC, "money      : refused: not in combat  (asked 5 copper for Brigid)"), whyC)
+        inCombat = false
+        check("[6] zone line reports inCombat", has(ns.Debug.Build(), "inCombat=false  mailboxOpen=true"))
+    end
+    _G.print = realPrint6
+
+    -- ================================================================== 7
+    -- Wiring: the /qms button, the copy window, the slash command.
+    reset()
+    override("GetTime", function() return clock end)
+    override("InCombatLockdown", function() return false end)
+    installBags({ [0] = { 1234, 2770, 99999 }, [1] = {}, [2] = {}, [3] = {}, [4] = {} })
+    local chat = {}
+    _G.print = function(...)
+        local parts = {}
+        for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
+        chat[#chat + 1] = table.concat(parts, " ")
+    end
+    local copied
+    do
+        local ns = loadFresh(files)
+        ns.Alts:Set("blacksmithing", "Brigid")
+        ns.Judge:Verdicts()
+        ns.Settings:Open()
+        local settings = _G.QuartermasterSettings
+        local btn
+        for _, kid in ipairs(rawget(settings, "__children")) do
+            if kid.__kind == "Button" and kid:GetText() == "Copy debug" then btn = kid end
+        end
+        check("[7] /qms has a 'Copy debug' button", btn ~= nil)
+        local dupes = 0
+        for _, kid in ipairs(rawget(settings, "__children")) do
+            if kid.__kind == "Button" and kid:GetText() == "Debug" then dupes = dupes + 1 end
+        end
+        check("[7] the old overlapping 'Debug' button is gone", dupes == 0, dupes)
+
+        for i in pairs(chat) do chat[i] = nil end
+        local okClick, errClick = pcall(function() btn.__scripts.OnClick(btn) end)
+        check("[7] clicking it does not error", okClick, errClick)
+        local win = _G.QuartermasterDebug
+        local edit = _G.QuartermasterDebugEdit
+        check("[7] the copy window opens", win ~= nil and win:IsShown() == true)
+        local text = edit and edit:GetText() or ""
+        check("[7] the box holds the whole dump", inOrder(text) and has(text, "mail 1x 2770 Copper Ore -> Brigid"))
+        local seen = {}
+        for _, n in ipairs(UISpecialFrames) do seen[n] = true end
+        check("[7] ESC closes the copy window", seen["QuartermasterDebug"] == true)
+
+        local prefixed, allPrefixed = 0, true
+        for _, line in ipairs(chat) do
+            if has(line, "|cff33ff99QM|r ") then prefixed = prefixed + 1 else allPrefixed = false end
+        end
+        -- one line per section, plus the opening and the closing line (QM-008 added "sections")
+        local expectLines = #SECTION_HEADERS + 2
+        check("[7] chat: one prefixed line per section (+ header + end = " .. expectLines .. ")",
+            prefixed == expectLines and allPrefixed, prefixed .. " prefixed of " .. #chat)
+        local chatText = table.concat(chat, "\n")
+        check("[7] chat summarises the verdicts instead of dumping 40 lines",
+            has(chatText, "3 judged (keep 1, mail 1, look 1)") and not has(chatText, "-> Brigid ["))
+
+        -- Read-only box: typing snaps back.
+        edit:SetText("hacked")
+        edit.__scripts.OnTextChanged(edit, true)
+        check("[7] typing into the box is undone", edit:GetText() == text)
+
+        -- Copy button -> CopyToClipboard (restricted: it is called from the click).
+        local copyBtn
+        for _, kid in ipairs(rawget(win, "__children")) do
+            if kid.__kind == "Button" and kid:GetText() == "Copy" then copyBtn = kid end
+        end
+        check("[7] the window has a Copy button", copyBtn ~= nil)
+        _G.CopyToClipboard = function(t) copied = t; return #t end
+        for i in pairs(chat) do chat[i] = nil end
+        copyBtn.__scripts.OnClick(copyBtn)
+        check("[7] Copy hands the full text to CopyToClipboard", copied == text)
+        check("[7] ...and says how much it copied", has(table.concat(chat, "\n"), "copied " .. #text .. " characters"))
+        _G.CopyToClipboard = function() error("restricted", 0) end
+        for i in pairs(chat) do chat[i] = nil end
+        local okR = pcall(function() copyBtn.__scripts.OnClick(copyBtn) end)
+        check("[7] a refusing clipboard falls back to Ctrl+C, no error",
+            okR and has(table.concat(chat, "\n"), "press Ctrl+C"))
+        _G.CopyToClipboard = nil
+        for i in pairs(chat) do chat[i] = nil end
+        local okN = pcall(function() copyBtn.__scripts.OnClick(copyBtn) end)
+        check("[7] no clipboard call at all: still no error", okN and has(table.concat(chat, "\n"), "Ctrl+C"))
+
+        -- Refresh re-reads (cached) state; it does not rescan.
+        local refreshBtn
+        for _, kid in ipairs(rawget(win, "__children")) do
+            if kid.__kind == "Button" and kid:GetText() == "Refresh" then refreshBtn = kid end
+        end
+        check("[7] Refresh button exists and works", refreshBtn ~= nil and pcall(refreshBtn.__scripts.OnClick, refreshBtn))
+
+        -- Slash.
+        local slash = SlashCmdList["QUARTERMASTER"]
+        win:Hide()
+        slash("debug")
+        check("[7] /qm debug opens the window", _G.QuartermasterDebug:IsShown() == true)
+        check("[7] /qm debug has no mail block", not has(_G.QuartermasterDebugEdit:GetText(), "--- mail:"))
+        slash("debug mail")
+        check("[7] /qm debug mail appends the mail block", has(_G.QuartermasterDebugEdit:GetText(), "--- mail: last Fill() attempt ---"))
+        check("[7] ...and the window reads the closed mailbox", has(_G.QuartermasterDebugEdit:GetText(), "canFill=false"))
+        for i in pairs(chat) do chat[i] = nil end
+        slash("debug open")
+        local openText = table.concat(chat, "\n")
+        check("[7] /qm debug open still runs the autocomplete report", has(openText, "pool:") and has(openText, "handler ran="), openText:sub(1, 200))
+        for i in pairs(chat) do chat[i] = nil end
+        slash("debug settings")
+        check("[7] /qm debug settings prints the report without forcing it open",
+            has(table.concat(chat, "\n"), "pool:") and not has(table.concat(chat, "\n"), "handler ran="))
+        for i in pairs(chat) do chat[i] = nil end
+        slash("debug wat")
+        check("[7] an unknown argument prints usage", has(table.concat(chat, "\n"), "/qm debug [mail | settings | open]"))
+        check("[7] /qm (no args) still toggles the main window", pcall(slash, ""))
+    end
+
+    _G.print = out
+    reset()
+    out(("\n%d passed, %d failure(s)"):format(passes, failures))
+    if failures > 0 then error("debug harness failures: " .. failures) end
+end
+
+_G.RUN = run

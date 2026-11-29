@@ -1,0 +1,1213 @@
+-- ux2.lua -- QM-009 evidence: multi-select, the bulk bar, ns.ApplyVerdict and
+-- drag-and-drop of UI/Main.lua. Run AFTER harness.lua (strict widget/API stub);
+-- it replaces RUN, so it runs on its own:
+--
+--   node run.js <addonDir> harness.lua ux2.lua
+--
+-- Every scenario loads the addon into a fresh namespace over a fake bag world.
+-- CreateFrame is wrapped (after the addon files load) so the suite can read what
+-- the strict stub does not keep: vertex colours, sizes, anchors, strata, drag
+-- registration. The suite drives the real handlers (OnMouseDown/OnMouseUp on a
+-- row, OnClick on a bulk button, OnDragStart/OnDragStop, OnKeyDown on the
+-- window) with the cursor, the modifier keys, the combat flag and the "what is
+-- under the mouse" answer stubbed, and reads what was drawn and what
+-- Judge:SetOverride was asked to do. It never greps the source.
+
+unpack = unpack or table.unpack
+
+local out = print           -- harness.lua's print; scenarios capture _G.print
+local failures, passes = 0, 0
+local function check(name, cond, detail)
+    if cond then
+        passes = passes + 1
+        out("PASS  " .. name)
+    else
+        failures = failures + 1
+        out("FAIL  " .. name .. (detail and ("  :: " .. tostring(detail)) or ""))
+    end
+end
+
+local function has(text, needle) return type(text) == "string" and text:find(needle, 1, true) ~= nil end
+
+local DOT = "\194\183"
+
+-- ----------------------------------------------------------------- the world
+local baseline = {}
+for k in pairs(_G) do baseline[k] = true end
+local originals = {}
+
+local function override(name, value)
+    if originals[name] == nil then
+        originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
+    end
+    _G[name] = value
+end
+
+local function reset()
+    for name, o in pairs(originals) do
+        _G[name] = o.had and o.value or nil
+    end
+    originals = {}
+    for k in pairs(_G) do
+        if not baseline[k] then _G[k] = nil end
+    end
+    _G.SlashCmdList = {}
+    _G.UISpecialFrames = {}
+    _G.QuartermasterDB = nil
+end
+
+local function loadFresh(files)
+    local ns = {}
+    for _, f in ipairs(files) do
+        local chunk, err = load(f.code, "@" .. f.name)
+        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
+        local ok, e = pcall(chunk, "Quartermaster", ns)
+        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
+    end
+    return ns
+end
+
+local ITEMS = {
+    [1234] = { name = "Quest MacGuffin", classID = 12, sub = 0, ilvl = 1, q = 1, sell = 0 },
+    [3322] = { name = "Soulbound Plate", classID = 4, sub = 4, ilvl = 40, q = 4, sell = 90, bind = 1,
+        equip = "INVTYPE_CHEST" },
+    [2318] = { name = "Light Leather", classID = 7, sub = 6, ilvl = 1, q = 1, sell = 2 },
+    [2770] = { name = "Copper Ore", classID = 7, sub = 7, ilvl = 1, q = 1, sell = 1 },
+    [2771] = { name = "Tin Ore", classID = 7, sub = 7, ilvl = 1, q = 3, sell = 1 },
+    [2589] = { name = "Linen Cloth", classID = 7, sub = 5, ilvl = 1, q = 1, sell = 1, stack = 6 },
+    [7001] = { name = "Tattered Rag", classID = 15, sub = 0, ilvl = 1, q = 0, sell = 40 },
+}
+-- A bank alt's bag: 60 ores, every one a different item.
+for i = 1, 60 do
+    ITEMS[40000 + i] = { name = ("Ore of Test %02d"):format(i), classID = 7, sub = 7, ilvl = 1, q = 1, sell = 1 }
+end
+
+local pickups = 0           -- C_Container.PickupContainerItem calls (a drag must make none)
+local function installBags(contents)
+    local function link(id)
+        return ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, ITEMS[id].name)
+    end
+    override("C_Container", {
+        GetContainerNumSlots = function(bag) return #(contents[bag] or {}) end,
+        GetContainerItemLink = function(bag, slot)
+            local id = (contents[bag] or {})[slot]
+            return id and link(id) or nil
+        end,
+        GetContainerItemInfo = function(bag, slot)
+            local id = (contents[bag] or {})[slot]
+            if not id then return nil end
+            local it = ITEMS[id]
+            return { itemID = id, stackCount = it.stack or 1, quality = it.q,
+                isBound = it.bind == 1, hasNoValue = it.sell == 0,
+                questID = (it.classID == 12) and 1 or nil }
+        end,
+        PickupContainerItem = function() pickups = pickups + 1 return nil end,
+    })
+    override("GetItemInfo", function(id)
+        local it = ITEMS[id]
+        if not it then return nil end
+        return it.name, link(id), it.q, it.ilvl, 1, "x", "x", it.stack or 1, it.equip or "",
+            "icon", it.sell, it.classID, it.sub, it.bind or 0, 0, 0, false
+    end)
+    override("GetItemInfoInstant", function(id)
+        local it = ITEMS[id]
+        if not it then return nil end
+        return id, "x", "x", it.equip or "", "icon", it.classID, it.sub
+    end)
+    -- QM-016: a warrior with empty slots -- the fixture's bound plate is then a
+    -- real upgrade, so the keep rows these selection tests index still exist.
+    override("UnitClass", function() return "Warrior", "WARRIOR" end)
+    override("GetInventorySlotInfo", function(name) return 5, name end)
+    override("GetInventoryItemLink", function() return nil end)
+end
+
+local function installPrices()
+    override("CraftersJournalDB", { track = { ["gm14-Alliance"] = {
+        v = 3, time = 1795821523, packed = ";2589:5:250000:?=1;" } } })
+end
+
+local function eight() return { [0] = { 1234, 3322, 2318, 2770, 2771, 2589, 2589, 7001 } } end
+local function sixty()
+    local bag = {}
+    for i = 1, 60 do bag[i] = 40000 + i end
+    return { [0] = bag }
+end
+
+-- --------------------------------------------------------------- instrument
+-- What the stub widgets do not keep: colour, alpha, size, anchors, strata,
+-- drag registration, keyboard propagation, creators.
+local created, early
+local function instrument()
+    created = {}
+    local base = _G.CreateFrame
+    override("CreateFrame", function(kind, name, parent, template)
+        local w = base(kind, name, parent, template)
+        created[#created + 1] = w
+        local ct = w.CreateTexture
+        w.CreateTexture = function(self, ...)
+            local t = ct(self, ...)
+            t.SetVertexColor = function(s, r, g, b, a) rawset(s, "__vc", { r, g, b, a }) end
+            t.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+            t.SetHeight = function(s, hh) rawset(s, "__h", hh) end
+            t.SetWidth = function(s, ww) rawset(s, "__w", ww) end
+            return t
+        end
+        w.CreateFontString = (function(cfs)
+            return function(self, ...)
+                local fs = cfs(self, ...)
+                fs.SetPoint = function(s, ...)
+                    local pts = rawget(s, "__pts") or {}
+                    pts[#pts + 1] = { ... }
+                    rawset(s, "__pts", pts)
+                end
+                fs.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
+                return fs
+            end
+        end)(w.CreateFontString)
+        w.SetAlpha = function(s, a) rawset(s, "__alpha", a) end
+        w.GetAlpha = function(s) return rawget(s, "__alpha") or 1 end
+        w.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+        w.SetHeight = function(s, hh) rawset(s, "__h", hh) end
+        w.SetPoint = function(s, ...)
+            local pts = rawget(s, "__pts") or {}
+            pts[#pts + 1] = { ... }
+            rawset(s, "__pts", pts)
+        end
+        w.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
+        w.SetFrameStrata = function(s, v) rawset(s, "__strata", v) end
+        w.RegisterForDrag = function(s, ...) rawset(s, "__drag", table.concat({ ... }, ",")) end
+        w.SetPropagateKeyboardInput = function(s, v) rawset(s, "__prop", v) end
+        w.EnableKeyboard = function(s, v) rawset(s, "__kb", v) end
+        return w
+    end)
+end
+
+local function kids(w) return rawget(w, "__children") or {} end
+local function text(fs) return fs and fs:GetText() or nil end
+
+local function yOf(w)
+    local pts = rawget(w, "__pts")
+    local p = pts and pts[#pts]
+    return p and -(p[5] or 0) or nil
+end
+local function shown(pred)
+    local list = {}
+    for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+        if rawget(k, "__shown") and pred(k) then list[#list + 1] = k end
+    end
+    table.sort(list, function(a, b) return (yOf(a) or 0) < (yOf(b) or 0) end)
+    return list
+end
+local function shownRows() return shown(function(k) return rawget(k, "__entry") ~= nil end) end
+local function shownHeaders() return shown(function(k) return rawget(k, "__key") ~= nil end) end
+local function rowFor(name, nth)
+    local n = 0
+    for _, r in ipairs(shownRows()) do
+        if has(text(r.label), name) then
+            n = n + 1
+            if n == (nth or 1) then return r end
+        end
+    end
+end
+local function headerFor(key)
+    for _, h in ipairs(shownHeaders()) do
+        if rawget(h, "__key") == key then return h end
+    end
+end
+local function idOf(row) return row.__entry and row.__entry.itemID end
+
+local function sectionKeys(ns)
+    local info = ns.Main.LayoutInfo()
+    local parts = {}
+    for _, s in ipairs(info and info.sections or {}) do
+        parts[#parts + 1] = s.key .. "=" .. s.count .. (s.collapsed and "(folded)" or "")
+    end
+    return table.concat(parts, " ")
+end
+
+--- "1234,2318,..." of a list of ids, sorted: the way a set is compared.
+local function setOf(list)
+    local t = {}
+    for _, id in ipairs(list) do t[#t + 1] = id end
+    table.sort(t, function(a, b) return tostring(a) < tostring(b) end)
+    return table.concat(t, ",")
+end
+local function selSet(ns) return setOf(ns.Main.SelectedIDs()) end
+local function idsOfRows(rows, from, to)
+    local t, seen = {}, {}
+    for i = from, to do
+        local id = rows[i] and idOf(rows[i])
+        if id and not seen[id] then seen[id] = true t[#t + 1] = id end
+    end
+    return setOf(t)
+end
+
+--- A row paints "selected" when its wash and all four border edges are up.
+local function painted(row)
+    if not (row.selBg and row.selBorder) then return false end
+    if not rawget(row.selBg, "__shown") then return false end
+    for _, e in ipairs(row.selBorder) do
+        if not rawget(e, "__shown") then return false end
+    end
+    return true
+end
+local function paintedSet(ns)
+    local t = {}
+    for _, r in ipairs(shownRows()) do
+        if painted(r) then t[#t + 1] = idOf(r) end
+    end
+    local seen, uniq = {}, {}
+    for _, id in ipairs(t) do
+        if not seen[id] then seen[id] = true uniq[#uniq + 1] = id end
+    end
+    return setOf(uniq)
+end
+
+-- --------------------------------------------------------------- the player
+local cur = { x = 300, y = 300 }
+local mods = { shift = false, ctrl = false, alt = false }
+local combat = false
+local foci = nil               -- what the mouse is over; nil = nothing
+local legacyFocus = false      -- answer through GetMouseFocus instead of GetMouseFoci
+local mouseDown            -- nil = IsMouseButtonDown undefined; else its answer
+local kbFocus              -- what GetCurrentKeyBoardFocus() answers
+
+local function openWindow(files, contents, roles, withPrices)
+    reset()
+    combat, foci, legacyFocus, mouseDown, kbFocus = false, nil, false, nil, nil
+    mods.shift, mods.ctrl, mods.alt = false, false, false
+    cur.x, cur.y = 300, 300
+    pickups = 0
+    override("IsShiftKeyDown", function() return mods.shift end)
+    override("IsControlKeyDown", function() return mods.ctrl end)
+    override("IsAltKeyDown", function() return mods.alt end)
+    override("GetCursorPosition", function() return cur.x, cur.y end)
+    override("InCombatLockdown", function() return combat end)
+    override("GetCurrentKeyBoardFocus", function() return kbFocus end)
+    override("GetMouseFoci", function() return foci and { foci } or {} end)
+    installBags(contents)
+    if withPrices then installPrices() end
+    early = {}
+    local base0 = _G.CreateFrame
+    override("CreateFrame", function(...)
+        local w = base0(...)
+        early[#early + 1] = w
+        return w
+    end)
+    local ns = loadFresh(files)
+    for key, toon in pairs(roles or {}) do ns.Alts:Set(key, toon) end
+    -- QM-016: the fixture's quest row stays visible so the row order these
+    -- tests walk is unchanged; the hide-by-default rule is pinned in qm016.lua.
+    ns.db.showQuestItems = true
+    instrument()
+    ns.Main:Toggle()
+    return ns
+end
+
+local function useLegacyFocus()
+    legacyFocus = true
+    override("GetMouseFoci", nil)
+    override("GetMouseFocus", function() return foci end)
+end
+
+local function fireEvent(name)
+    for _, f in ipairs(early) do
+        local h = rawget(f, "__scripts") and f.__scripts.OnEvent
+        if h then pcall(h, f, name) end
+    end
+end
+
+local function setCombat(on)
+    combat = on
+    fireEvent(on and "PLAYER_REGEN_DISABLED" or "PLAYER_REGEN_ENABLED")
+end
+
+local function setBounds(win, l, r, b, t)
+    win.GetLeft = function() return l end
+    win.GetRight = function() return r end
+    win.GetBottom = function() return b end
+    win.GetTop = function() return t end
+end
+
+-- ------------------------------------------------------------------- gestures
+local function press(row, x, y)
+    if x then cur.x, cur.y = x, y end
+    row.__scripts.OnMouseDown(row, "LeftButton")
+end
+local function release(row) row.__scripts.OnMouseUp(row, "LeftButton") end
+local function clickRow(row, m)
+    mods.shift, mods.ctrl = (m == "shift"), (m == "ctrl")
+    press(row)
+    release(row)
+    mods.shift, mods.ctrl = false, false
+end
+local function clickHeader(h, m)
+    mods.shift, mods.ctrl = (m == "shift"), (m == "ctrl")
+    h.__scripts.OnClick(h)
+    mods.shift, mods.ctrl = false, false
+end
+local function ctrlA(win)
+    mods.ctrl = true
+    win.__scripts.OnKeyDown(win, "A")
+    mods.ctrl = false
+end
+
+-- ---------------------------------------------------------------------- RUN
+local function run(files)
+    local chat
+    local function capture()
+        chat = {}
+        override("print", function(...)
+            local parts = {}
+            for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
+            chat[#chat + 1] = table.concat(parts, " ")
+        end)
+    end
+    local function said(needle)
+        local n = 0
+        for _, line in ipairs(chat or {}) do
+            if has(line, needle) then n = n + 1 end
+        end
+        return n
+    end
+    local ROLES = { leatherworking = "Zephyrine", blacksmithing = "Brigid", bank = "Coppergate" }
+
+    --- Spy on the three things every path funnels through.
+    local function spy(ns)
+        local s = { set = {}, refresh = 0, applied = {} }
+        local realSet = ns.Judge.SetOverride
+        ns.Judge.SetOverride = function(self, id, verdict, to)
+            s.set[#s.set + 1] = { id = id, verdict = verdict, to = to }
+            return realSet(self, id, verdict, to)
+        end
+        local realRefresh = ns.Main.Refresh
+        ns.Main.Refresh = function(...) s.refresh = s.refresh + 1 return realRefresh(...) end
+        local realApply = ns.ApplyVerdict
+        ns.ApplyVerdict = function(ids, verdict, to, label)
+            s.applied[#s.applied + 1] = { n = #(ids or {}), ids = setOf(ids or {}), verdict = verdict, to = to }
+            return realApply(ids, verdict, to, label)
+        end
+        function s.reset() s.set, s.refresh, s.applied = {}, 0, {} end
+        function s.setIds()
+            local t = {}
+            for _, c in ipairs(s.set) do t[#t + 1] = c.id end
+            return setOf(t)
+        end
+        return s
+    end
+
+    -- ========================================================= 1 ApplyVerdict
+    do
+        local ns = openWindow(files, eight(), ROLES, true)
+        local s = spy(ns)
+        capture()
+        local n = ns.ApplyVerdict({ 2589, 2770, 2771 }, "mail", "Coppergate")
+        check("[1] 3 itemIDs -> SetOverride called 3 times", #s.set == 3, #s.set)
+        check("[1] ...once per id, with the verdict and the target",
+            s.setIds() == "2589,2770,2771" and s.set[1].verdict == "mail" and s.set[1].to == "Coppergate"
+            and s.set[3].to == "Coppergate")
+        check("[1] ...and exactly one Refresh() at the end", s.refresh == 1, s.refresh)
+        check("[1] ...one chat line, the card's wording", #chat == 1 and has(chat[1], "3 items -> mail to Coppergate"),
+            table.concat(chat, " / "))
+        check("[1] returns how many took it", n == 3, n)
+        check("[1] the overrides are really stored", ns.db.overrides[2589].verdict == "mail"
+            and ns.db.overrides[2770].to == "Coppergate" and ns.Judge:OverrideCount() == 3, ns.Judge:OverrideCount())
+        -- QM-017: 3 itemIDs make 3 rows (the two Linen stacks are one group).
+        check("[1] the redraw put them in the new section", has(sectionKeys(ns), "mail:Coppergate=3"), sectionKeys(ns))
+
+        s.reset() capture()
+        local okE, rE = pcall(ns.ApplyVerdict, {}, "vendor")
+        local okN, rN = pcall(ns.ApplyVerdict, nil, "vendor")
+        check("[1] an empty list does nothing and does not error",
+            okE and okN and rE == 0 and rN == 0 and #s.set == 0 and s.refresh == 0 and #chat == 0,
+            tostring(rE) .. "/" .. #s.set .. "/" .. s.refresh .. "/" .. #chat)
+
+        s.reset() capture()
+        ns.ApplyVerdict({ 7001, 7001, 1234 }, "vendor")
+        check("[1] the same id twice is set once", #s.set == 2 and s.setIds() == "1234,7001", #s.set)
+        check("[1] non-mail wording: '2 items -> vendor'", said("2 items -> vendor") == 1, table.concat(chat, " / "))
+
+        s.reset() capture()
+        ns.ApplyVerdict({ 2589 }, "auction", nil, "Linen Cloth")
+        check("[1] one item with a label keeps the old chip line", said("Linen Cloth -> AH") == 1,
+            table.concat(chat, " / "))
+
+        s.reset() capture()
+        local nBad = ns.ApplyVerdict({ 2589, 2770 }, "mail", "Nocturne")
+        check("[1] mailing to the toon you are on is refused for every item, nothing redrawn",
+            nBad == 0 and s.refresh == 0 and said("that's you") == 1, table.concat(chat, " / "))
+        s.reset() capture()
+        local nPart = ns.ApplyVerdict({ 2589, "bogus" }, "vendor")
+        check("[1] a partly refused batch applies the good ones and says what was refused",
+            nPart == 1 and s.refresh == 1 and said("1 item -> vendor (1 refused: no item)") == 1,
+            table.concat(chat, " / "))
+    end
+
+    -- ============================================================ 2 selection
+    do
+        local ns = openWindow(files, eight(), ROLES, true)
+        local win = _G.QuartermasterFrame
+        local rows = shownRows()
+        -- QM-017: the two Linen stacks are one grouped row, so 7 rows for 8
+        -- stacks.
+        check("[2] the window draws the 7 rows (8 stacks, Linen is two)", #rows == 7, #rows)
+        check("[2] every row is registered for LeftButton drags", rows[1].__drag == "LeftButton" and rows[7].__drag == "LeftButton",
+            tostring(rows[1].__drag))
+        check("[2] nothing is selected at the start", selSet(ns) == "" and paintedSet(ns) == "")
+
+        clickRow(rows[2])
+        check("[2] a plain click selects that row", selSet(ns) == tostring(idOf(rows[2])), selSet(ns))
+        check("[2] ...and paints it: wash + four border edges", painted(rows[2]) and not painted(rows[1])
+            and not painted(rows[3]), paintedSet(ns))
+        local sb = rows[2].selBg.__vc
+        check("[2] the wash is a light overlay, not a solid fill", sb and sb[1] == 1 and sb[4] > 0 and sb[4] <= 0.2,
+            sb and tostring(sb[4]))
+        local e1 = rows[2].selBorder[1]
+        local e3 = rows[2].selBorder[3]
+        -- QM-013: the accent is a skin token now (UI/Skin.lua); read it rather
+        -- than pinning the pre-skin literal.
+        local accent = (ns.Skin and ns.Skin.T and ns.Skin.T.accent) or { 0.310, 0.545, 0.741, 0.90 }
+        check("[2] the border is 1px in the accent colour", e1.__h == 1 and e3.__w == 1
+            and math.abs(e1.__vc[1] - accent[1]) < 0.01 and math.abs(e1.__vc[3] - accent[3]) < 0.01 and e1.__vc[4] > 0.5,
+            tostring(e1.__h) .. "/" .. tostring(e3.__w))
+
+        clickRow(rows[4])
+        check("[2] a plain click on another row clears the first", selSet(ns) == tostring(idOf(rows[4]))
+            and paintedSet(ns) == tostring(idOf(rows[4])), selSet(ns))
+
+        -- shift = add the range from the last clicked row
+        clickRow(rows[2])
+        clickRow(rows[5], "shift")
+        check("[2] shift-click adds the range from the last clicked row",
+            selSet(ns) == idsOfRows(rows, 2, 5), selSet(ns) .. " vs " .. idsOfRows(rows, 2, 5))
+        check("[2] ...and paints all of it", paintedSet(ns) == idsOfRows(rows, 2, 5), paintedSet(ns))
+        clickRow(rows[7], "shift")
+        check("[2] a second shift-click adds the range from the last clicked row (row 5) on to the last",
+            selSet(ns) == idsOfRows(rows, 2, 7), selSet(ns) .. " vs " .. idsOfRows(rows, 2, 7))
+
+        -- ctrl = toggle
+        clickRow(rows[1])
+        clickRow(rows[3], "ctrl")
+        check("[2] ctrl-click adds a row without clearing", selSet(ns) == idsOfRows({ rows[1], rows[3] }, 1, 2),
+            selSet(ns))
+        clickRow(rows[3], "ctrl")
+        check("[2] ctrl-click on a selected row removes just that one", selSet(ns) == tostring(idOf(rows[1])),
+            selSet(ns))
+        clickRow(rows[1], "ctrl")
+        check("[2] ctrl-click on the last selected row leaves nothing selected", selSet(ns) == "" and paintedSet(ns) == "")
+
+        -- by itemID: the grouped Linen row is one item for selection too
+        clickRow(rows[6])
+        check("[2] selection is by itemID: the grouped Linen row is one selected item",
+            paintedSet(ns) == tostring(idOf(rows[6])) and #ns.Main.SelectedIDs() == 1, paintedSet(ns))
+
+        -- the bag bar follows
+        check("[2] the layout info carries the selected count", ns.Main.LayoutInfo().selected == 1,
+            tostring(ns.Main.LayoutInfo().selected))
+    end
+
+    -- survive a Refresh: pooled rows do not carry the selection around
+    do
+        local bag = eight()
+        local ns = openWindow(files, bag, ROLES, true)
+        local rows = shownRows()
+        clickRow(rows[2])                 -- Soulbound Plate 3322
+        clickRow(rows[3], "ctrl")         -- Copper Ore 2770
+        clickRow(rows[4], "ctrl")         -- Tin Ore 2771
+        check("[2] three selected before the refresh", selSet(ns) == "2770,2771,3322", selSet(ns))
+        table.remove(bag[0], 5)            -- Tin Ore leaves the bags
+        ns.Main.Refresh()
+        check("[2] Refresh() drops the item that is gone and keeps the rest selected",
+            selSet(ns) == "2770,3322", selSet(ns))
+        check("[2] the pooled rows paint by item, not by position: only those two rows",
+            paintedSet(ns) == "2770,3322" and #shownRows() == 6, paintedSet(ns))
+        check("[2] the bulk bar count followed", has(text(ns.Main.bulkBar and (function()
+            for _, k in ipairs(kids(ns.Main.bulkBar)) do
+                if rawget(k, "__kind") == "FontString" and has(text(k), "selected") then return k end
+            end
+        end)()), "2 selected"))
+        -- a plain Refresh with the same bags changes nothing
+        ns.Main.Refresh()
+        check("[2] a second Refresh keeps it too", selSet(ns) == "2770,3322", selSet(ns))
+    end
+
+    -- header shift-click, Ctrl+A, filter, fold, mute, close
+    do
+        local ns = openWindow(files, eight(), ROLES, true)
+        local win = _G.QuartermasterFrame
+        local ids = {}
+        local hB = headerFor("mail:Brigid")
+        clickHeader(hB, "shift")
+        check("[2] shift-click on a section header selects that whole section",
+            selSet(ns) == "2770,2771" and paintedSet(ns) == "2770,2771", selSet(ns))
+        check("[2] ...and does not fold it", not ns.Main.LayoutInfo().sections[2].collapsed)
+        clickHeader(headerFor("vendor"), "shift")
+        check("[2] shift-click on another header replaces it with that section", selSet(ns) == "7001", selSet(ns))
+        clickHeader(headerFor("vendor"))
+        check("[2] a plain header click still folds, and keeps the selection",
+            ns.Main.LayoutInfo().sections[5].collapsed == true and selSet(ns) == "7001", selSet(ns))
+        clickHeader(headerFor("vendor"))
+
+        ctrlA(win)
+        check("[2] Ctrl+A selects every visible row (7 items)", selSet(ns) == "1234,2318,2589,2770,2771,3322,7001",
+            selSet(ns))
+        check("[2] ...and swallows the key so nothing else sees it", win.__prop == false, tostring(win.__prop))
+        win.__scripts.OnKeyDown(win, "B")
+        check("[2] any other key passes straight through", win.__prop == true, tostring(win.__prop))
+        win.__scripts.OnKeyUp(win, "B")
+
+        ns.Main.ClearSelection()
+        local box = _G.QuartermasterFilterBox
+        box:SetText("ore")
+        box.__scripts.OnTextChanged(box, true)
+        ctrlA(win)
+        check("[2] with the filter on, Ctrl+A takes only the rows that pass it", selSet(ns) == "2770,2771", selSet(ns))
+        box:SetText("copper")
+        box.__scripts.OnTextChanged(box, true)
+        check("[2] narrowing the filter drops the selected rows it now hides", selSet(ns) == "2770", selSet(ns))
+        box:SetText("")
+        box.__scripts.OnTextChanged(box, true)
+        check("[2] clearing the filter does not bring them back", selSet(ns) == "2770" and #shownRows() == 7, selSet(ns))
+
+        -- typing in the box: Ctrl+A belongs to the box
+        ns.Main.ClearSelection()
+        kbFocus = box
+        ctrlA(win)
+        check("[2] Ctrl+A while the filter box has the keyboard selects no rows", selSet(ns) == "", selSet(ns))
+        check("[2] ...and lets the key through to the box", win.__prop == true, tostring(win.__prop))
+        kbFocus = nil
+
+        -- muted rows are dimmed and never part of Ctrl+A
+        local chips = ns.Main.filterChips
+        chips.auction.__scripts.OnClick(chips.auction, "LeftButton")
+        ctrlA(win)
+        check("[2] Ctrl+A leaves out muted rows (the two Linen stacks)", selSet(ns) == "1234,2318,2770,2771,3322,7001",
+            selSet(ns))
+        -- a shift-range does not sweep in muted rows it only passes over (its two ends always count)
+        chips.vendor.__scripts.OnClick(chips.vendor, "LeftButton")      -- the rag joins Linen under Muted
+        clickRow(rowFor("Copper Ore"))
+        clickRow(rowFor("Tattered Rag"), "shift")
+        check("[2] a shift-range passes over muted rows (Linen) but takes its muted end (the rag)",
+            selSet(ns) == "2318,2770,2771,7001", selSet(ns))
+        chips.vendor.__scripts.OnClick(chips.vendor, "LeftButton")
+        chips.auction.__scripts.OnClick(chips.auction, "LeftButton")
+
+        -- folded sections are not visible: Ctrl+A skips them
+        clickHeader(headerFor("keep"))
+        ctrlA(win)
+        check("[2] Ctrl+A leaves out the rows of a folded section", selSet(ns) == "2318,2589,2770,2771,7001", selSet(ns))
+        clickHeader(headerFor("keep"))
+
+        -- closing the window forgets the selection
+        ctrlA(win)
+        win:Hide()
+        check("[2] closing the window clears the selection", selSet(ns) == "", selSet(ns))
+        win:Show()
+        check("[2] reopened: no row painted, no bar", paintedSet(ns) == "" and not ns.Main.bulkBar:IsShown())
+    end
+
+    -- ============================================================ 3 bulk bar
+    do
+        local ns = openWindow(files, eight(), ROLES, true)
+        local bar = ns.Main.bulkBar
+        local b = ns.Main.bulkButtons
+        local s = spy(ns)
+        local rows = shownRows()
+        local function barLabel()
+            for _, k in ipairs(kids(bar)) do
+                if rawget(k, "__kind") == "FontString" and has(text(k), "selected") then return text(k) end
+            end
+        end
+        local scrollBottom = function()
+            local pts = rawget(_G.QuartermasterScrollFrame, "__pts") or {}
+            local p = pts[#pts]
+            return p and p[5]
+        end
+        check("[3] no selection: the bulk bar is hidden", bar:IsShown() == false)
+        local lowBefore = scrollBottom()
+        clickRow(rows[3])
+        check("[3] one selected: the bar appears", bar:IsShown() == true)
+        check("[3] ...reading '1 selected ->'", barLabel() == "1 selected ->", tostring(barLabel()))
+        check("[3] the list gives up the room: its bottom edge moves up by the bar's height",
+            scrollBottom() ~= nil and lowBefore ~= nil and scrollBottom() - lowBefore == 34,
+            tostring(lowBefore) .. " -> " .. tostring(scrollBottom()))
+        local barPt = rawget(bar, "__pts") and bar.__pts[1]
+        -- QM-017: the bulk bar is 34px now (padding pass), still on the footer.
+        check("[3] the bar sits directly above the 56px footer buttons", barPt and barPt[1] == "BOTTOMLEFT"
+            and barPt[5] == 56 and bar.__h == 34, barPt and (barPt[1] .. "/" .. tostring(barPt[5])) or "no point")
+        clickRow(rows[4], "shift")
+        check("[3] two selected: '2 selected ->'", barLabel() == "2 selected ->", tostring(barLabel()))
+        check("[3] the bar has Keep, Mail to v, AH, Vendor, Look and Clear",
+            b.keep and b.mail and b.auction and b.vendor and b.look and b.clear
+            and text(b.keep.label) == "Keep" and text(b.mail.label) == "Mail to v" and text(b.auction.label) == "AH"
+            and text(b.vendor.label) == "Vendor" and text(b.look.label) == "Look" and text(b.clear.label) == "Clear")
+
+        -- each button -> ApplyVerdict with its verdict
+        local expect = { { "keep", "keep" }, { "auction", "auction" }, { "vendor", "vendor" }, { "look", "look" } }
+        for _, e in ipairs(expect) do
+            s.reset()
+            local btn = b[e[1]]
+            btn.__scripts.OnClick(btn)
+            check("[3] [" .. text(btn.label) .. "] calls ApplyVerdict once with verdict '" .. e[2] .. "' on the selection",
+                #s.applied == 1 and s.applied[1].verdict == e[2] and s.applied[1].to == nil
+                and s.applied[1].ids == "2770,2771" and #s.set == 2 and s.set[1].verdict == e[2],
+                #s.applied .. "/" .. tostring(s.applied[1] and s.applied[1].verdict))
+        end
+        check("[3] the selection survives the move (the items are still in the list)", selSet(ns) == "2770,2771",
+            selSet(ns))
+
+        -- Mail to v: a dropdown of the configured toons, never the current one
+        ns.Alts:Set("alchemy", "Nocturne")            -- the toon we are playing
+        s.reset() capture()
+        local menu0 = _G.QuartermasterBulkMailMenu
+        b.mail.__scripts.OnClick(b.mail)
+        local menu = _G.QuartermasterBulkMailMenu
+        local labels = {}
+        for _, r in ipairs(kids(menu)) do
+            if rawget(r, "__kind") == "Button" and rawget(r, "__shown") then labels[#labels + 1] = text(r.label) end
+        end
+        check("[3] 'Mail to v' opens a menu and applies nothing yet", menu and menu:IsShown() and #s.applied == 0 and menu0 == nil)
+        table.sort(labels)
+        check("[3] the menu lists the configured toons, bank marked, and never the toon you are on",
+            table.concat(labels, "|") == "Brigid|Coppergate (bank)|Zephyrine", table.concat(labels, "|"))
+        local brigidRow
+        for _, r in ipairs(kids(menu)) do
+            if rawget(r, "__kind") == "Button" and text(r.label) == "Brigid" then brigidRow = r end
+        end
+        brigidRow.__scripts.OnClick(brigidRow)
+        check("[3] picking a toon calls ApplyVerdict('mail', that toon) on the whole selection",
+            #s.applied == 1 and s.applied[1].verdict == "mail" and s.applied[1].to == "Brigid"
+            and s.applied[1].ids == "2770,2771" and #s.set == 2 and s.set[2].to == "Brigid", #s.applied)
+        check("[3] ...one line in chat: '2 items -> mail to Brigid'", said("2 items -> mail to Brigid") == 1,
+            table.concat(chat, " / "))
+        check("[3] ...and the menu closes", menu:IsShown() == false)
+
+        -- Clear
+        b.clear.__scripts.OnClick(b.clear)
+        check("[3] Clear empties the selection and hides the bar", selSet(ns) == "" and bar:IsShown() == false
+            and paintedSet(ns) == "")
+        check("[3] ...and the list gets its room back", scrollBottom() == lowBefore, tostring(scrollBottom()))
+    end
+
+    -- Mail with no configured toon: disabled, with a reason
+    do
+        local ns = openWindow(files, eight(), {}, true)
+        local b = ns.Main.bulkButtons
+        local s = spy(ns)
+        capture()
+        local tips = {}
+        _G.GameTooltip.AddLine = function(self, line) tips[#tips + 1] = line end
+        local rows = shownRows()
+        check("[3] with no role set the window still builds (every row sits in Keep/AH/Vendor/Look)", #rows == 7, #rows)
+        clickRow(rows[1])
+        check("[3] no configured role: 'Mail to v' is disabled", b.mail:IsEnabled() == false and b.keep:IsEnabled() == true)
+        b.mail.__scripts.OnEnter(b.mail)
+        local reason = table.concat(tips, " / ")
+        check("[3] ...and says why on hover", has(reason, "No mail target configured"), reason)
+        s.reset()
+        b.mail.__scripts.OnClick(b.mail)
+        check("[3] clicking it does nothing: no menu, no override", #s.set == 0 and #s.applied == 0
+            and (_G.QuartermasterBulkMailMenu == nil or not _G.QuartermasterBulkMailMenu:IsShown()))
+        _G.GameTooltip.AddLine = nil
+        ns.Alts:Set("bank", "Coppergate")
+        ns.Main.Refresh()
+        check("[3] set a bank alt and the same button turns on", b.mail:IsEnabled() == true)
+
+        -- a drop on the disabled Mail button explains itself instead of doing nothing
+        ns.Alts:Set("bank", nil)
+        ns.Main.Refresh()
+        local dragWin = _G.QuartermasterFrame
+        setBounds(dragWin, 100, 720, 100, 660)
+        local r = rowFor("Copper Ore")
+        clickRow(r)
+        press(r, 300, 300)
+        cur.x, cur.y = 340, 300
+        r.__scripts.OnDragStart(r)
+        foci = b.mail
+        s.reset() capture()
+        r.__scripts.OnDragStop(r)
+        check("[3] dropping on 'Mail to v' with no toon set applies nothing and says why",
+            #s.set == 0 and said("No mail toon is set") == 1, #s.set .. " / " .. table.concat(chat, " | "))
+    end
+
+    -- ================================================================ 4 drag
+    local function dragSetup()
+        local ns = openWindow(files, eight(), ROLES, true)
+        local win = _G.QuartermasterFrame
+        setBounds(win, 100, 720, 100, 660)
+        return ns, win
+    end
+
+    do
+        local ns, win = dragSetup()
+        local s = spy(ns)
+        local rows = shownRows()
+        clickRow(rows[3]) clickRow(rows[5], "shift")         -- Copper Ore .. Light Leather (3 items)
+        local sel3 = selSet(ns)
+        check("[4] setup: three rows selected", sel3 == "2318,2770,2771", sel3)
+        capture()
+
+        -- drag starts after the cursor has moved
+        press(rows[4], 300, 300)
+        cur.x, cur.y = 320, 304
+        rows[4].__scripts.OnDragStart(rows[4])
+        local g = ns.Main.DragGhost()
+        check("[4] OnDragStart on a selected row builds one ghost, 180x22, TOOLTIP strata, parented to UIParent",
+            g and g:IsShown() and g.__size and g.__size[1] == 180 and g.__size[2] == 22 and g.__strata == "TOOLTIP"
+            and rawget(g, "__parent") == _G.UIParent, g and tostring(g.__strata))
+        check("[4] the ghost says how many are travelling", g and has(text(g.label), "Move 3 items"), g and text(g.label))
+        check("[4] the selection is untouched by the drag start", selSet(ns) == sel3)
+        local gp = g.__pts and g.__pts[#g.__pts]
+        check("[4] the ghost sits at the cursor", gp and gp[4] == 332 and gp[5] == 304, gp and (gp[4] .. "," .. gp[5]))
+        cur.x, cur.y = 410, 380
+        g.__scripts.OnUpdate(g)
+        gp = g.__pts[#g.__pts]
+        check("[4] ...and follows it in OnUpdate", gp[4] == 422 and gp[5] == 380, gp[4] .. "," .. gp[5])
+
+        -- drop on a section header
+        foci = headerFor("vendor")
+        s.reset()
+        rows[4].__scripts.OnDragStop(rows[4])
+        check("[4] OnDragStop over the Vendor header applies 'vendor' to the whole selection",
+            #s.applied == 1 and s.applied[1].verdict == "vendor" and s.applied[1].ids == sel3 and #s.set == 3
+            and s.refresh == 1, #s.applied .. "/" .. #s.set .. "/" .. s.refresh)
+        check("[4] ...they moved in one step (Vendor holds the 3 + the rag)", has(sectionKeys(ns), "vendor=4"),
+            sectionKeys(ns))
+        check("[4] ...the ghost is gone", g:IsShown() == false)
+        check("[4] ...one chat line", said("3 items -> vendor") == 1, table.concat(chat, " / "))
+        check("[4] ...the selection is kept", selSet(ns) == sel3, selSet(ns))
+        check("[4] ...nothing was picked up like a bag item", pickups == 0, pickups)
+        check("[4] ...and /qm debug's drop line says what happened", has(ns.Main.DropInfo(), "3 moved -> vendor via header vendor"),
+            ns.Main.DropInfo())
+        -- the mouse-up that follows a drag is not a click
+        release(rows[4])
+        check("[4] the mouse-up after a drop is not a click: selection unchanged", selSet(ns) == sel3, selSet(ns))
+    end
+
+    do
+        -- ... and the other order (mouse-up first, then the drag stop)
+        local ns, win = dragSetup()
+        local s = spy(ns)
+        local rows = shownRows()
+        clickRow(rows[3]) clickRow(rows[5], "shift")
+        local sel3 = selSet(ns)
+        press(rows[4], 300, 300)
+        cur.x, cur.y = 330, 300
+        rows[4].__scripts.OnDragStart(rows[4])
+        foci = headerFor("auction")
+        s.reset()
+        release(rows[4])
+        rows[4].__scripts.OnDragStop(rows[4])
+        check("[4] mouse-up before drag-stop: applied exactly once, selection kept",
+            #s.applied == 1 and s.applied[1].verdict == "auction" and s.applied[1].ids == sel3 and selSet(ns) == sel3,
+            #s.applied .. "/" .. selSet(ns))
+    end
+
+    do
+        local ns, win = dragSetup()
+        local s = spy(ns)
+        local rows = shownRows()
+        clickRow(rows[3]) clickRow(rows[4], "shift")
+        local sel2 = selSet(ns)
+
+        -- drop on nothing
+        press(rows[3], 300, 300)
+        cur.x, cur.y = 360, 300
+        rows[3].__scripts.OnDragStart(rows[3])
+        local g = ns.Main.DragGhost()
+        foci = nil
+        s.reset()
+        rows[3].__scripts.OnDragStop(rows[3])
+        check("[4] OnDragStop with nothing under the mouse applies nothing", #s.set == 0 and #s.applied == 0 and s.refresh == 0,
+            #s.set)
+        check("[4] ...the ghost hides and the selection is kept", g:IsShown() == false and selSet(ns) == sel2, selSet(ns))
+        check("[4] ...and the debug line says why", has(ns.Main.DropInfo(), "no target"), ns.Main.DropInfo())
+
+        -- drop on something that is not a header or a bulk button (a row, a random frame)
+        press(rows[3], 300, 300)
+        cur.x, cur.y = 360, 300
+        rows[3].__scripts.OnDragStart(rows[3])
+        foci = rows[6]
+        rows[3].__scripts.OnDragStop(rows[3])
+        check("[4] dropping on another row applies nothing", #s.set == 0 and selSet(ns) == sel2,
+            #s.set .. " / " .. selSet(ns) .. " :: " .. ns.Main.DropInfo())
+        press(rows[3], 300, 300)
+        cur.x, cur.y = 360, 300
+        rows[3].__scripts.OnDragStart(rows[3])
+        foci = _G.QuartermasterFilterBox
+        rows[3].__scripts.OnDragStop(rows[3])
+        check("[4] dropping on the filter box applies nothing", #s.set == 0 and selSet(ns) == sel2,
+            #s.set .. " / " .. selSet(ns) .. " :: " .. ns.Main.DropInfo())
+
+        -- the Muted header is not a destination
+        local chips = ns.Main.filterChips
+        chips.vendor.__scripts.OnClick(chips.vendor, "LeftButton")      -- the rag goes under Muted
+        local mutedHeader = headerFor("muted")
+
+        local r3 = rowFor("Copper Ore")
+        press(r3, 300, 300)
+        cur.x, cur.y = 360, 300
+        r3.__scripts.OnDragStart(r3)
+        foci = mutedHeader
+        s.reset()
+        r3.__scripts.OnDragStop(r3)
+        check("[4] the Muted header takes nothing", mutedHeader ~= nil and #s.set == 0,
+            tostring(mutedHeader) .. " / " .. #s.set .. " :: " .. ns.Main.DropInfo())
+        chips.vendor.__scripts.OnClick(chips.vendor, "LeftButton")
+    end
+
+    do
+        local ns, win = dragSetup()
+        local s = spy(ns)
+        clickRow(rowFor("Copper Ore"))
+        local one = selSet(ns)
+        check("[4] setup: Copper Ore alone is selected", one == "2770", one)
+
+        --- Press on Copper Ore (wherever it is drawn now), pull 40px, start, hover `focus`, release.
+        local function drag(focus)
+            local r = rowFor("Copper Ore")
+            press(r, 300, 300)
+            cur.x, cur.y = 340, 300
+            r.__scripts.OnDragStart(r)
+            foci = focus
+            s.reset()
+            r.__scripts.OnDragStop(r)
+            release(r)
+        end
+
+        -- a bulk-bar button is a drop target; so is anything inside a header
+        drag(ns.Main.bulkButtons.look)
+        check("[4] dropping on a bulk-bar button applies that verdict", #s.applied == 1 and s.applied[1].verdict == "look"
+            and s.applied[1].ids == one, #s.applied .. " :: " .. ns.Main.DropInfo())
+
+        drag(headerFor("auction").chip)
+        check("[4] dropping on the chip inside a header counts as the header", #s.applied == 1
+            and s.applied[1].verdict == "auction", #s.applied .. " :: " .. ns.Main.DropInfo())
+
+        -- a mail header carries its toon
+        drag(headerFor("mail:Zephyrine"))
+        check("[4] dropping on 'Mail to Zephyrine' mails to Zephyrine", #s.applied == 1 and s.applied[1].verdict == "mail"
+            and s.applied[1].to == "Zephyrine", #s.applied .. "/" .. tostring(s.applied[1] and s.applied[1].to))
+
+        -- the Mail button needs a toon: several candidates open the menu, selection kept
+        drag(ns.Main.bulkButtons.mail)
+        check("[4] dropping on 'Mail to v' with 3 toons opens the menu instead of guessing",
+            #s.set == 0 and _G.QuartermasterBulkMailMenu and _G.QuartermasterBulkMailMenu:IsShown() and selSet(ns) == one,
+            #s.set .. " / " .. selSet(ns) .. " :: " .. ns.Main.DropInfo())
+        if _G.QuartermasterBulkMailMenu then _G.QuartermasterBulkMailMenu:Hide() end
+
+        -- the legacy call the card names
+        useLegacyFocus()
+        drag(headerFor("vendor"))
+        check("[4] with only GetMouseFocus() available (the card's call) the drop still resolves",
+            #s.applied == 1 and s.applied[1].verdict == "vendor", #s.applied .. " :: " .. ns.Main.DropInfo())
+    end
+
+    do
+        -- one candidate: the Mail button is unambiguous
+        local ns, win = dragSetup()
+        local s = spy(ns)
+        local rows = shownRows()
+        ns.Alts:Set("leatherworking", nil) ns.Alts:Set("blacksmithing", nil)
+        clickRow(shownRows()[1])
+        local r = shownRows()[1]
+        press(r, 300, 300)
+        cur.x, cur.y = 340, 300
+        r.__scripts.OnDragStart(r)
+        foci = ns.Main.bulkButtons.mail
+        s.reset()
+        r.__scripts.OnDragStop(r)
+        check("[4] dropping on 'Mail to v' with a single toon mails to that toon",
+            #s.applied == 1 and s.applied[1].verdict == "mail" and s.applied[1].to == "Coppergate",
+            #s.applied .. "/" .. tostring(s.applied[1] and s.applied[1].to))
+    end
+
+    do
+        -- a drag from a row outside the selection selects it first
+        local ns, win = dragSetup()
+        local s = spy(ns)
+        local rows = shownRows()
+        clickRow(rows[3]) clickRow(rows[4], "shift")
+        press(rows[7], 300, 300)
+        cur.x, cur.y = 340, 300
+        rows[7].__scripts.OnDragStart(rows[7])
+        local g = ns.Main.DragGhost()
+        check("[4] dragging a row that is not selected selects just that row first", selSet(ns) == tostring(idOf(rows[7]))
+            and g:IsShown() and has(text(g.label), "Tattered Rag"), selSet(ns) .. " / " .. tostring(g and text(g.label)))
+        foci = headerFor("keep")
+        s.reset()
+        rows[7].__scripts.OnDragStop(rows[7])
+        check("[4] ...and the drop moves only that item", #s.set == 1 and s.set[1].id == 7001 and s.set[1].verdict == "keep",
+            #s.set)
+    end
+
+    do
+        -- cancel when the cursor leaves the window
+        local ns, win = dragSetup()
+        local s = spy(ns)
+        local rows = shownRows()
+        clickRow(rows[3])
+        local one = selSet(ns)
+        press(rows[3], 300, 300)
+        cur.x, cur.y = 340, 300
+        rows[3].__scripts.OnDragStart(rows[3])
+        local g = ns.Main.DragGhost()
+        cur.x, cur.y = 40, 300                     -- left of the window (left edge is 100)
+        g.__scripts.OnUpdate(g)
+        check("[4] the cursor leaving the window cancels the drag: ghost hidden", g:IsShown() == false)
+        cur.x, cur.y = 400, 300                     -- back in, over a header, and release
+        foci = headerFor("vendor")
+        s.reset()
+        rows[3].__scripts.OnDragStop(rows[3])
+        check("[4] ...and a release back inside can no longer fire", #s.set == 0 and selSet(ns) == one, #s.set)
+        check("[4] ...the debug line says the cursor left", has(ns.Main.DropInfo(), "cursor left the window"),
+            ns.Main.DropInfo())
+
+        -- released outside without an OnUpdate in between
+        press(rows[3], 300, 300)
+        cur.x, cur.y = 340, 300
+        rows[3].__scripts.OnDragStart(rows[3])
+        cur.x, cur.y = 800, 300                     -- right of the window (right edge 720)
+        foci = headerFor("vendor")
+        s.reset()
+        rows[3].__scripts.OnDragStop(rows[3])
+        check("[4] a drag that starts on a row and ends outside the window fires nothing", #s.set == 0
+            and ns.Main.DragGhost():IsShown() == false and selSet(ns) == one, #s.set)
+        check("[4] ...the debug line says released outside", has(ns.Main.DropInfo(), "released outside"), ns.Main.DropInfo())
+        cur.x, cur.y = 400, 700                     -- above the window (top edge 660)
+        press(rows[3], 300, 300)
+        cur.x, cur.y = 340, 300
+        rows[3].__scripts.OnDragStart(rows[3])
+        cur.x, cur.y = 400, 700
+        rows[3].__scripts.OnDragStop(rows[3])
+        check("[4] ...above the window too", #s.set == 0)
+    end
+
+    do
+        -- 4px: a short press is a click; the drag starts only after 4px
+        local ns, win = dragSetup()
+        local s = spy(ns)
+        local rows = shownRows()
+        clickRow(rows[3])
+        local one = selSet(ns)
+
+        -- under 4px, released: a click (ctrl-click toggles ONCE)
+        mods.ctrl = true
+        press(rows[4], 300, 300)
+        cur.x, cur.y = 302, 301
+        rows[4].__scripts.OnDragStart(rows[4])
+        local g = ns.Main.DragGhost()
+        check("[4] under 4px: no ghost yet", g == nil or g:IsShown() == false)
+        rows[4].__scripts.OnDragStop(rows[4])
+        release(rows[4])
+        mods.ctrl = false
+        check("[4] a released drag with <4px movement is a click: ctrl toggled the row on, exactly once, no ghost",
+            selSet(ns) == setOf({ idOf(rows[3]), idOf(rows[4]) }) and (g == nil or g:IsShown() == false) and #s.set == 0,
+            selSet(ns))
+
+        -- under 4px, mouse-up before drag-stop: still one click
+        mods.ctrl = true
+        press(rows[4], 300, 300)
+        cur.x, cur.y = 301, 300
+        rows[4].__scripts.OnDragStart(rows[4])
+        release(rows[4])
+        rows[4].__scripts.OnDragStop(rows[4])
+        mods.ctrl = false
+        check("[4] ...and the other event order is one click too (ctrl toggled it back off)",
+            selSet(ns) == one, selSet(ns))
+
+        -- under 4px, then the cursor moves on: the drag starts once it crosses 4px
+        press(rows[3], 300, 300)
+        cur.x, cur.y = 301, 300
+        rows[3].__scripts.OnDragStart(rows[3])
+        local watcher
+        for _, f in ipairs(created) do
+            if rawget(f, "__parent") == win and f.__scripts.OnUpdate and rawget(f, "__shown") then watcher = f end
+        end
+        check("[4] a watcher waits for the 4px", watcher ~= nil and (g == nil or not g:IsShown()), tostring(watcher))
+        cur.x, cur.y = 303, 302
+        watcher.__scripts.OnUpdate(watcher)
+        g = ns.Main.DragGhost()
+        check("[4] still under 4px: still no ghost", g == nil or g:IsShown() == false)
+        cur.x, cur.y = 309, 300
+        watcher.__scripts.OnUpdate(watcher)
+        g = ns.Main.DragGhost()
+        check("[4] past 4px the drag starts", g ~= nil and g:IsShown() == true)
+        foci = headerFor("keep")
+        s.reset()
+        rows[3].__scripts.OnDragStop(rows[3])
+        check("[4] ...and drops normally", #s.set == 1 and s.set[1].verdict == "keep", #s.set)
+
+        -- the chip is a click control: no drag starts on it, and its click still works
+        local c = rows[5].chip
+        check("[4] the chip has no drag handlers", c.__scripts.OnDragStart == nil and c.__scripts.OnDragStop == nil
+            and c.__drag == nil)
+        s.reset()
+        c.__scripts.OnClick(c, "LeftButton")
+        check("[4] ...and a chip click still moves its own item", #s.set == 1 and s.set[1].id == idOf(rows[5]), #s.set)
+    end
+
+    do
+        -- the mouse button released while the engine never sent a drag stop
+        local ns, win = dragSetup()
+        local s = spy(ns)
+        local rows = shownRows()
+        clickRow(rows[3])
+        press(rows[3], 300, 300)
+        cur.x, cur.y = 340, 300
+        rows[3].__scripts.OnDragStart(rows[3])
+        local g = ns.Main.DragGhost()
+        foci = headerFor("vendor")
+        override("IsMouseButtonDown", function() return true end)
+        g.__scripts.OnUpdate(g)
+        check("[4] button still down: the drag carries on", g:IsShown() == true and #s.set == 0)
+        override("IsMouseButtonDown", function() return false end)
+        s.reset()
+        g.__scripts.OnUpdate(g)
+        check("[4] button up but no OnDragStop (the row was rebuilt mid-drag): the drop is still settled, once",
+            #s.applied == 1 and s.applied[1].verdict == "vendor" and g:IsShown() == false, #s.applied)
+        rows[3].__scripts.OnDragStop(rows[3])
+        release(rows[3])
+        check("[4] ...a late OnDragStop and mouse-up change nothing", #s.applied == 1 and selSet(ns) == "2770", #s.applied)
+    end
+
+    -- ========================================================== 5 in combat
+    do
+        local ns, win = dragSetup()
+        local s = spy(ns)
+        local rows = shownRows()
+        clickRow(rows[3]) clickRow(rows[4], "shift")
+        local sel = selSet(ns)
+        local okAll, err = pcall(function()
+            setCombat(true)
+            local b = ns.Main.bulkButtons
+            local allOff = true
+            for _, k in ipairs({ "keep", "mail", "auction", "vendor", "look", "clear" }) do
+                if b[k]:IsEnabled() ~= false then allOff = false end
+            end
+            check("[5] in combat: every bulk button is disabled", allOff)
+            s.reset()
+            for _, k in ipairs({ "keep", "mail", "auction", "vendor", "look" }) do
+                b[k].__scripts.OnClick(b[k])
+            end
+            check("[5] ...and a click that gets through anyway changes nothing", #s.set == 0 and #s.applied == 0, #s.set)
+            local tips = {}
+            _G.GameTooltip.AddLine = function(self, line) tips[#tips + 1] = line end
+            b.vendor.__scripts.OnEnter(b.vendor)
+            check("[5] ...the tooltip says why", has(table.concat(tips, " / "), "Disabled in combat"), table.concat(tips, " / "))
+            _G.GameTooltip.AddLine = nil
+
+            local chipRow = rows[5]
+            check("[5] in combat: the verdict chips are disabled", chipRow.chip:IsEnabled() == false)
+            chipRow.chip.__scripts.OnClick(chipRow.chip, "LeftButton")
+            ns.Main.ClickChip(chipRow, false)
+            ns.Main.ClickChip(chipRow, true)
+            check("[5] ...chip cycling does nothing (click, shift-click, direct call)", #s.set == 0, #s.set)
+
+            -- menu items too
+            rows[3].__scripts.OnMouseUp(rows[3], "RightButton")
+            local menu = _G.QuartermasterMenu
+            for _, r in ipairs(menu and kids(menu) or {}) do
+                if rawget(r, "__kind") == "Button" and r.__scripts.OnClick then pcall(r.__scripts.OnClick, r) end
+            end
+            check("[5] ...and so do the right-click menu choices", #s.set == 0, #s.set)
+
+            -- drag
+            press(rows[3], 300, 300)
+            cur.x, cur.y = 360, 300
+            rows[3].__scripts.OnDragStart(rows[3])
+            local g = ns.Main.DragGhost()
+            foci = headerFor("vendor")
+            rows[3].__scripts.OnDragStop(rows[3])
+            check("[5] a drag cannot start in combat, and a stray stop applies nothing",
+                (g == nil or g:IsShown() == false) and #s.set == 0, #s.set)
+
+            -- a drag in flight when combat starts
+            setCombat(false)
+            press(rows[3], 300, 300)
+            cur.x, cur.y = 360, 300
+            rows[3].__scripts.OnDragStart(rows[3])
+            g = ns.Main.DragGhost()
+            check("[5] out of combat the same drag starts", g and g:IsShown() == true)
+            setCombat(true)
+            check("[5] combat starting cancels a drag in flight", g:IsShown() == false)
+            rows[3].__scripts.OnDragStop(rows[3])
+            check("[5] ...and its stop applies nothing", #s.set == 0, #s.set)
+
+            -- selecting is harmless in combat
+            clickRow(rows[6])
+            check("[5] clicking a row to select still works in combat", selSet(ns) == tostring(idOf(rows[6])), selSet(ns))
+
+            setCombat(false)
+            check("[5] out of combat the buttons are back", b.keep:IsEnabled() == true and b.mail:IsEnabled() == true
+                and rows[5].chip:IsEnabled() == true)
+            s.reset()
+            b.vendor.__scripts.OnClick(b.vendor)
+            check("[5] ...and work", #s.applied == 1 and s.applied[1].verdict == "vendor", #s.applied)
+        end)
+        check("[5] nothing in combat threw", okAll, err)
+    end
+
+    -- =========================================================== 6 hint + debug
+    do
+        local ns, win = dragSetup()
+        local want = "Click a row to select " .. DOT .. " shift = range " .. DOT .. " drag onto a group to move"
+        local hint, old
+        for _, k in ipairs(kids(win)) do
+            if rawget(k, "__kind") == "FontString" then
+                local t = text(k)
+                if t == want then hint = k end
+                if has(t, "/qm mail") or has(t, "/qms") or has(t, "Click a chip") then old = t end
+            end
+        end
+        check("[6] the hint under the list is the card's line", hint ~= nil)
+        check("[6] ...and the old '/qm mail - /qms' hint is gone", old == nil, old)
+        local pt = hint and hint.__pts
+        check("[6] ...one line, anchored above the footer buttons (56px + 9)", hint and pt
+            and pt[1][1] == "BOTTOMLEFT" and pt[1][5] == 56 + 9,
+            pt and (tostring(pt[1][1]) .. "/" .. tostring(pt[1][5])))
+
+        local rows = shownRows()
+        clickRow(rows[3]) clickRow(rows[4], "shift")
+        local t = ns.Debug.Build()
+        check("[6] /qm debug shows the selection count and the last drop", has(t, "selected=2 drop=none"),
+            t:match("folded=[^\n]*"))
+        press(rows[3], 300, 300)
+        cur.x, cur.y = 360, 300
+        rows[3].__scripts.OnDragStart(rows[3])
+        foci = headerFor("vendor")
+        rows[3].__scripts.OnDragStop(rows[3])
+        t = ns.Debug.Build()
+        check("[6] ...and after a drop says what it did", has(t, "drop=2 moved -> vendor via header vendor"),
+            t:match("folded=[^\n]*"))
+        check("[6] ...with the override count the card asks for",
+            has(t, "overrides  : 2 (first 12:") or has(t, "overrides") and has(t, "2 (first"), t:match("overrides[^\n]*"))
+    end
+
+    -- ================================================== 7 the card's 60-item bag
+    do
+        local ns = openWindow(files, sixty(), ROLES, true)
+        local win = _G.QuartermasterFrame
+        local s = spy(ns)
+        capture()
+        ctrlA(win)
+        check("[7] a bank alt's 60 items: Ctrl+A selects all 60", #ns.Main.SelectedIDs() == 60, #ns.Main.SelectedIDs())
+        check("[7] ...the bar reads '60 selected ->'", (function()
+            for _, k in ipairs(kids(ns.Main.bulkBar)) do
+                if rawget(k, "__kind") == "FontString" and text(k) == "60 selected ->" then return true end
+            end
+        end)())
+        s.reset()
+        local v = ns.Main.bulkButtons.vendor
+        v.__scripts.OnClick(v)
+        check("[7] ONE click moves all 60: 60 overrides, one Refresh, one chat line",
+            #s.set == 60 and s.refresh == 1 and said("60 items -> vendor") == 1 and #chat == 1
+            and ns.Judge:OverrideCount() == 60, #s.set .. "/" .. s.refresh .. "/" .. #chat)
+        check("[7] ...and the list now has one section", sectionKeys(ns) == "vendor=60", sectionKeys(ns))
+    end
+
+    out(("\n%d passed, %d failure(s)"):format(passes, failures))
+    if failures > 0 then error("ux2 failures: " .. failures) end
+end
+
+_G.RUN = run

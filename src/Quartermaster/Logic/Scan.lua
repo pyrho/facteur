@@ -45,7 +45,11 @@ local function Info(itemID)
     local name, link, quality, iLvl, reqLevel, class, subclass, maxStack,
         equipLoc, texture, sellPrice, classID, subclassID, bindType =
         ns.Call("GetItemInfo", itemID)
+    -- GetItemInfo answers nil until the client has the item cached; /qm debug
+    -- counts those as unknownItemInfo.
+    info.cached = false
     if type(name) == "string" and name ~= "" then
+        info.cached = true
         info.name = name
         info.quality = tonumber(quality)
         info.iLvl = tonumber(iLvl)
@@ -123,18 +127,26 @@ function Scan.ReadSlot(bag, slot)
         quest = quest and "item" or nil,
         noValue = noValue,
         locked = data.isLocked == true or data.locked == true,
+        infoCached = info.cached,
     }
 end
 
---- Every filled bag slot on this toon, in bag/slot order.
+--- Every filled bag slot on this toon, in bag/slot order. Also leaves the
+--- bag layout and a timestamp in Scan.last, which /qm debug reads instead of
+--- touching the bags itself.
 function Scan:All()
     local list = {}
+    local bags, total = 0, 0
     for _, bag in ipairs(BAGS) do
-        for slot = 1, NumSlots(bag) do
+        local num = NumSlots(bag)
+        if num > 0 then bags = bags + 1 end
+        total = total + num
+        for slot = 1, num do
             local entry = Scan.ReadSlot(bag, slot)
             if entry then list[#list + 1] = entry end
         end
     end
+    Scan.last = { at = ns.Now(), bags = bags, total = total, used = #list }
     return list
 end
 

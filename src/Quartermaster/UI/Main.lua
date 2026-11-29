@@ -9,15 +9,29 @@
 -- single-line name column and a right-aligned reason column, all with word
 -- wrap OFF, so a long item can never push into the row below.
 --
+-- QM-008 (0.13.0): the list is grouped by DESTINATION (Keep, one Mail-to-<toon>
+-- section per target, AH, Vendor, Look, plus a Muted section), every row ends in
+-- a verdict chip (left-click = next verdict, shift = previous, right-click = the
+-- old menu), and a summary bar + filter row sit above the list. View state
+-- (collapsed sections, muted verdicts, the filter text) is session-only and
+-- lives in this file, never in SavedVariables.
+--
+-- QM-009 (0.14.0): multi-select (stored by itemID), bulk bar above the footer
+-- buttons, and drag-and-drop onto section headers / bulk buttons, all calling
+-- ns.ApplyVerdict(itemIDs, verdict, to).
+--
 -- Note: CreateFrame is a global, never a frame method. Templates that use
 -- $parent (UIPanelScrollFrameTemplate) require a named parent frame.
 
 local _, ns = ...
 local Judge, Scan, Alts, Mail = ns.Judge, ns.Scan, ns.Alts, ns.Mail
+local Professions = ns.Professions
 
 local Main = {}
 
 -- Polestar Graphite flat palette (Blizzard WHITE8X8 only, no external TGAs).
+-- QM-013: the live values come from UI/Skin.lua (Polestar Hairline tokens);
+-- the literal below stays as the fallback if that file is ever absent.
 local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
 local C = {
     bg        = { 0.131, 0.137, 0.146, 0.94 }, -- #212325 @ 0.94
@@ -32,18 +46,46 @@ local C = {
     catch     = { 1.000, 1.000, 1.000, 0.07 }, -- 1px inner top catch-light
     thumb     = { 1.000, 1.000, 1.000, 0.22 }, -- resting scrollbar thumb
     thumbHi   = { 1.000, 1.000, 1.000, 0.35 }, -- hovered scrollbar thumb
+    accent    = { 0.310, 0.545, 0.741, 0.90 }, -- #4F8BBD selected 1px border
+    selBg     = { 1.000, 1.000, 1.000, 0.08 }, -- selected row lighter wash
 }
+if ns.Skin and ns.Skin.T then
+    for k, v in pairs(ns.Skin.T) do C[k] = v end
+end
 
-local WIN_W, WIN_H = 440, 470
+-- Fixed size on purpose: the scroll maths below is width-dependent, so the
+-- window is not resizable.
+local WIN_W, WIN_H = 620, 560
 local HEAD_H = 38
+local SUM_H = 26                    -- summary bar under the title (QM-017: room)
+local FILTER_H = 32                 -- filter row above the list
+local BULK_H = 34                   -- bulk action bar above the footer
 local FOOT_H = 56
-local ROW_H = 28
-local CONTENT_W = 412               -- scroll frame minus slim scrollbar gutter
-local REASON_W = 138
+local ROW_H = 30                    -- QM-017: the name line plus its subtext
+local HEAD_ROW_H = 28               -- section header rows
+local CONTENT_W = 592               -- scroll frame minus slim scrollbar gutter
+local REASON_W = 200
+local CHIP_W, CHIP_H = 44, 18
+-- QM-017 margin pass (Polestar Hairline's "room round it"): lists are spaced,
+-- not packed. Between two rows, between a header's accent rule and its first
+-- row, and between one section's last row and the next header.
+local ROW_GAP = 2
+local HEAD_GAP = 4
+local SECTION_GAP = 8
+local LIST_TOP = HEAD_H + SUM_H + FILTER_H + 4
+-- QM-018: how often the cursor poll asks what is on the cursor (16001 has no
+-- cursor event), in seconds.
+local DROP_POLL = 0.1
 
 local frame, scroll, content, titleFS, mailButton
-local rowPool = {}
-local menu, menuRows, OpenMenu, HideMenu, Refresh, OpenKeepPrompt
+local summaryFS, filterBox, filterHint, emptyFS, hintFS
+local bulkBar, bulkLabel, bulkMailBtn, bulkMailMenu
+local ghost, dragWatcher, cursorWatch
+local rowPool, headerPool, filterChips = {}, {}, {}
+local bulkMailRows, bulkButtons = {}, {}
+local menu, OpenMenu, HideMenu, Refresh, Render, OpenKeepPrompt
+local SyncSelectionUI, UpdateBulkBar, HideBulkMailMenu
+local CancelDrag, BeginDrag, FinishDrag, ClickRow, SelectSection, SelectAllVisible
 local menuRows = {}
 local COLOR = {
     keep    = "ff4dd44d",
@@ -61,6 +103,43 @@ local TAG = {
 }
 local FALLBACK_ICON = 134400        -- INV_Misc_QuestionMark
 
+-- Non-ASCII bytes are written as escapes so this file stays plain ASCII.
+local DOT = "\194\183"              -- U+00B7 middle dot
+local DASH = "\226\128\148"         -- U+2014 em dash
+
+-- The order a chip click walks, and the section names the list uses.
+local CYCLE = { "keep", "mail", "auction", "vendor", "look" }
+local SECTION_LABEL = {
+    keep = "Keep", auction = "Auction house", vendor = "Vendor", look = "Look",
+    muted = "Muted",
+}
+-- Item quality (GetItemInfo's 3rd return, stored by Scan as entry.quality) ->
+-- border colour. Poor/common stay a dim hairline: white on every row is noise.
+local QUALITY_RGB = {
+    [2] = { 0.118, 1.000, 0.000 }, [3] = { 0.000, 0.439, 0.867 },
+    [4] = { 0.639, 0.208, 0.933 }, [5] = { 1.000, 0.502, 0.000 },
+    [6] = { 0.902, 0.800, 0.502 }, [7] = { 0.000, 0.800, 1.000 },
+}
+
+-- View state. Session only: a /reload forgets it, SavedVariables never see it.
+local collapsed = {}                -- section key -> true
+local mutedVerdict = {}             -- verdict -> true (dimmed, listed under "Muted")
+local filterText = ""               -- lower-cased, trimmed
+local selected = {}                 -- itemID -> true (session-only, never in SavedVariables)
+local lastClickedID, lastClickedRowIdx
+local visibleRows = {}              -- { itemID, widget, isMuted } in draw order
+local pressDown                     -- { row, x, y } (screen px) while LeftButton is held on a row
+local pendingDrag                   -- row whose drag has started but not yet moved 4px
+local dragActive = false            -- true once the drag ghost is up
+local dragRow                       -- the row the active drag started on
+local suppressClick = false         -- a drag already settled this press: its mouse-up is not a click
+local DRAG_PX = 4                   -- a press that moves less than this many px is a click, not a drag
+local lastDrop = "none"             -- what the last drop did (or why it did nothing); /qm debug reads it
+local data                          -- the last Analyze() result (what Render draws)
+local layout                        -- what the last Render() drew (tests + /qm debug)
+local warnedNoMail = false          -- the "no mail target" notice is said once
+local mailAutoOpened = false        -- the mailbox put the window up (QM-010): MAIL_CLOSED takes it down
+
 local function Pixel(region)
     local util = rawget(_G, "PixelUtil")
     if util and type(util.GetNearestPixelSize) == "function"
@@ -72,7 +151,7 @@ local function Pixel(region)
 end
 
 local function Solid(parent, layer, sublevel, col, alphaOverride)
-    local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil, sublevel or 0)
+    local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil, math.max(-8, math.min(7, sublevel or 0)))
     t:SetTexture(WHITE8X8)
     t:SetVertexColor(col[1], col[2], col[3], alphaOverride or col[4] or 1)
     return t
@@ -99,6 +178,8 @@ local function AddBorder(target, col, px)
     right:SetPoint("TOPRIGHT", top, "BOTTOMRIGHT", 0, 0)
     right:SetPoint("BOTTOMRIGHT", bottom, "TOPRIGHT", 0, 0)
     right:SetWidth(px)
+
+    return { top, bottom, left, right }
 end
 
 local function Shadow(fs)
@@ -126,26 +207,208 @@ local function Truncate(s, max)
     return s:sub(1, max - 1) .. "..."
 end
 
---- One reusable row: 16px icon at x=8 | 8px gap | single-line name | right-aligned reason.
+local function ShiftDown()
+    local fn = rawget(_G, "IsShiftKeyDown")
+    return type(fn) == "function" and fn() and true or false
+end
+
+local function CtrlDown()
+    local fn = rawget(_G, "IsControlKeyDown")
+    return type(fn) == "function" and fn() and true or false
+end
+
+local function AltDown()
+    local fn = rawget(_G, "IsAltKeyDown")
+    return type(fn) == "function" and fn() and true or false
+end
+
+local function InCombat()
+    local fn = rawget(_G, "InCombatLockdown")
+    if type(fn) ~= "function" then return false end
+    local ok, locked = pcall(fn)
+    return ok and locked and true or false
+end
+
+local function ScaleOf(region)
+    if region and region.GetEffectiveScale then
+        local ok, s = pcall(region.GetEffectiveScale, region)
+        if ok and type(s) == "number" and s > 0 then return s end
+    end
+    return 1
+end
+
+local function CursorPos(region)
+    local fn = rawget(_G, "GetCursorPosition")
+    if type(fn) ~= "function" then return 0, 0 end
+    local ok, x, y = pcall(fn)
+    if not ok or type(x) ~= "number" or type(y) ~= "number" then return 0, 0 end
+    local s = ScaleOf(region)
+    return x / s, y / s
+end
+
+--- The cursor in raw screen pixels (the 4px click-vs-drag test is in pixels,
+--- not in UI units, so it feels the same at any UI scale).
+local function RawCursor()
+    local fn = rawget(_G, "GetCursorPosition")
+    if type(fn) ~= "function" then return 0, 0 end
+    local ok, x, y = pcall(fn)
+    if not ok or type(x) ~= "number" or type(y) ~= "number" then return 0, 0 end
+    return x, y
+end
+
+--- Has the cursor moved DRAG_PX or more since the press that started on `row`?
+local function MovedEnough(press)
+    if not press then return true end        -- no press recorded (OnDragStart on its own): it IS a drag
+    local x, y = RawCursor()
+    local dx, dy = x - press.x, y - press.y
+    return (dx * dx + dy * dy) >= DRAG_PX * DRAG_PX
+end
+
+local function CursorInWindow()
+    if not frame then return false end
+    local getL, getR, getB, getT = frame.GetLeft, frame.GetRight, frame.GetBottom, frame.GetTop
+    if not (getL and getR and getB and getT) then return true end
+    local okL, l = pcall(getL, frame)
+    local okR, r = pcall(getR, frame)
+    local okB, b = pcall(getB, frame)
+    local okT, t = pcall(getT, frame)
+    if not (okL and okR and okB and okT and l and r and b and t) then return true end
+    local cx, cy = CursorPos(frame)
+    return cx >= l and cx <= r and cy >= b and cy <= t
+end
+
+-- Forever 16001 uses GetMouseFoci() (returns a table); keep GetMouseFocus as
+-- a fallback via rawget for legacy stubs.
+local function MouseFoci()
+    local fn = rawget(_G, "GetMouseFoci")
+    if type(fn) == "function" then
+        local ok, list = pcall(fn)
+        if ok and type(list) == "table" then return list end
+    end
+    local legacy = rawget(_G, "GetMouseFocus")
+    if type(legacy) == "function" then
+        local ok, f = pcall(legacy)
+        if ok and f then return { f } end
+    end
+    return {}
+end
+
+--- What the list calls a row's verdict: anything unknown reads as "look".
+local function VerdictOf(row)
+    local v = type(row) == "table" and row.verdict
+    if COLOR[v] then return v end
+    return "look"
+end
+
+--- "aarrggbb" -> r, g, b in 0..1.
+local function HexRGB(hex)
+    local r, g, b = tostring(hex):match("^%x%x(%x%x)(%x%x)(%x%x)$")
+    return tonumber(r or "ff", 16) / 255, tonumber(g or "ff", 16) / 255, tonumber(b or "ff", 16) / 255
+end
+
+--- A 44x18 flat chip. `kind` "Button" is clickable; "Frame" only draws (it
+--- must not eat the click meant for the section header under it).
+local function MakeChip(parent, kind)
+    local chip = CreateFrame(kind, nil, parent)
+    chip:SetSize(CHIP_W, CHIP_H)
+
+    chip.bg = Solid(chip, "BACKGROUND", -4, C.panelAlt)
+    chip.bg:SetAllPoints(chip)
+    AddBorder(chip, C.border, Pixel(chip))
+
+    chip.label = chip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    chip.label:SetPoint("CENTER", chip, "CENTER", 0, 0)
+    chip.label:SetJustifyH("CENTER")
+    chip.label:SetWordWrap(false)
+    Shadow(chip.label)
+
+    if kind == "Button" then
+        local hl = chip:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetTexture(WHITE8X8)
+        hl:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
+        hl:SetAllPoints(chip)
+        -- QM-013: pressed wash while the button is held (verdict colours are
+        -- untouched -- PaintChip keeps repainting them).
+        if ns.Skin then ns.Skin.ChipPress(chip) end
+    elseif chip.EnableMouse then
+        chip:EnableMouse(false)
+    end
+    return chip
+end
+
+--- TAG[verdict] in COLOR[verdict], on a faint wash of the same colour.
+local function PaintChip(chip, verdict)
+    local color = COLOR[verdict] or COLOR.look
+    chip.label:SetText(("|c%s%s|r"):format(color, TAG[verdict] or "?"))
+    local r, g, b = HexRGB(color)
+    chip.bg:SetVertexColor(r, g, b, 0.16)
+end
+
+local function ChipTip(chip, lines)
+    chip:SetScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        for _, line in ipairs(lines) do
+            GameTooltip:AddLine(line, C.textDim[1], C.textDim[2], C.textDim[3])
+        end
+        if InCombat() then
+            GameTooltip:AddLine("Disabled in combat", C.textMuted[1], C.textMuted[2], C.textMuted[3])
+        end
+        GameTooltip:Show()
+    end)
+    chip:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+end
+
+--- One reusable row: 16px icon (quality border) | name + xN | reason | verdict
+--- chip. Word wrap OFF everywhere. Positioned by Render, not here.
 local function RowAt(i)
     local row = rowPool[i]
     if not row then
         row = CreateFrame("Frame", nil, content)
         row:SetSize(CONTENT_W, ROW_H)
         row:EnableMouse(true)
+        row:RegisterForDrag("LeftButton")
 
         local hl = row:CreateTexture(nil, "HIGHLIGHT")
         hl:SetTexture(WHITE8X8)
         hl:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
         hl:SetAllPoints(row)
 
+        row.selBg = Solid(row, "BACKGROUND", -5, C.selBg)
+        row.selBg:SetAllPoints(row)
+        row.selBg:Hide()
+        row.selBorder = AddBorder(row, C.accent, Pixel(row))
+        for _, edge in ipairs(row.selBorder) do edge:Hide() end
+
+        -- 18px quality-coloured square behind a 16px icon = a 1px border.
+        row.iconBorder = Solid(row, "BORDER", 0, { 1, 1, 1, 1 })
+        row.iconBorder:SetSize(18, 18)
+        row.iconBorder:SetPoint("LEFT", row, "LEFT", 8, 0)
+
         row.icon = row:CreateTexture(nil, "ARTWORK")
         row.icon:SetSize(16, 16)
-        row.icon:SetPoint("LEFT", row, "LEFT", 8, 0)
+        row.icon:SetPoint("LEFT", row, "LEFT", 9, 0)
         row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 
+        -- The verdict chip: left-click = next verdict, shift = previous,
+        -- right-click = the same menu as right-clicking the row.
+        row.chip = MakeChip(row, "Button")
+        row.chip:SetPoint("RIGHT", row, "RIGHT", -10, 0)
+        row.chip:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        row.chip:SetScript("OnClick", function(_, button)
+            if button == "RightButton" then
+                if OpenMenu then OpenMenu(row) end
+            else
+                Main.ClickChip(row, ShiftDown())
+            end
+        end)
+        ChipTip(row.chip, { "Click: next verdict   Shift-click: previous",
+            "Right-click: more choices" })
+
         row.reason = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        row.reason:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+        row.reason:SetPoint("RIGHT", row.chip, "LEFT", -8, 0)
         row.reason:SetWidth(REASON_W)
         row.reason:SetJustifyH("RIGHT")
         row.reason:SetWordWrap(false)
@@ -162,6 +425,18 @@ local function RowAt(i)
         row.label:SetTextColor(C.text[1], C.text[2], C.text[3])
         Shadow(row.label)
 
+        -- QM-012: what the destination already holds, under the item name. A
+        -- hint only -- it never hides a row or blocks a click. Empty and hidden
+        -- unless the last scan found a stocked target for this mail row.
+        row.hint = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        row.hint:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -1)
+        row.hint:SetPoint("RIGHT", row.reason, "LEFT", -8, 0)
+        row.hint:SetJustifyH("LEFT")
+        row.hint:SetWordWrap(false)
+        row.hint:SetNonSpaceWrap(false)
+        row.hint:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+        row.hint:Hide()
+
         row:SetScript("OnEnter", function(self)
             local e = self.__entry
             if not e or not GameTooltip then return end
@@ -172,37 +447,474 @@ local function RowAt(i)
                 GameTooltip:AddLine(Name_of(e), 1, 1, 1)
             end
             GameTooltip:AddLine(tostring(self.__reason or ""), C.textDim[1], C.textDim[2], C.textDim[3])
+            if type(self.__hint) == "string" then
+                GameTooltip:AddLine(self.__hint, C.textDim[1], C.textDim[2], C.textDim[3])
+            end
             GameTooltip:Show()
         end)
         row:SetScript("OnLeave", function()
             if GameTooltip then GameTooltip:Hide() end
         end)
+        row:SetScript("OnMouseDown", function(self, button)
+            if button == "LeftButton" then
+                local x, y = RawCursor()
+                pressDown = { row = self, x = x, y = y }
+                suppressClick = false
+            end
+        end)
+        -- The engine says "a drag started". Under 4px of movement it is still
+        -- a click in the making: wait for the cursor to move (dragWatcher), or
+        -- for the release, which then counts as a click.
+        row:SetScript("OnDragStart", function(self)
+            if InCombat() then return end
+            if self.chip and self.chip.IsMouseOver and self.chip:IsMouseOver() then return end
+            if pressDown and pressDown.row == self and not MovedEnough(pressDown) then
+                pendingDrag = self
+                if dragWatcher then dragWatcher:Show() end
+                return
+            end
+            if BeginDrag then BeginDrag(self) end
+        end)
+        row:SetScript("OnDragStop", function(self)
+            if FinishDrag then FinishDrag(self) end
+        end)
+        -- The engine may deliver OnMouseUp before or after OnDragStop; whichever
+        -- comes first settles the press, the other one finds nothing to do.
         row:SetScript("OnMouseUp", function(self, button)
-            if button == "RightButton" and OpenMenu then
-                OpenMenu(self)
-            elseif button == "LeftButton" and HideMenu then
-                HideMenu()
+            if button == "RightButton" then
+                pressDown, pendingDrag = nil, nil
+                if OpenMenu then OpenMenu(self) end
+            elseif button == "LeftButton" then
+                if dragActive or pendingDrag == self then
+                    if FinishDrag then FinishDrag(self) end
+                elseif not suppressClick then
+                    if HideMenu then HideMenu() end
+                    if ClickRow then ClickRow(self) end
+                end
+                suppressClick = false
+                pressDown = nil
+                if dragWatcher then dragWatcher:Hide() end
+            end
+        end)
+        row:SetScript("OnHide", function(self)
+            if pressDown and pressDown.row == self then pressDown = nil end
+            if pendingDrag == self then
+                pendingDrag = nil
+                if dragWatcher then dragWatcher:Hide() end
             end
         end)
 
         rowPool[i] = row
     end
-    row:ClearAllPoints()
-    row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(i - 1) * ROW_H)
     return row
 end
 
--- Mail-bearing rows first (that is what the window is for), then AH-worthy
--- items, then keeps, then vendorable items, then the left-overs.
-local function Order(rows)
-    local groups = { mail = {}, auction = {}, keep = {}, vendor = {}, look = {} }
-    for _, r in ipairs(rows) do
-        local g = groups[r.verdict] or groups.look
-        g[#g + 1] = r
+--- One reusable section header: caret | chip | label | (count). A click folds
+--- or unfolds the section; shift-click selects all rows in that section.
+local function HeaderAt(i)
+    local h = headerPool[i]
+    if not h then
+        h = CreateFrame("Button", nil, content)
+        h:SetSize(CONTENT_W, HEAD_ROW_H)
+        h.__isSectionHeader = true
+
+        local bg = Solid(h, "BACKGROUND", -3, C.panelAlt)
+        bg:SetAllPoints(h)
+        local hl = h:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetTexture(WHITE8X8)
+        hl:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
+        hl:SetAllPoints(h)
+
+        -- QM-017: Hairline's open chevron with its dart (UI/Skin.lua), not a text
+        -- glyph. The FontString below stays as the fallback if the skin layer is
+        -- ever absent; PaintHeader turns whichever one exists.
+        if ns.Skin and ns.Skin.Caret then
+            h.caret = ns.Skin.Caret(h)
+        else
+            h.caret = h:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            h.caret:SetPoint("LEFT", h, "LEFT", 12, 0)
+            h.caret:SetWidth(12)
+            h.caret:SetJustifyH("LEFT")
+            h.caret:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+        end
+
+        h.chip = MakeChip(h, "Frame")
+        h.chip:SetPoint("LEFT", h, "LEFT", 30, 0)
+
+        h.label = h:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        h.label:SetPoint("LEFT", h.chip, "RIGHT", 12, 0)
+        h.label:SetJustifyH("LEFT")
+        h.label:SetWordWrap(false)
+        h.label:SetTextColor(C.text[1], C.text[2], C.text[3])
+        Shadow(h.label)
+
+        h.count = h:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        h.count:SetPoint("LEFT", h.label, "RIGHT", 6, 0)
+        h.count:SetJustifyH("LEFT")
+        h.count:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+
+        -- QM-013: a faint accent rule under the header and a pill behind the
+        -- count. The label, caret, chip and click handler stay QM-008's own.
+        if ns.Skin then ns.Skin.HeaderPolish(h) end
+
+        h:SetScript("OnClick", function(self)
+            local key = self.__key
+            if not key then return end
+            if filterBox and filterBox.HasFocus and filterBox:HasFocus() then
+                filterBox:ClearFocus()
+            end
+            if HideMenu then HideMenu() end
+            if ShiftDown() then
+                if SelectSection then SelectSection(self.__rows) end
+                return
+            end
+            if collapsed[key] then collapsed[key] = nil else collapsed[key] = true end
+            Render()
+        end)
+        -- QM-018: a bag item released here classifies it for this section (the
+        -- stock OnReceiveDrag drop script; the handler is Main.HeaderDrop).
+        h:SetScript("OnReceiveDrag", function(self) Main.HeaderDrop(self) end)
+        headerPool[i] = h
     end
+    return h
+end
+
+-- ---------------------------------------------------------- the chip cycle
+
+local function MailboxOpen()
+    local f = rawget(_G, "MailFrame") or rawget(_G, "SendMailFrame")
+    if type(f) ~= "table" then return false end
+    local ok, shown = pcall(f.IsShown, f)
+    return ok and shown and true or false
+end
+
+--- Who a chip click mails an item to: the profession toon for a trade good,
+--- else the bank alt, else any other configured toon. Never the toon you are
+--- on. nil = no role is configured, so MAIL cannot be offered.
+local function MailTargetFor(entry)
+    local me = ns.PlayerName and ns.PlayerName() or ""
+    local function usable(name)
+        return type(name) == "string" and name ~= "" and not ns.SameToon(name, me)
+    end
+    local roleKey = Professions and entry.classID == Professions.TRADE_GOODS
+        and Professions.SUBCLASS_TO_ROLE[entry.subclassID]
+    if roleKey then
+        local toon = Alts:Toon(roleKey)
+        if usable(toon) then return toon end
+    end
+    local bank = Alts:Bank()
+    if usable(bank) then return bank end
+    for _, role in ipairs(Alts:Assigned()) do
+        if usable(role.name) then return role.name end
+    end
+    return nil
+end
+
+--- Where one chip click takes an item: verdict, mailTarget (nil unless mail).
+--- Keep -> Mail -> AH -> Vendor -> Look -> Keep; shift walks it backwards.
+--- MAIL is skipped (and said so once) when no toon can receive. nil = nowhere.
+function Main.NextVerdict(entry, current, backwards)
+    local at
+    for i, v in ipairs(CYCLE) do
+        if v == current then at = i end
+    end
+    at = at or #CYCLE                   -- unknown: the first forward click lands on keep
+    local step = backwards and -1 or 1
+    for _ = 1, #CYCLE - 1 do
+        at = ((at - 1 + step) % #CYCLE) + 1
+        local v = CYCLE[at]
+        if v == "mail" then
+            local to = MailTargetFor(type(entry) == "table" and entry or {})
+            if to then return "mail", to end
+            if not warnedNoMail then
+                warnedNoMail = true
+                ns.Print("no mail target is set, so the chip skips MAIL. Name a toon in Who is who (/qms) to turn it on.")
+            end
+        else
+            return v
+        end
+    end
+    return nil
+end
+
+--- Mail targets configured in Who is who (ns.db.roles), bank alt first,
+--- never the character you are on.
+local function MailCandidates()
+    local out, seen = {}, {}
+    local me = ns.PlayerName and ns.PlayerName() or ""
+    local function add(name)
+        if type(name) ~= "string" then return end
+        name = name:match("^%s*(.-)%s*$"):gsub("%s+", " ")
+        if name == "" or ns.SameToon(name, me) then return end
+        local key = name:lower()
+        if seen[key] then return end
+        seen[key] = true
+        out[#out + 1] = name
+    end
+    local bank = Alts and Alts:Bank()
+    if bank then add(bank) end
+    if Alts and Alts.Assigned then
+        for _, role in ipairs(Alts:Assigned()) do add(role.name) end
+    end
+    if type(ns.db) == "table" and type(ns.db.roles) == "table" then
+        local keys = {}
+        for k in pairs(ns.db.roles) do keys[#keys + 1] = tostring(k) end
+        table.sort(keys)
+        for _, k in ipairs(keys) do add(ns.db.roles[k]) end
+    end
+    return out
+end
+Main.MailCandidates = MailCandidates
+
+--- One function used by everything (chip, menu, bulk bar, drag): loops
+--- Judge:SetOverride, one Refresh() at the end, and one summary chat line
+--- ("12 items -> mail to Coppergate"). Returns how many items took the verdict.
+--- `singleLabel` keeps the one-item line the chip always printed ("Linen -> AH").
+local DEST_WORD = { keep = "keep", auction = "AH", vendor = "vendor", look = "look" }
+function ns.ApplyVerdict(itemIDs, verdict, to, singleLabel)
+    if type(itemIDs) ~= "table" or #itemIDs == 0 then return 0 end
+    local judge = ns.Judge or Judge
+    if not (judge and judge.SetOverride) then return 0 end
+    local applied, refused, lastWhy, seen = 0, 0, nil, {}
+    for _, id in ipairs(itemIDs) do
+        if not seen[id] then
+            seen[id] = true
+            local ok, why = judge:SetOverride(id, verdict, to)
+            if ok then
+                applied = applied + 1
+            else
+                refused = refused + 1
+                lastWhy = why
+            end
+        end
+    end
+    if applied == 0 then
+        if lastWhy then ns.Print(lastWhy) end
+        return 0
+    end
+    if Main.Refresh then Main.Refresh() end
+    local tail = refused > 0 and (" (%d refused: %s)"):format(refused, tostring(lastWhy)) or ""
+    if applied == 1 and refused == 0 and type(singleLabel) == "string" and singleLabel ~= "" then
+        local tag = TAG[verdict] or tostring(verdict)
+        ns.Print(("%s -> %s%s"):format(singleLabel, tag, to and (" " .. to) or ""))
+    else
+        local dest = (verdict == "mail" and to) and ("mail to " .. tostring(to))
+            or DEST_WORD[verdict] or tostring(verdict)
+        ns.Print(("%d %s -> %s%s"):format(applied, applied == 1 and "item" or "items", dest, tail))
+    end
+    return applied
+end
+
+--- A chip click on a row: set the override, then redraw. The item lands in its
+--- new section on that Refresh. Disabled in combat.
+function Main.ClickChip(row, backwards)
+    if InCombat() then return end
+    local e = row and row.__entry
+    if type(e) ~= "table" or not e.itemID then return end
+    local verdict, to = Main.NextVerdict(e, row.__verdict, backwards)
+    if not verdict then return end
+    if HideMenu then HideMenu() end
+    ns.ApplyVerdict({ e.itemID }, verdict, to, Name_of(e))
+end
+
+-- ------------------------------------------------------------ the numbers
+
+--- Run a function without its ns.Call misses moving the /qm debug counters.
+local function Quiet(fn, ...)
+    if type(ns.Silent) == "function" then return ns.Silent(fn, ...) end
+    return pcall(fn, ...)
+end
+
+--- Mail targets of a verdict list, biggest pile first (ties: name), and the
+--- row count per target. A mail row with no target files under "?".
+local function MailTargets(rows)
+    local targets, counts = {}, {}
+    for _, r in ipairs(rows) do
+        if VerdictOf(r) == "mail" then
+            local to = (type(r.to) == "string" and r.to ~= "") and r.to or "?"
+            if not counts[to] then
+                counts[to] = 0
+                targets[#targets + 1] = to
+            end
+            counts[to] = counts[to] + 1
+        end
+    end
+    table.sort(targets, function(a, b)
+        if counts[a] ~= counts[b] then return counts[a] > counts[b] end
+        return a:lower() < b:lower()
+    end)
+    return targets, counts
+end
+
+--- Count one scan: per-verdict totals, mail piles, and what the AH + vendor
+--- piles are worth when a price is known. An "item" is one bag stack, which is
+--- what a row is.
+---
+--- QM-016: quest items are not in any count unless the player asked for them.
+--- The window draws, the summary bar, the mail piles and the header counts all
+--- read this one list, so they cannot disagree; /qm debug walks Judge.last
+--- instead and still shows every row (state truth).
+local function ShownRows(rows)
+    if ns.db.showQuestItems or type(rows) ~= "table" then return rows end
     local out = {}
-    for _, key in ipairs({ "mail", "auction", "keep", "vendor", "look" }) do
-        for _, r in ipairs(groups[key]) do out[#out + 1] = r end
+    for _, r in ipairs(rows) do
+        if not (type(r) == "table" and r.questItem) then out[#out + 1] = r end
+    end
+    return out
+end
+
+--- QM-017: one display row per itemID per destination. The stacks are summed
+--- (group.total) and counted (group.stacks); the row keeps the first stack's
+--- entry, so its icon, link, name and quality are that item's, once.
+--- DISPLAY ONLY. Judge still emits one row per stack, /qm debug still walks every
+--- stack, and Fill re-scans the bags and mails stack by stack -- nothing here
+--- mails, moves, destroys or rescans. Keyed on itemID + verdict + to, so a group
+--- only merges rows that were already going to the same section; muted sections
+--- are applied after this, in BuildSections.
+local function GroupRows(rows)
+    local out, byKey = {}, {}
+    for _, r in ipairs(rows) do
+        local e = type(r.entry) == "table" and r.entry or {}
+        local key
+        if e.itemID ~= nil then
+            key = tostring(e.itemID) .. "|" .. VerdictOf(r) .. "|" .. tostring(r.to)
+        end
+        local g = key and byKey[key] or nil
+        if g and type(g.group) == "table" then
+            g.group.stacks = g.group.stacks + 1
+            g.group.total = g.group.total + (tonumber(e.count) or 1)
+        else
+            -- A junk row (a string, an empty table) is passed through untouched:
+            -- the window already tolerates it, and grouping must not add a way
+            -- to throw on a bad scan.
+            local copy = r
+            if type(r) == "table" then
+                copy = {}
+                for k, v in pairs(r) do copy[k] = v end
+                copy.group = { stacks = 1, total = tonumber(e.count) or 1 }
+            end
+            out[#out + 1] = copy
+            if key and type(copy) == "table" then byKey[key] = copy end
+        end
+    end
+    return out
+end
+
+--- The coin the AH + vendor piles are worth, summed over every BAG STACK (a
+--- group's second stack still sells for its own coin, so this reads the
+--- ungrouped rows and keeps the money exact).
+local function PileValue(rows)
+    local value = 0
+    for _, r in ipairs(rows) do
+        local v = VerdictOf(r)
+        local e = type(r.entry) == "table" and r.entry or {}
+        if v == "auction" and ns.Prices and ns.Prices.Compare then
+            -- net after the AH cut for the whole stack; present even when the
+            -- verdict was forced and the price rule would not have chosen it.
+            local ok, _, net = Quiet(ns.Prices.Compare, ns.Prices, e)
+            if ok and tonumber(net) and tonumber(net) > 0 then value = value + tonumber(net) end
+        elseif v == "vendor" then
+            value = value + (tonumber(e.sellPrice) or 0) * (tonumber(e.count) or 1)
+        end
+    end
+    return value
+end
+
+local function Analyze(rows)
+    local all = ShownRows(rows)
+    rows = GroupRows(all)
+    local d = { rows = rows, total = #rows, value = 0,
+        counts = { keep = 0, mail = 0, auction = 0, vendor = 0, look = 0 } }
+    for _, r in ipairs(rows) do
+        local v = VerdictOf(r)
+        d.counts[v] = d.counts[v] + 1
+    end
+    d.value = PileValue(all)
+    d.targets, d.targetCount = MailTargets(rows)
+    return d
+end
+
+--- "58 items . keep 12 . mail 31 (Coppergate 18, Brigid 13) . AH 4 . vendor 6
+--- . look 5 . ~14g 22s" -- the whole bag, never the filtered view.
+local function SummaryText(d)
+    local n = d.total
+    if n == 0 then return "0 items" end
+    local mail = ("mail %d"):format(d.counts.mail)
+    if d.counts.mail > 0 then
+        local parts = {}
+        for _, to in ipairs(d.targets) do
+            parts[#parts + 1] = ("%s %d"):format(to, d.targetCount[to])
+        end
+        mail = mail .. " (" .. table.concat(parts, ", ") .. ")"
+    end
+    local out = {
+        n == 1 and "1 item" or ("%d items"):format(n),
+        ("keep %d"):format(d.counts.keep),
+        mail,
+        ("AH %d"):format(d.counts.auction),
+        ("vendor %d"):format(d.counts.vendor),
+        ("look %d"):format(d.counts.look),
+    }
+    if d.value > 0 and ns.Prices and ns.Prices.Money then
+        out[#out + 1] = "~" .. ns.Prices.Money(d.value)
+    end
+    return table.concat(out, " " .. DOT .. " ")
+end
+
+--- Rows inside a section: by name, then bag position, so a row keeps its place
+--- while its neighbours change.
+local function SortRows(list)
+    table.sort(list, function(a, b)
+        local ae = type(a.entry) == "table" and a.entry or {}
+        local be = type(b.entry) == "table" and b.entry or {}
+        local an, bn = Name_of(ae):lower(), Name_of(be):lower()
+        if an ~= bn then return an < bn end
+        local ab, bb = tonumber(ae.bag) or 0, tonumber(be.bag) or 0
+        if ab ~= bb then return ab < bb end
+        return (tonumber(ae.slot) or 0) < (tonumber(be.slot) or 0)
+    end)
+end
+
+--- The sections to draw, in order: Keep, Mail to <toon> (biggest pile first),
+--- AH, Vendor, Look, then Muted. Only rows that pass the name filter are in
+--- them; a muted verdict's rows go to Muted instead of their own section.
+--- Muted rows are dimmed and still listed, never hidden.
+local function BuildSections(d)
+    local byKey = {}
+    local function section(key, verdict, label, to)
+        local s = byKey[key]
+        if not s then
+            s = { key = key, verdict = verdict, label = label, to = to, rows = {} }
+            byKey[key] = s
+        end
+        return s
+    end
+    for _, r in ipairs(d.rows) do
+        local e = type(r.entry) == "table" and r.entry or {}
+        if filterText == "" or Name_of(e):lower():find(filterText, 1, true) then
+            local v = VerdictOf(r)
+            local s
+            if mutedVerdict[v] then
+                s = section("muted", "muted", SECTION_LABEL.muted)
+            elseif v == "mail" then
+                local to = (type(r.to) == "string" and r.to ~= "") and r.to or "?"
+                s = section("mail:" .. to, "mail", "Mail to " .. to, to)
+            else
+                s = section(v, v, SECTION_LABEL[v])
+            end
+            s.rows[#s.rows + 1] = r
+        end
+    end
+    local seq = { "keep" }
+    for _, to in ipairs(d.targets) do seq[#seq + 1] = "mail:" .. to end
+    for _, key in ipairs({ "auction", "vendor", "look", "muted" }) do seq[#seq + 1] = key end
+    local out = {}
+    for _, key in ipairs(seq) do
+        local s = byKey[key]
+        if s then
+            SortRows(s.rows)
+            out[#out + 1] = s
+        end
     end
     return out
 end
@@ -213,8 +925,13 @@ end
 
 local MENU_ROW_H = 22
 
+HideBulkMailMenu = function()
+    if bulkMailMenu then bulkMailMenu:Hide() end
+end
+
 HideMenu = function()
     if menu then menu:Hide() end
+    HideBulkMailMenu()
 end
 
 local function EnsureMenu()
@@ -347,35 +1064,60 @@ end
 OpenMenu = function(row)
     local entry = row.__entry
     if not entry or not entry.itemID then return end
+    if HideBulkMailMenu then HideBulkMailMenu() end
     local m = EnsureMenu()
     local options = {}
     local function add(label, fn) options[#options + 1] = { label = label, fn = fn } end
+    local single = Name_of(entry)
 
-    add("Keep it", function() Judge:SetOverride(entry.itemID, "keep") end)
+    add("Keep it", function()
+        if InCombat() then return end
+        HideMenu()
+        ns.ApplyVerdict({ entry.itemID }, "keep", nil, single)
+    end)
     add("Keep N here...", function() OpenKeepPrompt(row) end)
 
     local bank = Alts:Bank()
     if bank then
         add("Mail to " .. bank .. " (bank)", function()
-            local ok, why = Judge:SetOverride(entry.itemID, "mail", bank)
-            if not ok then ns.Print(why) end
+            if InCombat() then return end
+            HideMenu()
+            ns.ApplyVerdict({ entry.itemID }, "mail", bank, single)
         end)
     end
     for _, role in ipairs(Alts:Assigned()) do
         if role.name ~= bank then
             add("Mail to " .. role.name, function()
-                local ok, why = Judge:SetOverride(entry.itemID, "mail", role.name)
-                if not ok then ns.Print(why) end
+                if InCombat() then return end
+                HideMenu()
+                ns.ApplyVerdict({ entry.itemID }, "mail", role.name, single)
             end)
         end
     end
-    add("Leave it", function() Judge:SetOverride(entry.itemID, "look") end)
-    add("Sell on the AH", function() Judge:SetOverride(entry.itemID, "auction") end)
-    add("Vendor it", function() Judge:SetOverride(entry.itemID, "vendor") end)
+    add("Leave it", function()
+        if InCombat() then return end
+        HideMenu()
+        ns.ApplyVerdict({ entry.itemID }, "look", nil, single)
+    end)
+    add("Sell on the AH", function()
+        if InCombat() then return end
+        HideMenu()
+        ns.ApplyVerdict({ entry.itemID }, "auction", nil, single)
+    end)
+    add("Vendor it", function()
+        if InCombat() then return end
+        HideMenu()
+        ns.ApplyVerdict({ entry.itemID }, "vendor", nil, single)
+    end)
 
     local overrides = ns.db.overrides
     if type(overrides) == "table" and overrides[entry.itemID] then
-        add("Automatic again", function() Judge:ClearOverride(entry.itemID) end)
+        add("Automatic again", function()
+            if InCombat() then return end
+            Judge:ClearOverride(entry.itemID)
+            HideMenu()
+            if Main.Refresh then Main.Refresh() end
+        end)
     end
 
     for i, opt in ipairs(options) do
@@ -383,8 +1125,6 @@ OpenMenu = function(row)
         r.label:SetText(opt.label)
         r:SetScript("OnClick", function()
             opt.fn()
-            HideMenu()
-            Refresh()
         end)
         r:Show()
     end
@@ -408,55 +1148,970 @@ OpenMenu = function(row)
     m:Show()
 end
 
+--- Selection visual on one pooled row (1px accent border + lighter background).
+local function PaintRowSelection(row, isSel)
+    if row.selBg then
+        if isSel then row.selBg:Show() else row.selBg:Hide() end
+    end
+    if row.selBorder then
+        for _, edge in ipairs(row.selBorder) do
+            if isSel then edge:Show() else edge:Hide() end
+        end
+    end
+end
+
+local function SelectedCount()
+    local n = 0
+    for _ in pairs(selected) do n = n + 1 end
+    return n
+end
+
+local function SelectedIDs()
+    local out, seen = {}, {}
+    if data and type(data.rows) == "table" then
+        for _, r in ipairs(data.rows) do
+            local id = type(r.entry) == "table" and r.entry.itemID
+            if id and selected[id] and not seen[id] then
+                seen[id] = true
+                out[#out + 1] = id
+            end
+        end
+    end
+    local extra = {}
+    for id in pairs(selected) do
+        if not seen[id] then extra[#extra + 1] = id end
+    end
+    table.sort(extra)
+    for _, id in ipairs(extra) do out[#out + 1] = id end
+    return out
+end
+
+function Main.SelectedIDs() return SelectedIDs() end
+function Main.IsSelected(itemID) return selected[itemID] == true end
+--- What the last drag did, or why it did nothing ("none" until one has ended).
+function Main.DropInfo() return lastDrop end
+function Main.ClearSelection()
+    selected = {}
+    lastClickedID, lastClickedRowIdx = nil, nil
+    if SyncSelectionUI then SyncSelectionUI() end
+end
+
+local function ApplyBottomAnchors(bulkShown)
+    if not (frame and scroll and hintFS) then return end
+    local extra = bulkShown and BULK_H or 0
+    hintFS:ClearAllPoints()
+    hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 16, FOOT_H + extra + 9)
+    hintFS:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, FOOT_H + extra + 9)
+    scroll:ClearAllPoints()
+    scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -LIST_TOP)
+    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, FOOT_H + extra + 26)
+    if scroll.UpdateScrollChildRect then scroll:UpdateScrollChildRect() end
+    if scroll.GetVerticalScrollRange then
+        local range = tonumber(scroll:GetVerticalScrollRange()) or 0
+        if (tonumber(scroll:GetVerticalScroll()) or 0) > range then
+            scroll:SetVerticalScroll(range)
+        end
+    end
+end
+
+local function SyncBulkButtons()
+    if not bulkBar then return end
+    local inCombat = InCombat()
+    local hasMailTarget = #MailCandidates() > 0
+    for _, b in ipairs(bulkButtons) do
+        if b == bulkMailBtn then
+            local ok = (not inCombat) and hasMailTarget
+            if b.SetEnabled then b:SetEnabled(ok) end
+            b:SetAlpha(ok and 1 or 0.45)
+            local col = ok and C.text or C.textMuted
+            b.label:SetTextColor(col[1], col[2], col[3])
+            if inCombat then
+                b.__disabledReason = "Disabled in combat"
+            elseif not hasMailTarget then
+                b.__disabledReason = "No mail target configured in Who is who (/qms)"
+            else
+                b.__disabledReason = nil
+            end
+        else
+            local ok = not inCombat
+            if b.SetEnabled then b:SetEnabled(ok) end
+            b:SetAlpha(ok and 1 or 0.45)
+            local col = ok and C.text or C.textMuted
+            b.label:SetTextColor(col[1], col[2], col[3])
+            b.__disabledReason = inCombat and "Disabled in combat" or nil
+        end
+    end
+end
+
+local function SyncCombatState()
+    local inCombat = InCombat()
+    for _, r in ipairs(rowPool) do
+        if r.chip then
+            if r.chip.SetEnabled then r.chip:SetEnabled(not inCombat) end
+            r.chip:SetAlpha(inCombat and 0.45 or 1)
+        end
+    end
+    SyncBulkButtons()
+end
+
+UpdateBulkBar = function()
+    if not bulkBar then return end
+    local n = SelectedCount()
+    local show = n >= 1
+    if bulkLabel then
+        bulkLabel:SetText(("%d selected ->"):format(n))
+    end
+    local wasShown = bulkBar:IsShown() and true or false
+    if show then
+        bulkBar:Show()
+    else
+        bulkBar:Hide()
+        HideBulkMailMenu()
+    end
+    SyncBulkButtons()
+    if wasShown ~= show then
+        ApplyBottomAnchors(show)
+    end
+    if layout then layout.selected = n end
+end
+
+SyncSelectionUI = function()
+    for _, w in ipairs(rowPool) do
+        if w:IsShown() then
+            local e = w.__entry
+            local id = type(e) == "table" and e.itemID
+            PaintRowSelection(w, id ~= nil and selected[id] == true)
+        end
+    end
+    UpdateBulkBar()
+end
+
+ClickRow = function(row)
+    local e = row and row.__entry
+    if type(e) ~= "table" or not e.itemID then return end
+    if filterBox and filterBox.HasFocus and filterBox:HasFocus() then
+        filterBox:ClearFocus()
+    end
+    local id = e.itemID
+    local shift, ctrl = ShiftDown(), CtrlDown()
+
+    local targetIdx = row.__rowIdx
+    if not (targetIdx and visibleRows[targetIdx] and visibleRows[targetIdx].itemID == id) then
+        targetIdx = nil
+        for idx, vr in ipairs(visibleRows) do
+            if vr.widget == row or (not targetIdx and vr.itemID == id) then
+                targetIdx = idx
+                if vr.widget == row then break end
+            end
+        end
+    end
+
+    if shift then
+        local anchorIdx
+        if lastClickedRowIdx and visibleRows[lastClickedRowIdx]
+            and visibleRows[lastClickedRowIdx].itemID == lastClickedID then
+            anchorIdx = lastClickedRowIdx
+        elseif lastClickedID then
+            for idx, vr in ipairs(visibleRows) do
+                if vr.itemID == lastClickedID then anchorIdx = idx break end
+            end
+        end
+        if anchorIdx and targetIdx then
+            local lo, hi = math.min(anchorIdx, targetIdx), math.max(anchorIdx, targetIdx)
+            for idx = lo, hi do
+                local vr = visibleRows[idx]
+                -- Dimmed (muted) rows are left out of a range, unless they are
+                -- one of its two ends: you did not point at them.
+                if vr and vr.itemID and (not vr.isMuted or idx == anchorIdx or idx == targetIdx) then
+                    selected[vr.itemID] = true
+                end
+            end
+        else
+            selected[id] = true
+        end
+    elseif ctrl then
+        if selected[id] then selected[id] = nil else selected[id] = true end
+    else
+        selected = { [id] = true }
+    end
+    lastClickedID = id
+    lastClickedRowIdx = targetIdx
+    SyncSelectionUI()
+end
+
+SelectSection = function(rows)
+    if type(rows) ~= "table" then return end
+    local firstID, lastID
+    selected = {}
+    for _, r in ipairs(rows) do
+        local id = type(r) == "table" and type(r.entry) == "table" and r.entry.itemID
+        if id then
+            selected[id] = true
+            if not firstID then firstID = id end
+            lastID = id
+        end
+    end
+    lastClickedID = lastID or firstID
+    lastClickedRowIdx = nil
+    SyncSelectionUI()
+end
+
+SelectAllVisible = function()
+    selected = {}
+    local lastID, lastIdx
+    for idx, vr in ipairs(visibleRows) do
+        if not vr.isMuted and vr.itemID then
+            selected[vr.itemID] = true
+            lastID = vr.itemID
+            lastIdx = idx
+        end
+    end
+    lastClickedID = lastID
+    lastClickedRowIdx = lastIdx
+    SyncSelectionUI()
+end
+
+local function OpenBulkMailMenu()
+    if InCombat() then return end
+    local cands = MailCandidates()
+    if #cands == 0 then return end
+    if menu then menu:Hide() end
+    if not bulkMailMenu then
+        bulkMailMenu = CreateFrame("Frame", "QuartermasterBulkMailMenu", frame, "BackdropTemplate")
+        bulkMailMenu:SetSize(180, 10)
+        bulkMailMenu:SetFrameLevel((frame:GetFrameLevel() or 1) + 35)
+        bulkMailMenu:EnableMouse(true)
+        local bg = Solid(bulkMailMenu, "BACKGROUND", -6, C.panel)
+        bg:SetAllPoints(bulkMailMenu)
+        AddBorder(bulkMailMenu, C.border, Pixel(bulkMailMenu))
+        bulkMailMenu:Hide()
+        ns.EscClose("QuartermasterBulkMailMenu")
+    end
+    local bank = Alts and Alts:Bank()
+    for i, name in ipairs(cands) do
+        local r = bulkMailRows[i]
+        if not r then
+            r = CreateFrame("Button", nil, bulkMailMenu)
+            r:SetHeight(MENU_ROW_H)
+            r:SetPoint("TOPLEFT", 4, -(i - 1) * MENU_ROW_H - 4)
+            r:SetPoint("TOPRIGHT", -4, -(i - 1) * MENU_ROW_H - 4)
+            r.label = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            r.label:SetPoint("LEFT", 6, 0)
+            r.label:SetWidth(160)
+            r.label:SetJustifyH("LEFT")
+            r.label:SetWordWrap(false)
+            r.label:SetTextColor(C.text[1], C.text[2], C.text[3])
+            Shadow(r.label)
+            local hl = r:CreateTexture(nil, "HIGHLIGHT")
+            hl:SetAllPoints(r)
+            hl:SetTexture(WHITE8X8)
+            hl:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
+            bulkMailRows[i] = r
+        end
+        local isBank = bank and ns.SameToon(name, bank)
+        r.__target = name
+        r.label:SetText(isBank and (name .. " (bank)") or name)
+        r:SetScript("OnClick", function(self)
+            local target = self.__target
+            HideMenu()
+            if not InCombat() and target then
+                ns.ApplyVerdict(SelectedIDs(), "mail", target)
+            end
+        end)
+        r:Show()
+    end
+    for i = #cands + 1, #bulkMailRows do bulkMailRows[i]:Hide() end
+    bulkMailMenu:SetSize(180, #cands * MENU_ROW_H + 8)
+    bulkMailMenu:ClearAllPoints()
+    bulkMailMenu:SetPoint("BOTTOMLEFT", bulkMailBtn, "TOPLEFT", 0, 2)
+    bulkMailMenu:Show()
+end
+
+-- ---------------------------------------------------------------------- drag
+
+local function EnsureGhost()
+    if ghost then return ghost end
+    ghost = CreateFrame("Frame", nil, UIParent)
+    ghost:SetSize(180, 22)
+    ghost:SetFrameStrata("TOOLTIP")
+    if ghost.EnableMouse then ghost:EnableMouse(false) end
+    local bg = Solid(ghost, "BACKGROUND", -5, C.panel)
+    bg:SetAllPoints(ghost)
+    AddBorder(ghost, C.accent, Pixel(ghost))
+    ghost.label = ghost:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    ghost.label:SetPoint("LEFT", ghost, "LEFT", 8, 0)
+    ghost.label:SetPoint("RIGHT", ghost, "RIGHT", -8, 0)
+    ghost.label:SetJustifyH("LEFT")
+    ghost.label:SetWordWrap(false)
+    ghost.label:SetTextColor(C.text[1], C.text[2], C.text[3])
+    Shadow(ghost.label)
+    ghost:Hide()
+    return ghost
+end
+Main.DragGhost = function() return ghost end
+
+local function PositionGhost()
+    if not ghost then return end
+    local cx, cy = CursorPos(UIParent)
+    ghost:ClearAllPoints()
+    ghost:SetPoint("LEFT", UIParent, "BOTTOMLEFT", cx + 12, cy)
+end
+
+CancelDrag = function(why)
+    local was = dragActive
+    dragActive = false
+    pendingDrag = nil
+    pressDown = nil
+    dragRow = nil
+    if dragWatcher then dragWatcher:Hide() end
+    if ghost then
+        ghost:SetScript("OnUpdate", nil)
+        ghost:Hide()
+    end
+    if was and why then lastDrop = why end
+end
+
+--- True once the engine says the left button is up. A stub or a client without
+--- the call answers "not known", which is never "released".
+local function LeftReleased()
+    local fn = rawget(_G, "IsMouseButtonDown")
+    if type(fn) ~= "function" then return false end
+    local ok, down = pcall(fn, "LeftButton")
+    return ok and down == false
+end
+
+BeginDrag = function(row)
+    if InCombat() then CancelDrag() return end
+    local e = row and row.__entry
+    if type(e) ~= "table" or not e.itemID then CancelDrag() return end
+    if HideMenu then HideMenu() end
+    -- A drag from a row outside the selection selects that row first; from a
+    -- row inside it, the whole selection travels.
+    if not selected[e.itemID] then
+        selected = { [e.itemID] = true }
+        lastClickedID = e.itemID
+        lastClickedRowIdx = row.__rowIdx
+        SyncSelectionUI()
+    end
+    local n = SelectedCount()
+    if n == 0 then CancelDrag() return end
+    local g = EnsureGhost()
+    g.label:SetText(n == 1 and Truncate(Name_of(e), 22) or ("Move " .. n .. " items"))
+    dragActive = true
+    dragRow = row
+    pendingDrag = nil
+    if dragWatcher then dragWatcher:Hide() end
+    PositionGhost()
+    g:Show()
+    g:SetScript("OnUpdate", function()
+        if not dragActive then return end
+        if InCombat() then CancelDrag("cancelled: combat") return end
+        if not frame or not frame:IsShown() then CancelDrag("cancelled: window closed") return end
+        -- Leaving the window ends the drag for good: coming back in does not
+        -- revive it, and a release out there can never fire a move.
+        if not CursorInWindow() then CancelDrag("cancelled: cursor left the window") return end
+        -- Backstop: a row that was re-laid out mid-drag (a bag refresh) can lose
+        -- its OnDragStop, so settle the drop from the button state too.
+        if LeftReleased() then FinishDrag(dragRow) return end
+        PositionGhost()
+    end)
+end
+
+--- A frame's name for the debug line, or what kind of thing it is.
+local function FocusName(f)
+    if type(f) ~= "table" then return "nothing" end
+    local ok, name = pcall(function() return f.GetName and f:GetName() end)
+    if ok and type(name) == "string" and name ~= "" then return name end
+    local named = rawget(f, "__name")
+    if type(named) == "string" and named ~= "" then return named end
+    local okT, kind = pcall(function() return f.GetObjectType and f:GetObjectType() end)
+    if okT and type(kind) == "string" then return kind end
+    return "a frame"
+end
+
+--- What is under the cursor, walking up from the top frame: a section header
+--- gives (verdict, to); a bulk-bar button gives its verdict (the Mail button
+--- gives isMail instead: it needs a toon). Anything else gives nothing.
+local function ResolveDropTarget()
+    local top
+    for _, f in ipairs(MouseFoci()) do
+        if f ~= ghost then top = f break end
+    end
+    if type(top) ~= "table" then return nil, nil, false, "nothing" end
+    local cand = top
+    for _ = 1, 3 do
+        if type(cand) ~= "table" then break end
+        if cand.__isSectionHeader then
+            if cand.__verdict and cand.__verdict ~= "muted" then
+                return cand.__verdict, cand.__to, false, "header " .. tostring(cand.__key)
+            end
+            return nil, nil, false, "the Muted header"
+        end
+        if cand.__isBulkButton and cand.__verdict then
+            local label = "bulk button " .. tostring(cand.__verdict)
+            if cand.__verdict == "mail" then return nil, nil, true, label end
+            return cand.__verdict, nil, false, label
+        end
+        cand = (cand.GetParent and cand:GetParent()) or rawget(cand, "__parent")
+    end
+    return nil, nil, false, FocusName(top)
+end
+
+--- The mouse went up. Settles whatever the press was: a drop (apply the verdict
+--- to the whole selection), a cancelled drag (nothing happens, selection kept),
+--- or a "drag" that never reached 4px, which is just a click.
+FinishDrag = function()
+    if pendingDrag and not dragActive then
+        local r = pendingDrag
+        CancelDrag()
+        suppressClick = true
+        ClickRow(r)
+        return
+    end
+    if not dragActive then CancelDrag() return end
+    suppressClick = true
+    local inside = CursorInWindow()
+    CancelDrag()
+    if not inside then lastDrop = "cancelled: released outside the window" return end
+    if InCombat() then lastDrop = "cancelled: combat" return end
+    local verdict, to, isMail, where = ResolveDropTarget()
+    if isMail then
+        -- The Mail button needs a toon: one candidate is the answer, several
+        -- open the same dropdown the click would, and the selection stays.
+        local cands = MailCandidates()
+        if #cands == 0 then
+            lastDrop = "no target: no mail toon configured"
+            ns.Print("No mail toon is set - name one in Who is who (/qms).")
+            return
+        end
+        if #cands > 1 then
+            lastDrop = "pick a toon for the mail"
+            OpenBulkMailMenu()
+            return
+        end
+        verdict, to = "mail", cands[1]
+    end
+    if not verdict then lastDrop = "no target: cursor over " .. tostring(where) return end
+    if verdict == "mail" then
+        local me = ns.PlayerName and ns.PlayerName() or ""
+        if type(to) ~= "string" or to == "" or to == "?" or ns.SameToon(to, me) then
+            lastDrop = "refused: no valid mail toon (" .. tostring(to) .. ")"
+            ns.Print("That group has no toon to mail to - name one in Who is who (/qms).")
+            return
+        end
+    end
+    local n = ns.ApplyVerdict(SelectedIDs(), verdict, to)
+    lastDrop = ("%d moved -> %s%s via %s"):format(n, verdict, to and (" " .. to) or "", where)
+end
+
+-- ------------------------------------------ QM-018: an item dropped from bags
+-- The player picks an item up in the INVENTORY and lets it go over a section
+-- header: that item gets this section's verdict, through the same
+-- ns.ApplyVerdict the chips and the row drag use. The bags are read-only here:
+-- we read what the cursor holds and hand the item back to its own slot
+-- (ClearCursor), we never Pickup / split / re-stack it.
+--
+-- The stock pattern on this client (flavor forever): a frame script named
+-- OnReceiveDrag (16001's own XML wires it: Blizzard_ArtifactUI, AuctionHouse,
+-- AzeriteRespecUI...) whose handler reads C_Cursor.GetCursorItem() and calls
+-- ClearCursor(). There is NO bare GetCursorItem() global on 16001
+-- (wow_api_search: only C_Cursor.GetCursorItem(), returning an ItemLocation),
+-- so the item id is read with GetCursorInfo() -- which the client's own
+-- Blizzard_ArtifactUI/Blizzard_ArtifactPerks.lua:762 reads as
+-- "type, itemID, itemLink" -- with the ItemLocation path kept as a fallback.
+
+--- QM-018's session state (a table, so the file keeps its chunk-local budget).
+Main.Drop = { warnedCombat = false, warnedTarget = false, armed = false, seen = nil }
+
+--- What the cursor holds: the itemID, else nil plus what it was instead
+--- ("none", "spell", "money", ...). Read-only; never moves anything.
+function Main.CursorItemID()
+    local info = rawget(_G, "GetCursorInfo")
+    if type(info) == "function" then
+        local ok, kind, itemID = pcall(info)
+        if ok then
+            if kind == nil then return nil, "none" end
+            if kind ~= "item" then return nil, tostring(kind) end
+            return tonumber(itemID), "item"
+        end
+    end
+    -- Fallback: C_Cursor.GetCursorItem() -> ItemLocation -> its bag and slot.
+    local cursor = rawget(_G, "C_Cursor")
+    local get = type(cursor) == "table" and rawget(cursor, "GetCursorItem")
+    if type(get) ~= "function" then return nil, "?"
+    end
+    local okLoc, loc = pcall(get)
+    if not okLoc or type(loc) ~= "table" then return nil, "none" end
+    local container = rawget(_G, "C_Container")
+    if type(loc.GetBagAndSlot) ~= "function" or type(container) ~= "table"
+        or type(rawget(container, "GetContainerItemID")) ~= "function" then
+        return nil, "item"
+    end
+    local okSlot, bag, slot = pcall(loc.GetBagAndSlot, loc)
+    if not okSlot or bag == nil or slot == nil then return nil, "item" end
+    local okID, id = pcall(container.GetContainerItemID, bag, slot)
+    return okID and tonumber(id) or nil, "item"
+end
+
+--- The item's name, for the one chat line ApplyVerdict prints.
+function Main.ItemName(id)
+    local fn = rawget(_G, "GetItemInfo")
+    if type(fn) ~= "function" then return nil end
+    local ok, name = pcall(fn, id)
+    if ok and type(name) == "string" and name ~= "" then return name end
+    return nil
+end
+
+--- Hand the cursor item back to the slot it came from. This is the call
+--- Blizzard's own OnReceiveDrag handlers make (AzeriteRespecItemSlotMixin:164):
+--- ClearCursor returns a bag item to its own slot -- it never moves, re-stacks
+--- or destroys it. A drop we refuse must not leave the item stuck on the cursor.
+function Main.ReleaseCursor()
+    local fn = rawget(_G, "ClearCursor")
+    if type(fn) == "function" then pcall(fn) end
+end
+
+--- The verdict a drop on this header writes, or nil when it is not a drop
+--- target. The Muted section is display state, not a destination (Judge has no
+--- "muted" verdict), and a Mail header with no real toon cannot be written.
+function Main.DropVerdict(h)
+    if type(h) ~= "table" then return nil end
+    local v, to = h.__verdict, h.__to
+    if v == nil or v == "muted" then return nil end
+    if v == "mail" then
+        if type(to) ~= "string" or to == "" or to == "?" then return nil end
+        local me = ns.PlayerName and ns.PlayerName() or ""
+        if ns.SameToon(to, me) then return nil end
+        return "mail", to
+    end
+    if not DEST_WORD[v] then return nil end     -- only what SetOverride accepts
+    return v
+end
+
+--- The section header under the cursor, walking up from the top frame. Only
+--- the poll backstop below needs it: OnReceiveDrag hands its own frame in.
+local function HeaderUnderCursor()
+    for _, f in ipairs(MouseFoci()) do
+        local cand = f
+        for _ = 1, 3 do
+            if type(cand) ~= "table" then break end
+            if cand.__isSectionHeader then return cand end
+            cand = (cand.GetParent and cand:GetParent()) or rawget(cand, "__parent")
+        end
+    end
+end
+
+--- Classify the item on the cursor per `h`'s section, then redraw. Called from
+--- the header's OnReceiveDrag (and from the cursor poll when the drop script
+--- did not fire; `knownID` is the id the poll saw before the cursor emptied).
+--- Returns true when an override was written.
+function Main.HeaderDrop(h, via, knownID)
+    local id, kind = tonumber(knownID), "item"
+    if not id then id, kind = Main.CursorItemID() end
+    local key = type(h) == "table" and tostring(h.__key) or "?"
+    Main.Drop.armed = false        -- this drop is handled: no poll backstop
+    if not id then
+        lastDrop = "no item on the cursor (" .. tostring(kind) .. ") over header " .. key
+        return false
+    end
+    Main.ReleaseCursor()
+    if InCombat() then
+        lastDrop = "ignored: combat (" .. key .. ")"
+        if not Main.Drop.warnedCombat then
+            Main.Drop.warnedCombat = true
+            ns.Print("Not while you're in combat - drop it again after the fight.")
+        end
+        return false
+    end
+    local verdict, to = Main.DropVerdict(h)
+    if not verdict then
+        lastDrop = "no target: header " .. key
+        if not Main.Drop.warnedTarget then
+            Main.Drop.warnedTarget = true
+            ns.Print("That section can't take a drop - Keep, Mail, AH, Vendor and Look can.")
+        end
+        return false
+    end
+    local name = Main.ItemName(id) or ("item " .. id)
+    local n = ns.ApplyVerdict({ id }, verdict, to, Main.ItemName(id))
+    lastDrop = ("%s -> %s%s via header %s%s"):format(name, verdict,
+        to and (" " .. to) or "", key, via and (" (" .. via .. ")") or "")
+    return n > 0
+end
+
+--- Light every header that can take the cursor item, and only those. Called by
+--- the poll watcher and at the end of Render (the headers are pooled, so a
+--- redraw would otherwise keep a stale outline).
+function Main.SyncDropTargets()
+    local id = Main.CursorItemID()
+    local able = id ~= nil and not InCombat()
+    for i = 1, #headerPool do
+        local h = headerPool[i]
+        if h and ns.Skin and ns.Skin.DropTarget then
+            ns.Skin.DropTarget(h, able and Main.DropVerdict(h) ~= nil)
+        end
+    end
+    return able
+end
+
+--- QM-018: the cursor poll. 16001 has no CURSOR_UPDATE event (wow_api_event_
+--- search: only WORLD_CURSOR_TOOLTIP_UPDATE), so a ~10 Hz OnUpdate asks what the
+--- cursor holds and repaints only when that answer changes. It also backstops
+--- the drop: an item that leaves the cursor without a HeaderDrop call is
+--- resolved from the frames under the mouse, so a client that does not deliver
+--- OnReceiveDrag to a plain Button still classifies.
+function Main.BuildDropTargets()
+    if cursorWatch then return cursorWatch end
+    cursorWatch = CreateFrame("Frame", nil, frame)
+    cursorWatch:SetSize(1, 1)
+    cursorWatch:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+    local state = { at = 0 }
+    cursorWatch:SetScript("OnUpdate", function(_, elapsed)
+        state.at = state.at + (tonumber(elapsed) or 0)
+        if state.at < DROP_POLL then return end
+        state.at = 0
+        local id = Main.CursorItemID()
+        local seen = Main.Drop.seen
+        if id and not seen then
+            Main.Drop.armed = true
+        elseif seen and not id then
+            if Main.Drop.armed then
+                Main.Drop.armed = false
+                local h = HeaderUnderCursor()
+                if h then Main.HeaderDrop(h, "poll", seen) end
+            end
+        end
+        Main.Drop.seen = id
+        if id ~= seen then Main.SyncDropTargets() end
+    end)
+    return cursorWatch
+end
+
+--- The cursor poll frame (the suite drives its OnUpdate by hand).
+Main.DropWatch = function() return cursorWatch end
+
+--- What /qm debug prints as curs=…: the drop is invisible in game unless the
+--- debug line says whether the client saw an item on the cursor at all.
+function Main.CursorInfo()
+    local id, kind = Main.CursorItemID()
+    if not id then return tostring(kind or "none") end
+    return ("item %d %s"):format(id, Main.ItemName(id) or "?")
+end
+
+--- One section header, from a section record.
+local function PaintHeader(h, s)
+    h.__key = s.key
+    h.__verdict = s.verdict
+    h.__to = s.to
+    h.__rows = s.rows
+    -- QM-017: the chevron turns (open = down, folded = right); the text caret is
+    -- only the fallback when the skin layer is missing.
+    if h.caret.SetOpen then
+        h.caret:SetOpen(not collapsed[s.key])
+    else
+        h.caret:SetText(collapsed[s.key] and ">" or "v")
+    end
+    if s.verdict == "muted" then
+        h.chip.label:SetText("|c" .. COLOR.look .. "MUTED|r")
+        h.chip.bg:SetVertexColor(1, 1, 1, 0.06)
+    else
+        PaintChip(h.chip, s.verdict)
+    end
+    h.label:SetText(s.label)
+    h.count:SetText(("(%d)"):format(#s.rows))
+end
+
+--- One pooled row, from a verdict row. A muted row is dimmed, never hidden.
+local function FillRow(widget, r, isMuted)
+    local e = type(r.entry) == "table" and r.entry or {}
+    local v = VerdictOf(r)
+    local g = type(r.group) == "table" and r.group or nil
+    -- QM-017: a grouped row carries the summed stack count; an ungrouped one
+    -- still reads its own entry.count.
+    local count = (g and tonumber(g.total)) or tonumber(e.count) or 1
+    widget.__entry = e
+    widget.__itemID = e.itemID
+    widget.__group = g
+    widget.__reason = r.reason
+    widget.__verdict = v
+    widget.__to = r.to
+    widget:SetAlpha(isMuted and 0.45 or 1)
+
+    local icon = e.icon
+    if type(icon) == "string" and icon ~= "" then
+        widget.icon:SetTexture(icon)
+    else
+        widget.icon:SetTexture(tonumber(icon) or FALLBACK_ICON)
+    end
+    -- entry.quality is GetItemInfo's 3rd return, already read by Scan. (Not the
+    -- 9th: that one is the equip slot.) No extra item-info call per row.
+    local q = QUALITY_RGB[tonumber(e.quality) or -1]
+    if q then
+        widget.iconBorder:SetVertexColor(q[1], q[2], q[3], 1)
+    else
+        widget.iconBorder:SetVertexColor(1, 1, 1, 0.18)
+    end
+
+    widget.label:SetText(Truncate(Name_of(e), 38)
+        .. (count > 1 and (" |cffa2a5a9x" .. count .. "|r") or ""))
+    widget.reason:SetText(Truncate(tostring(r.reason or ""), 36))
+    -- QM-012: the destination hint, if the last scan produced one. Never part
+    -- of the verdict -- the row is drawn exactly as before when there is none.
+    -- QM-016: a disenchant number the route could not use says so here.
+    local hint = type(r.stockHint) == "string" and r.stockHint
+        or (type(r.deHint) == "string" and r.deHint or "")
+    hint = hint ~= "" and Truncate(hint, 46) or ""
+    -- QM-017: a grouped row says how its total was built ("240 total in 6
+    -- stacks"), after any hint the scan produced. The scan hint keeps its own
+    -- budget; the line is clipped by the row, so nothing here is cut away.
+    if g and (tonumber(g.stacks) or 0) > 1 then
+        local gt = ("%d total in %d stacks"):format(count, g.stacks)
+        hint = hint ~= "" and (hint .. " " .. DOT .. " " .. gt) or gt
+    end
+    widget.__hint = hint ~= "" and hint or nil
+    if hint ~= "" then
+        widget.hint:SetText(hint)
+        widget.hint:Show()
+    else
+        widget.hint:SetText("")
+        widget.hint:Hide()
+    end
+    PaintChip(widget.chip, v)
+    PaintRowSelection(widget, e.itemID ~= nil and selected[e.itemID] == true)
+    if widget.chip then
+        local inCombat = InCombat()
+        if widget.chip.SetEnabled then widget.chip:SetEnabled(not inCombat) end
+        widget.chip:SetAlpha(inCombat and 0.45 or 1)
+    end
+end
+
+--- "Amelia Bankerson" is too long for a button label: first word, then trim.
+local function ShortName(name)
+    name = tostring(name or "")
+    if #name > 14 then name = name:match("^(%S+)") or name end
+    return Truncate(name, 14)
+end
+
+--- The Fill mail button names the biggest pile and how many stacks are in it.
+--- Dim when there is nothing to send or no mailbox; still clickable, because
+--- Mail:Fill's own refusal ("open a mailbox first") is the explanation.
+local function PaintMailButton(d)
+    if not mailButton then return end
+    local to = d.targets[1]
+    if to == "?" then to = nil end
+    local text = "Fill mail"
+    if to then text = ("Fill mail: %s (%d)"):format(ShortName(to), d.targetCount[to]) end
+    mailButton.label:SetText(text)
+    mailButton.__to = to
+    mailButton.__count = to and d.targetCount[to] or 0
+    local c = (to and MailboxOpen()) and C.text or C.textMuted
+    mailButton.label:SetTextColor(c[1], c[2], c[3])
+end
+
+--- Draw the list from the last scan (`data`) and the view state (filter, folds,
+--- muted verdicts). No rescan: typing in the filter box must not touch the bags.
+Render = function()
+    if not frame or not frame:IsShown() then return end
+    local d = data or Analyze({})
+    local sections = BuildSections(d)
+
+    -- The selection only ever names items that are still in the list AND pass
+    -- the filter: a bag refresh drops what left the bags, typing in the filter
+    -- drops what it hides. (A folded section keeps its rows selected.)
+    local listed = {}
+    for _, s in ipairs(sections) do
+        for _, r in ipairs(s.rows) do
+            local id = type(r.entry) == "table" and r.entry.itemID
+            if id then listed[id] = true end
+        end
+    end
+    for id in pairs(selected) do
+        if not listed[id] then selected[id] = nil end
+    end
+    if lastClickedID and not listed[lastClickedID] then
+        lastClickedID, lastClickedRowIdx = nil, nil
+    end
+
+    for i = 1, #rowPool do rowPool[i]:Hide() end
+    for i = 1, #headerPool do headerPool[i]:Hide() end
+    visibleRows = {}
+
+    local info = { sections = {}, muted = {}, rowsShown = 0, matched = 0, filter = filterText, selected = SelectedCount() }
+    local y, nRows = 0, 0
+    for n, s in ipairs(sections) do
+        -- QM-017: sections are spaced, not stacked (the header's own ground and
+        -- accent rule never touch the section above).
+        if n > 1 then y = y + SECTION_GAP end
+        local h = HeaderAt(n)
+        h:ClearAllPoints()
+        h:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -y)
+        PaintHeader(h, s)
+        h:Show()
+        y = y + HEAD_ROW_H
+
+        local folded = collapsed[s.key] == true
+        info.sections[#info.sections + 1] = { key = s.key, verdict = s.verdict,
+            label = s.label, to = s.to, count = #s.rows, collapsed = folded }
+        info.matched = info.matched + #s.rows
+        if not folded then
+            -- QM-017: air under the header rule, and air between rows.
+            y = y + HEAD_GAP
+            for _, r in ipairs(s.rows) do
+                nRows = nRows + 1
+                local w = RowAt(nRows)
+                local re = type(r.entry) == "table" and r.entry or {}
+                visibleRows[#visibleRows + 1] = {
+                    itemID = re.itemID,
+                    widget = w,
+                    isMuted = (s.verdict == "muted"),
+                }
+                w.__rowIdx = #visibleRows
+                w:ClearAllPoints()
+                w:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -y)
+                FillRow(w, r, s.verdict == "muted")
+                -- QM-013: every other drawn row carries a faint band, so a
+                -- long list reads across without added lines.
+                if ns.Skin then ns.Skin.RowStripe(w, nRows) end
+                w:Show()
+                y = y + ROW_H + ROW_GAP
+            end
+            -- No trailing gap after a section's last row: SECTION_GAP is the
+            -- one that separates it from the next header.
+            y = y - ROW_GAP
+        end
+    end
+    info.rowsShown = nRows
+    for _, v in ipairs(CYCLE) do
+        if mutedVerdict[v] then info.muted[#info.muted + 1] = v end
+    end
+
+    -- Empty states, in the content area.
+    local empty
+    if d.total == 0 then
+        empty = "Bags are empty"
+        if not MailboxOpen() then empty = empty .. "\nNo mailbox open (Fill mail needs one)" end
+    elseif #sections == 0 then
+        empty = "Nothing matches that filter"
+    end
+    emptyFS:SetText(empty or "")
+    if empty then emptyFS:Show() else emptyFS:Hide() end
+    info.empty = empty
+
+    content:SetHeight(math.max(y + 4, 100))
+    UpdateBulkBar()
+    SyncCombatState()
+    if scroll and scroll.UpdateScrollChildRect then
+        scroll:UpdateScrollChildRect()
+    end
+    -- A shorter list must not leave the view scrolled past its end.
+    if scroll and scroll.GetVerticalScrollRange then
+        local range = tonumber(scroll:GetVerticalScrollRange()) or 0
+        if (tonumber(scroll:GetVerticalScroll()) or 0) > range then
+            scroll:SetVerticalScroll(range)
+        end
+    end
+
+    local text = SummaryText(d)
+    if filterText ~= "" then text = text .. " " .. DOT .. " showing " .. info.matched end
+    summaryFS:SetText(text)
+    info.summary = text
+
+    PaintMailButton(d)
+    info.mailButton = mailButton and mailButton.label:GetText() or nil
+    -- QM-018: headers are pooled, so the drop outline has to be re-asked for on
+    -- every draw (a header redrawn while an item was on the cursor keeps it).
+    Main.SyncDropTargets()
+    layout = info
+end
+Main.Render = Render
+
+--- Re-scan the bags, judge every stack, then draw.
 Refresh = function()
     if not frame or not frame:IsShown() then return end
     local rows = {}
     if Judge and Judge.Verdicts then
         local ok, r = pcall(Judge.Verdicts, Judge)
-        if ok and type(r) == "table" then rows = r end
-    end
-    local ordered = Order(rows)
-
-    for i = 1, #rowPool do rowPool[i]:Hide() end
-    for i, row in ipairs(ordered) do
-        local e = row.entry or {}
-        local widget = RowAt(i)
-        local count = tonumber(e.count) or 1
-        local countStr = count > 1 and (" x" .. count) or ""
-        widget.__entry = e
-        widget.__reason = row.reason
-        local icon = e.icon
-        if type(icon) == "string" and icon ~= "" then
-            widget.icon:SetTexture(icon)
-        else
-            widget.icon:SetTexture(tonumber(icon) or FALLBACK_ICON)
+        if not ok then
+            -- Never swallow this again: the blank window was this pcall hiding a
+            -- runtime throw. Print once per Refresh so the player sees the cause.
+            Judge.lastError = tostring(r)
+            ns.Print("verdicts failed: " .. tostring(r))
+        elseif type(r) == "table" then
+            Judge.lastError = nil
+            rows = r
         end
-        widget.label:SetText(("|c%s%s|r %s%s"):format(
-            COLOR[row.verdict] or COLOR.look, TAG[row.verdict] or "?",
-            Truncate(Name_of(e), 34), countStr))
-        widget.reason:SetText(Truncate(tostring(row.reason or ""), 24))
-        widget:Show()
     end
-    content:SetHeight(math.max(#ordered * ROW_H + 4, 40))
-    if scroll and scroll.UpdateScrollChildRect then
-        scroll:UpdateScrollChildRect()
-    end
-
-    local mailCount = 0
-    for _, r in ipairs(ordered) do
-        if r.verdict == "mail" then mailCount = mailCount + 1 end
-    end
-    SetTitle(("Quartermaster - %d items, %d to send"):format(#ordered, mailCount))
-
-    if mailButton then
-        local to = nil
-        local okT, t = pcall(Judge.FirstDelivery, Judge)
-        if okT then to = t end
-        local text = to and ("Fill mail: " .. Truncate(tostring(to), 10)) or "Fill mail"
-        if mailButton.label then mailButton.label:SetText(text) end
-    end
+    data = Analyze(rows)
+    Render()
 end
 Main.Refresh = Refresh
+
+--- What the last Render drew: { sections = { {key, verdict, label, to, count,
+--- collapsed} }, rowsShown, matched, filter, muted, summary, empty,
+--- mailButton }. nil until the window has drawn once. Read-only, for /qm debug.
+function Main.LayoutInfo() return layout end
+
+--- True while the mailbox is what put the window up (QM-010). Read-only, for
+--- /qm debug; MAIL_CLOSED clears it when it takes the window back down.
+function Main.MailboxAutoOpened() return mailAutoOpened and true or false end
+
+--- Fill the Send Mail page for the biggest mail pile (the first Mail section).
+--- Same guards as ever: Mail:Fill refuses without a mailbox, in combat, or for
+--- yourself, and its reason is printed. The bags are re-read first, because
+--- stack positions move between a redraw and the click.
+function Main.FillMail()
+    local rows = {}
+    local ok, r = pcall(Judge.Verdicts, Judge)
+    if ok and type(r) == "table" then rows = r end
+    local to = MailTargets(rows)[1]
+    if not to or to == "?" then ns.Print("Nothing to mail right now.") return end
+    local pile = {}
+    for _, row in ipairs(rows) do
+        if VerdictOf(row) == "mail" and row.to == to then pile[#pile + 1] = row end
+    end
+    local _, items = Judge:FirstDeliveryFrom(pile)
+    -- QM-019b: gold rides even when the item pile is EMPTY. In that case the
+    -- recipient is the BANK ALT (the only toon the gold rule ever pays); the
+    -- surplus is resolved for a gold-only mail instead of the old early
+    -- return that skipped the money entirely.
+    local money, moneyHint = nil, nil
+    local function MoneyFor(target)
+        if ns.Gold and ns.Gold.FillMailMoney then
+            local okMoney, gotMoney, hint = pcall(ns.Gold.FillMailMoney, target)
+            if okMoney then return gotMoney, hint end
+            return nil, hint
+        end
+        return nil, nil
+    end
+    local goldOnly = false  -- set true on the gold-only path (informational)
+    if not items then
+        local bank = (ns.Alts and ns.Alts.Bank) and ns.Alts:Bank() or nil
+        if not bank or bank == "" then
+            ns.Print("Nothing to mail right now.")
+            return
+        end
+        money, moneyHint = MoneyFor(bank)
+        if moneyHint and not money then
+            ns.Print(moneyHint)
+            return
+        end
+        if not money then
+            ns.Print("Nothing to mail right now.")
+            return
+        end
+        to, items, goldOnly = bank, {}, true
+    else
+        money, moneyHint = MoneyFor(to)
+    end
+    local filled, why = Mail:Fill({ to = to, items = items, money = money })
+    if not filled then
+        ns.Print(why or "couldn't fill the mail")
+        return
+    end
+    -- Printed even when `money` is nil: a refusal is the explanation for the
+    -- empty Send Money field (QM-014: no more silent nils).
+    if moneyHint then ns.Print(moneyHint) end
+end
 
 -- BAG_UPDATE fires in bursts while looting; a rescan per event stutters the
 -- client, so collapse them into one refresh.
@@ -591,17 +2246,106 @@ function Main:Build()
     catch:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -px, -px)
     catch:SetHeight(px)
 
-    local headDiv = Solid(frame, "BORDER", 6, C.border)
+    local headDiv = Solid(frame, "BORDER", 6, C.accentRule)
     headDiv:SetPoint("TOPLEFT", frame, "TOPLEFT", px, -HEAD_H)
     headDiv:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -px, -HEAD_H)
     headDiv:SetHeight(px)
 
-    frame:SetScript("OnShow", function()
+    -- QM-013: the title band under that accent rule (a panel ground plus the
+    -- one-pixel catch-light along the top edge), from UI/Skin.lua.
+    if ns.Skin then ns.Skin.HeaderBar(frame, HEAD_H, px) end
+
+    frame:SetScript("OnShow", function(self)
         ns.Eui.PaintShell(frame)
+        if not InCombat() then
+            pcall(self.EnableKeyboard, self, true)
+            if self.SetPropagateKeyboardInput then
+                pcall(self.SetPropagateKeyboardInput, self, true)
+            end
+        end
+        -- QM-014: opening the window IS the rescan (this is what the Rescan
+        -- button used to do); Refresh -> Judge:Verdicts -> Scan:All reads the bags.
         Refresh()
     end)
-    frame:SetScript("OnHide", function() HideMenu() end)
+    frame:SetScript("OnHide", function()
+        CancelDrag()
+        HideMenu()
+        -- A closed window forgets what was selected: reopening starts clean.
+        if Main.ClearSelection then Main.ClearSelection() end
+        if keepPrompt then keepPrompt:Hide() end
+        if filterBox then filterBox:ClearFocus() end
+        -- Whoever put it up last, it is closed now: the mailbox no longer owns
+        -- the window, so reopening it by hand stays the player's (QM-010).
+        mailAutoOpened = false
+    end)
 
+    -- The rest of the window is built by the parts below, in the order the old single function
+    -- made them (frame levels follow creation order). Lua 5.1 allows 60 upvalues per function and
+    -- this one outgrew that (QM-009 round 2: the client refused the whole file at load), so each part
+    -- is its own function. They hang on Main, not on file-level locals, to leave the 200-locals cap
+    -- alone. tools/harness/upvalues.js (run by check.js) fails the build if any function goes over.
+    Main.BuildInput()
+    Main.BuildHeader()
+    Main.BuildFilterRow(px)
+    Main.BuildList()
+    Main.BuildBulkBar(px)
+    Main.BuildFooter(px)
+    Main.BuildDropTargets()
+
+    frame:Hide()
+    ns.EscClose("QuartermasterFrame")
+    return frame
+end
+
+-- Part 1/6: keyboard (Ctrl+A) and the drag watcher.
+function Main.BuildInput()
+    if not InCombat() then
+        pcall(frame.EnableKeyboard, frame, true)
+        if frame.SetPropagateKeyboardInput then
+            pcall(frame.SetPropagateKeyboardInput, frame, true)
+        end
+    end
+    frame:SetScript("OnKeyDown", function(self, key)
+        if not self:IsShown() then return end
+        local getFocus = rawget(_G, "GetCurrentKeyBoardFocus")
+        local kbFocus = type(getFocus) == "function" and getFocus() or nil
+        local typing = kbFocus ~= nil
+            or (filterBox and filterBox.HasFocus and filterBox:HasFocus())
+            or (keepPrompt and keepPrompt:IsShown())
+        local mine = (key == "A" or key == "a") and CtrlDown()
+            and not ShiftDown() and not AltDown() and not typing
+        if self.SetPropagateKeyboardInput and not InCombat() then
+            pcall(self.SetPropagateKeyboardInput, self, not mine)
+        end
+        if mine then SelectAllVisible() end
+    end)
+    frame:SetScript("OnKeyUp", function(self)
+        if self.SetPropagateKeyboardInput and not InCombat() then
+            pcall(self.SetPropagateKeyboardInput, self, true)
+        end
+    end)
+
+    dragWatcher = CreateFrame("Frame", nil, frame)
+    dragWatcher:Hide()
+    dragWatcher:SetScript("OnUpdate", function()
+        if not pendingDrag or not pressDown or pendingDrag ~= pressDown.row then
+            dragWatcher:Hide()
+            return
+        end
+        if InCombat() or not frame or not frame:IsShown() then
+            CancelDrag()
+            return
+        end
+        if MovedEnough(pressDown) then
+            dragWatcher:Hide()
+            BeginDrag(pendingDrag)
+        end
+    end)
+
+end
+
+-- Part 2/6: close button, title, hint line and summary bar.
+function Main.BuildHeader()
     -- Close button (top right, flat ghost button).
     local close = CreateFrame("Button", nil, frame)
     close:SetSize(24, 24)
@@ -638,18 +2382,112 @@ function Main:Build()
     Shadow(titleFS)
     titleFS:SetText("Quartermaster")
 
-    local hint = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    hint:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 16, FOOT_H + 7)
-    hint:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, FOOT_H + 7)
-    hint:SetJustifyH("LEFT")
-    hint:SetWordWrap(false)
-    hint:SetText("/qm mail  -  /qms who is who  -  right-click a row to reclassify")
-    hint:SetTextColor(C.textMuted[1], C.textMuted[2], C.textMuted[3])
-    Shadow(hint)
+    -- QM-013: the version chip sits on the title band, left of the close
+    -- button; it never takes a click, so a drag on the band still moves the
+    -- window.
+    if ns.Skin then ns.Skin.VersionChip(frame, close) end
 
+    hintFS = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 16, FOOT_H + 9)
+    hintFS:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, FOOT_H + 9)
+    hintFS:SetJustifyH("LEFT")
+    hintFS:SetWordWrap(false)
+    hintFS:SetText("Click a row to select " .. DOT .. " shift = range " .. DOT .. " drag onto a group to move")
+    hintFS:SetTextColor(C.textMuted[1], C.textMuted[2], C.textMuted[3])
+    Shadow(hintFS)
+
+    -- Summary bar: one live line under the title (written by Render).
+    summaryFS = frame:CreateFontString("QuartermasterSummary", "OVERLAY", "GameFontNormalSmall")
+    summaryFS:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -(HEAD_H + 7))
+    summaryFS:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16, -(HEAD_H + 7))
+    summaryFS:SetHeight(SUM_H - 8)
+    summaryFS:SetJustifyH("LEFT")
+    summaryFS:SetWordWrap(false)
+    summaryFS:SetNonSpaceWrap(false)
+    summaryFS:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+    Shadow(summaryFS)
+    summaryFS:SetText("")
+
+end
+
+-- Part 3/6: the filter row (name box + mute chips).
+function Main.BuildFilterRow(px)
+    -- Filter row: one name box (live, no Enter needed) + five chips that mute a
+    -- group. Muting dims a verdict and files it under "Muted"; it never hides.
+    local filterTop = -(HEAD_H + SUM_H + 4)
+    filterBox = CreateFrame("EditBox", "QuartermasterFilterBox", frame)
+    filterBox:SetSize(180, 22)
+    filterBox:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, filterTop)
+    filterBox:SetAutoFocus(false)
+    filterBox:SetMaxLetters(40)
+    filterBox:SetFontObject(_G.GameFontHighlightSmall or "GameFontHighlightSmall")
+    filterBox:SetTextInsets(6, 6, 0, 0)
+    local fbBg = Solid(filterBox, "BACKGROUND", -4, C.footer)
+    fbBg:SetAllPoints(filterBox)
+    AddBorder(filterBox, C.border, px)
+
+    filterHint = filterBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    filterHint:SetPoint("LEFT", filterBox, "LEFT", 6, 0)
+    filterHint:SetTextColor(C.textMuted[1], C.textMuted[2], C.textMuted[3])
+    filterHint:SetText("filter by name")
+
+    local function SyncFilterHint()
+        local empty = (filterBox:GetText() or "") == ""
+        if empty and not filterBox:HasFocus() then filterHint:Show() else filterHint:Hide() end
+    end
+    filterBox:SetScript("OnTextChanged", function(self)
+        local text = (self:GetText() or ""):lower():match("^%s*(.-)%s*$")
+        SyncFilterHint()
+        if text ~= filterText then
+            filterText = text
+            Render()
+        end
+    end)
+    filterBox:SetScript("OnEditFocusGained", SyncFilterHint)
+    filterBox:SetScript("OnEditFocusLost", SyncFilterHint)
+    filterBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    filterBox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+
+    local function PaintFilterChips()
+        for _, v in ipairs(CYCLE) do
+            local chip = filterChips[v]
+            if chip then
+                chip:SetAlpha(mutedVerdict[v] and 0.35 or 1)
+                -- QM-013: a muted chip keeps its verdict colour and gains a
+                -- hairline accent box, so "muted" reads as a state, not decay.
+                if ns.Skin then ns.Skin.ChipActive(chip, mutedVerdict[v]) end
+            end
+        end
+    end
+    local prev
+    for _, v in ipairs(CYCLE) do
+        local chip = MakeChip(frame, "Button")
+        if prev then
+            chip:SetPoint("LEFT", prev, "RIGHT", 4, 0)
+        else
+            chip:SetPoint("LEFT", filterBox, "RIGHT", 12, 0)
+        end
+        PaintChip(chip, v)
+        chip:SetScript("OnClick", function()
+            if mutedVerdict[v] then mutedVerdict[v] = nil else mutedVerdict[v] = true end
+            PaintFilterChips()
+            Render()
+        end)
+        ChipTip(chip, { ("%s: click to mute"):format(TAG[v]),
+            "Muted rows are dimmed and listed under Muted - never hidden." })
+        filterChips[v] = chip
+        prev = chip
+    end
+    PaintFilterChips()
+    Main.filterChips = filterChips
+
+end
+
+-- Part 4/6: the scrolling list and its empty-state text.
+function Main.BuildList()
     scroll = CreateFrame("ScrollFrame", "QuartermasterScrollFrame", frame, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -(HEAD_H + 4))
-    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, FOOT_H + 22)
+    scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -LIST_TOP)
+    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, FOOT_H + 26)
     scroll:EnableMouseWheel(true)
     scroll:SetScript("OnMouseWheel", function(self, delta)
         local current = self:GetVerticalScroll() or 0
@@ -665,6 +2503,138 @@ function Main:Build()
     scroll:SetScrollChild(content)
     pcall(StyleScrollBar, scroll)
 
+    -- Empty states live in the content area (Render writes them).
+    emptyFS = content:CreateFontString("QuartermasterEmpty", "OVERLAY", "GameFontNormal")
+    emptyFS:SetPoint("TOP", content, "TOP", 0, -36)
+    emptyFS:SetWidth(CONTENT_W - 60)
+    emptyFS:SetJustifyH("CENTER")
+    emptyFS:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+    Shadow(emptyFS)
+    emptyFS:SetText("")
+    emptyFS:Hide()
+
+end
+
+-- Part 5/6: the bulk action bar (QM-009).
+function Main.BuildBulkBar(px)
+    -- Bulk action bar: appears above the footer buttons when >= 1 item is selected.
+    bulkBar = CreateFrame("Frame", "QuartermasterBulkBar", frame)
+    bulkBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", px, FOOT_H)
+    bulkBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -px, FOOT_H)
+    bulkBar:SetHeight(BULK_H)
+
+    local bulkBg = Solid(bulkBar, "BACKGROUND", -5, C.panel)
+    bulkBg:SetAllPoints(bulkBar)
+    local bulkDiv = Solid(bulkBar, "BORDER", 6, C.border)
+    bulkDiv:SetPoint("TOPLEFT", bulkBar, "TOPLEFT", 0, 0)
+    bulkDiv:SetPoint("TOPRIGHT", bulkBar, "TOPRIGHT", 0, 0)
+    bulkDiv:SetHeight(px)
+
+    bulkLabel = bulkBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    bulkLabel:SetPoint("LEFT", bulkBar, "LEFT", 16, 0)
+    bulkLabel:SetWidth(90)
+    bulkLabel:SetJustifyH("LEFT")
+    bulkLabel:SetWordWrap(false)
+    bulkLabel:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+    Shadow(bulkLabel)
+    bulkLabel:SetText("0 selected ->")
+
+    local function MakeBulk(labelText, width, verdict, tipLine, handler)
+        local b = CreateFrame("Button", nil, bulkBar)
+        b:SetSize(width, 22)
+        b.__verdict = verdict
+        if verdict then b.__isBulkButton = true end
+
+        local bBg = Solid(b, "BACKGROUND", -4, C.panelAlt)
+        bBg:SetAllPoints(b)
+        AddBorder(b, C.border, px)
+
+        local bHL = b:CreateTexture(nil, "HIGHLIGHT")
+        bHL:SetTexture(WHITE8X8)
+        bHL:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
+        bHL:SetAllPoints(b)
+
+        b.label = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
+        b.label:SetWidth(width - 8)
+        b.label:SetJustifyH("CENTER")
+        b.label:SetWordWrap(false)
+        b.label:SetTextColor(C.text[1], C.text[2], C.text[3])
+        Shadow(b.label)
+        b.label:SetText(labelText)
+
+        b:SetScript("OnClick", function(self)
+            if InCombat() or (self.IsEnabled and not self:IsEnabled()) then return end
+            handler(self)
+        end)
+        b:SetScript("OnEnter", function(self)
+            if not GameTooltip then return end
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine(labelText, C.text[1], C.text[2], C.text[3])
+            if self.__disabledReason then
+                GameTooltip:AddLine(self.__disabledReason, C.textMuted[1], C.textMuted[2], C.textMuted[3])
+            elseif tipLine then
+                GameTooltip:AddLine(tipLine, C.textDim[1], C.textDim[2], C.textDim[3])
+            end
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", function()
+            if GameTooltip then GameTooltip:Hide() end
+        end)
+        bulkButtons[#bulkButtons + 1] = b
+        return b
+    end
+
+    local bKeep = MakeBulk("Keep", 52, "keep", "Keep selected items here", function()
+        HideMenu()
+        ns.ApplyVerdict(SelectedIDs(), "keep")
+    end)
+    bKeep:SetPoint("LEFT", bulkLabel, "RIGHT", 6, 0)
+
+    bulkMailBtn = MakeBulk("Mail to v", 80, "mail", "Mail selected items to a configured toon", function()
+        if bulkMailMenu and bulkMailMenu:IsShown() then
+            HideBulkMailMenu()
+        else
+            OpenBulkMailMenu()
+        end
+    end)
+    bulkMailBtn:SetPoint("LEFT", bKeep, "RIGHT", 6, 0)
+
+    local bAH = MakeBulk("AH", 42, "auction", "Send selected items to the Auction House section", function()
+        HideMenu()
+        ns.ApplyVerdict(SelectedIDs(), "auction")
+    end)
+    bAH:SetPoint("LEFT", bulkMailBtn, "RIGHT", 6, 0)
+
+    local bVendor = MakeBulk("Vendor", 62, "vendor", "Mark selected items to vendor", function()
+        HideMenu()
+        ns.ApplyVerdict(SelectedIDs(), "vendor")
+    end)
+    bVendor:SetPoint("LEFT", bAH, "RIGHT", 6, 0)
+
+    local bLook = MakeBulk("Look", 50, "look", "Leave selected items as Look", function()
+        HideMenu()
+        ns.ApplyVerdict(SelectedIDs(), "look")
+    end)
+    bLook:SetPoint("LEFT", bVendor, "RIGHT", 6, 0)
+
+    local bClear = MakeBulk("Clear", 52, nil, "Clear selection", function()
+        HideMenu()
+        Main.ClearSelection()
+    end)
+    bClear:SetPoint("RIGHT", bulkBar, "RIGHT", -16, 0)
+
+    bulkBar:Hide()
+    Main.bulkBar = bulkBar
+    Main.bulkButtons = {
+        keep = bKeep, mail = bulkMailBtn, auction = bAH,
+        vendor = bVendor, look = bLook, clear = bClear,
+    }
+
+end
+
+-- Part 6/6: the footer band and its buttons.
+function Main.BuildFooter(px)
     -- 56px footer band with 1px top divider and flat 28px buttons.
     local footer = CreateFrame("Frame", nil, frame)
     footer:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", px, px)
@@ -711,31 +2681,47 @@ function Main:Build()
         return b
     end
 
-    local rescanBtn = Make("Rescan", 80, function() Refresh() end)
-    rescanBtn:SetPoint("LEFT", footer, "LEFT", 16, 0)
-
-    -- Gold lives on the window's own footer: no slash command needed.
-    local goldBtn = Make("Gold", 64, function()
-        if ns.GoldWindow and ns.GoldWindow.Open then ns.GoldWindow:Open() end
+    -- QM-014: no Rescan button. Opening the window scans (OnShow -> Refresh ->
+    -- Judge:Verdicts -> Scan:All); BAG_UPDATE keeps it current while it is up, and
+    -- /qm rescan is still there for a forced pass.
+    mailButton = Make("Fill mail", 210, function() Main.FillMail() end)
+    mailButton:SetPoint("LEFT", footer, "LEFT", 16, 0)
+    mailButton:SetScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        local to = self.__to
+        if to then
+            GameTooltip:AddLine("Fill the Send Mail page for " .. to, C.text[1], C.text[2], C.text[3])
+            GameTooltip:AddLine(("%d item(s) for %s; one mail holds %d stack(s), the rest wait for the next press.")
+                :format(self.__count or 0, to, tonumber(Mail.ATTACHMENTS) or 12),
+                C.textDim[1], C.textDim[2], C.textDim[3])
+        else
+            GameTooltip:AddLine("Nothing to mail right now", C.text[1], C.text[2], C.text[3])
+        end
+        if not MailboxOpen() then
+            GameTooltip:AddLine("No mailbox open (Fill mail needs one)", C.textDim[1], C.textDim[2], C.textDim[3])
+        end
+        GameTooltip:Show()
     end)
-    goldBtn:SetPoint("LEFT", rescanBtn, "RIGHT", 8, 0)
+    mailButton:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
 
-    local whoBtn = Make("Who is who", 96, function()
+    -- One settings page for everything (who is who + gold), from the window.
+    local whoBtn = Make("Settings", 96, function()
         if ns.Settings and ns.Settings.Open then ns.Settings:Open() end
     end)
-    whoBtn:SetPoint("RIGHT", footer, "RIGHT", -16, 0)
+    whoBtn:SetPoint("LEFT", mailButton, "RIGHT", 8, 0)
 
-    mailButton = Make("Fill mail", 136, function()
-        local to, n = Judge:FirstDelivery()
-        if not to then ns.Print("Nothing to mail right now.") return end
-        local ok, why = Mail:Fill({ to = to, items = n })
-        if not ok then ns.Print(why or "couldn't fill the mail") end
+    -- The same state dump as /qm debug (QM-006): chat summary + copy window.
+    local debugBtn = Make("Copy debug", 96, function()
+        if ns.Debug and ns.Debug.Run then ns.Debug.Run() else ns.Print("debug module missing") end
     end)
-    mailButton:SetPoint("RIGHT", whoBtn, "LEFT", -8, 0)
+    debugBtn:SetPoint("LEFT", whoBtn, "RIGHT", 8, 0)
 
-    frame:Hide()
-    ns.EscClose("QuartermasterFrame")
-    return frame
+    -- QM-014: no separate Gold button. The gold ledger, both keep boxes and
+    -- "Mail the extra" all live on the settings page now, so "Who is who" (and
+    -- /qms, and /gold) reach them; the old button opened a window that is gone.
 end
 
 -- /qm test : run the addon against the live game and report PASS/FAIL to
@@ -864,15 +2850,21 @@ SLASH_QUARTERMASTER1, SLASH_QUARTERMASTER2 = "/qm", "/quartermaster"
 SlashCmdList.QUARTERMASTER = function(msg)
     msg = (msg or ""):lower()
     if msg:match("^mail") then
-        local to, n = ns.Judge:FirstDelivery()
-        if not to then ns.Print("Nothing to mail right now.") return end
-        local ok, why = ns.Mail:Fill({ to = to, items = n })
-        if not ok then ns.Print(why or "couldn't fill the mail") end
+        Main.FillMail()
         return
     end
     if msg:match("^test") then
         local ok, err = pcall(RunTest)
         if not ok then ns.Print("test crashed: " .. tostring(err)) end
+        return
+    end
+    -- /qm rescan -- a forced pass over the bags (QM-014: the footer button is
+    -- gone; the window already scans when it opens, this is for a window that is
+    -- already up).
+    if msg:match("^rescan") then
+        if not frame then Main:Build() end
+        if frame and not frame:IsShown() then frame:Show() else Refresh() end
+        ns.Print(("rescanned: %d stack(s) in the bags"):format(data and data.total or 0))
         return
     end
     -- /qm gold       -- the ledger of every character's purse
@@ -891,8 +2883,9 @@ SlashCmdList.QUARTERMASTER = function(msg)
         local keep = ns.Gold:Keep()
         if keep > 0 then
             local excess, carried = ns.Gold:Excess()
-            ns.Print(("keep %s on each; you carry %s, %s is over"):format(
-                ns.Prices.Money(keep), ns.Prices.Money(carried), ns.Prices.Money(excess)))
+            local which = ns.Gold:KeepSource() == "toon" and "this toon's own amount" or "the account amount"
+            ns.Print(("keep %s on this toon (%s); you carry %s, %s is over"):format(
+                ns.Prices.Money(keep), which, ns.Prices.Money(carried), ns.Prices.Money(excess)))
         end
         return
     end
@@ -924,17 +2917,15 @@ SlashCmdList.QUARTERMASTER = function(msg)
         ns.Print(#names .. " toon(s): " .. table.concat(names, ", "))
         return
     end
-    -- /qm debug       -- what the settings window and autocomplete really got
-    -- /qm debug open  -- force the autocomplete open and report what happened
+    -- /qm debug          -- the full state dump (chat + copy window)
+    -- /qm debug mail     -- the dump plus the last Fill() attempt
+    -- /qm debug settings -- what the settings window and autocomplete really got
+    -- /qm debug open     -- same, forcing the autocomplete open
     if msg:match("^debug") then
-        local settings = ns.Settings
-        if not settings or not settings.DebugReport then
-            ns.Print("settings module missing")
-            return
-        end
-        for _, line in ipairs(settings:DebugReport()) do ns.Print(line) end
-        if msg:match("open") then
-            for _, line in ipairs(settings:DebugOpen()) do ns.Print("  " .. line) end
+        if ns.Debug and ns.Debug.Slash then
+            ns.Debug.Slash(msg:match("^debug%s*(.-)%s*$"))
+        else
+            ns.Print("debug module missing")
         end
         return
     end
@@ -985,6 +2976,10 @@ boot:RegisterEvent("PLAYER_LOGIN")
 boot:RegisterEvent("UNIT_INVENTORY_CHANGED")
 boot:RegisterEvent("BAG_UPDATE")
 boot:RegisterEvent("MAIL_SHOW")
+-- The Fill mail button and the empty state both read "is a mailbox open".
+pcall(boot.RegisterEvent, boot, "MAIL_CLOSED")
+pcall(boot.RegisterEvent, boot, "PLAYER_REGEN_DISABLED")
+pcall(boot.RegisterEvent, boot, "PLAYER_REGEN_ENABLED")
 boot:RegisterEvent("PLAYER_MONEY")
 boot:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_LOGIN" then
@@ -997,13 +2992,48 @@ boot:SetScript("OnEvent", function(_, event)
         end
         return
     end
+    if event == "PLAYER_REGEN_DISABLED" then
+        CancelDrag()
+        if HideMenu then HideMenu() end
+        SyncCombatState()
+        return
+    end
+    if event == "PLAYER_REGEN_ENABLED" then
+        if frame and not InCombat() then
+            pcall(frame.EnableKeyboard, frame, true)
+            if frame.SetPropagateKeyboardInput then
+                pcall(frame.SetPropagateKeyboardInput, frame, true)
+            end
+        end
+        SyncCombatState()
+        return
+    end
     if event == "MAIL_SHOW" then
         pcall(HarvestSenders)
+        -- QM-010: the window follows the mailbox. A window the player already
+        -- had open stays theirs -- MAIL_CLOSED only takes down what the
+        -- mailbox put up (mailAutoOpened). Combat: never steal the screen.
+        if not InCombat() then
+            if not frame then Main:Build() end
+            if frame and not frame:IsShown() then
+                mailAutoOpened = true
+                frame:Show()
+            end
+        end
+        if frame and frame:IsShown() then QueueRefresh() end
+        return
+    end
+    if event == "MAIL_CLOSED" then
+        if mailAutoOpened then
+            mailAutoOpened = false
+            if frame and frame:IsShown() then frame:Hide() end
+        end
         return
     end
     if event == "PLAYER_MONEY" then
         pcall(ns.Gold.Record)
-        if frame and frame:IsShown() and false then Refresh() end
+        -- QM-014: the settings Gold column shows purses, so it follows the purse.
+        if ns.Settings and ns.Settings.RefreshGold then ns.Settings:RefreshGold() end
         return
     end
     if frame and frame:IsShown() then QueueRefresh() end

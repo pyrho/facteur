@@ -1,0 +1,926 @@
+-- Logic/Debug.lua
+-- /qm debug: one block of text that says what the client actually shows this
+-- addon, so a bug report is a paste instead of a screenshot and a guess.
+--
+--   ns.Debug.Build([arg]) -> string   the dump (arg "mail" / { mail = true }
+--                                     appends the last-Fill() block)
+--   ns.Debug.Run([arg])               chat (one line per section) + the copy window
+--   ns.Debug.Show(text)               the read-only copy window
+--   ns.Debug.Slash(rest)              what /qm debug <rest> does
+--
+-- Rules this file keeps:
+--   * It NEVER throws. Every section is its own pcall, every game call goes
+--     through Try(), every table read is nil-guarded. A closed mailbox, empty
+--     bags, a cold item cache, a cold price cache and a half-set roster are all
+--     normal states and print as such.
+--   * It is READ-ONLY. It does not scan the bags, send or fill mail, parse the
+--     price scan or write a saved variable. What it prints about the bags is
+--     what the LAST scan (Judge:Verdicts, i.e. the window's Rescan) left behind,
+--     with its age. Its own game calls bypass ns.Call, so reading the dump does
+--     not change the error counts it reports.
+--   * No other addon is touched; prices come through Data/Prices.lua.
+--
+-- CreateFrame is a global, not a frame method.
+
+local _, ns = ...
+
+local Debug = {}
+
+local PREFIX = "|cff33ff99QM|r "
+local LABEL_W = 11                       -- "client     : "
+local CONT = string.rep(" ", LABEL_W + 2) -- continuation lines line up under the text
+local MAX_VERDICTS = 40
+local MAX_OVERRIDES = 10
+local MAX_PREV_ERRORS = 4
+local MAX_MISSING_SHOWN = 8
+
+-- ------------------------------------------------------------------ helpers
+
+--- A value as one safe line of text: nil -> "-", no newlines, no "|" (a chat
+--- escape character), trimmed to `limit` characters.
+local function T(v, limit)
+    local s = (v == nil) and "-" or tostring(v)
+    s = s:gsub("|", "/"):gsub("[\r\n]+", " ")
+    if s == "" then s = "-" end
+    limit = limit or 160
+    if #s > limit then s = s:sub(1, limit - 3) .. "..." end
+    return s
+end
+
+local function B(v) return v and "true" or "false" end
+
+local function Floor(v) return math.floor(tonumber(v) or 0) end
+
+--- Resolve "Name" or "C_Foo.Bar" to a function WITHOUT recording a miss in
+--- ns.CallStats (the dump must not change what it reports).
+local function Resolve(path)
+    local obj = _G
+    for part in tostring(path):gmatch("[^.]+") do
+        if type(obj) ~= "table" then return nil end
+        obj = obj[part]
+    end
+    return type(obj) == "function" and obj or nil
+end
+
+--- Call a game function; its results, or nothing on a miss or an error.
+local function Try(path, ...)
+    local fn = Resolve(path)
+    if not fn then return nil end
+    local ok, a, b, c, d, e, f = pcall(fn, ...)
+    if ok then return a, b, c, d, e, f end
+    return nil
+end
+
+local function Db()
+    return type(ns.db) == "table" and ns.db or {}
+end
+
+--- Run one of the addon's own functions without its ns.Call misses counting
+--- toward the numbers this dump prints. Returns pcall's results.
+local function Quiet(fn, ...)
+    if type(ns.Silent) == "function" then return ns.Silent(fn, ...) end
+    return pcall(fn, ...)
+end
+
+--- Count the keys of a table (0 for anything else).
+local function Count(t)
+    local n = 0
+    if type(t) == "table" then for _ in pairs(t) do n = n + 1 end end
+    return n
+end
+
+--- "34s" / "5m" / "2.1h" from seconds.
+local function Age(seconds)
+    seconds = tonumber(seconds)
+    if not seconds or seconds < 0 then return "?" end
+    if seconds < 90 then return ("%ds"):format(Floor(seconds)) end
+    if seconds < 5400 then return ("%dm"):format(Floor(seconds / 60)) end
+    return ("%.1fh"):format(seconds / 3600)
+end
+
+--- "5.2h" / "2.3d" from days.
+local function AgeDays(days)
+    days = tonumber(days)
+    if not days or days < 0 then return "?" end
+    if days < 1 then return ("%.1fh"):format(days * 24) end
+    return ("%.1fd"):format(days)
+end
+
+--- Seconds since a GetTime() stamp, nil when the clock or the stamp is missing.
+local function Since(stamp)
+    local now = ns.Now and ns.Now() or 0
+    stamp = tonumber(stamp)
+    if not stamp or now <= 0 then return nil end
+    return now - stamp
+end
+
+local function Shown(name)
+    local f = _G[name]
+    if type(f) ~= "table" then return "unbuilt" end
+    local ok, shown = pcall(function() return f:IsShown() end)
+    if not ok then return "?" end
+    return shown and "shown" or "hidden"
+end
+
+local function MailboxOpen()
+    local frame = _G.MailFrame or _G.SendMailFrame
+    if type(frame) ~= "table" then return false end
+    local ok, shown = pcall(function() return frame:IsShown() end)
+    return ok and shown and true or false
+end
+
+local function ItemName(entry)
+    if type(entry) ~= "table" then return "?" end
+    if type(entry.name) == "string" and entry.name ~= "" then return entry.name end
+    if type(entry.link) == "string" then
+        local n = entry.link:match("%[(.-)%]")
+        if n then return n end
+    end
+    return "item " .. tostring(entry.itemID or "?")
+end
+
+local function LinkName(link)
+    if type(link) == "string" then
+        local n = link:match("%[(.-)%]")
+        if n then return n end
+    end
+    return tostring(link or "?")
+end
+
+-- ----------------------------------------------------------------- sections
+-- Each builder gets ctx and returns a list of lines (the first sits after the
+-- label) and, optionally, the single line chat should show for the section.
+
+local ROLE_ORDER = {
+    { "blacksmithing", "blacksmith" }, { "leatherworking", "leatherworker" },
+    { "tailoring", "tailor" }, { "cooking", "cook" },
+    { "alchemy", "alchemist" }, { "enchanting", "enchanter" }, { "bank", "bank" },
+}
+
+local function Client()
+    local ver, build, date, toc = Try("GetBuildInfo")
+    return { ("%s (build %s, %s)  interface %s"):format(T(ver), T(build), T(date), T(toc)) }
+end
+
+local function Player()
+    local full
+    if ns.PlayerName then
+        local ok, name = Quiet(ns.PlayerName)
+        if ok then full = name end
+    end
+    local first = Try("UnitName", "player")
+    local realm = Try("GetRealmName")
+    return { ("%s first=%s realm=%s"):format(T(full), T(first), T(realm)) }
+end
+
+local function Zone()
+    local zone = Try("GetZoneText")
+    if type(zone) ~= "string" or zone == "" then zone = "?" end
+    local combat = Try("InCombatLockdown")
+    local auto = ns.Main and ns.Main.MailboxAutoOpened and ns.Main.MailboxAutoOpened()
+    return { ("%s  inCombat=%s  mailboxOpen=%s  mailAutoOpen=%s"):format(
+        T(zone), B(combat), B(MailboxOpen()), B(auto)) }
+end
+
+local function Roles()
+    local roles = type(Db().roles) == "table" and Db().roles or {}
+    local cells = {}
+    for _, r in ipairs(ROLE_ORDER) do
+        local who = roles[r[1]]
+        if type(who) ~= "string" or who == "" then who = nil end
+        cells[#cells + 1] = ("%s=%s"):format(r[2], T(who))
+    end
+
+    -- The skillLine ids the client reports for THIS character, marked "?" when
+    -- Quartermaster has no role for that id.
+    local found = {}
+    local fn = Resolve("GetProfessions")
+    if fn then
+        local ok, p1, p2, p3, p4, p5 = pcall(fn)
+        if ok then
+            for _, index in ipairs({ p1 or false, p2 or false, p3 or false, p4 or false, p5 or false }) do
+                if index then
+                    local _, _, _, _, _, skillLine = Try("GetProfessionInfo", index)
+                    if skillLine then
+                        local mapped = type(ns.SKILLLINE_ROLE) == "table" and ns.SKILLLINE_ROLE[skillLine]
+                        found[#found + 1] = tostring(skillLine) .. (mapped and "" or "?")
+                    end
+                end
+            end
+        end
+    end
+    local profs = #found > 0 and table.concat(found, ",") or "none"
+
+    local lines = {
+        table.concat(cells, " ", 1, 4),
+        table.concat(cells, " ", 5, 7) .. ("  (professions=%s)"):format(profs),
+    }
+    return lines, table.concat(cells, " ") .. ("  (professions=%s)"):format(profs)
+end
+
+local function Keep()
+    local db = Db()
+    -- The amount that applies to the toon you are on. Per-character keep
+    -- (QM-001) puts a toon's own amount over the account one; read both when
+    -- Gold.lua offers them, else the account figure is all there is.
+    local account = tonumber(db.goldKeep) or 0
+    local effective, source = account, (account > 0) and "account" or "off"
+    if ns.Gold and type(ns.Gold.Keep) == "function" and type(ns.Gold.KeepSource) == "function" then
+        local ok, amount, from = Quiet(function() return ns.Gold.Keep(), ns.Gold.KeepSource() end)
+        if ok and tonumber(amount) then effective, source = tonumber(amount), from or "off" end
+    end
+    local money = ns.Prices and ns.Prices.Money and ns.Prices.Money(effective) or "?"
+    local line = ("%d per character   gold-keep=%s (%s; %s)"):format(
+        Count(db.keepCounts), T(Floor(effective)), T(source), T(money))
+    if source == "toon" then line = line .. ("  account=%s"):format(T(Floor(account))) end
+    return { line }
+end
+
+local function Scan(ctx)
+    local last = ctx.last
+    if not ctx.rows then
+        return { "bags=? slots=?/? items=? unclassified=? unknownItemInfo=?"
+            .. "  (no scan yet: open /qm or press Rescan - the dump never scans)" }
+    end
+    local layout = type(last) == "table" and type(last.layout) == "table" and last.layout or {}
+    local unclassified, unknown = 0, 0
+    for _, row in ipairs(ctx.rows) do
+        local e = type(row) == "table" and row.entry
+        if type(e) == "table" then
+            if e.classID == nil then unclassified = unclassified + 1 end
+            if e.infoCached == false then unknown = unknown + 1 end
+        end
+    end
+    local age = Since(last.at)
+    return { ("bags=%s slots=%s/%s items=%d unclassified=%d unknownItemInfo=%d%s"):format(
+        T(layout.bags or "?"), T(layout.used or #ctx.rows), T(layout.total or "?"),
+        #ctx.rows, unclassified, unknown, age and ("  age=" .. Age(age)) or "") }
+end
+
+local VERDICT_ORDER = { "keep", "mail", "auction", "vendor", "look" }
+
+local function Verdicts(ctx)
+    if not ctx.rows then
+        return { "(no scan yet)" }, "no scan yet - open /qm or press Rescan"
+    end
+    local lines = { ("(first %d, one line each)  judged=%d"):format(MAX_VERDICTS, #ctx.rows) }
+    local tally, extra = {}, {}
+    for i, row in ipairs(ctx.rows) do
+        if type(row) == "table" then
+            local v = tostring(row.verdict or "?")
+            if tally[v] == nil then
+                tally[v] = 0
+                local known = false
+                for _, k in ipairs(VERDICT_ORDER) do if k == v then known = true end end
+                if not known then extra[#extra + 1] = v end
+            end
+            tally[v] = tally[v] + 1
+            if i <= MAX_VERDICTS then
+                local e = type(row.entry) == "table" and row.entry or {}
+                -- QM-012: the Syndicator hint rides the reason column here, so a
+                -- paste-back shows it even when the window is closed.
+                local reason = type(row.reason) == "string" and row.reason or nil
+                if type(row.stockHint) == "string" and row.stockHint ~= "" then
+                    reason = (reason and (reason .. " ") or "") .. row.stockHint
+                end
+                -- QM-016: the disenchant number the route could not use.
+                if type(row.deHint) == "string" and row.deHint ~= "" then
+                    reason = (reason and (reason .. " ") or "") .. row.deHint
+                end
+                lines[#lines + 1] = ("%s %dx %s %s -> %s [%s]"):format(
+                    T(row.verdict), math.max(1, Floor(e.count)), T(e.itemID),
+                    T(ItemName(e), 60), T(row.to), T(reason, 100))
+            end
+        end
+    end
+    local parts = {}
+    for _, k in ipairs(VERDICT_ORDER) do
+        if tally[k] then parts[#parts + 1] = ("%s %d"):format(k, tally[k]) end
+    end
+    for _, k in ipairs(extra) do parts[#parts + 1] = ("%s %d"):format(T(k), tally[k]) end
+    return lines, ("%d judged (%s) - the list is in the copy window"):format(
+        #ctx.rows, #parts > 0 and table.concat(parts, ", ") or "none")
+end
+
+local function Prices()
+    local status
+    if ns.Prices and ns.Prices.Status then
+        local ok, result = Quiet(ns.Prices.Status)
+        if not ok then return { "source=? (Prices.Status threw: " .. T(result, 100) .. ")" } end
+        status = result
+    end
+    if type(status) ~= "table" or status.source == "none" then
+        return { "source=none" }
+    end
+    local cache
+    if status.parsed then
+        cache = AgeDays(status.scanAgeDays)
+    else
+        cache = "cold (scan " .. AgeDays(status.scanAgeDays) .. " old, not parsed yet)"
+    end
+    return { ("source=%s entries=%s cache=%s"):format(
+        T(status.source), status.entries and tostring(status.entries) or "?", cache) }
+end
+
+--- The first mail target of the last scan's verdicts, or nil.
+local function NextMailTarget(ctx)
+    if not ctx.rows or not ns.Judge or not ns.Judge.FirstDeliveryFrom then return nil end
+    local to = ns.Judge:FirstDeliveryFrom(ctx.rows)
+    return type(to) == "string" and to or nil
+end
+
+local function Mail(ctx)
+    local to = NextMailTarget(ctx)
+    local can, why = false, "mail module missing"
+    if ns.Mail and ns.Mail.CanFill then
+        local ok, canFill, reason = Quiet(ns.Mail.CanFill, ns.Mail, to or "-")
+        if ok then
+            can, why = canFill, reason
+            if can and not to then can, why = false, "ok, but the last scan has nothing to mail" end
+            if can then why = "ok" end
+        else
+            can, why = false, "CanFill threw: " .. T(canFill, 100)
+        end
+    end
+    local filled, slotsMax = 0, 12
+    if ns.Mail and ns.Mail.Attached then filled, slotsMax = ns.Mail:Attached() end
+    local box = "-"
+    local nameBox = _G.SendMailNameEditBox
+    if MailboxOpen() and type(nameBox) == "table" then
+        local ok, text = pcall(function() return nameBox:GetText() end)
+        if ok then box = text end
+    end
+    -- QM-012: whether the Syndicator hint path is live, and why not. Read under
+    -- Quiet so asking never moves the ns.Call counters this dump reports.
+    local synd = "off"
+    if ns.Synd and type(ns.Synd.Status) == "function" then
+        local okSynd, text = Quiet(ns.Synd.Status)
+        synd = okSynd and tostring(text) or "threw"
+    end
+    -- QM-016: whether Disenchant Buddy's numbers are being read at all, and why
+    -- not when they are not.
+    local de = "off"
+    if ns.DE and type(ns.DE.Status) == "function" then
+        local okDe, text = Quiet(ns.DE.Status)
+        de = okDe and tostring(text) or "threw"
+    end
+    return { ("canFill=%s reason=%s attachments=%d/%d to=%s box=%s synd=%s de=%s"):format(
+        B(can), T(why), Floor(filled), Floor(slotsMax), T(to), T(box), T(synd), T(de)) }
+end
+
+--- " via=... radio=... readback=..." for the money record: which input path
+--- wrote the amount, what the Send Money radio did, what the input frame held
+--- afterwards. "" when the fill never got that far (refused up front).
+local function MoneyDetail(m, withMethod)
+    local parts = {}
+    if withMethod and m.method and m.method ~= "none" then parts[#parts + 1] = "method=" .. T(m.method) end
+    if m.via then parts[#parts + 1] = "via=" .. T(m.via) end
+    if m.radio then parts[#parts + 1] = "radio=" .. T(m.radio) end
+    if m.readback ~= nil then parts[#parts + 1] = "readback=" .. T(m.readback) end
+    if m.inputErr then parts[#parts + 1] = "input: " .. T(m.inputErr) end
+    return #parts > 0 and ("  " .. table.concat(parts, " ")) or ""
+end
+
+local function Money()
+    local rec = ns.Mail and ns.Mail.lastMoney
+    rec = type(rec) == "table" and rec or {}
+    local live = Try("GetSendMailMoney")
+    local boxes = "-"
+    local g, s, c = _G.SendMailMoneyGold, _G.SendMailMoneySilver, _G.SendMailMoneyCopper
+    if MailboxOpen() and type(g) == "table" and type(s) == "table" and type(c) == "table" then
+        local ok, text = pcall(function()
+            return ("%sg %ss %sc"):format(T(g:GetText()), T(s:GetText()), T(c:GetText()))
+        end)
+        if ok then boxes = text end
+    end
+    -- What Send will actually use: the input frame (Blizzard re-reads it on the click).
+    local input = "-"
+    if MailboxOpen() and type(_G.SendMailMoney) == "table" then
+        local got = Try("MoneyInputFrame_GetCopper", _G.SendMailMoney)
+        if got ~= nil then input = T(got) end
+    end
+    local last = "no money mail prepared yet"
+    if rec.refused then
+        last = "refused: " .. T(rec.refused) .. MoneyDetail(rec, true)
+    elseif rec.prepared then
+        local since = Since(rec.at)
+        last = ("to %s%s"):format(T(rec.to), since and (", " .. Age(since) .. " ago") or "")
+        if rec.setterOk == false then last = last .. ("; setter THREW: %s"):format(T(rec.setterErr)) end
+        last = last .. MoneyDetail(rec)
+    end
+    return {
+        ("prepared=%s method=%s"):format(T(Floor(rec.prepared)), T(rec.method or "none")),
+        ("live: GetSendMailMoney()=%s boxes=%s inputCopper=%s  last: %s"):format(
+            live ~= nil and T(live) or "?", T(boxes), input, last),
+    }, ("prepared=%s method=%s"):format(T(Floor(rec.prepared)), T(rec.method or "none"))
+end
+
+local function Frames()
+    local esc = 0
+    if type(UISpecialFrames) == "table" then
+        for _, name in ipairs(UISpecialFrames) do
+            if type(name) == "string" and name:find("^Quartermaster") then esc = esc + 1 end
+        end
+    end
+    local mm = _G.QuartermasterMinimapButton
+    local minimap = "no"
+    if type(mm) == "table" then
+        local ok, shown = pcall(function() return mm:IsShown() end)
+        minimap = (ok and shown) and "yes" or "hidden"
+    end
+    return { ("main=%s settings=%s minimap=%s esc=%d"):format(
+        Shown("QuartermasterFrame"), Shown("QuartermasterSettings"), minimap, esc) }
+end
+
+local function Overrides()
+    local ov = Db().overrides
+    local ids = {}
+    if type(ov) == "table" then
+        for id in pairs(ov) do
+            if tonumber(id) then ids[#ids + 1] = tonumber(id) end
+        end
+    end
+    table.sort(ids)
+    local shown = {}
+    for i = 1, math.min(#ids, MAX_OVERRIDES) do
+        local rec = ov[ids[i]]
+        rec = type(rec) == "table" and rec or {}
+        shown[#shown + 1] = ("%s -> %s [%s]"):format(T(ids[i]), T(rec.verdict), T(rec.to))
+    end
+    return { ("%d (first %d: %s)"):format(Count(ov), MAX_OVERRIDES,
+        #shown > 0 and table.concat(shown, "; ") or "none") }
+end
+
+local function Errors()
+    local stats = ns.CallStats and ns.CallStats() or nil
+    if type(stats) ~= "table" then return { "? (ns.CallStats missing)" } end
+    local ring = type(stats.ring) == "table" and stats.ring or {}
+    local lines = { ("%d handled by ns.Call since login   missing-api calls=%d"):format(
+        Floor(stats.errors), Floor(stats.missing)) }
+    local chat = ("%d handled by ns.Call since login, %d missing-api"):format(
+        Floor(stats.errors), Floor(stats.missing))
+
+    local function describe(e)
+        return ("%s: %s%s%s"):format(T(e.path, 60), T(e.msg, 140),
+            (tonumber(e.n) or 1) > 1 and (" x" .. Floor(e.n)) or "",
+            e.where and ("  @ " .. T(e.where, 100)) or "")
+    end
+    local newest = ring[#ring]
+    if type(newest) == "table" then
+        lines[#lines + 1] = "last: " .. describe(newest)
+        chat = chat .. "; last: " .. T(newest.path, 60) .. ": " .. T(newest.msg, 80)
+        local shown = 0
+        for i = #ring - 1, 1, -1 do
+            if shown >= MAX_PREV_ERRORS then break end
+            if type(ring[i]) == "table" then
+                lines[#lines + 1] = "prev: " .. describe(ring[i])
+                shown = shown + 1
+            end
+        end
+    end
+
+    -- APIs that were asked for and are not on this client at all.
+    local names = {}
+    if type(stats.missingNames) == "table" then
+        for name, n in pairs(stats.missingNames) do names[#names + 1] = { name = name, n = n } end
+    end
+    table.sort(names, function(a, b)
+        if a.n == b.n then return a.name < b.name end
+        return a.n > b.n
+    end)
+    if #names > 0 then
+        local parts = {}
+        for i = 1, math.min(#names, MAX_MISSING_SHOWN) do
+            parts[#parts + 1] = ("%s(%dx)"):format(T(names[i].name, 60), Floor(names[i].n))
+        end
+        lines[#lines + 1] = "missing: " .. table.concat(parts, ", ")
+    end
+    return lines, chat
+end
+
+--- The window's grouping, read from what UI/Main.lua LAST DREW (QM-008): one
+--- count per section in display order, what is folded or muted, the filter and
+--- the summary line. Read-only: it never redraws or rescans.
+local function Sections()
+    local main = ns.Main
+    local info = type(main) == "table" and type(main.LayoutInfo) == "function" and main.LayoutInfo() or nil
+    if type(info) ~= "table" then
+        return { "(window not drawn yet - open /qm)" }, "window not drawn yet - open /qm"
+    end
+    local parts, folded = {}, {}
+    for _, s in ipairs(type(info.sections) == "table" and info.sections or {}) do
+        if type(s) == "table" then
+            parts[#parts + 1] = ("%s %d"):format(T(s.key, 40), Floor(s.count))
+            if s.collapsed then folded[#folded + 1] = T(s.key, 40) end
+        end
+    end
+    local muted = type(info.muted) == "table" and table.concat(info.muted, ",") or ""
+    local filter = (type(info.filter) == "string" and info.filter ~= "") and ("\"" .. T(info.filter, 30) .. "\"") or "none"
+    local drawn = (" (rows drawn=%d)"):format(Floor(info.rowsShown))
+    local dropInfo = type(main.DropInfo) == "function" and main.DropInfo() or "none"
+    -- QM-018: what the client sees on the cursor right now -- a drop that does
+    -- nothing says here whether the cursor even held an item.
+    local curs = type(main.CursorInfo) == "function" and T(main.CursorInfo(), 40) or "?"
+    local lines = {
+        (#parts > 0 and table.concat(parts, ", ") or "none") .. drawn,
+        ("folded=%s muted=%s filter=%s selected=%d drop=%s curs=%s"):format(
+            #folded > 0 and table.concat(folded, ",") or "none",
+            muted ~= "" and muted or "none", filter, Floor(info.selected), T(dropInfo, 80), curs),
+        "window: " .. T(info.summary, 200),
+    }
+    return lines, (#parts > 0 and table.concat(parts, ", ") or "none") .. drawn
+end
+
+--- The vendor side panel (QM-019), read from what it last drew and what the
+--- last sale did. READ-ONLY: it never opens, closes, redraws or sells.
+local function VendorPanel()
+    local v = ns.VendorPanel
+    if type(v) ~= "table" or type(v.Info) ~= "function" then
+        return { "no vendor panel module" }, "none"
+    end
+    local ok, info = Quiet(v.Info)
+    if not ok or type(info) ~= "table" then
+        return { "panel state unreadable" }, "unreadable"
+    end
+    local function coin(value)
+        local prices = ns.Prices
+        if type(prices) == "table" and type(prices.Money) == "function" then
+            local okMoney, text = Quiet(prices.Money, tonumber(value) or 0)
+            if okMoney and type(text) == "string" and text ~= "" then return text end
+        end
+        return (tostring(tonumber(value) or 0) .. "c")
+    end
+    local lines = {
+        ("shown=%s side=%s vendRows=%d value=%s sold=%d merchantOpen=%s clicks=%d blocked=%s"):format(
+            B(info.shown), T(info.side or "none"), Floor(info.rows), T(coin(info.value)),
+            Floor(info.sold), B(info.merchantOpen), Floor(info.clicks), T(info.lastBlock or "-", 60)),
+    }
+    local last = type(info.lastSale) == "table" and info.lastSale or nil
+    if last then
+        lines[#lines + 1] = ("lastSale: %s x%d bag %s slot %s worth %s took=%s"):format(
+            T(last.name, 40), Floor(last.count), T(last.bag), T(last.slot),
+            T(coin(last.worth)), B(last.took))
+    else
+        lines[#lines + 1] = "lastSale: none yet"
+    end
+    local parts = {}
+    for _, d in ipairs(type(info.list) == "table" and info.list or {}) do
+        parts[#parts + 1] = ("%s x%d"):format(T(d.name, 40), Floor(d.total))
+    end
+    lines[#lines + 1] = "rows: " .. (#parts > 0 and table.concat(parts, ", ") or "none")
+    local chat = ("shown=%s side=%s rows=%d"):format(B(info.shown), T(info.side or "none"), Floor(info.rows))
+    return lines, chat
+end
+
+local SECTIONS = {
+    { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
+    { "keep", Keep }, { "scan", Scan }, { "verdicts", Verdicts }, { "sections", Sections },
+    { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "money", Money },
+    { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },
+}
+
+local function Label(name)
+    return name .. string.rep(" ", math.max(0, LABEL_W - #name)) .. ": "
+end
+
+-- ------------------------------------------------------------------- mail block
+
+local function MailBlock()
+    local lines = { "--- mail: last Fill() attempt ---" }
+    local function add(label, text) lines[#lines + 1] = Label(label) .. text end
+    local fill = ns.Mail and ns.Mail.lastFill
+    if type(fill) ~= "table" then
+        add("attempt", "none yet this session (press Fill mail or /qm mail at a mailbox)")
+    else
+        local since = Since(fill.at)
+        add("attempt", ("%s  to=%s  wanted=%s fit=%s/%s"):format(
+            since and (Age(since) .. " ago") or "?", T(fill.to),
+            fill.wanted ~= nil and T(fill.wanted) or "?",
+            fill.fit ~= nil and T(fill.fit) or "?",
+            ns.Mail and ns.Mail.ATTACHMENTS and T(ns.Mail.ATTACHMENTS) or "12"))
+        if fill.refused then
+            add("result", "refused: " .. T(fill.refused))
+        elseif fill.result then
+            add("result", T(fill.result))
+        else
+            add("result", "still running (or interrupted before it finished)")
+        end
+        for _, step in ipairs(type(fill.steps) == "table" and fill.steps or {}) do
+            local where = step.bag and ("bag %s slot %s"):format(T(step.bag), T(step.slot))
+                or "no stack found"
+            local splitNote = step.split and ("  split %s%s"):format(
+                T(step.wantCount),
+                step.splitBag and (" -> bag %s slot %s"):format(T(step.splitBag), T(step.splitSlot)) or "")
+                or ""
+            add("slot", ("#%s %s [%s]%s  picked=%s%s%s  -> %s"):format(
+                T(step.n), where, T(LinkName(step.link), 50), splitNote,
+                step.picked == nil and "-" or B(step.picked),
+                step.attachSlot and ("  mail slot %s"):format(T(step.attachSlot)) or "",
+                step.click and ("  %s  cursor-after=%s"):format(T(step.click, 90),
+                    step.cursorAfter and "HELD" or "empty") or "",
+                T(step.result or "no result")))
+        end
+        if fill.slotsFilledAfter ~= nil then
+            add("slots", ("filled right after the fill: %s/%s"):format(
+                T(fill.slotsFilledAfter), ns.Mail and T(ns.Mail.ATTACHMENTS) or "12"))
+        end
+        -- QM-010: the surplus that rode the same mail (nil when the recipient
+        -- was not the bank alt, or nothing was over the keep).
+        if fill.money ~= nil then
+            add("gold on mail", ("%s copper rides this mail - one Send covers both"):format(T(fill.money)))
+        elseif fill.moneyWhy then
+            add("gold on mail", "not applied: " .. T(fill.moneyWhy))
+        end
+    end
+    local m = ns.Mail and ns.Mail.lastMoney
+    if type(m) ~= "table" then
+        add("money", "no money mail prepared yet this session")
+    elseif m.refused then
+        add("money", ("refused: %s  (asked %s copper for %s)%s"):format(
+            T(m.refused), T(m.copper), T(m.to), MoneyDetail(m, true)))
+    else
+        add("money", ("method=%s copper=%s to=%s%s%s"):format(T(m.method), T(m.prepared),
+            T(m.to), m.setterOk == false and ("  setter THREW: " .. T(m.setterErr)) or "",
+            MoneyDetail(m)))
+    end
+    lines[#lines + 1] = "--- end mail ---"
+    return lines
+end
+
+-- -------------------------------------------------------------------- collect
+
+local function WantsMail(arg)
+    if arg == "mail" then return true end
+    return type(arg) == "table" and arg.mail == true
+end
+
+--- Everything the dump says, as data: { header, sections = {{name, lines, chat}},
+--- mail = {lines}|nil }. Never throws.
+local function Collect(arg)
+    local last = type(ns.Judge) == "table" and type(ns.Judge.last) == "table" and ns.Judge.last or nil
+    local ctx = { last = last, rows = last and type(last.rows) == "table" and last.rows or nil }
+
+    local version = ns.version
+    local fromToc = Try("C_AddOns.GetAddOnMetadata", "Quartermaster", "Version")
+    if type(fromToc) == "string" and fromToc ~= "" then
+        version = fromToc
+        if ns.version and ns.version ~= fromToc then version = fromToc .. " (core " .. T(ns.version) .. ")" end
+    end
+
+    local out = { header = ("=== Quartermaster %s debug ==="):format(T(version)), sections = {} }
+    for _, def in ipairs(SECTIONS) do
+        local ok, lines, chat = pcall(def[2], ctx)
+        if not ok or type(lines) ~= "table" then
+            lines, chat = { "<section failed: " .. T(ok and "no lines" or lines, 120) .. ">" }, nil
+        end
+        out.sections[#out.sections + 1] = { name = def[1], lines = lines, chat = chat }
+    end
+    if WantsMail(arg) then
+        local ok, lines = pcall(MailBlock)
+        out.mail = ok and lines or { "<mail block failed: " .. T(lines, 120) .. ">" }
+    end
+    return out
+end
+
+local function Join(dump)
+    local lines = { dump.header }
+    for _, s in ipairs(dump.sections) do
+        for i, line in ipairs(s.lines) do
+            lines[#lines + 1] = (i == 1 and Label(s.name) or CONT) .. tostring(line)
+        end
+    end
+    lines[#lines + 1] = "=== end ==="
+    if dump.mail then
+        for _, line in ipairs(dump.mail) do lines[#lines + 1] = line end
+    end
+    return table.concat(lines, "\n")
+end
+
+--- The dump as one multi-line string. Never throws; section order is fixed:
+--- client, player, zone, roles, keep, scan, verdicts, sections, prices, mail,
+--- money, frames, overrides, errors.
+function Debug.Build(arg)
+    local ok, text = pcall(function() return Join(Collect(arg)) end)
+    if ok and type(text) == "string" then return text end
+    return "=== Quartermaster debug ===\n(the dump itself failed: " .. T(text, 200) .. ")\n=== end ==="
+end
+
+-- ----------------------------------------------------------------------- chat
+
+local function Say(line)
+    local fn = rawget(_G, "print")
+    if type(fn) == "function" then pcall(fn, PREFIX .. tostring(line)) end
+end
+
+--- One chat line per section (the list sections are summarised; the copy
+--- window has everything), then the mail block line by line.
+local function SayDump(dump)
+    Say(dump.header)
+    for _, s in ipairs(dump.sections) do
+        local text = s.chat
+        if type(text) ~= "string" then text = table.concat(s.lines, "  ") end
+        Say(Label(s.name) .. text)
+    end
+    Say("=== end ===")
+    if dump.mail then
+        for _, line in ipairs(dump.mail) do Say(line) end
+    end
+end
+
+-- --------------------------------------------------------------------- window
+
+local win   -- { frame, edit, scroll, text, arg }
+local WIN_W, WIN_H = 620, 460
+local EDIT_W = WIN_W - 70
+
+-- Skin through EllesmereUI when it is there (UI/Eui.lua is pcall'd inside); a
+-- missing Eui module must not stop the window opening.
+local function Skin(kind, frame)
+    local eui = ns.Eui
+    if type(eui) == "table" and type(eui[kind]) == "function" then pcall(eui[kind], frame) end
+end
+
+local function CopyOut()
+    if not win then return end
+    local edit = win.edit
+    pcall(function() edit:SetFocus() edit:HighlightText() end)
+    local fn = rawget(_G, "CopyToClipboard")
+    if type(fn) ~= "function" then
+        Say("no clipboard call on this client - the text is selected: press Ctrl+C")
+        return
+    end
+    -- CopyToClipboard is a restricted call; a button click is the hardware
+    -- event it wants. If it refuses, the text is already selected for Ctrl+C.
+    local ok, res = pcall(fn, win.text or "")
+    if ok then
+        Say(("copied %s characters to the clipboard (if paste comes up empty: Ctrl+C, it is selected)")
+            :format(T(res)))
+    else
+        Say("the clipboard call refused (" .. T(res, 80) .. ") - the text is selected: press Ctrl+C")
+    end
+end
+
+local function SizeToText(text)
+    -- A multi-line EditBox inside a scroll frame needs a height that covers
+    -- every wrapped line; err on the tall side (spare room at the bottom is
+    -- harmless, a cut-off last line is not).
+    local lines = 0
+    local perLine = math.max(20, math.floor((EDIT_W - 16) / 7))
+    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+        lines = lines + math.max(1, math.ceil(#line / perLine))
+    end
+    return lines * 15 + 30
+end
+
+local function BuildWindow()
+    local f = CreateFrame("Frame", "QuartermasterDebug", UIParent, "BackdropTemplate")
+    f:SetSize(WIN_W, WIN_H)
+    f:SetPoint("CENTER")
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:SetClampedToScreen(true)
+    f:SetFrameStrata("FULLSCREEN_DIALOG")
+    f:SetToplevel(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    f:SetBackdrop({
+        bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+        edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+        tile = true, tileSize = 32, edgeSize = 32,
+        insets = { left = 11, right = 12, top = 12, bottom = 11 },
+    })
+
+    local close = CreateFrame("Button", nil, f, "UIMenuButtonStretchTemplate")
+    close:SetSize(24, 24)
+    close:SetPoint("TOPRIGHT", -4, -4)
+    close:SetText("X")
+    close:SetScript("OnClick", function() f:Hide() end)
+    Skin("CloseButton", close)
+
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+    title:SetPoint("TOP", 0, -14)
+    title:SetText("Quartermaster - debug")
+
+    local hint = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    hint:SetPoint("TOPLEFT", 20, -40)
+    hint:SetWidth(WIN_W - 40)
+    hint:SetJustifyH("LEFT")
+    hint:SetTextColor(0.7, 0.7, 0.7)
+    hint:SetText("Read-only. Press Copy (or Ctrl+C, the text is selected), then paste it where it is asked for.")
+
+    local backdrop = f:CreateTexture(nil, "BACKGROUND")
+    backdrop:SetPoint("TOPLEFT", 18, -62)
+    backdrop:SetPoint("BOTTOMRIGHT", -18, 48)
+    backdrop:SetColorTexture(0, 0, 0, 0.55)
+
+    local scroll = CreateFrame("ScrollFrame", "QuartermasterDebugScroll", f, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 22, -66)
+    scroll:SetPoint("BOTTOMRIGHT", -36, 52)
+
+    local edit = CreateFrame("EditBox", "QuartermasterDebugEdit", scroll)
+    edit:SetMultiLine(true)
+    edit:SetAutoFocus(false)
+    edit:SetMaxLetters(65535)
+    edit:SetFontObject(_G.ChatFontNormal or _G.GameFontHighlightSmall or "GameFontHighlightSmall")
+    edit:SetWidth(EDIT_W)
+    edit:SetHeight(WIN_H)
+    scroll:SetScrollChild(edit)
+
+    -- Read-only: any typed or pasted change snaps back to the dump.
+    edit:SetScript("OnTextChanged", function(self, userInput)
+        if userInput and win and win.text and self:GetText() ~= win.text then
+            self:SetText(win.text)
+            self:HighlightText()
+        end
+    end)
+    edit:SetScript("OnEscapePressed", function(self) self:ClearFocus() f:Hide() end)
+    edit:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
+
+    local copy = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    copy:SetSize(120, 24)
+    copy:SetPoint("BOTTOMLEFT", 20, 16)
+    copy:SetText("Copy")
+    copy:SetScript("OnClick", CopyOut)
+    Skin("Button", copy)
+
+    local refresh = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    refresh:SetSize(120, 24)
+    refresh:SetPoint("LEFT", copy, "RIGHT", 8, 0)
+    refresh:SetText("Refresh")
+    refresh:SetScript("OnClick", function()
+        -- Re-reads the same cached state; it does not rescan the bags.
+        local arg = win and win.arg
+        Debug.Show(Debug.Build(arg), arg)
+    end)
+    Skin("Button", refresh)
+
+    f:SetScript("OnShow", function() Skin("PaintShell", f) end)
+    f:SetScript("OnHide", function() edit:ClearFocus() end)
+
+    f:Hide()
+    ns.EscClose("QuartermasterDebug")
+    win = { frame = f, edit = edit, scroll = scroll }
+    return win
+end
+
+--- Open the copy window on `text` (read-only, selected, focused).
+function Debug.Show(text, arg)
+    text = tostring(text or "")
+    if not win then BuildWindow() end
+    win.text = text
+    win.arg = arg
+    local edit = win.edit
+    edit:SetText(text)
+    edit:SetHeight(SizeToText(text))
+    if win.scroll.UpdateScrollChildRect then win.scroll:UpdateScrollChildRect() end
+    win.scroll:SetVerticalScroll(0)
+    win.frame:Show()
+    local function Focus()
+        if win and win.frame:IsShown() then
+            win.edit:SetFocus()
+            win.edit:HighlightText()
+        end
+    end
+    Focus()
+    -- Typing Enter in the chat box closes it after this handler returns and can
+    -- take the focus with it; take it back once more a moment later.
+    if C_Timer and C_Timer.After then C_Timer.After(0.05, Focus) end
+    return win.frame
+end
+
+--- Build the dump, say it in chat, open the copy window. Never throws.
+function Debug.Run(arg)
+    local ok, err = pcall(function()
+        local dump = Collect(arg)
+        SayDump(dump)
+        Debug.Show(Join(dump), arg)
+    end)
+    if not ok then Say("debug failed: " .. T(err, 200)) end
+end
+
+--- What the autocomplete diagnostics print (the old /qm debug, kept for
+--- /qm debug settings and /qm debug open).
+local function SettingsReport(forceOpen)
+    local settings = ns.Settings
+    if not settings or not settings.DebugReport then
+        Say("settings module missing")
+        return
+    end
+    for _, line in ipairs(settings:DebugReport()) do ns.Print(line) end
+    if forceOpen and settings.DebugOpen then
+        for _, line in ipairs(settings:DebugOpen()) do ns.Print("  " .. line) end
+    end
+end
+
+--- /qm debug [mail | settings | open]
+function Debug.Slash(rest)
+    rest = tostring(rest or ""):lower():match("^%s*(.-)%s*$")
+    if rest == "" then return Debug.Run() end
+    if rest == "mail" then return Debug.Run("mail") end
+    if rest == "settings" then return SettingsReport(false) end
+    if rest == "open" then return SettingsReport(true) end
+    Say("/qm debug [mail | settings | open]  - no argument: the full state dump")
+end
+
+ns.Debug = Debug

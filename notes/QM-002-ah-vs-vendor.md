@@ -40,6 +40,10 @@ save and the `.bak`. Result: `tools/qm002/real-data-run.txt`.
   6g 84s vs 3g 85s. If that is too timid, the constant is the one-line change in `Data/Prices.lua`.
 - **Deposit is still not modelled.** CJ's own planner (`Planner.AuctionCosts`) uses 5% of vendor price per 2 h on the faction AH
   (60% for 24 h), lost if the auction does not sell, 15% cut / 5x deposit on the neutral AH. Quartermaster assumes the 5% cut only.
+
+## User decisions (2026-11-29, recorded by PM)
+- VENDOR_RATIO is 2 (was 3): a full buyout stack must net at least twice its vendor sale before QM suggests the AH.
+- Deposit stays unmodelled (the 5% sale cut remains the only assumption) -- deposit is refunded when the listing sells, so it is an unsold-risk, absorbed by the 2x headroom.
 - **The scan is a snapshot.** It only moves when CJ scans (an AH visit). At check time it was 3 h old.
 
 ## The manual check (the card says `/ag`)

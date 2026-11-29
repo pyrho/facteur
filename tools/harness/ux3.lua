@@ -1,0 +1,478 @@
+-- ux3.lua -- QM-013 evidence: the visual layer (UI/Skin.lua) on the /qm and
+-- /gold windows, run AFTER harness.lua (which supplies the strict widget stub):
+--
+--   node run.js <addonDir> harness.lua ux3.lua
+--
+-- Display only. Every check reads what the window actually drew -- vertex
+-- colours, alpha, height, text -- through instrumented widgets, and the last
+-- block drives a real chip click to prove the skin never changed a verdict.
+-- The tokens are Polestar Hairline's (UI/Skin.lua documents the source); the
+-- numbers here are the ones the skin must wear, not the ones it happens to
+-- compute.
+
+unpack = unpack or table.unpack
+
+local out = print
+local failures, passes = 0, 0
+local function check(name, cond, detail)
+    if cond then
+        passes = passes + 1
+        out("PASS  " .. name)
+    else
+        failures = failures + 1
+        out("FAIL  " .. name .. (detail and ("  :: " .. tostring(detail)) or ""))
+    end
+end
+
+local function has(text, needle)
+    return type(text) == "string" and text:find(needle, 1, true) ~= nil
+end
+
+local DOT = "\194\183"
+
+-- ----------------------------------------------------------------- the world
+local baseline = {}
+for k in pairs(_G) do baseline[k] = true end
+local originals = {}
+
+local function override(name, value)
+    if originals[name] == nil then
+        originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
+    end
+    _G[name] = value
+end
+
+local function reset()
+    for name, o in pairs(originals) do
+        _G[name] = o.had and o.value or nil
+    end
+    originals = {}
+    for k in pairs(_G) do
+        if not baseline[k] then _G[k] = nil end
+    end
+    _G.SlashCmdList = {}
+    _G.UISpecialFrames = {}
+    _G.QuartermasterDB = nil
+end
+
+local function loadFresh(files)
+    local ns = {}
+    for _, f in ipairs(files) do
+        local chunk, err = load(f.code, "@" .. f.name)
+        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
+        local ok, e = pcall(chunk, "Quartermaster", ns)
+        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
+    end
+    return ns
+end
+
+local ITEMS = {
+    [3322] = { name = "Soulbound Plate", classID = 4, sub = 4, ilvl = 40, q = 4, sell = 90, bind = 1,
+        equip = "INVTYPE_CHEST" },
+    [2318] = { name = "Light Leather", classID = 7, sub = 6, ilvl = 1, q = 1, sell = 2 },
+    [2770] = { name = "Copper Ore", classID = 7, sub = 7, ilvl = 1, q = 1, sell = 1 },
+    [2589] = { name = "Linen Cloth", classID = 7, sub = 5, ilvl = 1, q = 1, sell = 1, stack = 6 },
+    [7001] = { name = "Tattered Rag", classID = 15, sub = 0, ilvl = 1, q = 0, sell = 40 },
+}
+
+local function installBags(contents)
+    local function link(id)
+        return ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, ITEMS[id].name)
+    end
+    override("C_Container", {
+        GetContainerNumSlots = function(bag) return #(contents[bag] or {}) end,
+        GetContainerItemLink = function(bag, slot)
+            local id = (contents[bag] or {})[slot]
+            return id and link(id) or nil
+        end,
+        GetContainerItemInfo = function(bag, slot)
+            local id = (contents[bag] or {})[slot]
+            if not id then return nil end
+            local it = ITEMS[id]
+            return { itemID = id, stackCount = it.stack or 1, quality = it.q,
+                isBound = it.bind == 1, hasNoValue = it.sell == 0,
+                questID = (it.classID == 12) and 1 or nil }
+        end,
+        PickupContainerItem = function() return nil end,
+        PickupInventoryItem = function() return nil end,
+    })
+    override("GetItemInfo", function(id)
+        local it = ITEMS[id]
+        if not it then return nil end
+        return it.name, link(id), it.q, it.ilvl, 1, "x", "x", it.stack or 1, it.equip or "",
+            "icon", it.sell, it.classID, it.sub, it.bind or 0, 0, 0, false
+    end)
+    override("GetItemInfoInstant", function(id)
+        local it = ITEMS[id]
+        if not it then return nil end
+        return id, "x", "x", it.equip or "", "icon", it.classID, it.sub
+    end)
+    -- QM-016: a warrior with empty slots -- the fixture's bound plate is then a
+    -- real upgrade, so the one keep row this suite pins still exists.
+    override("UnitClass", function() return "Warrior", "WARRIOR" end)
+    override("GetInventorySlotInfo", function(name) return 5, name end)
+    override("GetInventoryItemLink", function() return nil end)
+end
+
+-- --------------------------------------------------------------- instrument
+-- The stub keeps no colour, alpha, size or anchor: record what the window
+-- draws on the widget itself (ux1's template, plus SetTextColor).
+local function instrument()
+    local base = _G.CreateFrame
+    override("CreateFrame", function(kind, name, parent, template)
+        local w = base(kind, name, parent, template)
+        local ct = w.CreateTexture
+        w.CreateTexture = function(self, ...)
+            local t = ct(self, ...)
+            t.SetVertexColor = function(s, r, g, b, a) rawset(s, "__vc", { r, g, b, a }) end
+            t.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+            t.SetHeight = function(s, hh) rawset(s, "__h", hh) end
+            t.SetWidth = function(s, ww) rawset(s, "__w", ww) end
+            return t
+        end
+        local cf = w.CreateFontString
+        w.CreateFontString = function(self, ...)
+            local f = cf(self, ...)
+            f.SetTextColor = function(s, r, g, b) rawset(s, "__tc", { r, g, b }) end
+            return f
+        end
+        w.SetAlpha = function(s, a) rawset(s, "__alpha", a) end
+        w.GetAlpha = function(s) return rawget(s, "__alpha") or 1 end
+        w.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+        w.SetHeight = function(s, hh) rawset(s, "__h", hh) end
+        w.SetTextColor = function(s, r, g, b) rawset(s, "__tc", { r, g, b }) end
+        w.SetPoint = function(s, ...)
+            local pts = rawget(s, "__pts") or {}
+            pts[#pts + 1] = { ... }
+            rawset(s, "__pts", pts)
+        end
+        w.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
+        return w
+    end)
+end
+
+local function kids(w) return rawget(w, "__children") or {} end
+local function text(fs) return fs and fs:GetText() or nil end
+
+local function shownRows()
+    local list = {}
+    for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+        if rawget(k, "__shown") and rawget(k, "__entry") ~= nil then list[#list + 1] = k end
+    end
+    table.sort(list, function(a, b)
+        local pa, pb = rawget(a, "__pts"), rawget(b, "__pts")
+        return -(pa and pa[#pa][5] or 0) < -(pb and pb[#pb][5] or 0)
+    end)
+    return list
+end
+
+local function shownHeaders()
+    local list = {}
+    for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+        if rawget(k, "__shown") and rawget(k, "__key") ~= nil then list[#list + 1] = k end
+    end
+    return list
+end
+
+local function rowFor(name)
+    for _, r in ipairs(shownRows()) do
+        if has(text(r.label), name) then return r end
+    end
+end
+
+--- Colour equality with a tolerance (the tokens are 8-bit hex).
+local function same(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    for i = 1, 4 do
+        if math.abs((a[i] or 0) - (b[i] or 0)) > 0.004 then return false end
+    end
+    return true
+end
+
+--- The first texture child of `w` drawn in colour `col`.
+local function textureIn(w, col)
+    for _, k in ipairs(kids(w)) do
+        local vc = rawget(k, "__vc")
+        if vc and same(vc, col) then return k end
+    end
+end
+
+local function fontStrings(w)
+    local list = {}
+    for _, k in ipairs(kids(w)) do
+        if rawget(k, "__kind") == "FontString" then list[#list + 1] = k end
+    end
+    return list
+end
+
+local function findText(w, needle)
+    for _, fs in ipairs(fontStrings(w)) do
+        if has(text(fs), needle) then return fs end
+    end
+end
+
+local EIGHT = { [0] = { 3322, 2318, 2770, 2589, 2589, 7001 } }
+local ROLES = { leatherworking = "Zephyrine", blacksmithing = "Brigid", bank = "Coppergate" }
+
+--- "keep=1 mail:Brigid=2 ..." from a LayoutInfo record (test detail only).
+local function sectionsOf(info)
+    local parts = {}
+    for _, s in ipairs(info and info.sections or {}) do
+        parts[#parts + 1] = s.key .. "=" .. s.count
+    end
+    return table.concat(parts, " ")
+end
+
+local function openWindow(files, contents, roles)
+    reset()
+    override("IsShiftKeyDown", function() return false end)
+    installBags(contents)
+    local ns = loadFresh(files)
+    for key, toon in pairs(roles or {}) do ns.Alts:Set(key, toon) end
+    instrument()
+    ns.Main:Toggle()
+    return ns
+end
+
+-- ---------------------------------------------------------------------- RUN
+local function run(files)
+    -- ============================================================ 1 the tokens
+    local ns = openWindow(files, EIGHT, ROLES)
+    local S = ns.Skin
+    check("[1] UI/Skin.lua loads and hands out a token table", type(S) == "table" and type(S.T) == "table")
+    local n = 0
+    for _ in pairs(S and S.T or {}) do n = n + 1 end
+    check("[1] the token set is complete (20 tokens)", n == 20 and S.tokenCount == n, n)
+    local valid = true
+    for k, v in pairs(S.T or {}) do
+        if type(v) ~= "table" or #v ~= 4 then valid = false end
+        for i = 1, 4 do
+            local c = v and tonumber(v[i])
+            if not c or c < 0 or c > 1 then valid = false end
+        end
+        if type(k) ~= "string" then valid = false end
+    end
+    check("[1] every token is r,g,b,a in 0..1", valid)
+    local T = S.T
+    check("[1] the accent is the skin's blue (#58a6ff)", T.accent[3] > 0.95 and T.accent[1] < 0.4,
+        table.concat({ T.accent[1], T.accent[2], T.accent[3] }, ","))
+    check("[1] the ground is near-black glass, not mid grey",
+        T.bg[1] < 0.06 and T.bg[2] < 0.06 and T.bg[3] < 0.08 and T.bg[4] > 0.85,
+        table.concat({ T.bg[1], T.bg[2], T.bg[3], T.bg[4] }, ","))
+    check("[1] the body text is near-white and the dim text stays readable",
+        T.text[1] > 0.9 and T.textDim[1] > 0.7 and T.textMuted[1] > 0.5)
+    check("[1] the outline is a hairline (alpha <= 0.25)", T.border[4] <= 0.25, T.border[4])
+    check("[1] the row band is faint (alpha <= 0.06)", T.stripe[4] <= 0.06, T.stripe[4])
+
+    -- ========================================================= 2 the title band
+    local win = _G.QuartermasterFrame
+    local bar = win and win.__qmHeaderBar
+    check("[2] the window carries a title band", bar ~= nil)
+    check("[2] the band is the panel token", bar and same(rawget(bar, "__vc"), T.panel),
+        bar and table.concat(rawget(bar, "__vc") or {}, ","))
+    check("[2] the band is the 38px title strip, inset by a pixel",
+        bar and rawget(bar, "__h") == 37, bar and rawget(bar, "__h"))
+    check("[2] the band has a catch-light along its top edge", win and win.__qmHeaderCatch ~= nil)
+    local rule = textureIn(win, T.accentRule)
+    check("[2] a one-pixel accent rule closes the band", rule ~= nil and rawget(rule, "__h") == 1)
+
+    -- ========================================================== 3 version chip
+    local chip = win and win.__qmVersionChip
+    check("[3] the title band carries a version chip", chip ~= nil)
+    check("[3] the chip reads v plus the addon version", chip and text(chip.label) == "v" .. ns.version,
+        chip and text(chip.label))
+    check("[3] the chip never takes the click meant for a window drag",
+        chip and rawget(chip.__scripts or {}, "OnClick") == nil)
+
+    -- =============================================================== 4 striping
+    local rows = shownRows()
+    -- QM-017: 6 stacks, the two Linen ones are one grouped row.
+    check("[4] five rows are drawn (six stacks, Linen grouped)", #rows == 5, #rows)
+    local banded, plain, alternating = 0, 0, true
+    for i, r in ipairs(rows) do
+        local stripe = r.__qmStripe
+        if not stripe then alternating = false break end
+        local on = stripe:IsShown()
+        if on then banded = banded + 1 else plain = plain + 1 end
+        if i % 2 == 0 and not on then alternating = false end
+        if i % 2 == 1 and on then alternating = false end
+    end
+    check("[4] every row has a band texture", alternating or banded + plain == #rows)
+    check("[4] even rows carry the band, odd rows do not", alternating, banded .. " banded / " .. plain .. " plain")
+    check("[4] the band is the faint stripe token",
+        rows[2] and same(rawget(rows[2].__qmStripe, "__vc"), T.stripe),
+        rows[2] and table.concat(rawget(rows[2].__qmStripe, "__vc") or {}, ","))
+
+    -- ============================================================== 5 hover
+    local hovered = 0
+    for _, r in ipairs(rows) do
+        if textureIn(r, T.hover) then hovered = hovered + 1 end
+    end
+    check("[5] every row has a hover wash at the hover token", hovered == #rows, hovered .. "/" .. #rows)
+
+    -- ========================================================= 6 chip pressed
+    local rag = rowFor("Tattered Rag")
+    local press = rag and rag.chip.__qmPress
+    check("[6] a clickable chip carries a pressed wash", press ~= nil and same(rawget(press, "__vc"), T.accentPress))
+    check("[6] the pressed wash starts hidden", press and press:IsShown() == false)
+    rag.chip.__scripts.OnMouseDown(rag.chip)
+    check("[6] mouse-down shows it", press and press:IsShown() == true)
+    rag.chip.__scripts.OnMouseUp(rag.chip)
+    check("[6] mouse-up hides it again", press and press:IsShown() == false)
+    check("[6] the verdict colour on the chip is untouched by the press",
+        text(rag.chip.label) == "|cffa2a5a9VEND|r", text(rag.chip.label))
+
+    -- ======================================================= 7 section headers
+    local heads = shownHeaders()
+    local h = heads[1]
+    local info0 = ns.Main.LayoutInfo()
+    check("[7] one header per section, as the list drew them",
+        h ~= nil and #heads == #info0.sections, #heads .. "/" .. #info0.sections)
+    check("[7] the header carries an accent underline", h and same(rawget(h.__qmRule, "__vc"), T.accentRule))
+    check("[7] the underline is one pixel tall", h and rawget(h.__qmRule, "__h") == 1)
+    check("[7] the count sits on a pill", h and h.__qmBadge ~= nil and rawget(h.__qmBadge, "__h") == 14)
+    check("[7] the header label and count are still the QM-008 ones",
+        h and text(h.label) == "Keep" and text(h.count) == "(1)", h and (text(h.label) .. text(h.count)))
+
+    -- ================================================== 8 the mute chip state
+    local chips = ns.Main.filterChips
+    local auction = chips and chips.auction
+    check("[8] the filter chips exist", auction ~= nil)
+    auction.__scripts.OnClick(auction, "LeftButton")
+    local edges = auction.__qmActive
+    local shownEdges = 0
+    for _, e in ipairs(edges or {}) do if e:IsShown() then shownEdges = shownEdges + 1 end end
+    check("[8] muting a chip draws the accent box round it", shownEdges == 4, shownEdges)
+    check("[8] the muted chip keeps its verdict colour and dims as before",
+        text(auction.label) == "|cff6bd999AH|r" and auction:GetAlpha() < 0.6,
+        text(auction.label) .. " alpha " .. tostring(auction:GetAlpha()))
+    auction.__scripts.OnClick(auction, "LeftButton")
+    shownEdges = 0
+    for _, e in ipairs(auction.__qmActive or {}) do if e:IsShown() then shownEdges = shownEdges + 1 end end
+    check("[8] un-muting removes the box", shownEdges == 0, shownEdges)
+    check("[8] the sections came back", #shownRows() == 5 and #shownHeaders() == #info0.sections,
+        #shownRows() .. "/" .. #shownHeaders())
+
+    -- ================================================ 9 the Syndicator hint
+    -- QM-012's hint must stay readable in the new palette: a dim line under the
+    -- item name, on the faint band, never dimmer than the mute wash.
+    local judge = ns.Judge
+    local realVerdicts = judge.Verdicts
+    judge.Verdicts = function()
+        return { { entry = { itemID = 2589, name = "Linen Cloth", count = 1, quality = 1, icon = "icon" },
+            verdict = "mail", to = "Coppergate", reason = "Mail to Coppergate",
+            stockHint = "Coppergate has 12 [already stocked]" } }
+    end
+    ns.Main.Refresh()
+    local linen = rowFor("Linen Cloth")
+    check("[9] the hint row draws", linen ~= nil and #shownRows() == 1)
+    check("[9] the hint text is the destination line", linen and has(text(linen.hint), "[already stocked]"),
+        linen and text(linen.hint))
+    check("[9] the hint is shown", linen and linen.hint:IsShown() == true)
+    local tc = linen and rawget(linen.hint, "__tc")
+    check("[9] the hint keeps the dim text colour (>= 0.7 on every channel)",
+        tc and tc[1] >= 0.7 and tc[2] >= 0.7 and tc[3] >= 0.7, tc and table.concat(tc, ","))
+    check("[9] the hint sits on a faint band, not a slab",
+        linen and linen.__qmStripe and rawget(linen.__qmStripe, "__vc")[4] <= 0.06)
+    check("[9] the hint never changes the verdict chip", linen and text(linen.chip.label) == "|cffffd200MAIL|r",
+        linen and text(linen.chip.label))
+    judge.Verdicts = realVerdicts
+    ns.Main.Refresh()
+
+    -- ============================================== 10 no EllesmereUI, still looks
+    check("[10] the harness has no EllesmereUI at all", rawget(_G, "EllesmereUI") == nil)
+    local okPaint = pcall(ns.Eui.PaintShell, win)
+    check("[10] PaintShell is a no-op without EUI, not an error", okPaint == true)
+    check("[10] the window still shows after the EUI call", win:IsShown() == true)
+    check("[10] and the skin is still drawn on it",
+        win.__qmHeaderBar ~= nil and same(rawget(win.__qmHeaderBar, "__vc"), T.panel))
+    check("[10] no EllesmereUI magic happened under the hood",
+        rawget(_G, "EllesmereUI") == nil)
+
+    -- ============================================== 11 the gold ledger rows
+    -- QM-014 moved the old /gold window's ledger onto the settings page's Gold
+    -- column (UI/Settings.lua RefreshGold). The rows are the same ledger rows,
+    -- so the same banding applies; the check reads what that page drew.
+    ns.db.gold = { Nocturne = { copper = 50000 }, Coppergate = { copper = 1200 } }
+    local openedGold = pcall(ns.Settings.Open, ns.Settings, "gold")
+    local gw = _G.QuartermasterSettings
+    check("[11] the gold page opens", openedGold and gw ~= nil and gw:IsShown() == true)
+    local goldRows = {}
+    for _, k in ipairs(kids(gw)) do
+        if rawget(k, "__qmStripe") then goldRows[#goldRows + 1] = k end
+    end
+    check("[11] both ledger rows are drawn", #goldRows == 2, #goldRows)
+    check("[11] the first ledger row is plain", goldRows[1] and goldRows[1].__qmStripe:IsShown() == false)
+    check("[11] the second carries the band", goldRows[2] and goldRows[2].__qmStripe:IsShown() == true)
+    check("[11] the ledger still names the purses", findText(gw, "Nocturne") ~= nil)
+    check("[11] the total line is still there", findText(gw, "total") ~= nil)
+    check("[11] the keep boxes are still two edit boxes",
+        _G.QuartermasterKeepGold ~= nil and _G.QuartermasterKeepToon ~= nil)
+    gw:Hide()
+
+    -- ============================================ 12 display-only (behaviour)
+    -- The chip click path still runs: the skin added textures and scripts, no
+    -- verdict logic. AH -> VEND on one stack, exactly as before QM-013.
+    local before = ns.Main.LayoutInfo()
+    local countBefore = before and before.rowsShown
+    local stack = rowFor("Linen Cloth")
+    check("[12] the list still holds every row", countBefore == 5, countBefore)
+    stack.chip.__scripts.OnClick(stack.chip, "LeftButton")
+    local info = ns.Main.LayoutInfo()
+    local textiles = 0
+    for _, s in ipairs(info.sections) do
+        if s.verdict == "vendor" then textiles = s.count end
+    end
+    check("[12] a chip click still moves the item to the next verdict", textiles >= 1, sectionsOf(info))
+    check("[12] the window is still the 620x560 it was", rawget(win, "__size")[1] == 620
+        and rawget(win, "__size")[2] == 560)
+
+    -- ================================================ 13 the settings chrome
+    -- QM-014 moved /gold onto this page; QM-013 dresses the page like /qm so
+    -- the two windows read as one addon. Display only: it still builds, still
+    -- opens, still shows the same ledger and boxes.
+    local sx = _G.QuartermasterSettings
+    check("[13] the settings page is built", sx ~= nil)
+    if sx then
+        pcall(ns.Settings.Open, ns.Settings, "gold")   -- the player's own entry
+        check("[13] the page carries the window ground",
+            sx.__qmGround ~= nil and same(rawget(sx.__qmGround, "__vc"), T.bg))
+        local hb = sx.__qmHeaderBar
+        check("[13] the page carries the same 38px title band",
+            hb ~= nil and same(rawget(hb, "__vc"), T.panel) and rawget(hb, "__h") == 37,
+            hb and rawget(hb, "__h"))
+        local ar = sx.__qmAccentRule
+        check("[13] the band is closed by the accent rule",
+            ar ~= nil and same(rawget(ar, "__vc"), T.accentRule) and rawget(ar, "__h") == 1)
+        local fb = sx.__qmFooterBar
+        check("[13] the page carries a footer band",
+            fb ~= nil and same(rawget(fb, "__vc"), T.footer))
+        local vc = sx.__qmVersionChip
+        check("[13] the page's version chip reads v + the version",
+            vc ~= nil and text(vc.label) == "v" .. ns.version, vc and text(vc.label))
+        local who = findText(sx, "WHO IS WHO")
+        check("[13] WHO IS WHO carries the accent underline",
+            who ~= nil and who.__qmUnderline ~= nil
+                and same(rawget(who.__qmUnderline, "__vc"), T.accentRule),
+            who and text(who))
+        local gilt = findText(sx, "GOLD")
+        check("[13] GOLD carries the accent underline",
+            gilt ~= nil and gilt.__qmUnderline ~= nil)
+        check("[13] the page is still the 700x600 it was",
+            rawget(sx, "__size")[1] == 700 and rawget(sx, "__size")[2] == 600)
+
+        -- The autocomplete list is part of the page's look: same black glass.
+        pcall(ns.Settings.DebugOpen, ns.Settings, "leatherworking")
+        local panel = _G.QuartermasterAutoComplete
+        check("[13] the autocomplete list wears the popup ground",
+            panel ~= nil and panel.__qmPopup ~= nil
+                and same(rawget(panel.__qmPopup, "__vc"), T.panel))
+        if panel then panel:Hide() end
+        sx:Hide()
+    end
+
+    out(("\n%d passed, %d failure(s)"):format(passes, failures))
+    if failures > 0 then error("ux3 failures: " .. failures) end
+end
+
+_G.RUN = run

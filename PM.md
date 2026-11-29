@@ -6,8 +6,8 @@ is labelled `tier: mundane` and no worker is available.
 ## Model routing (verified in this profile's config)
 - PM / triage / card writing ......... `z-ai/glm-5.3-flash` at reasoning `xhigh`
 - mundane (lookups, file edits, tests) `anthropic/claude-haiku-5.5` (currently pinned `high`)
-- harder (feature work, debugging) ... `anthropic/claude-sonnet-5.5`  <- VERIFY the id first
-- very hard (design, tricky APIs) .... `google/gemini-4-hydrogen`     <- present in fallback_providers
+- harder (feature work, debugging) ... `deepseek/deepseek-v4.1-flash-1017`  <- 2026-11-29: verified live on Nous Portal
+- very hard (design, tricky APIs) .... `anthropic/claude-sonnet-5.5`   <- 2026-11-29: credits added, hydrogen retired; sonnet-5.5 is the highest tier on every route
 
 ## Loop
 1. Read `kanban/BOARD.md` and every card in `lane: Ready`.

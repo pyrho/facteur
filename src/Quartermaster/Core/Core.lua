@@ -4,7 +4,7 @@
 
 local _, ns = ...
 
-ns.version = "0.1.0"
+ns.version = "0.19.3"
 
 -- The account-wide save. TOC declares QuartermasterDB.
 ns.db = _G.QuartermasterDB or {}
@@ -51,7 +51,95 @@ local function Resolve(name)
     return type(obj) == "function" and obj or nil
 end
 
-local function Call(path, ...)
+-- What ns.Call swallowed, so a silent nil can be found afterwards (/qm debug).
+-- `errors` counts calls that threw, `missing` counts calls whose API does not
+-- exist on this client; `ring` keeps the last CALL_RING distinct failures and
+-- `missingNames` how often each absent API was asked for. Bounded on purpose:
+-- a call that fails every frame must not grow memory.
+local CALL_RING = 10
+local MISSING_MAX = 30
+local stats = { errors = 0, missing = 0, ring = {}, missingNames = {}, missingCount = 0 }
+local muted = 0   -- > 0 while ns.Silent runs: those calls are not counted
+
+-- "C_Foo.Bar" / "A|B" fallback list / "<function>" - what to call the failed
+-- thing in a report. (Never "|": it is a chat escape character.)
+local function Label(path)
+    if type(path) == "string" then return path end
+    if type(path) == "table" then
+        local parts = {}
+        for _, p in ipairs(path) do parts[#parts + 1] = tostring(p) end
+        return table.concat(parts, "/")
+    end
+    return "<function>"
+end
+
+-- The first stack line that is not this file, i.e. who called ns.Call.
+-- debugstack() exists on Forever (wow_api_diff: callable as a global); its
+-- text format is NOT documented, so this only trims and never parses.
+local function CallerOf()
+    local fn = rawget(_G, "debugstack")
+    local text
+    if type(fn) == "function" then
+        local ok, s = pcall(fn, 1)
+        if ok then text = s end
+    end
+    if type(text) ~= "string" then return nil end
+    for line in text:gmatch("[^\r\n]+") do
+        if not line:find("Core[\\/]Core%.lua") and not line:find("^%[C%]") then
+            line = line:gsub("Interface[\\/]AddOns[\\/]Quartermaster[\\/]", "")
+            return line:sub(1, 120)
+        end
+    end
+    return nil
+end
+
+local function NoteFailure(path, msg)
+    if muted > 0 then return end
+    stats.errors = stats.errors + 1
+    local label = Label(path)
+    local text = tostring(msg):gsub("[\r\n]+", " "):sub(1, 200)
+    local last = stats.ring[#stats.ring]
+    if last and last.path == label and last.msg == text then
+        last.n = last.n + 1
+        return
+    end
+    local okWhere, where = pcall(CallerOf)
+    stats.ring[#stats.ring + 1] = { path = label, msg = text, n = 1,
+        where = okWhere and where or nil }
+    if #stats.ring > CALL_RING then table.remove(stats.ring, 1) end
+end
+
+local function NoteMissing(path)
+    if muted > 0 then return end
+    stats.missing = stats.missing + 1
+    local label = Label(path)
+    local seen = stats.missingNames[label]
+    if seen then
+        stats.missingNames[label] = seen + 1
+    elseif stats.missingCount < MISSING_MAX then
+        stats.missingNames[label] = 1
+        stats.missingCount = stats.missingCount + 1
+    end
+end
+
+--- { errors, missing, ring = {{path,msg,n,where}...oldest first}, missingNames }
+function ns.CallStats() return stats end
+
+-- Run fn(...) in a pcall without counting its ns.Call failures. /qm debug
+-- reads the addon's own state through this so that looking at the counters
+-- never moves them. Returns pcall's results.
+local function Unmute(ok, ...)
+    muted = muted - 1
+    return ok, ...
+end
+function ns.Silent(fn, ...)
+    muted = muted + 1
+    return Unmute(pcall(fn, ...))
+end
+
+-- The function a path names, or nil. A list is tried in order (modern, then
+-- legacy); a function is used as is.
+local function Lookup(path)
     local fn = path
     if type(path) == "table" then
         for _, name in ipairs(path) do
@@ -62,12 +150,56 @@ local function Call(path, ...)
         fn = Resolve(path)
     end
     if type(fn) ~= "function" then return nil end
-    local results = { pcall(fn, ...) }
-    if not results[1] then return nil end
-    table.remove(results, 1)
-    return unpack(results)
+    return fn
+end
+
+-- pcall's results come straight through as varargs, so a nil in the middle of
+-- GetItemInfo's returns keeps its position (a packed table would lose it).
+local function Done(path, ok, ...)
+    if not ok then
+        NoteFailure(path, (...))
+        return nil
+    end
+    return ...
+end
+
+local function Call(path, ...)
+    local fn = Lookup(path)
+    if not fn then
+        NoteMissing(path)
+        return nil
+    end
+    return Done(path, pcall(fn, ...))
 end
 ns.Call = Call
+
+-- Same guard, but the caller learns whether it threw: ok, results... (ok is
+-- false with the message when the call threw or the API is absent).
+local function DonePC(path, ok, ...)
+    if not ok then
+        NoteFailure(path, (...))
+        return false, (...)
+    end
+    return true, ...
+end
+
+function ns.PCall(path, ...)
+    local fn = Lookup(path)
+    if not fn then
+        NoteMissing(path)
+        return false, "missing"
+    end
+    return DonePC(path, pcall(fn, ...))
+end
+
+-- Seconds on the client's clock (GetTime), 0 when it is not there. Used to
+-- stamp scans and mail attempts so /qm debug can say how old they are.
+function ns.Now()
+    local fn = rawget(_G, "GetTime")
+    if type(fn) ~= "function" then return 0 end
+    local ok, t = pcall(fn)
+    return (ok and tonumber(t)) or 0
+end
 
 -- Chat line with the QM: prefix so the message throttle never collides.
 function ns.Print(text)
@@ -127,6 +259,7 @@ local SKILLLINE_ROLE = {
     [197] = "tailoring",
     [185] = "cooking",
 }
+ns.SKILLLINE_ROLE = SKILLLINE_ROLE   -- /qm debug lists the ids it finds against this
 
 function ns.MyProfessions()
     local out = {}

@@ -74,8 +74,8 @@ local function run(files)
     check("Wild Leather Leggings (AH nets 1g 9s, vendor 1g 15s): vendor, and the text shows the AH figure",
         v == "vendor" and reason == "Vendor 1g 15s (AH 1g 9s)", v .. " / " .. tostring(reason))
     v, reason = ns.Judge:Verdict(entry(250615, 1, 54752, 15))
-    check("Thorium Poleaxe (AH nets 2.4x vendor) loses to the 3x rule: vendor, text shows (AH 13g 25s)",
-        v == "vendor" and reason == "Vendor 5g 47s (AH 13g 25s)", v .. " / " .. tostring(reason))
+    check("Thorium Poleaxe (AH nets 2.4x vendor) wins at the 2x rule (was: lost to 3x): auction, text shows (AH 13g 25s)",
+        v == "auction" and reason == "AH 13g 25s (13g 95s ea, 3h)", v .. " / " .. tostring(reason))
     v, reason = ns.Judge:Verdict(entry(3464, 1, 0, 15))
     check("an item the scan does not list (Feathered Arrow) gets no price text", v == "look" and reason == "Leave it",
         v .. " / " .. tostring(reason))

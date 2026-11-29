@@ -4,13 +4,16 @@
 -- reproduce cleanly, without its four sister addons):
 --
 --   0. A quest item                                   Keep
---   1. Soulbound: can't be mailed                     Keep
+--   1. Soulbound, and an upgrade to wear now           Keep
+--      Soulbound, and not an upgrade                   Vendor (yours to destroy)
 --   2. An upgrade to wear now                         Keep
 --   3. A Trade Good that a profession role uses ->    Mail to that toon
 --      (and if the current toon IS that role, read again as Keep)
---   4. A Trade Good / unloved item with a bank alt -> Mail to the bank alt
---   5. No vendor buys it                              Keep
---   6. Anything else                                  Look (leave it)
+--   4. Disenchanting pays more than the vendor or     Mail to the enchanter
+--      the AH (Disenchant Buddy's number, QM-016)      (Keep when it IS you)
+--   5. A Trade Good / unloved item with a bank alt -> Mail to the bank alt
+--   6. No vendor buys it                              Keep
+--   7. Anything else                                  Look (leave it)
 --
 -- A verdict is one of "keep", "mail", "look" with a reason and, for mail,
 -- a chosen toon. The current toon never sends anything to itself.
@@ -142,6 +145,43 @@ local function IsMe(name)
     return ns.SameToon(name, MyName())
 end
 
+--------------------------------------------------------------------------------
+-- QM-016: what the vendor pays, and what disenchanting pays
+--------------------------------------------------------------------------------
+
+--- Copper the vendor pays for the whole stack.
+local function VendorValue(entry)
+    return (tonumber(entry.sellPrice) or 0) * (tonumber(entry.count) or 1)
+end
+
+--- "1g 20s" -- the same formatter the verdicts already speak (Prices.Money),
+--- so a DE line and a vendor line can be compared by eye.
+local function Money(copper)
+    if ns.Prices and ns.Prices.Money then return ns.Prices.Money(copper) end
+    return tostring(math.floor(tonumber(copper) or 0)) .. "c"
+end
+
+--- The toon filling the enchanting role, or nil.
+local function Enchanter()
+    return ns.Alts and ns.Alts:Toon("enchanting") or nil
+end
+
+--- What Disenchant Buddy says the stack is worth disenchanted, or nil when it
+--- has no answer (absent addon, no price data, bracket still probing). Read
+--- only: Logic/Disenchant.lua never touches the addon's tables.
+local function DEValue(entry)
+    local de = ns.DE
+    if type(de) ~= "table" or type(de.Value) ~= "function" then return nil end
+    local ok, copper = pcall(de.Value, entry)
+    if not ok then return nil end
+    return tonumber(copper)
+end
+
+--- "DE ~1g 20s (vendor 40s)" -- why disenchanting is the better home.
+local function DEReason(disenchant, vendor)
+    return ("DE ~%s (vendor %s)"):format(Money(disenchant), Money(vendor))
+end
+
 --- The single verdict for one slot.
 function Judge:Verdict(entry)
     -- The player's own call beats everything: right-click a row and set it.
@@ -162,8 +202,33 @@ function Judge:Verdict(entry)
     end
     -- 0. Quest item.
     if InQuest(entry) then return "keep", "Quest item" end
-    -- 1. Soulbound -- every copy stays.
-    if entry.bound then return "keep", "Soulbound" end
+    -- 1-2. Soulbound: it can never leave this toon, so it either upgrades
+    -- what is worn or it is vendor trash (QM-016). No mailbox move can carry
+    -- a bound item, so the enchanter route only exists when the enchanter IS
+    -- the toon holding it.
+    if entry.bound then
+        local equippable = (entry.classID == ARMOR or entry.classID == WEAPON)
+            and EQUIPLOC_SLOTS[entry.equipLoc or ""] ~= nil
+        if equippable then
+            local upgrade = self:Upgrade(entry)
+            if upgrade == true then return "keep", "Upgrade for you" end
+            -- nil: the worn item's own data is not cached yet. Never destroy
+            -- on a comparison that could not be made.
+            if upgrade == nil then return "keep", "Soulbound" end
+            local vendor = VendorValue(entry)
+            local disenchant = DEValue(entry)
+            if disenchant and disenchant > vendor then
+                if IsMe(Enchanter()) then return "keep", DEReason(disenchant, vendor) end
+                return "vendor", ("Vendor %s"):format(Money(vendor)), nil,
+                    ("DE ~%s (bound: enchanter can't get it)"):format(Money(disenchant))
+            end
+            if vendor > 0 then return "vendor", ("Vendor %s"):format(Money(vendor)) end
+            return "keep", "Vendors won't buy it"
+        end
+        -- Not equippable: there is nothing to compare it against, so it stays
+        -- exactly as it always did.
+        return "keep", "Soulbound"
+    end
     -- 2. Upgrade to wear now.
     if entry.classID == ARMOR or entry.classID == WEAPON then
         if CanWear(entry) and self:Upgrade(entry) then
@@ -188,15 +253,37 @@ function Judge:Verdict(entry)
     -- the bank-alt catch-all because 40g in the post beats 40g of clutter
     -- parked in a bank. Only unbound, non-quest items can be sold.
     if entry.classID ~= QUEST and not entry.bound and ns.Prices then
-        local ok, worth, net, vendor = pcall(ns.Prices.Compare, ns.Prices, entry)
-        if ok and worth and net then
-            return "auction", ("AH %s"):format(ns.Prices.Money(net))
-        end
+        local ok, worth, net, vendor, unit = pcall(ns.Prices.Compare, ns.Prices, entry)
+        local ahNet = ok and tonumber(net) or nil
         vendor = tonumber(ok and vendor) or 0
+        -- 3b. Disenchanting beats both the vendor and the auction house: send
+        -- it to the enchanter instead (QM-016). With no enchanter known the
+        -- ordinary verdict stands and the row carries the number as a hint.
+        local disenchant = DEValue(entry)
+        local hint
+        if disenchant and disenchant > math.max(vendor, ahNet or 0) then
+            local enchanter = Enchanter()
+            if enchanter then
+                if IsMe(enchanter) then
+                    return "keep", DEReason(disenchant, vendor)
+                end
+                return "mail", DEReason(disenchant, vendor), enchanter
+            end
+            hint = ("DE ~%s (no enchanter set)"):format(Money(disenchant))
+        end
+        if ok and worth and net then
+            -- "AH 14s 82c (78c ea, 3h)": the net for the whole stack after the cut,
+            -- then the cheapest unit buyout and the scan's age -- the numbers a
+            -- manual price check on the same item has to be compared with.
+            return "auction", ("AH %s%s"):format(ns.Prices.Money(net), ns.Prices.Detail(unit)),
+                nil, hint
+        end
         -- Trade goods keep going to the bank alt: their value is in crafting,
         -- not in the coppers a vendor pays for a stack.
         if vendor > 0 and entry.classID ~= Professions.TRADE_GOODS then
-            return "vendor", ("Vendor %s"):format(ns.Prices.Money(vendor))
+            -- When the AH had a price and still lost, say what it would have netted.
+            return "vendor", ("Vendor %s%s"):format(ns.Prices.Money(vendor),
+                ahNet and (" (AH %s)"):format(ns.Prices.Money(ahNet)) or ""), nil, hint
         end
     end
 
@@ -231,10 +318,24 @@ function Judge:Verdicts()
     local ok, slots = pcall(function() return ns.Scan:All() end)
     if not ok or type(slots) ~= "table" then return rows end
     for _, entry in ipairs(slots) do
-        local verdict, reason, to = self:Verdict(entry)
-        rows[#rows + 1] = { verdict = verdict, reason = reason, to = to, entry = entry }
+        local verdict, reason, to, hint = self:Verdict(entry)
+        rows[#rows + 1] = { verdict = verdict, reason = reason, to = to, entry = entry,
+            -- QM-016: a disenchant number that the route could not use (no
+            -- enchanter set, or the item is bound to this toon) rides the row
+            -- as a hint, never as a verdict.
+            deHint = hint,
+            -- QM-016: quest items are hidden from the window by default; the
+            -- flag travels with the row so one toggle decides every view.
+            questItem = (verdict == "keep" and reason == "Quest item") or nil }
     end
     self:ApplyKeepCounts(rows)
+    -- Destination awareness (QM-012): how much the target already holds, as a
+    -- display hint only. Syndicator absent = no hint at all; the verdicts
+    -- themselves are never touched (ns.Synd.Annotate only sets row.stockHint).
+    if ns.Synd and ns.Synd.Annotate then ns.Synd:Annotate(rows) end
+    -- Remember what was just judged: /qm debug reads this instead of
+    -- rescanning (the dump must not touch the bags itself).
+    Judge.last = { rows = rows, at = ns.Now(), layout = ns.Scan and ns.Scan.last }
     return rows
 end
 
@@ -245,8 +346,8 @@ end
 
 --------------------------------------------------------------------------------
 -- "Keep N on this character": a per-item cap. Units beyond the cap go to the
--- bank alt. Whole stacks can only be mailed, so the first stacks that reach
--- the cap are kept and the rest are sent.
+-- bank alt. Stacks that straddle the cap carry `sendCount` so Mail:Fill splits
+-- off only what is over the cap and leaves `cap` behind.
 --------------------------------------------------------------------------------
 
 --- The cap set for this item id, or nil.
@@ -284,7 +385,9 @@ function Judge:KeepCountTotal()
 end
 
 --- Rewrite the verdicts of a finished scan so the cap wins. Walking in bag
---- order keeps the first stacks and sends the tail.
+--- order keeps the first units up to `cap`; a stack that straddles `cap`
+--- gets `sendCount` set to the surplus so Mail:Fill splits off only what is
+--- over the cap.
 function Judge:ApplyKeepCounts(rows)
     local caps = ns.db.keepCounts
     if type(caps) ~= "table" then return end
@@ -295,21 +398,31 @@ function Judge:ApplyKeepCounts(rows)
 
     local seen = {}
     for _, row in ipairs(rows) do
-        local id = row.entry.itemID
-        local cap = tonumber(caps[id])
+        local id = row.entry and row.entry.itemID
+        local cap = id and tonumber(caps[id])
+        cap = cap and math.floor(cap) or nil
         if cap and cap > 0 then
             if onBankAlt then
                 -- The bank alt is where the surplus lands: keep the lot.
                 row.verdict, row.reason, row.to = "keep", ("Keep %d here (bank alt)"):format(cap), nil
+                row.sendCount, row.keepCount = nil, nil
             else
                 local count = tonumber(row.entry.count) or 1
                 local already = seen[id] or 0
                 if already >= cap then
                     row.verdict, row.reason, row.to = "mail",
                         ("Keep %d, send the rest"):format(cap), bank
+                    row.sendCount, row.keepCount = count, nil
+                elseif already + count > cap then
+                    local keepHere = cap - already
+                    local send = count - keepHere
+                    row.verdict, row.reason, row.to = "mail",
+                        ("Keep %d, mail %d"):format(cap, send), bank
+                    row.sendCount, row.keepCount = send, keepHere
                 else
                     row.verdict, row.reason, row.to = "keep",
                         ("Keep %d here"):format(cap), nil
+                    row.sendCount, row.keepCount = nil, nil
                 end
                 seen[id] = already + count
             end
@@ -317,22 +430,40 @@ function Judge:ApplyKeepCounts(rows)
     end
 end
 
---- The first toon with items to mail, and those items as { { link, count } }.
+--- The first toon with items to mail, and those items as
+--- { { link, itemID, count, stackCount, split, bag, slot } }.
 function Judge:FirstDelivery()
+    return self:FirstDeliveryFrom(self:Verdicts())
+end
+
+--- Same, from verdict rows that are already in hand (no rescan). /qm debug
+--- uses this on the last scan's rows.
+function Judge:FirstDeliveryFrom(rows)
     local byToon, order = {}, {}
-    for _, row in ipairs(self:Verdicts()) do
+    for _, row in ipairs(rows) do
         if row.verdict == "mail" and row.to then
-            if not byToon[row.to] then
-                byToon[row.to] = { items = {} }
-                order[#order + 1] = row.to
+            local stackCount = tonumber(row.entry and row.entry.count) or 1
+            local sendCount = tonumber(row.sendCount) or stackCount
+            if sendCount > stackCount then sendCount = stackCount end
+            if sendCount > 0 then
+                if not byToon[row.to] then
+                    byToon[row.to] = { items = {} }
+                    order[#order + 1] = row.to
+                end
+                local list = byToon[row.to].items
+                -- One entry per bag stack: Mail:Fill attaches one stack per
+                -- entry, so merging same-link stacks here would silently leave
+                -- the extra stacks behind in the bags.
+                list[#list + 1] = {
+                    link = row.entry.link,
+                    itemID = row.entry.itemID,
+                    count = sendCount,
+                    stackCount = stackCount,
+                    split = sendCount < stackCount,
+                    bag = row.entry.bag,
+                    slot = row.entry.slot,
+                }
             end
-            local list = byToon[row.to].items
-            -- One entry per bag stack: Mail:Fill attaches one stack per
-            -- entry, so merging same-link stacks here would silently leave
-            -- the extra stacks behind in the bags.
-            list[#list + 1] = { link = row.entry.link,
-                count = tonumber(row.entry.count) or 1, bag = row.entry.bag,
-                slot = row.entry.slot }
         end
     end
     for _, to in ipairs(order) do
