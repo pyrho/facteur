@@ -14,13 +14,25 @@ v3, scanned 2026-11-28 21:52, 26,757 listings, 2,171 priced items). Reproduce wi
 ## What was wrong / missing
 1. **A verdict could not be checked by hand.** `AH 14s 82c` is the NET for the whole stack after the cut; a manual check shows the
    price per unit (78c). Nothing in the row said so. Now: `AH 14s 82c (78c ea, 3h)` and, when the vendor wins,
-   `Vendor 1g 15s (AH 1g 9s)`. The row shows the first 24 characters; the tooltip shows the whole line.
+   `Vendor 1g 15s (AH 1g 9s)`. The row shows the first 24 characters (`UI/Main.lua` Truncate); the tooltip shows the whole line.
+   Known limit: `Vendor 5g 47s (AH 13g 25s)` is cut to `Vendor 5g 47s (AH 13g 2` in the row, which reads like a wrong
+   number, and the `other AH` flag falls past character 24 so it is tooltip-only. Read the tooltip, not the row, when comparing.
 2. **House selection.** CJ files each scan under `gm<GetCurrentGameModeRecordID>-<UnitFactionGroup>` (CraftersJournal/Keys.lua) and
    the AH is per game mode and faction. Quartermaster read "the newest scan of any house". It now reads this client's own house
    first and only falls back to the newest of any house (flagged `other AH` in the text, `Prices.Source().exact == false`).
    Only one house exists in the save today, so this is hardening, not a fix of a visible bug.
 3. Doc fix: CJ stores only auctions within 10% of each item's minimum (`History.NearMin`), so the cheapest price is exact and
    `listings`/`quantity`/`avgUnit` are not market depth.
+
+## Re-running it on the live save (field order)
+The game rewrites `CraftersJournal.lua` in hash order, and the order of `packed` / `time` / `v` inside a house record changes
+between writes: the same scan (time 1795899123) was seen as `packed,time,v` and as `v,time,packed`, and the live file and its
+`.bak` were observed with different orders at the same moment. The first version of the tools matched the record with a regex
+that hard-coded `packed,time,v`; on the live file after a rewrite `cj-verdicts.js` exited 2 ("no track record found") and
+`survey.js` / `make-pricing-fixture.js` threw a TypeError. All three now read the fields by name through `tools/qm002/cj-save.js`
+(a small Lua-table reader for `CraftersJournalDB.track`; any order, LF or CRLF, extra fields allowed, truncated file = error, not
+an empty result). `tools/qm002/run-real-data.sh <save> [<save> ...]` runs the whole check on each file given; run it on the live
+save and the `.bak`. Result: `tools/qm002/real-data-run.txt`.
 
 ## Left for the player to decide (not changed)
 - **VENDOR_RATIO = 3.** The AH must net 3x the vendor price to win. In this scan 369 items with a vendor price of 2s or more net

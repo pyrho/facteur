@@ -3,7 +3,7 @@
 //
 //   node cj-verdicts.js <AddonDir> <CraftersJournal.lua> <AddOnsDir> [itemID:count[:classID] ...]   (classID default 7 = Trade Good, which never gets a vendor verdict; 15 = plain loot)
 //
-// 1. Independent parse (plain JS regex over the save's text) of the last scan -> cheapest unit
+// 1. Independent parse (cj-save.js: a plain-JS Lua-table reader, field order irrelevant) of the last scan -> cheapest unit
 //    buyout per item. Quartermaster's own Prices.lua (Lua VM, the real file) must agree on
 //    EVERY item, or the run exits 1.
 // 2. For the listed items (default: a spread of real ones) prints Judge:Verdict on a
@@ -12,6 +12,7 @@
 //    GetItemInfo is not cached) -- NOT read from the live client.
 const fs = require('fs');
 const path = require('path');
+const { newestTrack } = require('./cj-save');
 const { lua, lauxlib, lualib, to_luastring, to_jsstring } = require('fengari');
 
 const [addonDir, svPath, addonsDir, ...argItems] = process.argv.slice(2);
@@ -21,20 +22,19 @@ if (!addonDir || !svPath || !addonsDir) {
 }
 
 // ---------------------------------------------------------------- independent parse (JS)
-const svText = fs.readFileSync(svPath, 'utf8');
-const records = [];
+// One record per house key under CraftersJournalDB.track: ["gm14-Alliance"] = { packed, time, v }.
+// The game writes those three fields in HASH ORDER and the order changes between writes (the live
+// file and its .bak have been seen as packed,time,v and v,time,packed with the same scan), so they
+// are read BY NAME by cj-save.js, never by position.
+const svText = fs.readFileSync(svPath, 'utf8');   // the Lua VM below gets this original text
+const { all: records, rec } = newestTrack(svText);
+if (records.length === 0) { console.error('no track record (packed + time) found in ' + svPath); process.exit(2); }
 {
-  // one record per house key: ["gm14-Alliance"] = { ["packed"] = "...", ["time"] = N, ["v"] = 3 }
-  // (the save has CRLF line ends; the Lua VM below gets the original text)
-  const flat = svText.replace(/\r/g, '');
-  for (const r of flat.matchAll(/\["([^"]+)"\] = \{\n\["packed"\] = "((?:[^"\\]|\\.)*)",\n\["time"\] = (\d+),\n\["v"\] = (\d+)/g)) {
-    records.push({ key: r[1], packed: r[2], time: Number(r[3]), v: Number(r[4]) });
-  }
+  const st = fs.statSync(svPath);
+  const sha = require('crypto').createHash('sha256').update(fs.readFileSync(svPath)).digest('hex').slice(0, 12);
+  console.log(`save file     : ${st.size} bytes, sha256 ${sha}, modified ${st.mtime.toISOString()}`);
 }
-if (records.length === 0) { console.error('no track record found in ' + svPath); process.exit(2); }
-console.log(`track records : ${records.map((r) => `${r.key} (v${r.v}, time ${r.time}, ${r.packed.length} bytes)`).join('; ')}`);
-records.sort((a, b) => b.time - a.time);
-const rec = records[0];
+console.log(`track records : ${records.map((r) => `${r.key} (v${r.v}, time ${r.time}, ${r.packed.length} bytes, fields ${r.order.join(',')})`).join('; ')}`);
 
 const jsMin = new Map();   // id -> { min, auctions, sigs }
 let sigCount = 0;

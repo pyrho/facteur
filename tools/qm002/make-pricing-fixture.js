@@ -9,11 +9,13 @@
 // asserted numbers are generated, the verdict assertions below are written by hand and use the
 // numbers for the items listed in ITEMS, so re-check them if you swap items).
 const fs = require('fs');
+const { newestTrack } = require('./cj-save');
 
 const svPath = process.argv[2];
-const flat = fs.readFileSync(svPath, 'utf8').replace(/\r/g, '');
-const m = flat.match(/\["([^"]+)"\] = \{\n\["packed"\] = "((?:[^"\\]|\\.)*)",\n\["time"\] = (\d+),\n\["v"\] = (\d+)/);
-const [, house, packed, time] = m;
+// fields are read by name (cj-save.js): the game writes packed/time/v in a different order from one save to the next
+const { rec } = newestTrack(fs.readFileSync(svPath, 'utf8'));
+if (!rec) { console.error('no track record (packed + time) found in ' + svPath); process.exit(2); }
+const { key: house, packed, time } = rec;
 
 // real items: Light Leather, Linen Cloth, Swiftness Potion, Wild Leather Leggings, Thorium Poleaxe
 const ITEMS = [2318, 2589, 2459, 8212, 250615];

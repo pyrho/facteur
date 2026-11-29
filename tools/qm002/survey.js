@@ -2,11 +2,12 @@
 //   (a) vendor beats the AH,  (b) AH net is between 1x and 3x vendor (the borderline), (c) AH wins big.
 const fs = require('fs');
 const path = require('path');
+const { newestTrack } = require('./cj-save');
 const [svPath, addonsDir] = process.argv.slice(2);
-const flat = fs.readFileSync(svPath, 'utf8').replace(/\r/g, '');
-const m = flat.match(/\["packed"\] = "((?:[^"\\]|\\.)*)",\n\["time"\] = (\d+)/);
+const { rec } = newestTrack(fs.readFileSync(svPath, 'utf8'));   // fields read by name, any order
+if (!rec) { console.error('no track record (packed + time) found in ' + svPath); process.exit(2); }
 const min = new Map();
-for (const r of m[1].matchAll(/;(\d+):(\d+):(\d+):[^;=]*=(\d+)/g)) {
+for (const r of rec.packed.matchAll(/;(\d+):(\d+):(\d+):[^;=]*=(\d+)/g)) {
   const id = Number(r[1]), c = Number(r[2]), b = Number(r[3]);
   if (c > 0 && b > 0) { const u = b / c; if (!min.has(id) || u < min.get(id)) min.set(id, u); }
 }
