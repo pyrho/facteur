@@ -1,0 +1,18 @@
+track records : gm14-Alliance (v3, time 1795899123, 658894 bytes)
+independent   : 2171 priced items from 26757 listings (signatures)
+names         : 7844 (GoldwrightData_Names_enUS);  vendor prices: 1923 (CJ Data/*.lua SellPrices)
+lua parse     : CraftersJournalDB loaded in 709 ms
+cross-check   : Prices.Covered()=2171 vs independent 2171; per-item mismatches 0/2171
+bulk verdicts : 5704 (1426 items x 2 stacks x 2 classes) -> auction 2662, vendor 1521, look 1521; disagreements 0
+
+item                                  id      stack cls  CJ min/unit   AH net     vendor   verdict  reason
+Linen Cloth                          2589       20 c7         22c      418c      260c  look     Leave it
+Light Leather                        2318       20 c7         78c     1482c      300c  auction  AH 14s 82c (78c ea, 3h)
+Swiftness Potion                     2459       20 c7       1380c    26220c      500c  auction  AH 2g 62s (13s 80c ea, 3h)
+Basic Campfire Kit                   279981     20 c7         64c     1216c        0c  auction  AH 12s 16c (64c ea, 3h)
+Camp Tent                            279978     20 c7        549c    10431c        0c  auction  AH 1g 4s (5s 49c ea, 3h)
+Wild Leather Leggings                8212        1 c15     11570c    10991c    11585c  vendor   Vendor 1g 15s (AH 1g 9s)
+Thorium Poleaxe                      250615      1 c15    139507c   132531c    54752c  vendor   Vendor 5g 47s (AH 13g 25s)
+Feathered Arrow                      3464        1 c15       nilc      nilc        0c  look     Leave it
+
+verdict vs independent rule: 8/8 agree
