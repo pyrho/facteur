@@ -1,0 +1,5 @@
+# Deploy backups and scratch work are not source
+backups/
+.worktrees/
+*.bak*
+tools/**/*.bak*
