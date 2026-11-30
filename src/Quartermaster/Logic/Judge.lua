@@ -307,7 +307,11 @@ function Judge:Verdict(entry)
     -- parked in a bank. Only unbound, non-quest items can be sold.
     local hint
     if entry.classID ~= QUEST and not entry.bound and ns.Prices then
-        local ok, worth, net, vendor, unit = pcall(ns.Prices.Compare, ns.Prices, entry)
+        -- QM-041: `source` is "CJ" | "Auctionator" -- which of the two sources
+        -- priced this item -- and it rides to the row so the tooltip-free window
+        -- can say where its AH number came from.
+        local ok, worth, net, vendor, unit, source, priceAge =
+            pcall(ns.Prices.Compare, ns.Prices, entry)
         local ahNet = ok and tonumber(net) or nil
         vendor = tonumber(ok and vendor) or 0
         -- 3b. Disenchanting beats both the vendor and the auction house: the
@@ -320,9 +324,12 @@ function Judge:Verdict(entry)
             -- "AH 14s 82c (78c ea, 3h)": the net for the whole stack after the cut,
             -- then the cheapest unit buyout and the scan's age -- the numbers a
             -- manual price check on the same item has to be compared with.
+            -- QM-041: an Auctionator price shows its own age once it is past a
+            -- week, so a stale number cannot read as live.
             -- QM-029: on any toon but the bank alt this row is mailed there; on
             -- the bank alt, and with no bank alt set, it stays right here.
-            return AuctionVerdict(("AH %s%s"):format(ns.Prices.Money(net), ns.Prices.Detail(unit)), hint)
+            return AuctionVerdict(("AH %s%s"):format(ns.Prices.Money(net),
+                ns.Prices.Detail(unit, source, priceAge)), hint)
         end
         -- A trade good never takes the vendor branch: its value is on the AH,
         -- and the coppers a vendor pays for a stack are not what the player
@@ -336,7 +343,16 @@ function Judge:Verdict(entry)
     -- 3b. QM-023: a material with no price to sell it on is LEFT ALONE -- the
     -- player sells it once the scan has a price, and it is never parked on the
     -- bank alt in the meantime.
-    if tradeGood then return "look", "No AH price yet", nil, hint end
+    -- QM-041: say which sources were asked, so "no AH price" names the two QM
+    -- actually reads instead of implying the market is empty.
+    if tradeGood then
+        local tried = ""
+        if ns.Prices and ns.Prices.TriedText then
+            local okTried, text = pcall(ns.Prices.TriedText, entry.itemID)
+            if okTried and type(text) == "string" then tried = text end
+        end
+        return "look", "No AH price yet" .. tried, nil, hint
+    end
 
     -- 5. Bank alt fallback: vendor trash and gear the current toon can't use --
     -- send it to whoever holds the bank. QM-023: never a trade good.
@@ -368,6 +384,8 @@ function Judge:Verdicts()
     local rows = {}
     -- QM-029: a fresh pass re-reads the toon's name (the cache MyName keeps).
     myName = nil
+    -- QM-041: a fresh pass is a fresh per-source count for /qm debug.
+    if ns.Prices and ns.Prices.ResetTally then ns.Prices.ResetTally() end
     local ok, slots = pcall(function() return ns.Scan:All() end)
     if not ok or type(slots) ~= "table" then return rows end
     for _, entry in ipairs(slots) do
@@ -380,6 +398,12 @@ function Judge:Verdicts()
             -- QM-016: quest items are hidden from the window by default; the
             -- flag travels with the row so one toggle decides every view.
             questItem = (verdict == "keep" and reason == "Quest item") or nil }
+        -- QM-041: which price source produced this row's AH number -- "CJ" or
+        -- "Auctionator", nil when no source priced it. Display only.
+        if verdict == "auction" and ns.Prices and ns.Prices.Provenance then
+            local okSource, source = pcall(ns.Prices.Provenance, entry.itemID)
+            if okSource then row.priceSource = source end
+        end
         -- QM-029: an auction row the bank-alt rule routed carries its whole
         -- stack the way a mail row does, so Fill, MailTargets and the /qm debug
         -- column all read the same number off the row.

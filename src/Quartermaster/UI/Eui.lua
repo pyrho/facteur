@@ -81,12 +81,35 @@ local function Replay()
     RefreshFonts()
 end
 
+-- QM-035: ask the skin layer to re-read EllesmereUI's accent / panel / font
+-- and repaint everything QM drew from them. Guarded: no Skin, no-op.
+local function RefreshTheme()
+    local skin = ns.Skin
+    if type(skin) ~= "table" or type(skin.RefreshTheme) ~= "function" then return end
+    pcall(skin.RefreshTheme, skin)
+end
+
+-- The skin callback. EllesmereUI runs it once, hands it the facade S, and from
+-- then on tells us about a theme change through S.OnLooksChanged.
+--   * ns.Eui.S holds the facade: UI/Skin.lua's readers (Accent, Panel, FontPath)
+--     read through it, each behind a pcall + a type check;
+--   * the looks callback is registered inside a pcall (an older EUI without
+--     OnLooksChanged degrades to "re-read on the next skin replay");
+--   * then ONE refresh, so a window that was already built takes the live look.
+local function OnSkin(S)
+    residentS = residentS or S
+    Eui.S = S
+    if type(S) == "table" and type(S.OnLooksChanged) == "function" then
+        pcall(S.OnLooksChanged, function() RefreshTheme() end)
+    end
+    Replay()
+    RefreshTheme()
+end
+Eui.OnSkin = OnSkin
+
 local function Register()
     if not HasEUI() then return end
-    EllesmereUI.RegisterSkin("Quartermaster", function(S)
-        residentS = residentS or S
-        Replay()
-    end)
+    pcall(EllesmereUI.RegisterSkin, "Quartermaster", OnSkin)
 end
 Eui.Register = Register
 

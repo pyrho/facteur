@@ -49,7 +49,11 @@ M("SetPoint", "SetAllPoints", "ClearAllPoints", "SetSize", "SetWidth", "SetHeigh
     -- shipped code reads them (Blizzard_ChatFrameBase/FloatingChatFrame.lua:647
     -- `local fontFile, fontHeight, fontFlags = currentChatFrame:GetFont()`);
     -- the stub records the face so a re-font can be observed.
-    "SetMultiLine", "SetFontObject", "SetRotation", "GetWidth", "SetFont", "GetFont")
+    "SetMultiLine", "SetFontObject", "SetRotation", "GetWidth", "SetFont", "GetFont",
+    -- QM-037: FontString:SetSpacing(spacing) is real on 16001 -- SimpleFontStringAPI
+    -- (wow_api_search flavor forever); the unit is PIXELS. It is the Fill CTA's
+    -- letterspacing, and it is recorded so a suite can assert the value.
+    "SetSpacing")
 
 -- ---------------------------------------------------------------- fonts
 -- QM-033: what a template's fontstring carries, from Blizzard's own shipped
@@ -142,6 +146,9 @@ local function NewWidget(kind, name, parent)
                 if type(f) ~= "table" then return nil end
                 return f[1], f[2], f[3]
             end
+        end
+        if key == "SetSpacing" then
+            return function(s, spacing) rawset(s, "__spacing", tonumber(spacing)) end
         end
         if key == "CreateTexture" then
             return function(s, n, layer, tmpl) return NewWidget("Texture", n, s) end
@@ -357,13 +364,20 @@ local function run(files)
     -- CraftersJournal price it is left alone ("No AH price yet") -- never
     -- mailed to the leatherworker/blacksmith/alchemist, never parked on the
     -- bank alt. The old checks here pinned "leather -> leatherworker" etc.
+    -- QM-041: the reason now names the sources QM asks ("No AH price yet (CJ -,
+    -- Auctionator -)"). The verdict and the empty destination are the rule; the
+    -- exact new wording is pinned once below, so a wording drift still fails.
     local function soldNoPrice(name)
         local row = v(name)
-        return row.verdict == "look" and row.reason == "No AH price yet" and row.to == nil,
+        local reason = type(row.reason) == "string" and row.reason or ""
+        return row.verdict == "look" and reason:find("^No AH price yet") ~= nil and row.to == nil,
             tostring(row.verdict) .. "/" .. tostring(row.reason) .. "/" .. tostring(row.to)
     end
     local okAll, detailAll = soldNoPrice("Light Leather")
     check("leather is not routed to a profession toon (no AH price -> look)", okAll, detailAll)
+    check("QM-041: the no-price reason names both sources it asked",
+        v("Light Leather").reason == "No AH price yet (CJ -, Auctionator -)",
+        tostring(v("Light Leather").reason))
     local okOre, detailOre = soldNoPrice("Copper Ore")
     check("ore is not routed to a profession toon (no AH price -> look)", okOre, detailOre)
     local okHerb, detailHerb = soldNoPrice("Silverleaf")
@@ -546,8 +560,11 @@ local function run(files)
     _G.CraftersJournalDB = nil
     _G.Auctionator = nil
     local bareCloth, bareReason, bareTo = ns.Judge:Verdict(entryFor(2589))
-    check("cloth with no price -> look 'No AH price yet', never her",
-        bareCloth == "look" and bareTo == nil and bareReason == "No AH price yet",
+    -- QM-041: with no Auctionator there is no fallback price, and the reason
+    -- says which two sources were asked.
+    check("cloth with no price -> look 'No AH price yet (CJ -, Auctionator -)', never her",
+        bareCloth == "look" and bareTo == nil
+        and bareReason == "No AH price yet (CJ -, Auctionator -)",
         tostring(bareCloth) .. "/" .. tostring(bareTo) .. "/" .. tostring(bareReason))
 
     -- QM-031: the client-side profession fill is DELETED, not merely unused.

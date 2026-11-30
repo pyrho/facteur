@@ -258,7 +258,17 @@ local function run(files)
     check("[1] UI/Skin.lua loads and hands out a token table", type(S) == "table" and type(S.T) == "table")
     local n = 0
     for _ in pairs(S and S.T or {}) do n = n + 1 end
-    check("[1] the token set is complete (20 tokens)", n == 20 and S.tokenCount == n, n)
+    check("[1] the token set is complete (23 tokens: QM-035 adds textSection/borderControl/stripeOdd/stripeEven, drops stripe/accentRule; QM-037 adds onAccent)", n == 23 and S.tokenCount == n, n)
+    -- QM-037: the ink that rides on the accent fill is DERIVED from the accent
+    -- (0.086 x its channels = #04120e over the 0cd29d accent), so a pale accent
+    -- can never get light-on-light text.
+    check("[1] onAccent is near-black and derived from the accent (not a literal)",
+        S.T.onAccent[1] < 0.12 and S.T.onAccent[2] < 0.12 and S.T.onAccent[3] < 0.12
+        and S.T.onAccent[4] == 1
+        and math.abs(S.T.onAccent[1] - S.T.accent[1] * 0.086) < 1e-6
+        and math.abs(S.T.onAccent[2] - S.T.accent[2] * 0.086) < 1e-6
+        and math.abs(S.T.onAccent[3] - S.T.accent[3] * 0.086) < 1e-6,
+        table.concat({ S.T.onAccent[1], S.T.onAccent[2], S.T.onAccent[3], S.T.onAccent[4] }, ","))
     local valid = true
     for k, v in pairs(S.T or {}) do
         if type(v) ~= "table" or #v ~= 4 then valid = false end
@@ -275,10 +285,12 @@ local function run(files)
     check("[1] the ground is near-black glass, not mid grey",
         T.bg[1] < 0.06 and T.bg[2] < 0.06 and T.bg[3] < 0.08 and T.bg[4] > 0.85,
         table.concat({ T.bg[1], T.bg[2], T.bg[3], T.bg[4] }, ","))
-    check("[1] the body text is near-white and the dim text stays readable",
-        T.text[1] > 0.9 and T.textDim[1] > 0.7 and T.textMuted[1] > 0.5)
+    check("[1] the body text is white, dim/muted are white at >= 0.5 alpha (QM-035 ramp)",
+        T.text[1] > 0.9 and T.text[4] > 0.99 and T.textDim[1] > 0.9 and T.textDim[4] >= 0.5 and T.textMuted[4] >= 0.5)
     check("[1] the outline is a hairline (alpha <= 0.25)", T.border[4] <= 0.25, T.border[4])
-    check("[1] the row band is faint (alpha <= 0.06)", T.stripe[4] <= 0.06, T.stripe[4])
+    check("[1] the row bands are a black overlay, 0.1 odd / 0.2 even (QM-035)",
+        T.stripeOdd[1] == 0 and math.abs(T.stripeOdd[4] - 0.1) < 1e-6 and math.abs(T.stripeEven[4] - 0.2) < 1e-6,
+        T.stripeOdd[4] .. "/" .. T.stripeEven[4])
 
     -- ========================================================= 2 the title band
     local win = _G.QuartermasterFrame
@@ -289,8 +301,8 @@ local function run(files)
     check("[2] the band is the 38px title strip, inset by a pixel",
         bar and rawget(bar, "__h") == 37, bar and rawget(bar, "__h"))
     check("[2] the band has a catch-light along its top edge", win and win.__qmHeaderCatch ~= nil)
-    local rule = textureIn(win, T.accentRule)
-    check("[2] a one-pixel accent rule closes the band", rule ~= nil and rawget(rule, "__h") == 1)
+    local rule = textureIn(win, T.divider)
+    check("[2] a one-pixel hairline rule (not accent) closes the band", rule ~= nil and rawget(rule, "__h") == 1)
 
     -- ========================================================== 3 version chip
     local chip = win and win.__qmVersionChip
@@ -310,13 +322,15 @@ local function run(files)
         if not stripe then alternating = false break end
         local on = stripe:IsShown()
         if on then banded = banded + 1 else plain = plain + 1 end
-        if i % 2 == 0 and not on then alternating = false end
-        if i % 2 == 1 and on then alternating = false end
+        -- QM-035: every row carries a band now; only its strength alternates
+        if not on then alternating = false end
+        local want = (i % 2 == 0) and T.stripeEven or T.stripeOdd
+        if not same(rawget(stripe, "__vc"), want) then alternating = false end
     end
     check("[4] every row has a band texture", alternating or banded + plain == #rows)
-    check("[4] even rows carry the band, odd rows do not", alternating, banded .. " banded / " .. plain .. " plain")
-    check("[4] the band is the faint stripe token",
-        rows[2] and same(rawget(rows[2].__qmStripe, "__vc"), T.stripe),
+    check("[4] every row is banded, even rows at 0.2 and odd rows at 0.1", alternating, banded .. " banded / " .. plain .. " plain")
+    check("[4] the second row wears the even stripe token",
+        rows[2] and same(rawget(rows[2].__qmStripe, "__vc"), T.stripeEven),
         rows[2] and table.concat(rawget(rows[2].__qmStripe, "__vc") or {}, ","))
 
     -- ============================================================== 5 hover
@@ -344,7 +358,8 @@ local function run(files)
     local info0 = ns.Main.LayoutInfo()
     check("[7] one header per section, as the list drew them",
         h ~= nil and #heads == #info0.sections, #heads .. "/" .. #info0.sections)
-    check("[7] the header carries an accent underline", h and same(rawget(h.__qmRule, "__vc"), T.accentRule))
+    check("[7] the header underline is a hairline, not accent (QM-035)", h and same(rawget(h.__qmRule, "__vc"), T.divider)
+        and not same(rawget(h.__qmRule, "__vc"), T.accent))
     check("[7] the underline is one pixel tall", h and rawget(h.__qmRule, "__h") == 1)
     check("[7] the count sits on a pill", h and h.__qmBadge ~= nil and rawget(h.__qmBadge, "__h") == 14)
     check("[7] the header label and count are still the QM-008 ones",
@@ -388,8 +403,8 @@ local function run(files)
     local tc = linen and rawget(linen.hint, "__tc")
     check("[9] the hint keeps the dim text colour (>= 0.7 on every channel)",
         tc and tc[1] >= 0.7 and tc[2] >= 0.7 and tc[3] >= 0.7, tc and table.concat(tc, ","))
-    check("[9] the hint sits on a faint band, not a slab",
-        linen and linen.__qmStripe and rawget(linen.__qmStripe, "__vc")[4] <= 0.06)
+    check("[9] the hint sits on a translucent band, not a slab (alpha <= 0.25)",
+        linen and linen.__qmStripe and rawget(linen.__qmStripe, "__vc")[4] <= 0.25)
     check("[9] the hint never changes the verdict chip", linen and text(linen.chip.label) == "|cffffd200MAIL|r",
         linen and text(linen.chip.label))
     judge.Verdicts = realVerdicts
@@ -405,10 +420,12 @@ local function run(files)
     check("[10] no EllesmereUI magic happened under the hood",
         rawget(_G, "EllesmereUI") == nil)
 
-    -- ============================================== 11 the gold ledger rows
+    -- ============================================== 11 the gold column's rows
     -- QM-014 moved the old /gold window's ledger onto the settings page's Gold
-    -- column (UI/Settings.lua RefreshGold). The rows are the same ledger rows,
-    -- so the same banding applies; the check reads what that page drew.
+    -- column; QM-038 moved that readout to the GOLD tab, so the column is the
+    -- two keep rows and nothing else now. The banding rule itself is still
+    -- pinned on the item list above; what this block pins is the absence of a
+    -- ledger here, with the header and the boxes as the positive controls.
     ns.db.gold = { Nocturne = { copper = 50000 }, Coppergate = { copper = 1200 } }
     local openedGold = pcall(ns.Settings.Open, ns.Settings, "gold")
     local gw = _G.QuartermasterSettings
@@ -417,11 +434,12 @@ local function run(files)
     for _, k in ipairs(kids(gw)) do
         if rawget(k, "__qmStripe") then goldRows[#goldRows + 1] = k end
     end
-    check("[11] both ledger rows are drawn", #goldRows == 2, #goldRows)
-    check("[11] the first ledger row is plain", goldRows[1] and goldRows[1].__qmStripe:IsShown() == false)
-    check("[11] the second carries the band", goldRows[2] and goldRows[2].__qmStripe:IsShown() == true)
-    check("[11] the ledger still names the purses", findText(gw, "Nocturne") ~= nil)
-    check("[11] the total line is still there", findText(gw, "total") ~= nil)
+    check("[11] QM-038: the GOLD column draws no ledger row any more", #goldRows == 0, #goldRows)
+    check("[11] QM-038: ...and names no purse and no total",
+        findText(gw, "(you)") == nil and findText(gw, "total") == nil,
+        tostring(findText(gw, "(you)") or "-") .. " / " .. tostring(findText(gw, "total") or "-"))
+    check("[11] QM-038: ...positive control: the GOLD header is still drawn",
+        findText(gw, "GOLD") ~= nil)
     check("[11] the keep boxes are still two edit boxes",
         _G.QuartermasterKeepGold ~= nil and _G.QuartermasterKeepToon ~= nil)
     gw:Hide()
@@ -469,9 +487,9 @@ local function run(files)
         check("[13] the page carries a footer band",
             fb ~= nil and same(rawget(fb, "__vc"), T.footer))
         local who = findText(sx, "WHO IS WHO")
-        check("[13] WHO IS WHO carries the accent underline",
+        check("[13] WHO IS WHO carries a hairline underline (QM-035: not accent)",
             who ~= nil and who.__qmUnderline ~= nil
-                and same(rawget(who.__qmUnderline, "__vc"), T.accentRule),
+                and same(rawget(who.__qmUnderline, "__vc"), T.divider),
             who and text(who))
         local gilt = findText(sx, "GOLD")
         check("[13] GOLD carries the accent underline",

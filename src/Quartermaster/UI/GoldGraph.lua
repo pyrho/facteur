@@ -7,21 +7,31 @@
 --   /qm gold graph      open the window on the GOLD tab / close it from there
 --   Graph button        on the settings page, in the Gold column: switches the tab
 --
--- The numbers come from Logic/Gold.lua (Gold.History / Gold.Bucket): this file
--- only draws them. One bar per bucket, every bar a flat WHITE8X8 rectangle --
--- Forever 16001 has no SetGradientAlpha, and a rotated line would only be
--- needed for a slanted stroke, which a bar chart does not have, so there is no
--- SetRotation anywhere in here.
+-- The numbers come from Logic/Gold.lua (Gold.History / Gold.Bucket / Gold.Per):
+-- this file only draws them. One bar per bucket, every bar a flat WHITE8X8
+-- rectangle -- Forever 16001 has no SetGradientAlpha, and a rotated line would
+-- only be needed for a slanted stroke, which a bar chart does not have, so there
+-- is no SetRotation anywhere in here.
+--
+-- QM-039: a bar is a STACK of one segment per character (GoldGraph.Stack), in
+-- alphabetical order so a toon's shade never moves, and the details section
+-- under the plot lists every character: swatch, name, gold, share of the
+-- account, last seen. Only the character that is logged in can be read live --
+-- every other band is that character's LAST KNOWN purse, which is what the
+-- footnote and the "last seen" column say out loud.
 --
 -- Same shape as UI/Vendor.lua and UI/DebugMenu.lua: its own event frame and NO
 -- hunk in UI/Main.lua (so no upvalue risk there). It redraws when the tab is
 -- revealed (Tabs.Select calls GoldGraph.Draw) and on a range click; there is no
 -- OnUpdate loop.
 --
--- The axis is NOT zero-based: the lowest bar on screen is the minimum and the
--- tallest the maximum (labelled at the left), because an account that moves
--- 3% in a week is invisible on a zero-based chart. A flat series (min == max)
--- draws every bar at half height instead of dividing by zero.
+-- QM-040: the y-axis has a switch in the header row, next to the range chips:
+-- MIN (the default and today's look -- the plot starts just under the series
+-- minimum, because an account that moves 3% in a week is invisible otherwise)
+-- and 0 (the plot starts at zero). It is stored in ns.db.goldGraph.axis and
+-- redraws in place: no rebuild, no second chart, the range is untouched.
+-- A flat series (min == max, or every purse zero) still gets a span: the
+-- scale pads the ceiling by a gold above its floor instead of dividing by 0.
 --
 -- CreateFrame is a global, not a frame method.
 
@@ -43,10 +53,10 @@ local C = {
     textDim     = { 0.761, 0.773, 0.800, 1.00 },
     textMuted   = { 0.569, 0.584, 0.620, 1.00 },
     border      = { 1.000, 1.000, 1.000, 0.18 },
+    borderControl = { 1.000, 1.000, 1.000, 0.30 },   -- QM-040: an idle view chip
     divider     = { 1.000, 1.000, 1.000, 0.08 },
     hover       = { 1.000, 1.000, 1.000, 0.07 },
     accent      = { 0.345, 0.651, 1.000, 0.90 },
-    accentRule  = { 0.345, 0.651, 1.000, 0.55 },
     accentPress = { 0.345, 0.651, 1.000, 0.18 },
 }
 if ns.Skin and type(ns.Skin.T) == "table" then
@@ -57,10 +67,18 @@ local W, H = 618, 497                 -- QM-032: the page under the title band +
 local HEAD_H, FOOT_H = 30, 24
 local PAD = 10
 local CHIP_W, CHIP_H, CHIP_GAP = 38, 18, 4
+local AXIS_GAP = 10                  -- QM-040: between the axis pair and the range chips
 local PLOT_L, PLOT_R = 70, 12        -- room for the min / max labels on the left
 local PLOT_TOP = 62                  -- from the window top
-local PLOT_BOTTOM = FOOT_H + 8       -- from the window bottom
-local PLOT_W = W - PLOT_L - PLOT_R   -- 338
+-- QM-039: the details section sits between the plot and the footer band. Its
+-- height is FIXED (DET_MAX rows + summary + footnote), so the plot height does
+-- not move as characters are added -- a chart that jumps when a toon logs on
+-- would be worse than a shorter one.
+local DET_ROW_H, DET_MAX = 14, 6
+local DET_SUM_H, DET_NOTE_H = 13, 13
+local DET_H = DET_MAX * DET_ROW_H + DET_SUM_H + DET_NOTE_H + 4
+local PLOT_BOTTOM = FOOT_H + 6 + DET_H + 8   -- from the window bottom
+local PLOT_W = W - PLOT_L - PLOT_R   -- 536
 local PLOT_H = H - PLOT_TOP - PLOT_BOTTOM
 local MIN_BAR_H = 2                  -- the lowest bar is still a visible sliver
 local SLOT_MIN, SLOT_MAX = 6, 16     -- px per bar slot (bar + 1px gap)
@@ -80,11 +98,63 @@ local S = {
 
 -- --------------------------------------------------------------- pure parts
 
---- Bar heights (px) for `bars` ({ total = copper, ... }) in a plot `plotH` tall.
---- Lowest value -> minH, highest -> plotH, the rest in proportion, so heights
---- are monotonic in the values and never negative. A flat series (hi == lo)
---- gets half the plot for every bar. Returns heights, lo, hi.
-function GoldGraph.Heights(bars, plotH, minH)
+-- ------------------------------------------------- QM-040: the y-axis (scale)
+
+--- The two modes in reading order and what their chips say. MIN is today's
+--- look (the plot starts just under the series minimum); 0 starts at zero.
+GoldGraph.AXIS_ORDER = { "min", "zero" }
+GoldGraph.AXIS_LABEL = { min = "MIN", zero = "0" }
+GoldGraph.AXIS_PAD = 0.02      -- 2% of headroom above the max and under the min
+GoldGraph.FLAT_PAD = 10000     -- 1 gold of span when the whole series is zero
+
+--- The saved mode. "zero" only when the save says exactly so; anything else
+--- (no key, an older save, a typo) is "min", which is today's look.
+function GoldGraph.Axis()
+    local cfg = type(ns.db) == "table" and ns.db.goldGraph or nil
+    local mode = type(cfg) == "table" and cfg.axis or nil
+    if mode == "zero" then return "zero" end
+    return "min"
+end
+
+--- Store the chosen axis and redraw what is on screen. The page is not
+--- rebuilt, the range is not touched and a closed window draws nothing (one
+--- path: Tabs.Select draws on reveal, exactly like SetRange).
+function GoldGraph.SetAxis(mode)
+    if mode ~= "zero" and mode ~= "min" then return false end
+    if type(ns.db) ~= "table" then return false end
+    local cfg = ns.db.goldGraph
+    if type(cfg) ~= "table" then cfg = {}; ns.db.goldGraph = cfg end
+    cfg.axis = mode
+    if S.frame and S.frame:IsShown() then GoldGraph.Draw() end
+    return true
+end
+
+--- Floor and ceiling of the y-axis for a series whose lowest and highest
+--- values are `lo` / `hi` (copper), in the chosen mode.
+---   "min"  floor = lo * 0.98, ceiling = hi * 1.02   (today's look)
+---   "zero" floor = 0,         ceiling = hi * 1.02
+--- A series with no span (every value equal, or every purse zero) would divide
+--- by zero, so the ceiling always ends at least one gold above its floor --
+--- in BOTH modes -- and Heights can divide without a second guard.
+function GoldGraph.Scale(lo, hi, mode)
+    local axis = (mode == "zero") and "zero" or "min"
+    lo, hi = tonumber(lo), tonumber(hi)
+    if not lo or not hi then return 0, 0, axis end
+    if hi < lo then lo, hi = hi, lo end
+    local floor = (axis == "zero") and 0 or lo * (1 - GoldGraph.AXIS_PAD)
+    local ceiling = hi * (1 + GoldGraph.AXIS_PAD)
+    if ceiling <= floor then ceiling = floor + GoldGraph.FLAT_PAD end
+    return floor, ceiling, axis
+end
+
+--- Bar heights (px) for `bars` ({ total = copper, ... }) in a plot `plotH`
+--- tall. Every bar's bottom sits on the plot's baseline, which IS the axis
+--- floor the mode chose; its height is its distance from that floor in the
+--- scale (+ minH, the visible sliver a value sitting exactly on the floor
+--- still gets). QM-040: one floor/ceiling pair drives every bar, so switching
+--- MIN <-> 0 changes the whole plot and nothing else.
+--- Returns heights, lo, hi, floor, ceiling, mode.
+function GoldGraph.Heights(bars, plotH, minH, mode)
     local out = {}
     plotH = tonumber(plotH) or PLOT_H
     minH = tonumber(minH) or MIN_BAR_H
@@ -96,21 +166,18 @@ function GoldGraph.Heights(bars, plotH, minH)
         if not lo or v < lo then lo = v end
         if not hi or v > hi then hi = v end
     end
-    if not lo then return out, 0, 0 end
-    local span = hi - lo
+    if not lo then return out, 0, 0, 0, 0, "min" end
+    local floor, ceiling, axis = GoldGraph.Scale(lo, hi, mode)
+    local span = ceiling - floor      -- > 0 by construction (Scale's FLAT_PAD)
     for i, b in ipairs(bars) do
         local v = tonumber(b.total) or 0
-        local h
-        if span <= 0 then
-            h = math.max(minH, math.floor(plotH / 2))
-        else
-            h = minH + (v - lo) / span * (plotH - minH)
-        end
-        if h < 0 then h = 0 end
-        out[i] = h
+        local frac = (v - floor) / span
+        if frac < 0 then frac = 0 elseif frac > 1 then frac = 1 end
+        out[i] = minH + frac * (plotH - minH)
     end
-    return out, lo, hi
+    return out, lo, hi, floor, ceiling, axis
 end
+
 
 --- What a bar says when hovered: "2026-11-30 12:05 · 1,234g 56s · 3 characters".
 --- Returns that line and (for a bar standing for several samples) a second one.
@@ -135,14 +202,208 @@ function GoldGraph.FooterText(stats)
         ns.Gold.Coin(stats.min), ns.Gold.Coin(stats.max), ns.Gold.Coin(stats.avg), tail)
 end
 
+-- ------------------------------------------------- QM-039: the stacked bars
+
+--- The fixed white-alpha steps a character's segment wears. A fixed step per
+--- slot (assigned alphabetically, see Slots), so the same toon is the same
+--- shade on every redraw. The accent -- not a step -- marks the toon you are on.
+GoldGraph.PALETTE = { 0.55, 0.42, 0.30, 0.20, 0.14, 0.10 }
+
+--- One step of the skin's white ramp (Skin.TextAlpha), with the fallback the
+--- skin itself uses when EllesmereUI is not there. "primary" is the accent's
+--- strength: the current character's segment is not a half-lit band.
+local function TextAlpha(step)
+    local skin = ns.Skin
+    if type(skin) == "table" and type(skin.TextAlpha) == "function" then
+        local ok, v = pcall(skin.TextAlpha, step)
+        if ok and type(v) == "number" then return v end
+    end
+    if step == "section" then return 0.41 end
+    return 1
+end
+
+--- The accent as { r, g, b, a } from the live skin, C.accent when the skin (or
+--- its reader) is not there. Read at draw time, never cached: QM-035 rewrites
+--- the token in place and the next redraw follows.
+local function AccentRGB()
+    local skin = ns.Skin
+    if type(skin) == "table" and type(skin.Accent) == "function" then
+        local ok, r, g, b = pcall(skin.Accent)
+        if ok and type(r) == "number" and type(g) == "number" and type(b) == "number" then
+            return { r, g, b, 1 }
+        end
+    end
+    return C.accent
+end
+
+--- Stable colour slots: every character the caller hands over, alphabetically,
+--- one palette step each, wrapping after six. Returns name -> slot (1..6).
+function GoldGraph.Slots(names)
+    local slots, order = {}, {}
+    for _, name in ipairs(names or {}) do
+        if type(name) == "string" and name ~= "" then order[#order + 1] = name end
+    end
+    table.sort(order, function(a, b)
+        local la, lb = a:lower(), b:lower()
+        if la == lb then return a < b end
+        return la < lb
+    end)
+    local steps = #GoldGraph.PALETTE
+    for i, name in ipairs(order) do slots[name] = (i - 1) % steps + 1 end
+    return slots
+end
+
+--- Colour and alpha of one segment (and of its detail-row swatch).
+---   name == nil  -> a sample written before QM-039: one neutral band (the
+---                   middle palette step, so it reads as "no breakdown known").
+---   the toon you are on -> the accent, at the primary text alpha.
+---   anyone else  -> their palette step on white.
+--- A toon whose last-seen epoch is older than the chart window (`span`; false
+--- for "all") draws at HALF its assigned alpha: the band is still there, it is
+--- just cold. Returns col, alpha.
+function GoldGraph.SegColor(name, slots, me, seenAt, now, span)
+    if name == nil then return C.text, GoldGraph.PALETTE[3] end
+    local slot = type(slots) == "table" and slots[name] or 1
+    local col, alpha = C.text, GoldGraph.PALETTE[(slot - 1) % #GoldGraph.PALETTE + 1] or 1
+    if type(me) == "string" and me ~= "" and ns.SameToon(name, me) then
+        col, alpha = AccentRGB(), TextAlpha("primary")
+    end
+    if span and seenAt and now and (now - seenAt) > span then alpha = alpha / 2 end
+    return col, alpha
+end
+
+--- One bar's stack: one segment per character, bottom-up, ALPHABETICAL so the
+--- order never moves between redraws -- heights proportional to that toon's
+--- copper and summing EXACTLY to `barH` (each height is a difference of
+--- cumulative fractions, so no rounding is left over).
+--- A sample with no `per` (written before QM-039) is one neutral band.
+--- Returns a list of { name, copper, y, h }; `y` is the offset from the bar
+--- bottom and a zero-copper toon's `h` is 0 (it gets no visible band).
+function GoldGraph.Stack(bar, barH)
+    barH = tonumber(barH) or 0
+    if barH < 0 then barH = 0 end
+    local per = type(bar) == "table" and bar.per or nil
+    local names = {}
+    if type(per) == "table" then
+        for name, copper in pairs(per) do
+            if type(name) == "string" and name ~= "" and tonumber(copper) then
+                names[#names + 1] = name
+            end
+        end
+    end
+    if #names == 0 then
+        local total = type(bar) == "table" and tonumber(bar.total) or 0
+        return { { name = nil, legacy = true, copper = total or 0, y = 0, h = barH } }
+    end
+    table.sort(names, function(a, b)
+        local la, lb = a:lower(), b:lower()
+        if la == lb then return a < b end
+        return la < lb
+    end)
+    local total = 0
+    for _, name in ipairs(names) do total = total + (tonumber(per[name]) or 0) end
+    local out, cum, prev = {}, 0, 0
+    for i, name in ipairs(names) do
+        local copper = tonumber(per[name]) or 0
+        cum = cum + copper
+        local top
+        if total > 0 then
+            top = barH * (cum / total)
+        else
+            top = barH * (i / #names)   -- every purse is zero: even bands, still summing to barH
+        end
+        local h = top - prev
+        if h < 0 then h = 0 end
+        out[#out + 1] = { name = name, copper = copper, y = prev, h = h }
+        prev = top
+    end
+    return out
+end
+
+--- The details section's rows: one per character of the NEWEST sample that
+--- carries a breakdown (`per`), or -- for history that predates QM-039 -- the
+--- ledger itself. Richest first, with the share of the account.
+--- Returns rows ({ name, copper, share, at }), the account total and the count.
+function GoldGraph.DetailRows(model)
+    model = model or {}
+    local bars = model.bars or {}
+    local per
+    for i = #bars, 1, -1 do
+        local bar = bars[i]
+        if type(bar) == "table" and type(bar.per) == "table" and next(bar.per) then
+            per = bar.per
+            break
+        end
+    end
+    local copper, total, rows = {}, 0, {}
+    if per then
+        for name, c in pairs(per) do
+            local v = tonumber(c) or 0
+            copper[#copper + 1] = { name = name, copper = v }
+            total = total + v
+        end
+    else
+        local ledger = type(model.ledger) == "table" and model.ledger or {}
+        for _, name in ipairs(model.names or {}) do
+            local v = tonumber(ledger[name]) or 0
+            copper[#copper + 1] = { name = name, copper = v }
+            total = total + v
+        end
+    end
+    table.sort(copper, function(a, b)
+        if a.copper == b.copper then return a.name < b.name end
+        return a.copper > b.copper
+    end)
+    local at = type(model.at) == "table" and model.at or {}
+    for i, entry in ipairs(copper) do
+        rows[i] = {
+            name = entry.name, copper = entry.copper,
+            share = total > 0 and (entry.copper / total * 100) or 0,
+            at = at[entry.name],
+        }
+    end
+    return rows, total
+end
+
+--- The details summary line: "account 1,734g 56s · 30 samples · 7d".
+function GoldGraph.SummaryText(model, total)
+    model = model or {}
+    local n = tonumber(type(model.stats) == "table" and model.stats.count) or 0
+    return ("account %s · %d sample%s · %s"):format(
+        ns.Gold.Coin(total or 0), n, n == 1 and "" or "s", tostring(model.range or "all"))
+end
+
+GoldGraph.NOTE = "account total is the sum of each character's last-known gold."
+GoldGraph.WINDOW_TITLE = "by character"
+GoldGraph.DET_MAX = DET_MAX
+
 --- Everything one draw needs, from the saved history and nothing else.
 function GoldGraph.Model(range, now)
+    now = tonumber(now) or ((type(time) == "function") and time() or 0)
     local rows, stats = ns.Gold.History(range, now)
     local bars = ns.Gold.Bucket(rows, MAX_BARS)
-    local heights, lo, hi = GoldGraph.Heights(bars, PLOT_H, MIN_BAR_H)
+    local axis = GoldGraph.Axis()
+    local heights, lo, hi, floor, ceiling = GoldGraph.Heights(bars, PLOT_H, MIN_BAR_H, axis)
+    -- the ledger: who was seen when (a cold toon keeps its band), and the
+    -- alphabetical union of every toon the chart can meet -- the slot source.
+    local names, at, ledger = ns.Gold.Seen()
+    local union, seen = {}, {}
+    for _, name in ipairs(names or {}) do
+        if not seen[name] then seen[name] = true; union[#union + 1] = name end
+    end
+    for _, bar in ipairs(bars) do
+        if type(bar.per) == "table" then
+            for name in pairs(bar.per) do
+                if not seen[name] then seen[name] = true; union[#union + 1] = name end
+            end
+        end
+    end
     return {
         range = range, rows = rows, stats = stats, bars = bars, heights = heights,
-        lo = lo, hi = hi, empty = stats.count < 2,
+        lo = lo, hi = hi, floor = floor, ceiling = ceiling, axis = axis,
+        empty = stats.count < 2,
+        now = now, span = ns.Gold.RANGES[range], at = at, ledger = ledger,
+        names = names, slots = GoldGraph.Slots(union),
     }
 end
 
@@ -154,7 +415,7 @@ local function Solid(parent, layer, sub, col, alpha)
     local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil,
         math.max(-8, math.min(7, sub or 0)))
     t:SetTexture(WHITE8X8)
-    t:SetVertexColor(col[1], col[2], col[3], alpha or col[4] or 1)
+    ns.PaintTex(t, col, alpha)
     return t
 end
 
@@ -168,7 +429,7 @@ local function Skin(name, ...)
 end
 
 local function Tint(fs, col)
-    fs:SetTextColor(col[1], col[2], col[3])
+    ns.PaintText(fs, col)
 end
 
 local function InCombat()
@@ -178,31 +439,106 @@ local function InCombat()
     return ok and v and true or false
 end
 
---- The hit frame + texture for bar slot `i` (made once, reused).
+--- The hit frame for bar slot `i` (made once, reused) plus its segment pool.
+--- QM-039: a bar is a STACK -- one texture per character -- so the pool grows
+--- as new toons appear and shrinks by hiding, never by destroying.
 local function BarAt(i)
     local b = S.bars[i]
     if b then return b end
     local hit = CreateFrame("Frame", nil, S.plot)
     hit:EnableMouse(true)
-    local tex = Solid(hit, "ARTWORK", 0, C.accent)
+    b = { hit = hit, segs = {}, paint = {} }
     hit:SetScript("OnEnter", function(self)
-        if self.__bar then tex:SetVertexColor(C.text[1], C.text[2], C.text[3], 0.95) end
+        -- the whole stack lights up white at its own steps: a hovered bar reads
+        -- as one bar again instead of a stack of shades.
+        for _, seg in ipairs(self.__segs or {}) do
+            if seg.shown then ns.PaintTex(seg.tex, C.text, seg.alpha) end
+        end
         local line, more = GoldGraph.TipText(self.__bar)
         if line == "" then return end
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine(line, 1, 1, 1)
         if more then GameTooltip:AddLine(more, 0.6, 0.6, 0.65) end
+        local per = type(self.__bar) == "table" and self.__bar.per or nil
+        if type(per) == "table" then
+            local names = {}
+            for name in pairs(per) do names[#names + 1] = name end
+            table.sort(names, function(x, y) return (per[x] or 0) > (per[y] or 0) end)
+            for k = 1, math.min(#names, 4) do
+                GameTooltip:AddLine(("%s  %s"):format(names[k], ns.Gold.Coin(per[names[k]])),
+                    1, 1, 1, true)
+            end
+            if #names > 4 then
+                GameTooltip:AddLine(("+%d more"):format(#names - 4), 0.6, 0.6, 0.65)
+            end
+        end
         GameTooltip:Show()
     end)
     hit:SetScript("OnLeave", function(self)
-        local a = self.__alpha or 0.7
-        tex:SetVertexColor(C.accent[1], C.accent[2], C.accent[3], a)
+        for _, seg in ipairs(self.__segs or {}) do
+            if seg.shown then ns.PaintTex(seg.tex, seg.col, seg.alpha) end
+        end
         GameTooltip:Hide()
     end)
-    b = { hit = hit, tex = tex }
     S.bars[i] = b
     return b
 end
+
+--- Segment `k` of a bar: one flat WHITE8X8 rectangle, created on demand.
+local function SegAt(b, k)
+    local tex = b.segs[k]
+    if tex then return tex end
+    tex = Solid(b.hit, "ARTWORK", 0, C.text)
+    b.segs[k] = tex
+    return tex
+end
+
+--- QM-039: the details section -- one row per character (swatch · name · gold ·
+--- share of the account · last seen), then the summary line and the footnote.
+--- Reads the SAME model the bars do, so the swatch and the band are one colour.
+local function DrawDetails(model)
+    local det = S.det
+    if not det then return end
+    local rows, total = GoldGraph.DetailRows(model)
+    local me = (ns.PlayerName and ns.PlayerName()) or ""
+    S.detSummary:SetText(GoldGraph.SummaryText(model, total))
+    S.detSummary:Show()
+    S.detNote:Show()
+    local shown, overflow = #rows, 0
+    if shown > DET_MAX then
+        -- the last row becomes "+N more toon(s)": the section never grows
+        shown, overflow = DET_MAX - 1, #rows - (DET_MAX - 1)
+    end
+    for i = 1, DET_MAX do
+        local r = S.detRows[i]
+        if not r then break end
+        if i <= shown then
+            local row = rows[i]
+            local col, alpha = GoldGraph.SegColor(row.name, model.slots, me, row.at, model.now, model.span)
+            ns.PaintTex(r.swatch, col, alpha)
+            r.swatch:Show()
+            r.name:SetText(row.name)
+            r.name:Show()
+            r.gold:SetText(ns.Gold.Coin(row.copper))
+            r.gold:Show()
+            r.share:SetText(("%.1f%%"):format(row.share))
+            r.share:Show()
+            r.seen:SetText(ns.Gold.Ago(row.at, model.now))
+            r.seen:Show()
+        elseif overflow > 0 and i == shown + 1 then
+            r.swatch:Hide()
+            r.name:SetText(("+%d more toon%s"):format(overflow, overflow == 1 and "" or "s"))
+            r.name:Show()
+            r.gold:SetText("") ; r.gold:Show()
+            r.share:SetText("") ; r.share:Show()
+            r.seen:SetText("") ; r.seen:Show()
+        else
+            r.swatch:Hide()
+            r.name:Hide() ; r.gold:Hide() ; r.share:Hide() ; r.seen:Hide()
+        end
+    end
+end
+GoldGraph.DrawDetails = DrawDetails
 
 --- Lay `model` out on the plot. Never throws on an empty model.
 local function Paint(model)
@@ -224,6 +560,21 @@ local function Paint(model)
             Tint(chip.label, key == model.range and C.text or C.textMuted)
         end
     end
+    -- QM-040: the y-axis switch wears the same chip language as the range
+    -- chips (the accent outline marks the mode in force), never the primary
+    -- action's accent fill: it is a view switch, not a CTA.
+    for _, mode in ipairs(GoldGraph.AXIS_ORDER) do
+        local chip = S.chips[GoldGraph.AXIS_LABEL[mode]]
+        if chip then
+            Skin("ChipActive", chip, mode == model.axis)
+            Tint(chip.label, mode == model.axis and C.text or C.textMuted)
+        end
+    end
+
+    -- the details describe the ledger, so they draw even when there is not
+    -- enough history for bars (that is the one place a player still sees who
+    -- has what and when it was last seen).
+    DrawDetails(model)
 
     if model.empty then
         S.emptyFS:SetText(GoldGraph.EMPTY_TEXT .. "\n" .. GoldGraph.EMPTY_NOTE)
@@ -234,9 +585,13 @@ local function Paint(model)
         return
     end
     S.emptyFS:Hide()
-    S.maxFS:SetText(ns.Gold.Coin(model.hi, true))
-    S.minFS:SetText(ns.Gold.Coin(model.lo, true))
+    S.maxFS:SetText(ns.Gold.Coin(model.ceiling, true))
+    -- QM-040: the bottom label names the axis BASE, so the reader never has to
+    -- guess which mode is on: a plain 0 on the zero-based axis, otherwise the
+    -- padded floor (2% under the series minimum) in gold.
+    S.minFS:SetText(model.floor == 0 and "0" or ns.Gold.Coin(model.floor, true))
 
+    local me = (ns.PlayerName and ns.PlayerName()) or ""
     local slot = math.max(SLOT_MIN, math.min(SLOT_MAX, math.floor(PLOT_W / n)))
     for i = 1, n do
         local b = BarAt(i)
@@ -246,18 +601,41 @@ local function Paint(model)
         hit:SetPoint("BOTTOMLEFT", S.plot, "BOTTOMLEFT", (i - 1) * slot, 0)
         hit:SetSize(slot, PLOT_H)
         local h = model.heights[i] or 0
-        b.tex:ClearAllPoints()
-        b.tex:SetPoint("BOTTOMLEFT", hit, "BOTTOMLEFT", 0, 0)
-        b.tex:SetSize(math.max(1, slot - 1), math.max(0, h))
-        -- the newest bar is the live one: full strength
-        hit.__alpha = (i == n) and 0.95 or 0.65
-        b.tex:SetVertexColor(C.accent[1], C.accent[2], C.accent[3], hit.__alpha)
+        -- QM-039: the bar is a stack, bottom-up, one band per character
+        local segs = GoldGraph.Stack(bars[i], h)
+        local paint = {}
+        for k, seg in ipairs(segs) do
+            local tex = SegAt(b, k)
+            if (seg.h or 0) > 0 then
+                local at = type(model.at) == "table" and model.at[seg.name] or nil
+                local col, alpha = GoldGraph.SegColor(seg.name, model.slots, me, at, model.now, model.span)
+                tex:ClearAllPoints()
+                tex:SetPoint("BOTTOMLEFT", hit, "BOTTOMLEFT", 0, seg.y)
+                tex:SetSize(math.max(1, slot - 1), seg.h)
+                ns.PaintTex(tex, col, alpha)
+                tex:Show()
+                paint[k] = { tex = tex, col = col, alpha = alpha, shown = true }
+            else
+                -- a zero-copper toon: no visible band (it still has a detail row)
+                tex:Hide()
+                paint[k] = { tex = tex, shown = false }
+            end
+        end
+        for k = #segs + 1, #b.segs do
+            b.segs[k]:Hide()
+            paint[k] = { tex = b.segs[k], shown = false }
+        end
+        hit.__segs = paint
         hit:Show()
     end
     for i = n + 1, #S.bars do S.bars[i].hit:Hide() end
 end
 
 function GoldGraph.Draw()
+    -- QM-039: revealing the page is one of the moments this character is
+    -- positively known to be online, so the ledger takes its purse first and
+    -- every band (and the "last seen" column) is as fresh as it can be.
+    if type(ns.Gold.Record) == "function" then pcall(ns.Gold.Record) end
     return Paint(GoldGraph.Model(S.range))
 end
 
@@ -268,18 +646,22 @@ function GoldGraph.SetRange(range)
     return true
 end
 
-local function MakeChip(parent, key, x)
+--- One chip: a square button with its own label. `onClick` defaults to picking
+--- that range; `idleCol` is the outline it wears when it is not the one in
+--- force (QM-040: the axis chips use the control border, white .30, so they
+--- read as a view switch next to the range chips).
+local function MakeChip(parent, key, x, onClick, idleCol)
     local chip = CreateFrame("Button", nil, parent)
     chip:SetSize(CHIP_W, CHIP_H)
     chip:SetPoint("TOPRIGHT", parent, "TOPRIGHT", x, -(HEAD_H + 6))
     local bg = Solid(chip, "BACKGROUND", -2, C.panelAlt)
     bg:SetAllPoints(chip)
-    Skin("Border", chip, C.border)
+    Skin("Border", chip, idleCol or C.border)
     chip.label = ns.FontString(chip, nil, "OVERLAY", "GameFontNormalSmall")
     chip.label:SetPoint("CENTER", chip, "CENTER", 0, 0)
     chip.label:SetText(key)
     Skin("ChipPress", chip)
-    chip:SetScript("OnClick", function() GoldGraph.SetRange(key) end)
+    chip:SetScript("OnClick", onClick or function() GoldGraph.SetRange(key) end)
     S.chips[key] = chip
     return chip
 end
@@ -321,6 +703,16 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     for i = #order, 1, -1 do
         MakeChip(f, order[i], -(PAD + (#order - i) * (CHIP_W + CHIP_GAP)))
     end
+    -- QM-040: the y-axis switch, left of the range chips: MIN | 0. Same chip
+    -- size and language, one gap off the range group so the two read as
+    -- separate controls (which window / which scale).
+    local axBase = PAD + #order * (CHIP_W + CHIP_GAP) + AXIS_GAP
+    for j = #GoldGraph.AXIS_ORDER, 1, -1 do
+        local mode = GoldGraph.AXIS_ORDER[j]
+        MakeChip(f, GoldGraph.AXIS_LABEL[mode],
+            -(axBase + (#GoldGraph.AXIS_ORDER - j) * (CHIP_W + CHIP_GAP)),
+            function() GoldGraph.SetAxis(mode) end, C.borderControl)
+    end
     local caption = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
     caption:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -(HEAD_H + 9))
     caption:SetText("account total")
@@ -356,6 +748,58 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     S.footer:SetJustifyH("LEFT")
     S.footer:SetWordWrap(false)
     Tint(S.footer, C.textMuted)
+
+    -- QM-039: the details section, between the plot and the footer band.
+    -- swatch · name · gold · share of the account · last seen, one row per
+    -- character of the newest sample, then the account summary and the footnote.
+    -- Built AFTER the footer on purpose: the footer must stay the first
+    -- "N samples" string a reader (or the suite) walks into.
+    local det = CreateFrame("Frame", "QuartermasterGoldDetail", f)
+    det:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, FOOT_H + 6)
+    det:SetSize(W, DET_H)
+    S.det = det
+    local detRule = Solid(det, "BORDER", 1, C.divider)
+    detRule:SetPoint("BOTTOMLEFT", det, "TOPLEFT", PAD, 4)
+    detRule:SetPoint("BOTTOMRIGHT", det, "TOPRIGHT", -PAD, 4)
+    detRule:SetHeight(1)
+    S.detSummary = ns.FontString(det, nil, "OVERLAY", "GameFontNormalSmall")
+    S.detSummary:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD, DET_NOTE_H + 2)
+    S.detSummary:SetJustifyH("LEFT")
+    Tint(S.detSummary, C.textDim)
+    S.detNote = ns.FontString(det, nil, "OVERLAY", "GameFontNormalSmall")
+    S.detNote:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD, 0)
+    S.detNote:SetJustifyH("LEFT")
+    S.detNote:SetText(GoldGraph.NOTE)
+    Tint(S.detNote, C.textSection)   -- the .41 step of the skin's white ramp
+    S.detRows = {}
+    for i = 1, DET_MAX do
+        local y = DET_NOTE_H + 2 + DET_SUM_H + (DET_MAX - i) * DET_ROW_H
+        local row = {}
+        row.swatch = Solid(det, "ARTWORK", 1, C.text)
+        row.swatch:SetSize(8, 8)
+        row.swatch:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD, y + 2)
+        row.name = ns.FontString(det, nil, "OVERLAY", "GameFontNormalSmall")
+        row.name:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD + 14, y)
+        row.name:SetWidth(180)
+        row.name:SetJustifyH("LEFT")
+        Tint(row.name, C.text)
+        row.gold = ns.FontString(det, nil, "OVERLAY", "GameFontNormalSmall")
+        row.gold:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", 220, y)
+        row.gold:SetWidth(140)
+        row.gold:SetJustifyH("RIGHT")
+        Tint(row.gold, C.textDim)
+        row.share = ns.FontString(det, nil, "OVERLAY", "GameFontNormalSmall")
+        row.share:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", 366, y)
+        row.share:SetWidth(80)
+        row.share:SetJustifyH("RIGHT")
+        Tint(row.share, C.textMuted)
+        row.seen = ns.FontString(det, nil, "OVERLAY", "GameFontNormalSmall")
+        row.seen:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", 452, y)
+        row.seen:SetWidth(150)
+        row.seen:SetJustifyH("LEFT")
+        Tint(row.seen, C.textMuted)
+        S.detRows[i] = row
+    end
 
     -- Redrawn by Tabs.Select when the tab is revealed and on a range click; there
     -- is no OnUpdate loop and no OnShow draw (one path, no double paint).
@@ -402,7 +846,8 @@ end
 function GoldGraph.Info()
     return {
         built = S.frame ~= nil, shown = S.frame ~= nil and S.frame:IsShown() or false,
-        range = S.range, draws = S.draws, error = S.lastError,
+        range = S.range, axis = GoldGraph.Axis(), draws = S.draws, error = S.lastError,
+        floor = S.model and S.model.floor, ceiling = S.model and S.model.ceiling,
         bars = S.model and #S.model.bars or 0,
     }
 end
@@ -424,11 +869,18 @@ local boot = CreateFrame("Frame")
 GoldGraph.boot = boot
 boot:RegisterEvent("PLAYER_LOGIN")
 boot:RegisterEvent("PLAYER_MONEY")
+pcall(boot.RegisterEvent, boot, "PLAYER_LOGOUT")
 pcall(boot.RegisterEvent, boot, "PLAYER_REGEN_ENABLED")
 boot:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_REGEN_ENABLED" then
         -- a sample the fight refused is taken now, not lost
         if ns.Gold.pendingCombat and not InCombat() then GoldGraph.Take() end
+        return
+    end
+    if event == "PLAYER_LOGOUT" then
+        -- QM-039: the last moment the purse is readable; no sample (there is no
+        -- point appending a row on the way out), just the ledger.
+        if type(ns.Gold.Record) == "function" then pcall(ns.Gold.Record) end
         return
     end
     GoldGraph.Take()
@@ -454,3 +906,12 @@ local function HookSlash()
 end
 GoldGraph.HookSlash = HookSlash
 HookSlash()
+
+-- QM-035/039: the accent is read at draw time (GoldGraph.SegColor), so a live
+-- accent change needs one redraw, not a rebuild. The white steps are bound by
+-- Skin.Tint; then the accent band is repainted with them.
+if type(ns.Skin) == "table" and type(ns.Skin.OnRefresh) == "function" then
+    pcall(ns.Skin.OnRefresh, function()
+        if S.frame and S.frame:IsShown() then pcall(Paint, GoldGraph.Model(S.range)) end
+    end)
+end

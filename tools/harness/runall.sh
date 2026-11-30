@@ -14,7 +14,7 @@ echo "== lua51compile.py (REAL Lua 5.1 compiler via lupa; skipped if lupa is not
 # compile51.sh passes the file list as an array: an unquoted "$REPO" word-splits
 # on "Program Files (x86)" and compiles nothing (which used to read as FAIL=2).
 bash "$HERE/compile51.sh" "$REPO"
-for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 qm020a qm020b ux4 api16001 qm021 qm022 qm029 goldgraph tabs font; do
+for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 qm020a qm020b ux4 api16001 qm021 qm022 qm029 prices goldgraph tabs font euitheme; do
   out="$(node run.js "$REPO" harness.lua "$s.lua" 2>&1)"
   p=$(printf '%s\n' "$out" | grep -c '^PASS')
   f=$(printf '%s\n' "$out" | grep -c '^FAIL')

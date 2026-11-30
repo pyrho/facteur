@@ -12,6 +12,7 @@
 --     (Blizzard_MailFrame/MailFrame.lua:1297, 1495)
 
 unpack = unpack or table.unpack
+local DOT = "\194\183"   -- U+00B7, the middle dot the CTA label carries (QM-037)
 
 local out = print
 local failures, passes = 0, 0
@@ -358,9 +359,10 @@ local function run(files)
         -- Drive the real Fill mail button path.
         ns.Main:Toggle()
         local layout = ns.Main.LayoutInfo()
-        check("[1] UI groups it under Mail to Coppergate and labels Fill mail",
-            layout and layout.mailButton == "Fill mail: Coppergate (1)",
-            layout and tostring(layout.mailButton))
+        check("[1] UI groups it under Mail to Coppergate and states the count on the CTA",
+            layout and layout.mailButton == "FILL " .. DOT .. " 1"
+            and layout.footNote == "to Coppergate " .. DOT .. " 1 item",
+            layout and (tostring(layout.mailButton) .. " / " .. tostring(layout.footNote)))
 
         ns.Main.FillMail()
         w.pump()

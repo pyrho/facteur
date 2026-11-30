@@ -26,6 +26,7 @@
 --       forms) and refuses lines with no price.
 
 unpack = unpack or table.unpack
+local DOT = "\194\183"   -- U+00B7, the middle dot the CTA label carries (QM-037)
 
 local out = print
 local failures, passes = 0, 0
@@ -418,7 +419,7 @@ local function run(files)
             layout and has(layout.summary, "1 item")
             and has(layout.summary, "mail 1 (Coppergate 1)"), layout and layout.summary)
         check("[2b] the Fill button carries that one pile",
-            layout and layout.mailButton == "Fill mail: Coppergate (1)",
+            layout and layout.mailButton == "FILL " .. DOT .. " 1",
             layout and tostring(layout.mailButton))
 
         local captured, called = nil, 0
@@ -463,7 +464,7 @@ local function run(files)
             layout and has(layout.summary, "1 item")
             and has(layout.summary, "mail 1 (Coppergate 1)"), layout and layout.summary)
         check("[2c] ...and one Fill pile, not two",
-            layout and layout.mailButton == "Fill mail: Coppergate (1)",
+            layout and layout.mailButton == "FILL " .. DOT .. " 1",
             layout and tostring(layout.mailButton))
 
         local captured, called = nil, 0

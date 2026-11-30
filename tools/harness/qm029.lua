@@ -23,6 +23,7 @@
 --   [7] soulbound / quest rows are untouched (the 0.20.0 regression check).
 
 unpack = unpack or table.unpack
+local DOT = "\194\183"   -- U+00B7, the middle dot the CTA label carries (QM-037)
 
 local out = print
 local failures, passes = 0, 0
@@ -278,8 +279,10 @@ local function run(files)
         check("[1] ...and still counts the AH section itself",
             info and has(info.summary, "AH 1"), info and info.summary)
         local btn = fillButton(created)
-        check("[1] the Fill button names the bank alt",
-            btn and textOf(btn.label) == "Fill mail: Amelia (1)", btn and textOf(btn.label))
+        check("[1] the Fill button states the count, the note names the bank alt",
+            btn and textOf(btn.label) == "FILL " .. DOT .. " 1"
+            and info and info.footNote == "to " .. BANK .. " " .. DOT .. " 1 item",
+            (btn and textOf(btn.label) or "?") .. " / " .. tostring(info and info.footNote))
         check("[1] ...and carries the bank alt as its target",
             btn and btn.__to == BANK and btn.__count == 1,
             btn and (tostring(btn.__to) .. "/" .. tostring(btn.__count)))
@@ -332,8 +335,9 @@ local function run(files)
         check("[3] the summary has no mail pile", info and has(info.summary, "mail 0"),
             info and info.summary)
         local btn = fillButton(created)
-        check("[3] the Fill button has no name to show",
-            btn and textOf(btn.label) == "Fill mail", btn and textOf(btn.label))
+        check("[3] the Fill button has nothing to state (disabled)",
+            btn and textOf(btn.label) == "FILL MAIL" and btn:IsEnabled() == false,
+            btn and textOf(btn.label))
         check("[3] ...and no target", btn and btn.__to == nil, btn and tostring(btn.__to))
 
         -- The player path: pressing it must mail NOTHING (the self-mail guard).
@@ -373,7 +377,8 @@ local function run(files)
         instrument()
         ns.Main:Toggle()
         local btn = fillButton(created)
-        check("[4] the Fill button stays unnamed", btn and textOf(btn.label) == "Fill mail",
+        check("[4] the Fill button stays unnamed (disabled)",
+            btn and textOf(btn.label) == "FILL MAIL" and btn:IsEnabled() == false,
             btn and textOf(btn.label))
     end
 

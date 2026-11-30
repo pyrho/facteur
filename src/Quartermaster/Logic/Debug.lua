@@ -363,17 +363,23 @@ local function Prices()
         if not ok then return { "source=? (Prices.Status threw: " .. T(result, 100) .. ")" } end
         status = result
     end
-    if type(status) ~= "table" or status.source == "none" then
-        return { "source=none" }
-    end
+    if type(status) ~= "table" then return { "source=none" } end
     local cache
-    if status.parsed then
+    if status.source == "none" then
+        cache = "no scan"
+    elseif status.parsed then
         cache = AgeDays(status.scanAgeDays)
     else
         cache = "cold (scan " .. AgeDays(status.scanAgeDays) .. " old, not parsed yet)"
     end
-    return { ("source=%s entries=%s cache=%s"):format(
-        T(status.source), status.entries and tostring(status.entries) or "?", cache) }
+    -- QM-041: cj/auc/none count the items of the LAST judged pass by which
+    -- source priced them; auctionator= says whether its database is readable at
+    -- all (it is only loaded in game), so "QM ignores my Auctionator prices" has
+    -- an answer in the dump.
+    return { ("source=%s entries=%s cj=%d auc=%d none=%d auctionator=%s cache=%s"):format(
+        T(status.source), status.entries and tostring(status.entries) or "?",
+        tonumber(status.cj) or 0, tonumber(status.auc) or 0, tonumber(status.none) or 0,
+        status.auctionator and "yes" or "no", cache) }
 end
 
 --- The first mail target of the last scan's verdicts, or nil.
@@ -659,12 +665,34 @@ local function GoldGraphLine()
     end
     local cap = type(ns.Gold) == "table" and ns.Gold.HISTORY_MAX or 0
     local newest = hist[n]
-    local line = ("samples=%d/%d oldest=%s ago newest=%s ago total=%s | taken=%d rolled=%d rate=%d combat=%d empty=%d last=%s | window built=%s shown=%s range=%s bars=%d draws=%d")
+    -- QM-039: the ledger behind the stacked bars, and the newest sample's own
+    -- breakdown (`total` above IS the sum of `per`, by construction).
+    local seen = 0
+    local ledger = Db().gold
+    if type(ledger) == "table" then seen = Count(ledger) end
+    local perText = "-"
+    if n > 0 and type(newest) == "table" and type(newest.per) == "table" then
+        local parts = {}
+        for name, copper in pairs(newest.per) do
+            parts[#parts + 1] = { name = tostring(name), copper = tonumber(copper) or 0 }
+        end
+        table.sort(parts, function(a, b)
+            if a.copper == b.copper then return a.name < b.name end
+            return a.copper > b.copper
+        end)
+        local out = {}
+        for i = 1, math.min(#parts, 5) do
+            out[#out + 1] = ("%s=%s"):format(T(parts[i].name, 24), T(Floor(parts[i].copper), 20))
+        end
+        if #parts > 5 then out[#out + 1] = ("+%d"):format(#parts - 5) end
+        if #out > 0 then perText = table.concat(out, ",") end
+    end
+    local line = ("samples=%d/%d oldest=%s ago newest=%s ago total=%s | taken=%d rolled=%d rate=%d combat=%d empty=%d last=%s | window built=%s shown=%s range=%s bars=%d draws=%d | total=sum(per) seen=%d per=%s")
         :format(n, Floor(cap), n > 0 and ago(hist[1]) or "-", n > 0 and ago(newest) or "-",
             n > 0 and T(type(newest) == "table" and newest.total) or "-",
             Floor(info.taken), Floor(info.rolled), Floor(info.limited), Floor(info.combat),
             Floor(info.empty), T(info.last), B(win.built), B(win.shown), T(win.range),
-            Floor(win.bars), Floor(win.draws))
+            Floor(win.bars), Floor(win.draws), Floor(seen), perText)
     if win.error then line = line .. " error=" .. T(win.error, 80) end
     return { line }, ("samples=%d oldest=%s ago"):format(n, n > 0 and ago(hist[1]) or "-")
 end
@@ -901,7 +929,7 @@ local function BuildWindow()
     hint:SetPoint("TOPLEFT", 20, -40)
     hint:SetWidth(WIN_W - 40)
     hint:SetJustifyH("LEFT")
-    hint:SetTextColor(0.7, 0.7, 0.7)
+    ns.PaintText(hint, ns.Ink("textDim"))
     hint:SetText("Read-only. Press Copy (or Ctrl+C, the text is selected), then paste it where it is asked for.")
 
     local backdrop = f:CreateTexture(nil, "BACKGROUND")

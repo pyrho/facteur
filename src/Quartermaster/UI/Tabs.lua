@@ -82,7 +82,7 @@ local function Solid(parent, layer, sub, col, alpha)
     local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil,
         math.max(-8, math.min(7, sub or 0)))
     t:SetTexture(WHITE8X8)
-    t:SetVertexColor(col[1], col[2], col[3], alpha or col[4] or 1)
+    ns.PaintTex(t, col, alpha)
     return t
 end
 
@@ -93,7 +93,7 @@ local function PaintButtons()
         if b then
             local on = key == S.current
             local col = on and C.text or C.textMuted
-            b.label:SetTextColor(col[1], col[2], col[3])
+            ns.PaintText(b.label, col)
             if on then b.rule:Show() else b.rule:Hide() end
             b.__active = on
         end

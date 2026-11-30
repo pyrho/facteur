@@ -55,3 +55,9 @@ authorisation; the release was re-verified by the PM and kept. See the comment o
 
 QM-000 … QM-019 shipped across 0.11.0 - 0.19.5 (all archived on the DB board; 0.19.4/0.19.5 were
 the code-review fixes). Notes for each card live in `notes/QM-*.md`.
+| Done | QM-036 decision B (accent headers) + square buttons proven | hard | deepseek-v4.1 | t_a9b06933 |
+| Done | QM-037 ITEMS tab loses Settings/Copy debug, Fill reads as CTA | hard | deepseek-v4.1 | t_46d5bf5f |
+| Done | QM-038 Settings GOLD section keeps only its two inputs | hard | deepseek-v4.1 | t_a151db2f |
+| Done | QM-039 gold stacked bars per character + details section | hard | deepseek-v4.1 | t_e6ad059d |
+| Done | QM-040 gold y-axis toggle MIN / 0 | hard | deepseek-v4.1 | t_d7247e12 |
+| Done | QM-041 BUG: no AH price while Auctionator has one | hard | deepseek-v4.1 | t_15fbcc66 |

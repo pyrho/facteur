@@ -1,14 +1,34 @@
 -- UI/Skin.lua
--- QM-013: the display layer. The tokens below are copied from Polestar's
--- Hairline skin (Polestar_Skins/Skins/Hairline/Hairline.lua, v0.4.3.1, GPL):
--- near-black glass grounds, one-pixel light hairlines instead of panels, one
--- blue accent, room round the text. No Polestar code runs here and no
--- Polestar file is required -- everything is drawn with Blizzard's WHITE8X8,
--- so the look is the same in a mailbox queue with or without EllesmereUI.
+-- QM-013: the display layer. Drawn with Blizzard's WHITE8X8 only (no external
+-- art, no Polestar code runs here), so the look is the same in a mailbox queue
+-- with or without EllesmereUI. Forever 16001 has no texture gradients
+-- (SetGradientAlpha is not in the client), so "gradient or accent line" is a
+-- flat band worn with hairlines.
 --
--- Forever 16001 has no texture gradients (SetGradientAlpha is not in the
--- client), so "gradient or accent line" is the accent line: flat bands worn
--- with hairlines.
+-- QM-035: the palette is no longer ours. EllesmereUI hands every addon the
+-- same four readers through EllesmereUI.RegisterSkin (UI/Eui.lua stores them
+-- as ns.Eui.S): S.GetAccentColor, S.GetPanelColor, S.GetFont, S.OnLooksChanged.
+-- This file reads them through Skin.Accent / Skin.Panel / Skin.FontPath /
+-- Skin.TextAlpha (every read is a pcall plus a type check) and falls back to
+-- FALLBACK -- the 0.24.0 look -- when a reader is missing or throws. The live
+-- tokens in Skin.T are rewritten IN PLACE by Skin.Derive, and Skin:RefreshTheme
+-- re-paints every widget that was painted from one (Skin.Tint / Skin.Text /
+-- Solid remember them), so a change of the user's accent or panel shows
+-- without a reload and without rebuilding a single frame.
+--
+-- ACCENT RULE (the only three jobs the accent colour has here):
+--   1. selection      -- the active tab's bar, the selected row's outline, the
+--                        drop-target outline while an item is dragged
+--   2. on-states      -- an active mute chip, the active range chip
+--   3. primary action -- the Fill mail button: an accent FILL (QM-037; it was
+--                        an accent outline before) with the accent's own
+--                        near-black ink on it (token onAccent)
+--   4. "you are here" -- QM-039: the current character's segment in the gold
+--                        chart's stacked bars (and its detail swatch): a chart
+--                        of the whole account has to say which band is you
+-- Nothing else is accent: not a section header, not a title rule, not text.
+-- Section headers take textSection (white at TEXT_SECTION_A) and hairlines are
+-- white at a low alpha, never a hue.
 --
 -- Nothing in this file decides, moves, mails or reads game state. Every
 -- function only draws on a frame it is handed, and every one is safe to call
@@ -36,54 +56,266 @@ local function hex(s)
     return { r / 255, g / 255, b / 255, a }
 end
 
--- The token set. Names match the keys UI/Main.lua already reads (bg, panel,
--- panelAlt, footer, text, textDim, textMuted, border, hover, selBg, accent,
--- catch, thumb, thumbHi) so the palette can be swapped wholesale, plus the
--- extra washes this pass draws with (stripe, rowLine, divider, accentRule,
--- accentPress, badge).
-local T = {
-    -- grounds: near-black glass
-    bg        = hex("#0a0b0ef0"),  -- window ground at 0.94
-    panel     = hex("#0d0f13"),    -- title band, bulk bar
-    panelAlt  = hex("#12151a"),    -- chips, buttons, input boxes
-    footer    = hex("#07080a"),    -- footer band
-    -- type
-    text      = hex("#f4f5f7"),
-    textDim   = hex("#c2c5cc"),
-    textMuted = hex("#91959e"),
-    -- hairlines and washes
-    border    = hex("#ffffff2e"),  -- the window's one-pixel light outline
-    divider   = hex("#ffffff14"),  -- rules between bands
-    rowLine   = hex("#ffffff0d"),
-    stripe    = hex("#ffffff0a"),  -- alternate row band
-    hover     = hex("#ffffff12"),  -- row / button hover wash
-    selBg     = hex("#ffffff17"),  -- selected row wash
-    catch     = hex("#ffffff14"),  -- catch-light on the top edge of a band
-    badge     = hex("#ffffff10"),  -- count pill behind a section count
-    thumb     = hex("#ffffff38"),
-    thumbHi   = hex("#ffffff59"),
-    -- the one accent
-    accent      = hex("#58a6ffe6"),  -- selection outline
-    accentRule  = hex("#58a6ff8c"),  -- header / section underline
-    accentPress = hex("#58a6ff2e"),  -- chip pressed wash
+-- THE fallback table: every colour and every ramp number this file draws with
+-- when EllesmereUI (or one of its readers) is not there. The grounds and the
+-- accent are the 0.24.0 look; the ramps are EllesmereUI's own STYLE numbers
+-- (EllesmereUI.lua:165-232, client-extracted), the same white-plus-alpha
+-- language its windows speak. No other colour literal lives in this file.
+local FALLBACK = {
+    colors = {
+        -- grounds: near-black glass (0.24.0)
+        bg          = "#0a0b0ef0",   -- window ground at 0.94
+        panel       = "#0d0f13",     -- title band, bulk bar
+        panelAlt    = "#12151a",     -- chips, buttons, input boxes
+        footer      = "#07080a",     -- footer band
+        -- white washes (0.24.0)
+        divider     = "#ffffff14",   -- rules between bands
+        rowLine     = "#ffffff0d",
+        hover       = "#ffffff12",   -- row / button hover wash
+        selBg       = "#ffffff17",   -- selected row wash
+        catch       = "#ffffff14",   -- catch-light on the top edge of a band
+        badge       = "#ffffff10",   -- count pill behind a section count
+        thumb       = "#ffffff38",
+        thumbHi     = "#ffffff59",
+        -- the one accent (0.24.0 blue); its alphas ride along to a live accent
+        accent      = "#58a6ffe6",   -- selection outline
+        accentPress = "#58a6ff2e",   -- chip pressed wash
+    },
+    -- text = white + alpha (EllesmereUI TEXT_WHITE / TEXT_DIM_A / TEXT_SECTION_A)
+    textAlpha   = { primary = 1.0, dim = 0.53, section = 0.41 },
+    -- borders = white + alpha (BORDER_A, BTN_BRD_A)
+    borderAlpha = { frame = 0.05, control = 0.30 },
+    -- alternating rows = a black overlay at two strengths
+    stripeAlpha = { odd = 0.10, even = 0.20 },
+    -- the other surfaces under a live panel colour: + lerps toward white, - darkens
+    surface     = { panel = 0.03, panelAlt = 0.06, footer = -0.30 },
+    -- one-off alphas the drawing helpers below use
+    alpha       = { versionChip = 0.9, glyph = 0.95 },
 }
+Skin.FALLBACK = FALLBACK
+
+-- Token names, in a fixed order. Each is ONE table {r, g, b, a} that
+-- Skin.Derive rewrites in place: every file that copied a reference to
+-- Skin.T.accent keeps the live value without asking again.
+local NAMES = {
+    "bg", "panel", "panelAlt", "footer",
+    "text", "textDim", "textMuted", "textSection",
+    "border", "borderControl", "divider", "rowLine",
+    "stripeOdd", "stripeEven",
+    "hover", "selBg", "catch", "badge", "thumb", "thumbHi",
+    "accent", "accentPress", "onAccent",
+}
+local T = {}
+local tokenOf = {}          -- token table -> its name
+for _, name in ipairs(NAMES) do
+    T[name] = { 1, 1, 1, 1 }
+    tokenOf[T[name]] = name
+end
+
+-- the fallback colours, parsed once
+local FB = {}
+for name, h in pairs(FALLBACK.colors) do FB[name] = hex(h) end
 
 Skin.T = T
 Skin.name = "Hairline"
-Skin.source = "Polestar_Skins/Skins/Hairline (tokens only)"
+Skin.source = "EllesmereUI skin contract (RegisterSkin), Hairline fallback"
 --- How many tokens the set carries (a test pins this, so a lost key is loud).
-Skin.tokenCount = 20
+Skin.tokenCount = #NAMES
+Skin.stats = { readerErrors = 0, refreshes = 0 }
+
+-- QM-037: the numbers of the primary action (the Fill mail button), in one
+-- place. `fill` / `hover` / `press` are the accent fill's alphas; `off` /
+-- `offInk` are the disabled surface and ink (no accent at all); `ghostInk` is
+-- the secondary control's text; `size` / `spacing` are the CTA's label type
+-- (the letterspacing is em -- 0.06em of 10.5px -- because 16001's
+-- FontString:SetSpacing takes pixels). No colour lives here: the hues come from
+-- the tokens.
+local ACTION_INK = 0.086
+Skin.ACTION = {
+    fill = 0.75, hover = 0.90, press = 0.65,
+    off = 0.11, offInk = 0.41, ghostInk = 0.70,
+    size = 10.5, spacing = 0.63,
+}
+
+-- ------------------------------------------------------------ the reader layer
+-- ns.Eui.S is the facade EllesmereUI handed UI/Eui.lua's skin callback. Every
+-- reader below pcalls it and type-checks what came back; anything else answers
+-- the fallback. A throwing reader is counted (Skin.stats) and never printed.
+local function Facade()
+    local eui = ns.Eui
+    local s = type(eui) == "table" and eui.S or nil
+    if type(s) == "table" then return s end
+    return nil
+end
+
+local function IsNum(v)
+    return type(v) == "number" and v == v
+end
+
+--- r, g, b of the accent: EllesmereUI's, else the 0.24.0 blue.
+function Skin.Accent()
+    local s = Facade()
+    if s and type(s.GetAccentColor) == "function" then
+        local ok, r, g, b = pcall(s.GetAccentColor)
+        if ok and IsNum(r) and IsNum(g) and IsNum(b) then return r, g, b end
+        if not ok then Skin.stats.readerErrors = Skin.stats.readerErrors + 1 end
+    end
+    return FB.accent[1], FB.accent[2], FB.accent[3]
+end
+
+--- r, g, b, a of the panel surface, and whether it is EllesmereUI's.
+local function ReadPanel()
+    local s = Facade()
+    if s and type(s.GetPanelColor) == "function" then
+        local ok, r, g, b, a = pcall(s.GetPanelColor)
+        if ok and IsNum(r) and IsNum(g) and IsNum(b) then
+            return r, g, b, IsNum(a) and a or FB.bg[4], true
+        end
+        if not ok then Skin.stats.readerErrors = Skin.stats.readerErrors + 1 end
+    end
+    return FB.bg[1], FB.bg[2], FB.bg[3], FB.bg[4], false
+end
+
+--- r, g, b, a of the panel: EllesmereUI's, else the 0.24.0 window ground.
+function Skin.Panel()
+    local r, g, b, a = ReadPanel()
+    return r, g, b, a
+end
+
+-- EllesmereUI publishes two of the text alphas as constants
+-- (EllesmereUI.lua:1830-1834); the primary step is plain white.
+local EUI_ALPHA = { dim = "TEXT_DIM_A", section = "TEXT_SECTION_A" }
+
+--- The alpha of one text step: "primary", "dim" or "section".
+function Skin.TextAlpha(step)
+    local key = EUI_ALPHA[step]
+    local eui = rawget(_G, "EllesmereUI")
+    if key and type(eui) == "table" then
+        local ok, v = pcall(function() return eui[key] end)
+        if ok and IsNum(v) and v >= 0 and v <= 1 then return v end
+    end
+    return FALLBACK.textAlpha[step] or FALLBACK.textAlpha.primary
+end
+
+-- ------------------------------------------------------- deriving the tokens
+local function Put(name, r, g, b, a)
+    local t = T[name]
+    t[1], t[2], t[3], t[4] = r, g, b, a
+end
+
+local function PutFallback(name)
+    local c = FB[name]
+    Put(name, c[1], c[2], c[3], c[4])
+end
+
+--- Re-read every reader and rewrite Skin.T in place. Idempotent; called at
+--- load (fallbacks) and by RefreshTheme (live values).
+function Skin.Derive()
+    -- grounds: one live panel colour, the other surfaces stepped off it
+    local pr, pg, pb, pa, live = ReadPanel()
+    if live then
+        Put("bg", pr, pg, pb, pa)
+        for name, step in pairs(FALLBACK.surface) do
+            if step >= 0 then
+                Put(name, pr + (1 - pr) * step, pg + (1 - pg) * step, pb + (1 - pb) * step, 1)
+            else
+                local k = 1 + step
+                Put(name, pr * k, pg * k, pb * k, 1)
+            end
+        end
+    else
+        PutFallback("bg"); PutFallback("panel"); PutFallback("panelAlt"); PutFallback("footer")
+    end
+
+    -- accent: the live hue, the 0.24.0 alphas
+    local ar, ag, ab = Skin.Accent()
+    Put("accent", ar, ag, ab, FB.accent[4])
+    Put("accentPress", ar, ag, ab, FB.accentPress[4])
+    -- QM-037: the ink that rides ON the accent fill -- near-black carrying the
+    -- accent's own hue (#04120e over the 0cd29d accent is the accent's channels
+    -- x 0.086), at full opacity. Derived, not a literal, so a live accent moves
+    -- both together and a pale accent can never get light-on-light text.
+    Put("onAccent", ar * ACTION_INK, ag * ACTION_INK, ab * ACTION_INK, 1)
+
+    -- text ramp: white + alpha
+    Put("text", 1, 1, 1, Skin.TextAlpha("primary"))
+    Put("textDim", 1, 1, 1, Skin.TextAlpha("dim"))
+    Put("textMuted", 1, 1, 1, Skin.TextAlpha("dim"))
+    Put("textSection", 1, 1, 1, Skin.TextAlpha("section"))
+
+    -- borders: white + alpha; alternate rows: black + alpha
+    Put("border", 1, 1, 1, FALLBACK.borderAlpha.frame)
+    Put("borderControl", 1, 1, 1, FALLBACK.borderAlpha.control)
+    Put("stripeOdd", 0, 0, 0, FALLBACK.stripeAlpha.odd)
+    Put("stripeEven", 0, 0, 0, FALLBACK.stripeAlpha.even)
+
+    -- the white washes never change
+    for _, name in ipairs({ "divider", "rowLine", "hover", "selBg", "catch",
+        "badge", "thumb", "thumbHi" }) do
+        PutFallback(name)
+    end
+    return T
+end
+
+-- ------------------------------------------------- painting + the repaint list
+-- Every texture / fontstring painted from a token goes through Skin.Tint /
+-- Skin.Text, which paint it AND remember which token (and which alpha
+-- override) it wears. RefreshTheme walks the lists once. The tables are weak:
+-- a frame nobody holds any more is not kept alive by its colour.
+local boundTex = setmetatable({}, { __mode = "k" })
+local boundText = setmetatable({}, { __mode = "k" })
+local refreshHooks = {}
+local refreshing = false
+
+--- Paint `tex` with token table `col` (alpha overridden by `alpha` when given)
+--- and remember it. A colour that is not one of the tokens (a verdict colour, a
+--- quality border) paints once and is NOT remembered -- it is not the theme's.
+function Skin.Tint(tex, col, alpha)
+    if type(tex) ~= "table" or type(col) ~= "table" then return tex end
+    tex:SetVertexColor(col[1], col[2], col[3], alpha or col[4] or 1)
+    local name = tokenOf[col]
+    boundTex[tex] = name and { name, alpha } or nil
+    return tex
+end
+
+--- Same for a fontstring's text colour.
+function Skin.Text(fs, col, alpha)
+    if type(fs) ~= "table" or type(fs.SetTextColor) ~= "function" or type(col) ~= "table" then
+        return fs
+    end
+    fs:SetTextColor(col[1], col[2], col[3], alpha or col[4] or 1)
+    local name = tokenOf[col]
+    boundText[fs] = name and { name, alpha } or nil
+    return fs
+end
+
+--- Forget a widget's theme binding (it is about to be painted by hand).
+function Skin.Unbind(w)
+    boundTex[w] = nil
+    boundText[w] = nil
+end
+
+--- How many widgets RefreshTheme repaints (tests, /qm debug).
+function Skin.BoundCount()
+    local n = 0
+    for _ in pairs(boundTex) do n = n + 1 end
+    for _ in pairs(boundText) do n = n + 1 end
+    return n
+end
+
+--- Register a function RefreshTheme calls last, once per refresh: for state a
+--- token cannot carry (a colour chosen per state at draw time).
+function Skin.OnRefresh(fn)
+    if type(fn) == "function" then refreshHooks[#refreshHooks + 1] = fn end
+end
 
 -- --------------------------------------------------------------- the type face
--- QM-033: draw QM's text in the face the player's UI already uses. When
--- EllesmereUI is installed it owns the game's UI font:
---   * `EllesmereUI.EXPRESSWAY` is its default face -- locale-aware, set at
---     EllesmereUI.lua:1051 and again at :2607 (`LOCALE_FONT_FALLBACK or
---     MEDIA_PATH.."fonts\\EUI Highway.ttf"`);
---   * `EllesmereUI.GetFontPath(key)` resolves a per-module override on top of
---     that (EllesmereUI_Fonts.lua:410) -- the same call EUI's own minimap uses
---     in EUI_Minimap_Tooltips.lua:142. It answers the global font when no
---     override exists and nil only when the font DB is not up yet.
+-- QM-033/035: draw QM's text in the face the player's UI already uses.
+--   * S.GetFont() is the contract reader (path, flag); its flag is ignored --
+--     every string keeps the flags it was created with;
+--   * with no facade, EllesmereUI.GetFontPath(key) / EllesmereUI.EXPRESSWAY
+--     (EllesmereUI.lua:1051/:2607, EllesmereUI_Fonts.lua:410) answer the same
+--     question from the global side.
 -- QM already owns every fontstring it draws, so this RE-FONTS them: family
 -- only. Size and flags are read back off the string and passed straight
 -- through unless the caller names its own, and colour is never touched.
@@ -94,6 +326,12 @@ local fontResolved = false
 local fonted = {}       -- every string handed to Skin.Font, in creation order
 
 local function ResolveFontPath()
+    local s = Facade()
+    if s and type(s.GetFont) == "function" then
+        local ok, path = pcall(s.GetFont)
+        if ok and type(path) == "string" and path ~= "" then return path end
+        if not ok then Skin.stats.readerErrors = Skin.stats.readerErrors + 1 end
+    end
     local eui = rawget(_G, "EllesmereUI")
     if type(eui) ~= "table" then return nil end
     local get = eui.GetFontPath
@@ -154,6 +392,38 @@ function Skin.Font(fs, size, flags)
     return fs
 end
 
+--- QM-037: EUI's outline flag for the user's UI font (S.GetFont's 2nd return).
+--- 16001 has no font-weight API, so this is the only "heavier" lever the skin
+--- contract offers; nil when EUI is absent or publishes none.
+function Skin.FontFlags()
+    local s = Facade()
+    if s and type(s.GetFont) == "function" then
+        local ok, _, flags = pcall(s.GetFont)
+        if ok and type(flags) == "string" and flags ~= "" then return flags end
+        if not ok then Skin.stats.readerErrors = Skin.stats.readerErrors + 1 end
+    end
+    return nil
+end
+
+--- Re-font ONE string as the primary action's label: the theme face at `size`,
+--- wearing EUI's own outline flag when there is one. Without EllesmereUI the
+--- template's face is kept and only the size moves -- this one string's size is
+--- a rule of its own, not the template's (QM-037).
+function Skin.ActionFont(fs, size)
+    if type(fs) ~= "table" or type(fs.SetFont) ~= "function" then return fs end
+    local flags = Skin.FontFlags()
+    if not Skin.FontPath() then
+        if type(fs.GetFont) == "function" then
+            local ok, face, _, fl = pcall(fs.GetFont, fs)
+            if ok and type(face) == "string" and face ~= "" then
+                fs:SetFont(face, size, flags or fl or "")
+            end
+        end
+        return fs
+    end
+    return Skin.Font(fs, size, flags or nil)
+end
+
 --- QM-033: re-read EUI's face and re-apply it to every string QM owns. EUI can
 --- register or re-theme after load, and a skin that repaints its own children
 --- can leave our path stale -- UI/Eui.lua calls this from the skin replay.
@@ -167,12 +437,37 @@ function Skin.RefreshFonts()
     return #fonted
 end
 
+--- QM-035: the one entry point a theme change comes through. Re-reads the
+--- readers into the tokens, repaints every remembered widget, re-fonts every
+--- string, then runs the OnRefresh hooks -- once, however many properties the
+--- user changed. Nothing is destroyed or re-created: the same frames keep their
+--- names, parents, scroll positions and scripts. A refresh that is already
+--- running swallows a re-entry. Returns how many refreshes have run.
+function Skin.RefreshTheme()
+    if refreshing then return Skin.stats.refreshes end
+    refreshing = true
+    pcall(function()
+        Skin.Derive()
+        for tex, rec in pairs(boundTex) do
+            local t = T[rec[1]]
+            if t then pcall(tex.SetVertexColor, tex, t[1], t[2], t[3], rec[2] or t[4]) end
+        end
+        for fs, rec in pairs(boundText) do
+            local t = T[rec[1]]
+            if t then pcall(fs.SetTextColor, fs, t[1], t[2], t[3], rec[2] or t[4]) end
+        end
+        Skin.RefreshFonts()
+        for i = 1, #refreshHooks do pcall(refreshHooks[i]) end
+    end)
+    refreshing = false
+    Skin.stats.refreshes = Skin.stats.refreshes + 1
+    return Skin.stats.refreshes
+end
+
 local function Solid(parent, layer, sub, col, alpha)
     local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil, math.max(-8, math.min(7, sub or 0)))
     t:SetTexture(WHITE)
-    local a = alpha
-    if a == nil then a = col[4] or 1 end
-    t:SetVertexColor(col[1], col[2], col[3], a)
+    Skin.Tint(t, col, alpha)
     return t
 end
 
@@ -222,7 +517,7 @@ end
 --- per header and toggled after that -- the tokens are accent / accentPress, so
 --- a palette move carries the highlight with it. 16001 has no texture
 --- gradients (SetGradientAlpha is absent on every flavor), so this is a flat
---- wash, not a glow.
+--- wash, not a glow. (Accent job 1: selection -- the drop target is picked.)
 function Skin.DropTarget(target, on)
     if not target then return end
     local box = target.__qmDropBox
@@ -262,11 +557,13 @@ function Skin.HeaderBar(frame, height, px)
     return bar
 end
 
---- A one-pixel accent rule across the window at `y` units below its top.
+--- A one-pixel rule across the window at `y` units below its top. (QM-035: a
+--- hairline, not an accent -- the accent has three jobs and this is none.)
+--- The function keeps its QM-013 name; the stored frame field is __qmAccentRule.
 function Skin.AccentRule(frame, y, px)
     if not frame then return end
     px = px or Pixel(frame)
-    local rule = Solid(frame, "BORDER", 7, T.accentRule)
+    local rule = Solid(frame, "BORDER", 7, T.divider)
     rule:SetPoint("TOPLEFT", frame, "TOPLEFT", px, -(tonumber(y) or 0))
     rule:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -px, -(tonumber(y) or 0))
     rule:SetHeight(px)
@@ -287,7 +584,7 @@ function Skin.VersionChip(parent, anchorTo)
     end
     if chip.EnableMouse then chip:EnableMouse(false) end
 
-    local bg = Solid(chip, "BACKGROUND", -3, T.panelAlt, 0.9)
+    local bg = Solid(chip, "BACKGROUND", -3, T.panelAlt, FALLBACK.alpha.versionChip)
     bg:SetAllPoints(chip)
     Skin.Border(chip, T.rowLine, Pixel(chip))
 
@@ -296,32 +593,38 @@ function Skin.VersionChip(parent, anchorTo)
     label:SetJustifyH("CENTER")
     label:SetWordWrap(false)
     label:SetText("v" .. tostring(ns.version or "?"))
-    label:SetTextColor(T.textMuted[1], T.textMuted[2], T.textMuted[3])
+    Skin.Text(label, T.textMuted)
     chip.label = label
     parent.__qmVersionChip = chip
     return chip
 end
 
---- Alternate-row band. `index` is the row's 1-based draw position; even rows
---- carry the faint band. Creates the texture on first use.
+--- Alternate-row band: a black overlay, stronger on even rows (QM-035:
+--- EllesmereUI's 0.1 / 0.2 pair, replacing a single faint white band on even
+--- rows). `index` is the row's 1-based draw position. Creates the texture on
+--- first use.
 function Skin.RowStripe(row, index)
     if not row then return end
+    local tok = ((tonumber(index) or 0) % 2 == 0) and T.stripeEven or T.stripeOdd
     local t = row.__qmStripe
     if not t then
-        t = Solid(row, "BACKGROUND", -6, T.stripe)
+        t = Solid(row, "BACKGROUND", -6, tok)
         t:SetAllPoints(row)
         row.__qmStripe = t
+    else
+        Skin.Tint(t, tok)
     end
-    if (tonumber(index) or 0) % 2 == 0 then t:Show() else t:Hide() end
+    t:Show()
     return t
 end
 
---- Section header polish: an accent underline under the whole header and a
---- soft pill behind the count. Call once, after the header's count exists.
+--- Section header polish: a hairline under the whole header and a soft pill
+--- behind the count. Call once, after the header's count exists. (QM-035: the
+--- underline is no longer accent-coloured; the header text is textSection.)
 function Skin.HeaderPolish(h)
     if not h or h.__qmPolished then return h end
     h.__qmPolished = true
-    local rule = Solid(h, "BORDER", 9, T.accentRule, 0.55)
+    local rule = Solid(h, "BORDER", 9, T.divider)
     rule:SetPoint("BOTTOMLEFT", h, "BOTTOMLEFT", 10, 0)
     rule:SetPoint("BOTTOMRIGHT", h, "BOTTOMRIGHT", -10, 0)
     rule:SetHeight(1)
@@ -361,8 +664,8 @@ function Skin.ChipPress(chip)
     end)
 end
 
---- A one-pixel accent underline under a section title (a FontString), drawn on
---- the window so it never depends on the FontString being able to parent a
+--- A one-pixel hairline under a section title (a FontString), drawn on the
+--- window so it never depends on the FontString being able to parent a
 --- texture. `width` defaults to the title's own measured width.
 function Skin.TitleRule(frame, fs, width, px)
     if not frame or not fs or fs.__qmUnderline then return fs and fs.__qmUnderline end
@@ -373,7 +676,7 @@ function Skin.TitleRule(frame, fs, width, px)
         w = (ok and tonumber(v)) or 0
         if w <= 0 then w = 80 end
     end
-    local rule = Solid(frame, "BORDER", 9, T.accentRule, 0.55)
+    local rule = Solid(frame, "BORDER", 9, T.divider)
     rule:SetPoint("BOTTOMLEFT", fs, "BOTTOMLEFT", 0, -3)
     rule:SetWidth(w)
     rule:SetHeight(px)
@@ -426,8 +729,8 @@ function Skin.FooterBar(frame, height, px)
     return bar
 end
 
---- Selected/active state for a chip that is a toggle (the mute chips): a
---- one-pixel accent box, no colour change.
+--- Selected/active state for a chip that is a toggle (the mute chips, the
+--- range chips): a one-pixel accent box, no colour change. (Accent job 2.)
 function Skin.ChipActive(chip, on)
     if not chip then return end
     local edges = chip.__qmActive
@@ -450,7 +753,7 @@ function Skin.CloseButton(parent, size, x, y)
     local btn = ns.CloseButton(parent, size, x, y)
     if not btn then return end
     local glyph = btn.__qmGlyph
-    if glyph then glyph:SetTextColor(T.text[1], T.text[2], T.text[3], 0.95) end
+    if glyph then Skin.Text(glyph, T.text, FALLBACK.alpha.glyph) end
     local eui = ns.Eui
     if type(eui) == "table" and type(eui.CloseButton) == "function" then
         pcall(eui.CloseButton, btn)
@@ -464,7 +767,7 @@ end
 --- chevron with a second, smaller chevron nested in it) reads as grey mush at
 --- 12px, so the whole glyph here is two 7-unit hairlines.
 ---
---- QM-030: the small turned square inside the apex ("the dart") is gone. At
+--- QM-030: the small turned square inside the apex (the dart) is gone. At
 --- CARET_ARM = 7 it clumped at the tip and the player read the caret as a third
 --- mark next to the two arms; two hairlines alone are the glyph.
 ---
@@ -522,4 +825,5 @@ function Skin.Caret(parent, col)
     return c
 end
 
+Skin.Derive()
 ns.Skin = Skin

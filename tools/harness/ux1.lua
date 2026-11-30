@@ -161,6 +161,21 @@ local function instrument()
         local w = base(kind, name, parent, template)
         created[#created + 1] = w
         local ct = w.CreateTexture
+        local cfs = w.CreateFontString
+        -- QM-037: a button's label is a FontString child, so the two things the
+        -- footer pins (its ink and its anchors) have to be recorded on the
+        -- string the button creates, not only on the button.
+        w.CreateFontString = function(self, ...)
+            local fs = cfs(self, ...)
+            fs.SetTextColor = function(s, r, g, b, a) rawset(s, "__tc", { r, g, b, a }) end
+            fs.SetPoint = function(s, ...)
+                local pts = rawget(s, "__pts") or {}
+                pts[#pts + 1] = { ... }
+                rawset(s, "__pts", pts)
+            end
+            fs.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
+            return fs
+        end
         w.CreateTexture = function(self, ...)
             local t = ct(self, ...)
             t.SetVertexColor = function(s, r, g, b, a) rawset(s, "__vc", { r, g, b, a }) end
@@ -179,6 +194,10 @@ local function instrument()
         w.GetAlpha = function(s) return rawget(s, "__alpha") or 1 end
         w.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
         w.SetHeight = function(s, hh) rawset(s, "__h", hh) end
+        -- QM-037: the CTA's ink and the ghost's text are pinned by colour, so a
+        -- fontstring's SetTextColor is recorded the way a texture's vertex
+        -- colour already was (euitheme.lua does the same).
+        w.SetTextColor = function(s, r, g, b, a) rawset(s, "__tc", { r, g, b, a }) end
         w.SetPoint = function(s, ...)
             local pts = rawget(s, "__pts") or {}
             pts[#pts + 1] = { ... }
@@ -684,7 +703,12 @@ local function run(files)
             emptyFS ~= nil and rawget(emptyFS, "__shown") == true and has(text(emptyFS), "Bags are empty"))
         check("[5] no rows and no headers are drawn", #shownRows() == 0 and #shownHeaders() == 0)
         check("[5] the summary reads 0 items", has(ns.Main.LayoutInfo().summary, "0 items"), info.summary)
-        check("[5] Fill mail has nothing to name", ns.Main.LayoutInfo().mailButton == "Fill mail",
+        -- QM-037: nothing to mail means the CTA says so and stops offering
+        -- itself (disabled, no accent) -- the reason is still one click away for
+        -- a /qm mail that comes from a macro.
+        check("[5] with nothing to mail the CTA says FILL MAIL, disabled, no accent",
+            ns.Main.LayoutInfo().mailButton == "FILL MAIL"
+            and ns.Main.LayoutInfo().mailEnabled == false,
             tostring(ns.Main.LayoutInfo().mailButton))
 
         -- A mailbox open: only the first line.
@@ -785,56 +809,135 @@ local function run(files)
     do
         local ns = openWindow(files, EIGHT, ROLES, true)
         capture()
-        local names = {}
-        local byLabel = {}
+        local CTA, ACT = ns.Skin.T.accent, ns.Skin.ACTION
+        local cta, ghost
         for _, w in ipairs(created) do
-            if rawget(w, "__kind") == "Button" and w.label and w.label.GetText then
-                local t = w.label:GetText()
-                if has(t, "Fill mail") or t == "Settings" or t == "Copy debug" or t == "Gold" then
-                    names[#names + 1] = t
-                    byLabel[#byLabel + 1] = w
+            if rawget(w, "__kind") == "Button" and rawget(w, "__count") ~= nil then cta = w end
+            if rawget(w, "__kind") == "Button" and rawget(w, "__qmGhost") then ghost = w end
+        end
+        check("[7] the footer draws the CTA and its ghost", cta ~= nil and ghost ~= nil)
+        local footer = cta and rawget(cta, "__parent")
+        check("[7] both controls hang on the same footer band",
+            footer ~= nil and rawget(ghost or {}, "__parent") == footer)
+
+        -- QM-037: the footer is two controls (CTA, then the ghost). Settings and
+        -- Copy debug left it -- the tab bar is the door to Settings (QM-032) and
+        -- Copy debug lives on that page (tabs/qm016 pin it there).
+        local labels = {}
+        for _, w in ipairs(created) do
+            if rawget(w, "__kind") == "Button" and rawget(w, "__parent") == footer then
+                labels[#labels + 1] = w.label and w.label:GetText() or "?"
+            end
+        end
+        check("[7] the footer holds two controls, in order: the CTA, then the ghost",
+            #labels == 2 and labels[1] == "FILL " .. DOT .. " 2" and labels[2] == "REFRESH",
+            table.concat(labels, " | "))
+        local stuck = {}
+        for _, w in ipairs(created) do
+            if rawget(w, "__kind") == "Button" then
+                local t = w.label and w.label.GetText and w.label:GetText() or nil
+                if t == "Settings" or t == "Copy debug" then stuck[#stuck + 1] = t end
+            end
+        end
+        check("[7] no Settings button and no Copy debug button is built with the ITEMS tab",
+            #stuck == 0, table.concat(stuck, " | "))
+
+        -- QM-037: the count rides on the button -- it states the effect.
+        check("[7] the CTA states its effect (FILL, the count, the recipient in the note)",
+            cta and cta.label:GetText() == "FILL " .. DOT .. " 2"
+            and ns.Main.LayoutInfo().footNote == "to Brigid " .. DOT .. " 2 items",
+            (cta and cta.label:GetText() or "?") .. " / " .. tostring(ns.Main.LayoutInfo().footNote))
+
+        -- The CTA is ONE filled accent rectangle, and the footer's only one.
+        local bg = cta and rawget(cta, "bg")
+        local vc = bg and rawget(bg, "__vc")
+        check("[7] the CTA is an accent FILL at .75 (a rectangle, not an outline)",
+            vc ~= nil and vc[1] == CTA[1] and vc[2] == CTA[2] and vc[3] == CTA[3]
+            and math.abs(vc[4] - ACT.fill) < 1e-3,
+            vc and table.concat({ vc[1], vc[2], vc[3], vc[4] }, ", "))
+        local accentSurfaces = 0
+        local function countAccent(w)
+            for _, k in ipairs(kids(w)) do
+                local v = rawget(k, "__vc")
+                if v and v[1] == CTA[1] and v[2] == CTA[2] and v[3] == CTA[3] and (v[4] or 0) > 0.2 then
+                    accentSurfaces = accentSurfaces + 1
+                end
+                countAccent(k)
+            end
+        end
+        countAccent(footer)
+        check("[7] ...and it is the only accent surface in the footer", accentSurfaces == 1,
+            accentSurfaces)
+
+        -- The ink on it: the accent's own near-black, full opacity.
+        local ink = cta and rawget(cta.label, "__tc")
+        check("[7] the CTA's text is near-black at full opacity (0.086 x the accent)",
+            ink ~= nil and ink[4] == 1 and ink[1] < 0.13 and ink[2] < 0.13 and ink[3] < 0.13
+            and math.abs(ink[1] - CTA[1] * 0.086) < 1e-3,
+            ink and table.concat({ ink[1], ink[2], ink[3], ink[4] }, ", "))
+        check("[7] the CTA label is 10.5px with .06em letterspacing",
+            cta and cta.label.__font and math.abs(cta.label.__font[2] - ACT.size) < 1e-6
+            and math.abs((rawget(cta.label, "__spacing") or 0) - ACT.spacing) < 1e-6,
+            cta and cta.label.__font and tostring(cta.label.__font[2])
+            or tostring(rawget(cta.label, "__spacing")))
+
+        -- The ghost is the secondary style, and the CTA stands taller than it.
+        local PA = ns.Skin.T.panelAlt
+        local gDark, gw = false, 0
+        local seenVc = {}
+        for _, k in ipairs(kids(ghost or {})) do
+            local v = rawget(k, "__vc")
+            if v then
+                seenVc[#seenVc + 1] = table.concat({ v[1], v[2], v[3], v[4] }, ",")
+                if v[1] == PA[1] and v[2] == PA[2] and v[3] == PA[3]
+                    and math.abs((v[4] or 0) - (PA[4] or 1)) < 1e-6 then gDark = true end
+                if v[1] == 1 and v[2] == 1 and v[3] == 1 and math.abs((v[4] or 0) - 0.30) < 1e-6 then
+                    gw = gw + 1
                 end
             end
         end
-        -- QM-014: no Rescan button (the window scans when it opens) and no Gold
-        -- button (the settings page carries the gold column); Settings sits where
-        -- Who is who used to.
-        check("[7] the footer buttons, in order: Fill mail, Settings, Copy debug",
-            #names == 3 and has(names[1], "Fill mail") and names[2] == "Settings"
-            and names[3] == "Copy debug", table.concat(names, " | "))
-        check("[7] Fill mail names the biggest pile and its count", names[1] == "Fill mail: Brigid (2)", names[1])
-        local function anchoredTo(w)
-            local p = rawget(w, "__pts")
-            return p and p[#p] and p[#p][2]
-        end
-        check("[7] Settings chains left from Fill mail, no Rescan gap",
-            anchoredTo(byLabel[2]) == byLabel[1] and anchoredTo(byLabel[3]) == byLabel[2])
+        local gc = ghost and rawget(ghost.label, "__tc")
+        check("[7] the ghost is dark fill + white .30 outline + white .70 text",
+            gDark and gw >= 4 and gc ~= nil and math.abs(gc[4] - ACT.ghostInk) < 1e-6,
+            table.concat(seenVc, " | ") .. " / " .. (gc and tostring(gc[4]) or "?"))
+        check("[7] the CTA is taller than the ghost (32 vs 26)",
+            rawget(cta, "__size")[2] > rawget(ghost, "__size")[2],
+            rawget(cta, "__size")[2] .. " vs " .. rawget(ghost, "__size")[2])
 
-        -- Copy debug is the QM-006 dump.
-        local ran = 0
-        ns.Debug.Run = function() ran = ran + 1 end
-        byLabel[3].__scripts.OnClick(byLabel[3])
-        check("[7] Copy debug runs the /qm debug dump", ran == 1, ran)
+        -- Hover .90, press .65, release back to .75.
+        cta.__scripts.OnEnter(cta)
+        check("[7] hover takes the fill to .90", math.abs(rawget(bg, "__vc")[4] - ACT.hover) < 1e-3,
+            rawget(bg, "__vc")[4])
+        cta.__scripts.OnMouseDown(cta)
+        check("[7] press takes the fill to .65", math.abs(rawget(bg, "__vc")[4] - ACT.press) < 1e-3,
+            rawget(bg, "__vc")[4])
+        cta.__scripts.OnMouseUp(cta)
+        cta.__scripts.OnLeave(cta)
+        check("[7] leaving restores .75", math.abs(rawget(bg, "__vc")[4] - ACT.fill) < 1e-3,
+            rawget(bg, "__vc")[4])
 
-        -- QM-014: the Settings button is the one door to the gold column.
-        -- QM-032: and the settings page is a tab of THIS window now, not a second one.
-        ns.Settings = ns.Settings or {}
-        byLabel[2].__scripts.OnClick(byLabel[2])
-        check("[7] the Settings button switches this window to the SETTINGS tab, not a second window",
-            _G.QuartermasterSettings ~= nil and _G.QuartermasterSettings:IsShown() == true
-            and _G.QuartermasterGold == nil and ns.Tabs.Current() == "settings"
-            and _G.QuartermasterFrame:IsShown() == true,
-            tostring(_G.QuartermasterSettings and _G.QuartermasterSettings:IsShown()))
+        -- The summary line cannot be pushed into: the CTA's width is fixed and the
+        -- note is chained off the ghost, so a 3-digit count changes text, not
+        -- geometry.
+        local note = rawget(cta, "note")
+        local widthBefore = rawget(cta, "__size")[1]
+        local np = note and rawget(note, "__pts") or {}
+        cta.label:SetText("FILL " .. DOT .. " 150")
+        check("[7] a 3-digit count widens nothing and the note stays clear of the CTA",
+            rawget(cta, "__size")[1] == widthBefore and #np == 2
+            and np[1][1] == "LEFT" and np[1][2] == ghost and np[1][4] == 12
+            and np[2][1] == "RIGHT" and np[2][2] == footer and np[2][4] == -16,
+            tostring(widthBefore) .. " / " .. #np .. " points")
 
-        -- Fill mail keeps its guards: no mailbox -> Mail:Fill's own refusal.
-        byLabel[1].__scripts.OnClick(byLabel[1])
+        -- QM-037: the CTA is the player's path to Fill Mail, unchanged.
+        cta.__scripts.OnClick(cta)
         check("[7] Fill mail without a mailbox is refused with the reason", said("open a mailbox first") == 1,
             table.concat(chat, " / "))
 
         -- With a mailbox: it fills for the first section (Brigid), nothing else.
         local delivery
         ns.Mail.Fill = function(self, d) delivery = d return true end
-        byLabel[1].__scripts.OnClick(byLabel[1])
+        cta.__scripts.OnClick(cta)
         check("[7] Fill mail fills for the first Mail section (Brigid), not another pile",
             delivery and delivery.to == "Brigid" and #delivery.items == 2, delivery and (delivery.to .. "/" .. #delivery.items))
         local only = true
@@ -846,31 +949,42 @@ local function run(files)
         SlashCmdList.QUARTERMASTER("mail")
         check("[7] /qm mail goes through the same path", delivery and delivery.to == "Brigid")
 
-        -- A bag with nothing to mail: said, nothing attempted.
+        -- A bag with nothing to mail: the CTA turns itself off (QM-037) and the
+        -- refusal is still in words for a /qm mail from a macro.
         local ns2 = openWindow(files, { [0] = { 1234 } }, ROLES, false)
         capture()
         local called = false
         ns2.Mail.Fill = function() called = true return true end
+        local cta2
         for _, w in ipairs(created) do
-            if rawget(w, "__kind") == "Button" and w.label and w.label.GetText and w.label:GetText() == "Fill mail" then
-                w.__scripts.OnClick(w)
-            end
+            if rawget(w, "__kind") == "Button" and rawget(w, "__count") ~= nil then cta2 = w end
         end
-        check("[7] with nothing to mail the button says so and does not fill",
-            said("Nothing to mail right now.") == 1 and not called, tostring(called))
+        check("[7] with nothing to mail the CTA is disabled (not clickable)",
+            cta2 ~= nil and cta2:IsEnabled() == false, cta2 and tostring(cta2:IsEnabled()))
+        local v2 = cta2 and rawget(rawget(cta2, "bg"), "__vc")
+        check("[7] ...its surface drops the accent for white .11",
+            v2 ~= nil and v2[1] == 1 and v2[2] == 1 and v2[3] == 1
+            and math.abs(v2[4] - ACT.off) < 1e-3, v2 and v2[4])
+        local ink2 = cta2 and rawget(cta2.label, "__tc")
+        check("[7] ...and its ink is white .41",
+            ink2 ~= nil and math.abs(ink2[4] - ACT.offInk) < 1e-3, ink2 and ink2[4])
+        if cta2 then cta2:Click() end
+        check("[7] ...a click on the disabled CTA fills nothing", not called, tostring(called))
+        SlashCmdList.QUARTERMASTER("mail")
+        check("[7] ...while /qm mail still says why in chat", said("Nothing to mail right now.") >= 1,
+            table.concat(chat, " / "))
 
         -- Tooltip: the mailbox note.
         local ns3 = openWindow(files, EIGHT, ROLES, true)
         local tips = {}
-        _G.GameTooltip = _G.GameTooltip
-        local realAdd = _G.GameTooltip.AddLine
-        _G.GameTooltip.AddLine = function(self, line) tips[#tips + 1] = line end
+        local cta3
         for _, w in ipairs(created) do
-            if rawget(w, "__kind") == "Button" and w.label and w.label.GetText and has(w.label:GetText(), "Fill mail") then
-                w.__scripts.OnEnter(w)
-            end
+            if rawget(w, "__kind") == "Button" and rawget(w, "__count") ~= nil then cta3 = w end
         end
-        _G.GameTooltip.AddLine = nil
+        local savedAdd = _G.GameTooltip.AddLine
+        _G.GameTooltip.AddLine = function(self, line) tips[#tips + 1] = line end
+        if cta3 then cta3.__scripts.OnEnter(cta3) end
+        _G.GameTooltip.AddLine = savedAdd
         check("[7] the Fill mail tooltip carries 'No mailbox open (Fill mail needs one)' when it is closed",
             has(table.concat(tips, "|"), "No mailbox open (Fill mail needs one)"), table.concat(tips, "|"))
     end
@@ -1002,8 +1116,10 @@ local function run(files)
         check("[10] the summary is the card's line, with the total",
             info.summary == "58 items " .. DOT .. " keep 12 " .. DOT .. " mail 4 (Coppergate 4) " .. DOT
             .. " AH 4 " .. DOT .. " vendor 6 " .. DOT .. " look 36 " .. DOT .. " ~38g 2s", info.summary)
-        check("[10] the AH piles ride the Fill: the button names the bank alt",
-            info.mailButton == "Fill mail: Coppergate (4)", tostring(info.mailButton))
+        check("[10] the AH piles ride the Fill: the button states the count, the note the toon",
+            info.mailButton == "FILL " .. DOT .. " 4"
+            and info.footNote == "to Coppergate " .. DOT .. " 4 items",
+            tostring(info.mailButton) .. " / " .. tostring(info.footNote))
         check("[10] all 58 rows are drawn", #shownRows() == 58, #shownRows())
         -- Fold everything: no row left, headers stay, and nothing errors.
         for _, h in ipairs(shownHeaders()) do h.__scripts.OnClick(h) end

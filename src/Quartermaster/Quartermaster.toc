@@ -2,7 +2,7 @@
 ## Title: Quartermaster
 ## Notes: Tells you what to do with every item in your bags: keep it or mail it to the toon who needs it (leather to the leatherworker, metal to the blacksmith, upgrades for the character you're on).
 ## Author: pyrho
-## Version: 0.24.0
+## Version: 0.25.0
 ## SavedVariables: QuartermasterDB
 ## OptionalDeps: EllesmereUI, Syndicator
 ## IconTexture: Interface\Icons\INV_Misc_Bag_08

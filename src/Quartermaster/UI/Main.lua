@@ -49,7 +49,9 @@ local C = {
     -- The title-band rule: Skin.T carries it, but the fallback table must build the
     -- window on its own too (0.19.5: this key was missing and Build aborted on a
     -- nil colour when Skin.lua was absent).
-    accentRule = { 0.310, 0.545, 0.741, 0.55 },
+    divider   = { 1.000, 1.000, 1.000, 0.08 }, -- rules between bands
+    textSection = { 1.000, 1.000, 1.000, 0.41 }, -- section headers
+    borderControl = { 1.000, 1.000, 1.000, 0.30 }, -- control outlines
     selBg     = { 1.000, 1.000, 1.000, 0.08 }, -- selected row lighter wash
 }
 if ns.Skin and ns.Skin.T then
@@ -156,7 +158,7 @@ end
 local function Solid(parent, layer, sublevel, col, alphaOverride)
     local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil, math.max(-8, math.min(7, sublevel or 0)))
     t:SetTexture(WHITE8X8)
-    t:SetVertexColor(col[1], col[2], col[3], alphaOverride or col[4] or 1)
+    ns.PaintTex(t, col, alphaOverride)
     return t
 end
 
@@ -317,7 +319,7 @@ local function MakeChip(parent, kind)
 
     chip.bg = Solid(chip, "BACKGROUND", -4, C.panelAlt)
     chip.bg:SetAllPoints(chip)
-    AddBorder(chip, C.border, Pixel(chip))
+    AddBorder(chip, C.borderControl, Pixel(chip))
 
     chip.label = ns.FontString(chip, nil, "OVERLAY", "GameFontNormalSmall")
     chip.label:SetPoint("CENTER", chip, "CENTER", 0, 0)
@@ -328,7 +330,7 @@ local function MakeChip(parent, kind)
     if kind == "Button" then
         local hl = chip:CreateTexture(nil, "HIGHLIGHT")
         hl:SetTexture(WHITE8X8)
-        hl:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
+        ns.PaintTex(hl, C.hover)
         hl:SetAllPoints(chip)
         -- QM-013: pressed wash while the button is held (verdict colours are
         -- untouched -- PaintChip keeps repainting them).
@@ -344,7 +346,7 @@ local function PaintChip(chip, verdict)
     local color = COLOR[verdict] or COLOR.look
     chip.label:SetText(("|c%s%s|r"):format(color, TAG[verdict] or "?"))
     local r, g, b = HexRGB(color)
-    chip.bg:SetVertexColor(r, g, b, 0.16)
+    ns.PaintTex(chip.bg, { r, g, b, 0.16 })   -- a verdict wash: not the theme's, never repainted by it
 end
 
 local function ChipTip(chip, lines)
@@ -352,10 +354,10 @@ local function ChipTip(chip, lines)
         if not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         for _, line in ipairs(lines) do
-            GameTooltip:AddLine(line, C.textDim[1], C.textDim[2], C.textDim[3])
+            GameTooltip:AddLine(line, ns.Shade(C.textDim))
         end
         if InCombat() then
-            GameTooltip:AddLine("Disabled in combat", C.textMuted[1], C.textMuted[2], C.textMuted[3])
+            GameTooltip:AddLine("Disabled in combat", ns.Shade(C.textMuted))
         end
         GameTooltip:Show()
     end)
@@ -376,7 +378,7 @@ local function RowAt(i)
 
         local hl = row:CreateTexture(nil, "HIGHLIGHT")
         hl:SetTexture(WHITE8X8)
-        hl:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
+        ns.PaintTex(hl, C.hover)
         hl:SetAllPoints(row)
 
         row.selBg = Solid(row, "BACKGROUND", -5, C.selBg)
@@ -416,7 +418,7 @@ local function RowAt(i)
         row.reason:SetJustifyH("RIGHT")
         row.reason:SetWordWrap(false)
         row.reason:SetNonSpaceWrap(false)
-        row.reason:SetTextColor(C.textMuted[1], C.textMuted[2], C.textMuted[3])
+        ns.PaintText(row.reason, C.textMuted)
         Shadow(row.reason)
 
         row.label = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
@@ -425,7 +427,7 @@ local function RowAt(i)
         row.label:SetJustifyH("LEFT")
         row.label:SetWordWrap(false)
         row.label:SetNonSpaceWrap(false)
-        row.label:SetTextColor(C.text[1], C.text[2], C.text[3])
+        ns.PaintText(row.label, C.text)
         Shadow(row.label)
 
         -- QM-012: what the destination already holds, under the item name. A
@@ -437,7 +439,7 @@ local function RowAt(i)
         row.hint:SetJustifyH("LEFT")
         row.hint:SetWordWrap(false)
         row.hint:SetNonSpaceWrap(false)
-        row.hint:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+        ns.PaintText(row.hint, C.textDim)
         row.hint:Hide()
 
         row:SetScript("OnEnter", function(self)
@@ -449,9 +451,9 @@ local function RowAt(i)
             else
                 GameTooltip:AddLine(Name_of(e), 1, 1, 1)
             end
-            GameTooltip:AddLine(tostring(self.__reason or ""), C.textDim[1], C.textDim[2], C.textDim[3])
+            GameTooltip:AddLine(tostring(self.__reason or ""), ns.Shade(C.textDim))
             if type(self.__hint) == "string" then
-                GameTooltip:AddLine(self.__hint, C.textDim[1], C.textDim[2], C.textDim[3])
+                GameTooltip:AddLine(self.__hint, ns.Shade(C.textDim))
             end
             GameTooltip:Show()
         end)
@@ -525,7 +527,7 @@ local function HeaderAt(i)
         bg:SetAllPoints(h)
         local hl = h:CreateTexture(nil, "HIGHLIGHT")
         hl:SetTexture(WHITE8X8)
-        hl:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
+        ns.PaintTex(hl, C.hover)
         hl:SetAllPoints(h)
 
         -- QM-017: Hairline's open chevron with its dart (UI/Skin.lua), not a text
@@ -538,7 +540,7 @@ local function HeaderAt(i)
             h.caret:SetPoint("LEFT", h, "LEFT", 12, 0)
             h.caret:SetWidth(12)
             h.caret:SetJustifyH("LEFT")
-            h.caret:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+            ns.PaintText(h.caret, C.textDim)
         end
 
         h.chip = MakeChip(h, "Frame")
@@ -548,13 +550,17 @@ local function HeaderAt(i)
         h.label:SetPoint("LEFT", h.chip, "RIGHT", 12, 0)
         h.label:SetJustifyH("LEFT")
         h.label:SetWordWrap(false)
-        h.label:SetTextColor(C.text[1], C.text[2], C.text[3])
+        -- QM-036: the player picked B -- the section header carries the accent.
+        -- Accent jobs are section headers + selection + on-states + the primary
+        -- action, never body text (rows stay white, counts stay dim). The chip,
+        -- the count, the caret, the underline and the click/drop handlers do not move.
+        ns.PaintText(h.label, C.accent)
         Shadow(h.label)
 
         h.count = ns.FontString(h, nil, "OVERLAY", "GameFontNormalSmall")
         h.count:SetPoint("LEFT", h.label, "RIGHT", 6, 0)
         h.count:SetJustifyH("LEFT")
-        h.count:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+        ns.PaintText(h.count, C.textDim)
 
         -- QM-013: a faint accent rule under the header and a pill behind the
         -- count. The label, caret, chip and click handler stay QM-008's own.
@@ -1030,12 +1036,12 @@ local function MenuRow(i)
         row.label:SetWidth(190)
         row.label:SetJustifyH("LEFT")
         row.label:SetWordWrap(false)
-        row.label:SetTextColor(C.text[1], C.text[2], C.text[3])
+        ns.PaintText(row.label, C.text)
         Shadow(row.label)
         local hl = row:CreateTexture(nil, "HIGHLIGHT")
         hl:SetAllPoints(row)
         hl:SetTexture(WHITE8X8)
-        hl:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
+        ns.PaintTex(hl, C.hover)
         menuRows[i] = row
     end
     return row
@@ -1066,7 +1072,7 @@ OpenKeepPrompt = function(row)
         local hint = ns.FontString(keepPrompt, nil, "OVERLAY", "GameFontNormalSmall")
         hint:SetPoint("TOPLEFT", 10, -26)
         hint:SetText("the rest goes to the bank alt")
-        hint:SetTextColor(0.55, 0.55, 0.55)
+        ns.PaintText(hint, C.textMuted)
 
         local box = CreateFrame("EditBox", "QuartermasterKeepCountBox", keepPrompt, "InputBoxTemplate")
         box:SetSize(70, 20)
@@ -1079,11 +1085,19 @@ OpenKeepPrompt = function(row)
         keepBtn:SetSize(70, 20)
         keepBtn:SetPoint("BOTTOMRIGHT", -84, 10)
         keepBtn:SetText("Keep")
+        -- QM-036: buttons carry the square rule. UIPanelButtonTemplate's own
+        -- normal art is a rounded panel button; EUI's Button skin is a flat block
+        -- (EllesmereUIBlizzardSkin_WindowEngine.lua WSkin.Button -> ApplyButton:
+        -- the template art is faded, SetColorTexture + AddBorder replace it). Every
+        -- other template button in the addon is handed over this way; these four
+        -- were missed and kept the rounded corners under EUI.
+        ns.Eui.Button(keepBtn)
 
         local autoBtn = CreateFrame("Button", nil, keepPrompt, "UIPanelButtonTemplate")
         autoBtn:SetSize(78, 20)
         autoBtn:SetPoint("BOTTOMRIGHT", -6, 10)
         autoBtn:SetText("Automatic")
+        ns.Eui.Button(autoBtn)
 
         local function Apply()
             local target = keepPrompt.__entry
@@ -1192,7 +1206,7 @@ function Main.BuildMinPrompt()
     local hint = ns.FontString(p, nil, "OVERLAY", "GameFontNormalSmall")
     hint:SetPoint("TOPLEFT", 10, -26)
     hint:SetText("every character should hold this many")
-    hint:SetTextColor(0.55, 0.55, 0.55)
+    ns.PaintText(hint, C.textMuted)
 
     local box = CreateFrame("EditBox", "QuartermasterMinCountBox", p, "InputBoxTemplate")
     box:SetSize(70, 20)
@@ -1205,10 +1219,12 @@ function Main.BuildMinPrompt()
     setBtn:SetSize(70, 20)
     setBtn:SetPoint("BOTTOMRIGHT", -84, 10)
     setBtn:SetText("Set")
+    ns.Eui.Button(setBtn)        -- QM-036: square -- see OpenKeepPrompt's note
     local clearBtn = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
     clearBtn:SetSize(78, 20)
     clearBtn:SetPoint("BOTTOMRIGHT", -6, 10)
     clearBtn:SetText("No minimum")
+    ns.Eui.Button(clearBtn)
 
     setBtn:SetScript("OnClick", Main.ApplyMinPrompt)
     clearBtn:SetScript("OnClick", function()
@@ -1421,7 +1437,7 @@ local function SyncBulkButtons()
             if b.SetEnabled then b:SetEnabled(ok) end
             b:SetAlpha(ok and 1 or 0.45)
             local col = ok and C.text or C.textMuted
-            b.label:SetTextColor(col[1], col[2], col[3])
+            ns.PaintText(b.label, col)
             if inCombat then
                 b.__disabledReason = "Disabled in combat"
             elseif not hasMailTarget then
@@ -1434,7 +1450,7 @@ local function SyncBulkButtons()
             if b.SetEnabled then b:SetEnabled(ok) end
             b:SetAlpha(ok and 1 or 0.45)
             local col = ok and C.text or C.textMuted
-            b.label:SetTextColor(col[1], col[2], col[3])
+            ns.PaintText(b.label, col)
             b.__disabledReason = inCombat and "Disabled in combat" or nil
         end
     end
@@ -1596,12 +1612,12 @@ local function OpenBulkMailMenu()
             r.label:SetWidth(160)
             r.label:SetJustifyH("LEFT")
             r.label:SetWordWrap(false)
-            r.label:SetTextColor(C.text[1], C.text[2], C.text[3])
+            ns.PaintText(r.label, C.text)
             Shadow(r.label)
             local hl = r:CreateTexture(nil, "HIGHLIGHT")
             hl:SetAllPoints(r)
             hl:SetTexture(WHITE8X8)
-            hl:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
+            ns.PaintTex(hl, C.hover)
             bulkMailRows[i] = r
         end
         local isBank = bank and ns.SameToon(name, bank)
@@ -1639,7 +1655,7 @@ local function EnsureGhost()
     ghost.label:SetPoint("RIGHT", ghost, "RIGHT", -8, 0)
     ghost.label:SetJustifyH("LEFT")
     ghost.label:SetWordWrap(false)
-    ghost.label:SetTextColor(C.text[1], C.text[2], C.text[3])
+    ns.PaintText(ghost.label, C.text)
     Shadow(ghost.label)
     ghost:Hide()
     return ghost
@@ -2009,7 +2025,7 @@ local function PaintHeader(h, s)
     end
     if s.verdict == "muted" then
         h.chip.label:SetText("|c" .. COLOR.look .. "MUTED|r")
-        h.chip.bg:SetVertexColor(1, 1, 1, 0.06)
+        ns.PaintTex(h.chip.bg, { 1, 1, 1, 0.06 })
     else
         PaintChip(h.chip, s.verdict)
     end
@@ -2087,27 +2103,49 @@ local function FillRow(widget, r, isMuted)
     -- (0.19.5).
 end
 
---- "Amelia Bankerson" is too long for a button label: first word, then trim.
-local function ShortName(name)
-    name = tostring(name or "")
-    if #name > 14 then name = name:match("^(%S+)") or name end
-    return Truncate(name, 14)
-end
-
---- The Fill mail button names the biggest pile and how many stacks are in it.
---- Dim when there is nothing to send or no mailbox; still clickable, because
---- Mail:Fill's own refusal ("open a mailbox first") is the explanation.
+--- The primary action (QM-037): `FILL . <n>` while there is a pile -- the count
+--- on the button states the effect -- painted as a filled accent rectangle with
+--- the accent's own near-black ink. With nothing due the accent leaves entirely
+--- (white .11 surface, .41 ink) and the button stops taking clicks: a disabled
+--- control that still looks like a CTA is worse than no CTA. The footer note
+--- names the recipient, so the CTA does not have to carry a toon name.
 local function PaintMailButton(d)
     if not mailButton then return end
+    local act = (ns.Skin and ns.Skin.ACTION) or {
+        fill = 0.75, hover = 0.90, press = 0.65,
+        off = 0.11, offInk = 0.41, ghostInk = 0.70, size = 10.5, spacing = 0.63,
+    }
     local to = d.targets[1]
     if to == "?" then to = nil end
-    local text = "Fill mail"
-    if to then text = ("Fill mail: %s (%d)"):format(ShortName(to), d.targetCount[to]) end
-    mailButton.label:SetText(text)
+    local count = to and (d.targetCount[to] or 0) or 0
+    local live = count > 0
+
+    mailButton.label:SetText(live and (("FILL %s %d"):format(DOT, count)) or "FILL MAIL")
     mailButton.__to = to
-    mailButton.__count = to and d.targetCount[to] or 0
-    local c = (to and MailboxOpen()) and C.text or C.textMuted
-    mailButton.label:SetTextColor(c[1], c[2], c[3])
+    mailButton.__count = count
+    mailButton:SetEnabled(live)
+    if mailButton.bg then
+        if live then
+            local step = mailButton.__step
+            ns.PaintTex(mailButton.bg, C.accent, (step and act[step]) or act.fill)
+        else
+            mailButton.__step = nil
+            ns.PaintTex(mailButton.bg, C.text, act.off)
+        end
+    end
+    if live then
+        ns.PaintText(mailButton.label, C.onAccent or C.text)
+    else
+        -- .41 is Skin.TextAlpha("section")'s step (Skin.ACTION.offInk carries
+        -- the same number): the ink of a control that is offering nothing.
+        ns.PaintText(mailButton.label, C.text, act.offInk)
+    end
+
+    local note = rawget(mailButton, "note")
+    if note then
+        note:SetText(live and (("to %s %s %d item%s"):format(to, DOT, count,
+            count == 1 and "" or "s")) or "nothing to mail")
+    end
 end
 
 --- Draw the list from the last scan (`data`) and the view state (filter, folds,
@@ -2220,6 +2258,11 @@ Render = function()
 
     PaintMailButton(d)
     info.mailButton = mailButton and mailButton.label:GetText() or nil
+    -- QM-037: the footer note names the recipient; the button re-states its own
+    -- count. Both are display state (never a verdict), so /qm debug can quote
+    -- exactly what the footer says.
+    info.footNote = mailButton and rawget(mailButton, "note") and mailButton.note:GetText() or nil
+    info.mailEnabled = mailButton and mailButton:IsEnabled() and true or false
     -- QM-018: headers are pooled, so the drop outline has to be re-asked for on
     -- every draw (a header redrawn while an item was on the cursor keeps it).
     Main.SyncDropTargets()
@@ -2250,7 +2293,8 @@ Main.Refresh = Refresh
 
 --- What the last Render drew: { sections = { {key, verdict, label, to, count,
 --- collapsed} }, rowsShown, matched, filter, muted, summary, empty,
---- mailButton }. nil until the window has drawn once. Read-only, for /qm debug.
+--- mailButton, footNote, mailEnabled }. nil until the window has drawn once.
+--- Read-only, for /qm debug.
 function Main.LayoutInfo() return layout end
 
 --- True while the mailbox is what put the window up (QM-010). Read-only, for
@@ -2392,7 +2436,7 @@ local function StyleScrollBar(sf)
     if thumb then
         thumb:SetTexture(WHITE8X8)
         thumb:SetTexCoord(0, 1, 0, 1)
-        thumb:SetVertexColor(C.thumb[1], C.thumb[2], C.thumb[3], C.thumb[4])
+        ns.PaintTex(thumb, C.thumb)
         thumb:SetWidth(2)
 
         local function FitThumb()
@@ -2415,11 +2459,11 @@ local function StyleScrollBar(sf)
         if sb.HookScript then
             sb:HookScript("OnEnter", function()
                 thumb:SetWidth(4)
-                thumb:SetVertexColor(C.thumbHi[1], C.thumbHi[2], C.thumbHi[3], C.thumbHi[4])
+                ns.PaintTex(thumb, C.thumbHi)
             end)
             sb:HookScript("OnLeave", function()
                 thumb:SetWidth(2)
-                thumb:SetVertexColor(C.thumb[1], C.thumb[2], C.thumb[3], C.thumb[4])
+                ns.PaintTex(thumb, C.thumb)
             end)
             sb:HookScript("OnShow", FitThumb)
             pcall(sb.HookScript, sb, "OnMinMaxChanged", FitThumb)
@@ -2457,7 +2501,7 @@ function Main:Build()
     catch:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -px, -px)
     catch:SetHeight(px)
 
-    local headDiv = Solid(frame, "BORDER", 6, C.accentRule)
+    local headDiv = Solid(frame, "BORDER", 6, C.divider)
     headDiv:SetPoint("TOPLEFT", frame, "TOPLEFT", px, -HEAD_H)
     headDiv:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -px, -HEAD_H)
     headDiv:SetHeight(px)
@@ -2573,18 +2617,18 @@ function Main.BuildHeader()
     close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -8, -7)
     local closeHL = close:CreateTexture(nil, "HIGHLIGHT")
     closeHL:SetTexture(WHITE8X8)
-    closeHL:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
+    ns.PaintTex(closeHL, C.hover)
     closeHL:SetAllPoints(close)
     close.label = ns.FontString(close, nil, "OVERLAY", "GameFontNormal")
     close.label:SetPoint("CENTER", close, "CENTER", 0, 0)
     close.label:SetText("X")
-    close.label:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+    ns.PaintText(close.label, C.textDim)
     Shadow(close.label)
     close:SetScript("OnEnter", function(self)
-        self.label:SetTextColor(C.text[1], C.text[2], C.text[3])
+        ns.PaintText(self.label, C.text)
     end)
     close:SetScript("OnLeave", function(self)
-        self.label:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+        ns.PaintText(self.label, C.textDim)
     end)
     close:SetScript("OnMouseDown", function(self)
         self.label:SetPoint("CENTER", self, "CENTER", 0, -1)
@@ -2599,7 +2643,7 @@ function Main.BuildHeader()
     titleFS:SetPoint("RIGHT", close, "LEFT", -8, 0)
     titleFS:SetJustifyH("LEFT")
     titleFS:SetWordWrap(false)
-    titleFS:SetTextColor(C.text[1], C.text[2], C.text[3])
+    ns.PaintText(titleFS, C.text)
     Shadow(titleFS)
     titleFS:SetText("Quartermaster")
 
@@ -2614,7 +2658,7 @@ function Main.BuildHeader()
     hintFS:SetJustifyH("LEFT")
     hintFS:SetWordWrap(false)
     hintFS:SetText("Click a row to select " .. DOT .. " shift = range " .. DOT .. " drag onto a group to move")
-    hintFS:SetTextColor(C.textMuted[1], C.textMuted[2], C.textMuted[3])
+    ns.PaintText(hintFS, C.textMuted)
     Shadow(hintFS)
 
     -- Summary bar: one live line under the title (written by Render).
@@ -2625,7 +2669,7 @@ function Main.BuildHeader()
     summaryFS:SetJustifyH("LEFT")
     summaryFS:SetWordWrap(false)
     summaryFS:SetNonSpaceWrap(false)
-    summaryFS:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+    ns.PaintText(summaryFS, C.textDim)
     Shadow(summaryFS)
     summaryFS:SetText("")
 
@@ -2645,11 +2689,11 @@ function Main.BuildFilterRow(px)
     filterBox:SetTextInsets(6, 6, 0, 0)
     local fbBg = Solid(filterBox, "BACKGROUND", -4, C.footer)
     fbBg:SetAllPoints(filterBox)
-    AddBorder(filterBox, C.border, px)
+    AddBorder(filterBox, C.borderControl, px)
 
     filterHint = ns.FontString(filterBox, nil, "OVERLAY", "GameFontNormalSmall")
     filterHint:SetPoint("LEFT", filterBox, "LEFT", 6, 0)
-    filterHint:SetTextColor(C.textMuted[1], C.textMuted[2], C.textMuted[3])
+    ns.PaintText(filterHint, C.textMuted)
     filterHint:SetText("filter by name")
 
     local function SyncFilterHint()
@@ -2735,7 +2779,7 @@ function Main.BuildList()
     emptyFS:SetPoint("TOP", content, "TOP", 0, -36)
     emptyFS:SetWidth(CONTENT_W - 60)
     emptyFS:SetJustifyH("CENTER")
-    emptyFS:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+    ns.PaintText(emptyFS, C.textDim)
     Shadow(emptyFS)
     emptyFS:SetText("")
     emptyFS:Hide()
@@ -2762,7 +2806,7 @@ function Main.BuildBulkBar(px)
     bulkLabel:SetWidth(90)
     bulkLabel:SetJustifyH("LEFT")
     bulkLabel:SetWordWrap(false)
-    bulkLabel:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+    ns.PaintText(bulkLabel, C.textDim)
     Shadow(bulkLabel)
     bulkLabel:SetText("0 selected ->")
 
@@ -2774,11 +2818,11 @@ function Main.BuildBulkBar(px)
 
         local bBg = Solid(b, "BACKGROUND", -4, C.panelAlt)
         bBg:SetAllPoints(b)
-        AddBorder(b, C.border, px)
+        AddBorder(b, C.borderControl, px)
 
         local bHL = b:CreateTexture(nil, "HIGHLIGHT")
         bHL:SetTexture(WHITE8X8)
-        bHL:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
+        ns.PaintTex(bHL, C.hover)
         bHL:SetAllPoints(b)
 
         b.label = ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall")
@@ -2786,7 +2830,7 @@ function Main.BuildBulkBar(px)
         b.label:SetWidth(width - 8)
         b.label:SetJustifyH("CENTER")
         b.label:SetWordWrap(false)
-        b.label:SetTextColor(C.text[1], C.text[2], C.text[3])
+        ns.PaintText(b.label, C.text)
         Shadow(b.label)
         b.label:SetText(labelText)
 
@@ -2799,9 +2843,9 @@ function Main.BuildBulkBar(px)
             GameTooltip:SetOwner(self, "ANCHOR_TOP")
             GameTooltip:AddLine(labelText, C.text[1], C.text[2], C.text[3])
             if self.__disabledReason then
-                GameTooltip:AddLine(self.__disabledReason, C.textMuted[1], C.textMuted[2], C.textMuted[3])
+                GameTooltip:AddLine(self.__disabledReason, ns.Shade(C.textMuted))
             elseif tipLine then
-                GameTooltip:AddLine(tipLine, C.textDim[1], C.textDim[2], C.textDim[3])
+                GameTooltip:AddLine(tipLine, ns.Shade(C.textDim))
             end
             GameTooltip:Show()
         end)
@@ -2862,7 +2906,8 @@ end
 
 -- Part 6/6: the footer band and its buttons.
 function Main.BuildFooter(px)
-    -- 56px footer band with 1px top divider and flat 28px buttons.
+    -- 56px footer band with 1px top divider (QM-037 keeps the height: only the
+    -- controls inside it change).
     local footer = CreateFrame("Frame", nil, frame)
     footer:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", px, px)
     footer:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -px, px)
@@ -2876,17 +2921,28 @@ function Main.BuildFooter(px)
     footDiv:SetPoint("TOPRIGHT", footer, "TOPRIGHT", 0, 0)
     footDiv:SetHeight(px)
 
+    -- QM-037: the primary action's numbers live in UI/Skin.lua (the theme moves
+    -- them with the accent); this fallback keeps the file building without it,
+    -- like C above.
+    local ACT = (ns.Skin and ns.Skin.ACTION) or {
+        fill = 0.75, hover = 0.90, press = 0.65,
+        off = 0.11, offInk = 0.41, ghostInk = 0.70, size = 10.5, spacing = 0.63,
+    }
+
+    -- The secondary control (QM-037, the ghost): dark fill, white .30 outline,
+    -- white .70 text, 26px. The CTA is 32px, so it stands above this one without
+    -- a gradient (16001 has no texture gradients).
     local function Make(labelText, width, handler)
         local b = CreateFrame("Button", nil, footer)
-        b:SetSize(width, 28)
+        b:SetSize(width, 26)
 
         local bBg = Solid(b, "BACKGROUND", -4, C.panelAlt)
         bBg:SetAllPoints(b)
-        AddBorder(b, C.border, px)
+        AddBorder(b, C.borderControl, px)
 
         local bHL = b:CreateTexture(nil, "HIGHLIGHT")
         bHL:SetTexture(WHITE8X8)
-        bHL:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
+        ns.PaintTex(bHL, C.hover)
         bHL:SetAllPoints(b)
 
         b.label = ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall")
@@ -2894,7 +2950,7 @@ function Main.BuildFooter(px)
         b.label:SetWidth(width - 12)
         b.label:SetJustifyH("CENTER")
         b.label:SetWordWrap(false)
-        b.label:SetTextColor(C.text[1], C.text[2], C.text[3])
+        ns.PaintText(b.label, C.text, ACT.ghostInk)
         Shadow(b.label)
         b.label:SetText(labelText)
 
@@ -2908,47 +2964,125 @@ function Main.BuildFooter(px)
         return b
     end
 
-    -- QM-014: no Rescan button. Opening the window scans (OnShow -> Refresh ->
-    -- Judge:Verdicts -> Scan:All); BAG_UPDATE keeps it current while it is up, and
-    -- /qm rescan is still there for a forced pass.
-    mailButton = Make("Fill mail", 210, function() Main.FillMail() end)
+    -- Paint the CTA's surface for one step ("fill" / "hover" / "press"). A
+    -- disabled button always answers the disabled surface, whatever asked.
+    local function ActionStep(self, step)
+        local bg = rawget(self, "bg")
+        if not bg then return end
+        if type(self.IsEnabled) == "function" and not self:IsEnabled() then
+            ns.PaintTex(bg, C.text, ACT.off)
+            return
+        end
+        ns.PaintTex(bg, C.accent, ACT[step] or ACT.fill)
+    end
+
+    -- The one primary action: a filled accent rectangle (WHITE8X8, no art, no
+    -- border => radius 0) with the accent's own near-black ink (token onAccent),
+    -- uppercase and letterspaced at 10.5px. Hover .90, press .65. The state
+    -- itself (label text, enabled, disabled look) is PaintMailButton's.
+    local function MakeAction(width, handler)
+        local b = CreateFrame("Button", nil, footer)
+        b:SetSize(width, 32)
+
+        local bg = Solid(b, "BACKGROUND", -4, C.accent, ACT.fill)
+        bg:SetAllPoints(b)
+        rawset(b, "bg", bg)
+        rawset(b, "__primary", true)
+
+        b.label = ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall")
+        b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
+        b.label:SetWidth(width - 14)
+        b.label:SetJustifyH("CENTER")
+        b.label:SetWordWrap(false)
+        if ns.Skin and type(ns.Skin.ActionFont) == "function" then
+            ns.Skin.ActionFont(b.label, ACT.size)
+        else
+            -- No UI/Skin.lua: keep the template's face and flags, take the CTA's
+            -- size from ACT (the label is the one string whose size is a rule).
+            local face, _, flags = b.label:GetFont()
+            if type(face) == "string" and face ~= "" then
+                b.label:SetFont(face, ACT.size, flags or "")
+            end
+        end
+        -- FontString:SetSpacing takes PIXELS on 16001 (wow_api_search, flavor
+        -- forever), so the design language's .06em of a 10.5px label is 0.63.
+        if type(b.label.SetSpacing) == "function" then
+            b.label:SetSpacing(ACT.spacing)
+        end
+        ns.PaintText(b.label, C.onAccent or C.text)
+        b.label:SetText("FILL MAIL")
+
+        b:SetScript("OnEnter", function(self)
+            self.__step = "hover"
+            ActionStep(self, "hover")
+        end)
+        b:SetScript("OnLeave", function(self)
+            self.__step = nil
+            ActionStep(self, "fill")
+        end)
+        b:SetScript("OnMouseDown", function(self)
+            self.label:SetPoint("CENTER", self, "CENTER", 0, -1)
+            self.__step = "press"
+            ActionStep(self, "press")
+        end)
+        b:SetScript("OnMouseUp", function(self)
+            self.label:SetPoint("CENTER", self, "CENTER", 0, 0)
+            self.__step = "hover"
+            ActionStep(self, "hover")
+        end)
+        b:SetScript("OnClick", handler)
+        return b
+    end
+
+    -- QM-037: the footer is Fill (the CTA), Refresh (its ghost) and the mail
+    -- summary on the right. Settings and Copy debug left this band -- the tab
+    -- bar is the door to Settings (QM-032) and Copy debug is on that page.
+    mailButton = MakeAction(132, function() Main.FillMail() end)
     mailButton:SetPoint("LEFT", footer, "LEFT", 16, 0)
+
+    -- QM-014 took the old Rescan button away because opening the window already
+    -- scans and BAG_UPDATE keeps it current. QM-037 puts a ghost Refresh back for
+    -- the cases nothing fires for (a vendor sale, a trade, a mail the client did
+    -- not report): it is a redraw of the same path, not a second scanner.
+    local refreshButton = Make("REFRESH", 92, function() Refresh() end)
+    refreshButton:SetPoint("LEFT", mailButton, "RIGHT", 8, 0)
+    rawset(refreshButton, "__qmGhost", true)
+
     mailButton:SetScript("OnEnter", function(self)
+        self.__step = "hover"
+        ActionStep(self, "hover")
         if not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         local to = self.__to
         if to then
             GameTooltip:AddLine("Fill the Send Mail page for " .. to, C.text[1], C.text[2], C.text[3])
-            GameTooltip:AddLine(("%d item(s) for %s; one mail holds %d stack(s), the rest wait for the next press.")
-                :format(self.__count or 0, to, tonumber(Mail.ATTACHMENTS) or 12),
-                C.textDim[1], C.textDim[2], C.textDim[3])
+            GameTooltip:AddLine((("%d item(s) for %s; one mail holds %d stack(s), the rest wait for the next press.")
+                :format(self.__count or 0, to, tonumber(Mail.ATTACHMENTS) or 12)),
+                ns.Shade(C.textDim))
         else
             GameTooltip:AddLine("Nothing to mail right now", C.text[1], C.text[2], C.text[3])
         end
         if not MailboxOpen() then
-            GameTooltip:AddLine("No mailbox open (Fill mail needs one)", C.textDim[1], C.textDim[2], C.textDim[3])
+            GameTooltip:AddLine("No mailbox open (Fill mail needs one)", ns.Shade(C.textDim))
         end
         GameTooltip:Show()
     end)
-    mailButton:SetScript("OnLeave", function()
+    mailButton:SetScript("OnLeave", function(self)
+        self.__step = nil
+        ActionStep(self, "fill")
         if GameTooltip then GameTooltip:Hide() end
     end)
 
-    -- One settings page for everything (who is who + gold), from the window.
-    local whoBtn = Make("Settings", 96, function()
-        if ns.Settings and ns.Settings.Open then ns.Settings:Open() end
-    end)
-    whoBtn:SetPoint("LEFT", mailButton, "RIGHT", 8, 0)
-
-    -- The same state dump as /qm debug (QM-006): chat summary + copy window.
-    local debugBtn = Make("Copy debug", 96, function()
-        if ns.Debug and ns.Debug.Run then ns.Debug.Run() else ns.Print("debug module missing") end
-    end)
-    debugBtn:SetPoint("LEFT", whoBtn, "RIGHT", 8, 0)
-
-    -- QM-014: no separate Gold button. The gold ledger, both keep boxes and
-    -- "Mail the extra" all live on the settings page now, so "Who is who" (and
-    -- /qms, and /gold) reach them; the old button opened a window that is gone.
+    -- The mail summary, right aligned. Pinned between the ghost's right edge and
+    -- the footer's right edge, so no count on the CTA can ever push into it.
+    local note = ns.FontString(footer, "QuartermasterFooterNote", "OVERLAY", "GameFontNormalSmall")
+    note:SetPoint("LEFT", refreshButton, "RIGHT", 12, 0)
+    note:SetPoint("RIGHT", footer, "RIGHT", -16, 0)
+    note:SetJustifyH("RIGHT")
+    note:SetWordWrap(false)
+    ns.PaintText(note, C.textMuted)
+    note:SetText("")
+    rawset(mailButton, "note", note)
 end
 
 -- /qm test : run the addon against the live game and report PASS/FAIL to

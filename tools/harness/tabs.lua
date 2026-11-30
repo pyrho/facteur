@@ -427,20 +427,22 @@ local function run(files)
                 win():IsShown() == true and ns.Tabs.Current() == "items", ns.Tabs.Current())
         end
 
-        -- the footer Settings button inside the window (a flat button: its text is a FontString)
-        local footer
+        -- QM-037: the footer no longer carries a Settings button -- the tab bar
+        -- is the door (QM-032), and [1] above already pins the tab click. Here the
+        -- rule is the ABSENCE, with the tab bar as the positive control.
+        local footerSettings
         for _, f in ipairs(frames) do
             if rawget(f, "__kind") == "Button" and f.label and type(f.label.GetText) == "function"
                 and f.label:GetText() == "Settings" then
-                footer = f
+                footerSettings = f
             end
         end
-        check("[4] (the window's footer Settings button exists)", footer ~= nil)
-        if footer then
-            footer.__scripts.OnClick(footer)
-            check("[4] the footer Settings button lands on SETTINGS", ns.Tabs.Current() == "settings",
-                ns.Tabs.Current())
-        end
+        check("[4] no footer Settings button inside the window (the tab bar is the door)",
+            footerSettings == nil and tabButtons().settings ~= nil,
+            footerSettings and "still there")
+        local okTab, errTab = click(tabButtons().settings)
+        check("[4] ...and the SETTINGS tab still lands on SETTINGS",
+            okTab and ns.Tabs.Current() == "settings", errTab or ns.Tabs.Current())
 
         -- an entry point while the window is already up on ANOTHER tab switches it
         ns.Tabs.Select("gold")
@@ -467,15 +469,21 @@ local function run(files)
     do
         local ns = world(files)
         ns.Settings:Open()
-        check("[5] (SETTINGS up, the ledger shows the known toons)",
-            findText(settings(), "Nocturne") ~= nil and findText(settings(), "Mara-Zed") == nil)
+        -- QM-038: the purse readout left this page for the GOLD tab, so what a
+        -- tab switch has to repaint here is the keep amount, not a ledger.
+        check("[5] (SETTINGS up, the keep box is empty: nothing saved yet)",
+            _G.QuartermasterKeepGold ~= nil and _G.QuartermasterKeepGold:GetText() == "",
+            _G.QuartermasterKeepGold and _G.QuartermasterKeepGold:GetText())
+        check("[5] ...and no recorded purse is on this page any more (QM-038)",
+            findText(settings(), "(you)") == nil, tostring(findText(settings(), "(you)") or "-"))
 
         ns.Tabs.Select("items")
-        ns.db.gold["Mara-Zed"] = { copper = 777700, at = 2 }          -- changed while hidden
+        ns.Gold.SetKeep("777")                                        -- changed while hidden
         local r0 = ns.Tabs.Info().settingsRefreshes
         ns.Tabs.Select("settings")
-        check("[5] switching to SETTINGS repaints the page: a purse recorded while it was hidden is there",
-            findText(settings(), "Mara-Zed") ~= nil, tostring(findText(settings(), "Mara")))
+        check("[5] switching to SETTINGS repaints the page: a keep amount saved while it was hidden is there",
+            _G.QuartermasterKeepGold:GetText() == "777g",
+            _G.QuartermasterKeepGold and _G.QuartermasterKeepGold:GetText())
         check("[5] ...and the refresh counter moved by one", ns.Tabs.Info().settingsRefreshes == r0 + 1,
             ns.Tabs.Info().settingsRefreshes)
 
@@ -596,6 +604,56 @@ local function run(files)
         check("[8] the gold keep box and the per-toon keep box are on the page",
             _G.QuartermasterKeepGold ~= nil and _G.QuartermasterKeepToon ~= nil
             and rawget(_G.QuartermasterKeepGold, "__parent") == settings())
+        -- QM-038: the GOLD column keeps ONLY its two inputs. The per-character
+        -- ledger, the account total and the surplus sentence moved to the GOLD
+        -- tab, so this page must name no purse, print no total and render no
+        -- amount. The walk reads FontStrings only: the keep boxes' own text is
+        -- an EditBox value, which is the one gold string the page may show.
+        local pageText = {}
+        walk(settings(), function(w)
+            if rawget(w, "__kind") == "FontString" then
+                local t = w.GetText and w:GetText()
+                if type(t) == "string" and t ~= "" then pageText[#pageText + 1] = t end
+            end
+        end)
+        local function anyText(needle)
+            for _, t in ipairs(pageText) do if t:find(needle, 1, true) then return t end end
+            return nil
+        end
+        local function moneyText()
+            for _, t in ipairs(pageText) do
+                if t:find("%d+g") or t:find("%d+s") or t:find("%d+c") then return t end
+            end
+            return nil
+        end
+        check("[8] QM-038: the two keep labels are on the page (positive control)",
+            anyText("keep on each toon") ~= nil and anyText("keep on this toon") ~= nil,
+            table.concat(pageText, " | "))
+        check("[8] QM-038: no fontstring on the page renders a formatted gold value",
+            moneyText() == nil, tostring(moneyText()))
+        check("[8] QM-038: the money pattern is not vacuous",
+            ("178g 70s 50c"):find("%d+g") ~= nil and ("5s 3c"):find("%d+c") ~= nil)
+        check("[8] QM-038: no purse, total or surplus sentence is left on the page",
+            anyText("each character's purse") == nil and anyText("over the keep") == nil
+            and anyText("set a keep amount") == nil and anyText("set a bank alt above") == nil
+            and anyText("toon(s)") == nil and anyText("(you)") == nil
+            and anyText("no character recorded yet") == nil
+            and anyText("nothing is sent until") == nil,
+            table.concat(pageText, " | "))
+        -- QM-038 spec 4: the column shrank to fit. The keep rows sit just under
+        -- the header now (the ledger used to push them ~250px down) and they do
+        -- not overlap: a 52px pitch for a 22px box.
+        local function yOffset(w)
+            local pts = rawget(w, "__pts") or {}
+            return type(pts[1]) == "table" and type(pts[1][3]) == "number" and pts[1][3] or nil
+        end
+        local ay, ty = yOffset(_G.QuartermasterKeepGold), yOffset(_G.QuartermasterKeepToon)
+        check("[8] QM-038: the keep rows sit just under the GOLD header (no ledger-sized gap)",
+            ay ~= nil and ty ~= nil and ay >= -120 and ay <= -60 and ty < ay,
+            tostring(ay) .. " / " .. tostring(ty))
+        check("[8] QM-038: ...and the two rows do not overlap (52px pitch, 22px box)",
+            ay ~= nil and ty ~= nil and (ay - ty) == 52,
+            tostring(ay) .. " / " .. tostring(ty))
         -- QM-034 re-pin: the "Quest items: shown/hidden" switch is gone. The
         -- rule itself (a quest row is never drawn) is pinned in qm016.lua;
         -- this page-level check only proves no control mentions quest items,

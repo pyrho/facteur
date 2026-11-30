@@ -16,6 +16,19 @@
 --       works without ns.Skin.
 --   [5] events: PLAYER_LOGIN / PLAYER_MONEY / REGEN_ENABLED sample (ledger
 --       written first), a finished Fill samples, /qm debug prints goldgraph.
+--   [6] QM-039 data: the ledger behind `per`, the live toon refreshed, a toon
+--       never seen adds no key, total == sum(per) exactly, Bucket carries per,
+--       Gold.Ago / Gold.Seen.
+--   [7] QM-039 geometry: GoldGraph.Stack (segments sum to the bar, alphabetical,
+--       zero-copper has no band) and a legacy sample = one neutral band.
+--   [8] QM-039 drawing: a stacked bar draws one segment per toon, palette alphas
+--       by stable slot, the live toon on the accent, a cold toon at half alpha,
+--       the same order on a redraw.
+--   [9] QM-039 details: one row per toon of the newest sample, share sums to
+--       100%, "never" for an unseen toon, the summary line and the .41 footnote,
+--       and a legacy sample that is never rewritten.
+--  [10] QM-039 events: PLAYER_LOGOUT writes the ledger and takes no sample; a
+--       reveal refreshes it.
 
 unpack = unpack or table.unpack
 
@@ -98,7 +111,16 @@ local function instrument()
             t.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
             return t
         end
+        -- QM-039: text colours (the footnote's .41 step) are read back too
+        local cfs = w.CreateFontString
+        w.CreateFontString = function(self, ...)
+            local fs = cfs(self, ...)
+            fs.SetTextColor = function(s, r, g, b, a) rawset(s, "__tc", { r, g, b, a }) end
+            return fs
+        end
         w.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+        -- QM-040: the chip placement is a claim too (left of the range group)
+        w.SetPoint = function(s, ...) rawset(s, "__pt", { ... }) end
         return w
     end)
 end
@@ -126,7 +148,10 @@ local function world(files, opts)
     reset()
     frames = {}
     clock = opts.clock or T0
-    purse = 7777777
+    -- QM-039: the live purse matches this toon's ledger entry, the way a real
+    -- install leaves them after Gold.Record (a mismatch here would make the
+    -- sample's `per` disagree with the ledger for no code reason).
+    purse = 12345600
     chat = {}
     instrument()
     override("time", function() return clock end)
@@ -179,6 +204,22 @@ local function findText(frame, needle)
     end
 end
 
+--- Exact text match (QM-040: the footer also carries "min 1,000g 56s", so a
+--- substring search would find the footer before the axis label).
+local function textIs(frame, want)
+    for _, t in ipairs(texts(frame)) do
+        if t.text == want then return t.fs, t.text end
+    end
+end
+
+--- Exact text of a fontstring the page itself owns (not a chip's label, which
+--- can also read "0" -- QM-040).
+local function pageTextIs(frame, want)
+    for _, t in ipairs(texts(frame)) do
+        if t.text == want and rawget(t.fs, "__parent") == frame then return t.fs, t.text end
+    end
+end
+
 local function buttonIn(parent, label)
     for _, kid in ipairs(rawget(parent or {}, "__children") or {}) do
         if rawget(kid, "__kind") == "Button" and kid:GetText() == label then return kid end
@@ -203,14 +244,36 @@ local function press(btn)
     return pcall(btn.__scripts.OnClick, btn)
 end
 
---- The hit frames of the bars currently drawn, in slot order, with each bar's
---- texture height read back from what Paint actually set.
+--- QM-040: is this chip wearing its accent outline? ChipActive builds the four
+--- edges once and shows/hides them, so the state is readable.
+local function chipOn(chip)
+    local edges = type(chip) == "table" and rawget(chip, "__qmActive") or nil
+    if type(edges) ~= "table" or #edges == 0 then return false end
+    for _, e in ipairs(edges) do
+        if rawget(e, "__shown") ~= false then return true end
+    end
+    return false
+end
+
+--- The hit frames of the bars currently drawn, in slot order. QM-039: a bar is
+--- a stack, so its height is the SUM of its visible segment heights (which is
+--- what the geometry check is about) and `segs` carries each band's height,
+--- colour and visibility read back from what Paint actually set.
 local function drawnBars()
     local list = {}
     for _, f in ipairs(frames) do
         if rawget(f, "__bar") and rawget(f, "__shown") == true then
-            local tex = (rawget(f, "__children") or {})[1]
-            list[#list + 1] = { hit = f, tex = tex, h = tex and rawget(tex, "__size") and rawget(tex, "__size")[2] }
+            local segs, h = {}, 0
+            for _, kid in ipairs(rawget(f, "__children") or {}) do
+                if rawget(kid, "__kind") == "Texture" then
+                    local size = rawget(kid, "__size")
+                    local hh = size and size[2] or 0
+                    local shown = rawget(kid, "__shown") ~= false
+                    segs[#segs + 1] = { tex = kid, h = hh, shown = shown, vc = rawget(kid, "__vc") }
+                    if shown then h = h + hh end
+                end
+            end
+            list[#list + 1] = { hit = f, segs = segs, h = h }
         end
     end
     return list
@@ -290,12 +353,22 @@ local function run(files)
             and ns.db.goldHistory[720].t == capNow,
             ns.db.goldHistory[1].t .. "/" .. ns.db.goldHistory[720].t)
 
-        -- empty ledger
+        -- empty ledger. QM-039: the ledger is no longer the only source -- the
+        -- toon you are on is a purse the client can read, so an empty ledger
+        -- with a readable purse DOES sample. What still refuses is a purse
+        -- nobody knows: no record and GetMoney unreadable.
         local ns2 = world(files)
         ns2.db.gold = {}
-        local r10, why10 = ns2.Gold.Sample(T0)
+        local rLive = ns2.Gold.Sample(T0)
+        check("[1] an empty ledger still samples: the toon you are on is a known purse",
+            rLive ~= nil and rLive.per["Nocturne"] == 12345600 and rLive.total == 12345600, tostring(rLive))
+        local ns3 = world(files)
+        ns3.db.gold = {}
+        override("GetMoney", function() return nil end)
+        local r10, why10 = ns3.Gold.Sample(T0)
         check("[1] no known purse = no sample (not a row of zeros)",
-            r10 == nil and why10 == "empty" and (ns2.db.goldHistory == nil or #ns2.db.goldHistory == 0),
+            r10 == nil and why10 == "empty" and (ns3.db.goldHistory == nil or #ns3.db.goldHistory == 0)
+            and next(ns3.db.gold or {}) == nil,
             tostring(why10))
     end
 
@@ -357,7 +430,7 @@ local function run(files)
         local GG = ns.GoldGraph
         local bars = {}
         for i, v in ipairs({ 5, 9, 9, 40, 41, 100, 250 }) do bars[i] = { total = v } end
-        local h, lo, hi = GG.Heights(bars, 100, 2)
+        local h, lo, hi, floor, ceil = GG.Heights(bars, 100, 2, "min")
         local mono, nonneg = true, true
         for i = 1, #h do
             if h[i] < 0 then nonneg = false end
@@ -365,8 +438,16 @@ local function run(files)
         end
         check("[3] bar heights never decrease as the values rise, and never go negative",
             mono and nonneg and h[2] == h[3] and h[1] < h[2] and h[4] < h[5], table.concat(h, ","))
-        check("[3] the lowest bar is the minimum height and the tallest fills the plot",
-            h[1] == 2 and h[7] == 100 and lo == 5 and hi == 250, h[1] .. "/" .. h[7])
+        -- QM-040: the scale is the floor/ceiling pair, not the bare min/max
+        check("[3] the min axis floors 2% under the minimum and ceil(ing)s 2% over the maximum",
+            floor == 5 * 0.98 and ceil == 250 * 1.02, floor .. "/" .. ceil)
+        local function want(v) return 2 + (v - floor) / (ceil - floor) * 98 end
+        check("[3] every bar is its distance from the floor in that one scale, and never fills the plot",
+            math.abs(h[1] - want(5)) < 1e-9 and math.abs(h[4] - want(40)) < 1e-9
+            and math.abs(h[7] - want(250)) < 1e-9 and h[7] < 100,
+            h[1] .. "/" .. h[7])
+        check("[3] ...the lowest bar is a sliver just above the floor, the tallest just under the ceiling",
+            h[1] > 2 and h[1] < 4 and h[7] > 90 and h[7] < 100, h[1] .. "/" .. h[7])
 
         local flat = {}
         for i = 1, 6 do flat[i] = { total = 777 } end
@@ -447,16 +528,21 @@ local function run(files)
         end
         check("[4] the drawn bar heights rise strictly with the (rising) totals and none is negative",
             mono and nonneg, mono and "" or "not monotonic")
-        check("[4] the tallest drawn bar is the plot height",
-            bars[30].h == ns.GoldGraph.PLOT_H, tostring(bars[30].h))
+        check("[4] the tallest drawn bar is the ceiling's share of the plot, not the plot height", (function()
+            local GG = ns.GoldGraph
+            local floor, ceil = GG.Scale(10005600, 12905600, "min")
+            local want = 2 + (12905600 - floor) / (ceil - floor) * (GG.PLOT_H - 2)
+            return math.abs(bars[30].h - want) < 1e-6 and bars[30].h < GG.PLOT_H
+        end)(), tostring(bars[30].h))
         local _, empty2 = findText(win(), "Not enough history")
         local emptyFS2 = findText(win(), "Not enough history")
         check("[4] with data the empty-state text is hidden", emptyFS2 == nil or rawget(emptyFS2, "__shown") == false,
             tostring(empty2))
-        local _, maxLabel = findText(win(), "1,290g")
-        local _, minLabel = findText(win(), "1,000g")
-        check("[4] the axis labels carry max and min in gold",
-            maxLabel == "1,290g" and minLabel == "1,000g", tostring(maxLabel) .. "/" .. tostring(minLabel))
+        -- QM-040: the labels are the SCALE's ends (padded), not the bare min/max
+        local _, maxLabel = textIs(win(), "1,316g")
+        local _, minLabel = textIs(win(), "980g")
+        check("[4] the axis labels carry the padded ceiling and floor in gold (1,316g / 980g, min mode)",
+            maxLabel == "1,316g" and minLabel == "980g", tostring(maxLabel) .. "/" .. tostring(minLabel))
         local _, cur = findText(win(), "g ")
         check("[4] the title band carries the live account total (1,734g 56s)",
             findText(win(), "1,734g 56s") ~= nil, tostring(cur))
@@ -613,7 +699,452 @@ local function run(files)
             has(r.Debug.Build(), "goldgraph  : samples=0/720 oldest=- ago"))
     end
 
-    out(("\n%d passed, %d failure(s)"):format(passes, failures))
+    -- ====================================== [6] QM-039: the ledger and `per`
+    do
+        local ns = world(files)          -- ledger: Nocturne 12,345,600 · Brigid 5,000,000
+        local G = ns.Gold
+        purse = 2222222
+        clock = T0
+        local row = G.Sample(T0)
+        local want = 0
+        for _, c in pairs(row and row.per or {}) do want = want + c end
+        check("[6] a sample carries per: this toon refreshed live, the rest from the ledger",
+            row ~= nil and row.per ~= nil and row.per["Nocturne"] == 2222222
+            and row.per["Brigid"] == 5000000,
+            tostring(row and row.per and row.per["Nocturne"]))
+        check("[6] ...and its total is exactly the sum of per (not a separate read)",
+            row ~= nil and want == 7222222 and row.total == want,
+            tostring(row and row.total) .. "/" .. want)
+        check("[6] ...with chars counting the characters that contributed",
+            row ~= nil and row.chars == 2, tostring(row and row.chars))
+        check("[6] a toon the ledger never saw adds NO key (not a phantom zero)",
+            row ~= nil and row.per["Mara"] == nil and row.per["Ghost"] == nil)
+        purse = 999
+        local per = G.Per()
+        check("[6] Gold.Per() alone reads the ledger; the live purse is folded in on purpose",
+            per["Nocturne"] == 2222222 and per["Brigid"] == 5000000, tostring(per["Nocturne"]))
+        local live = G.Per(999)
+        check("[6] Gold.Per(live) refreshes only this character",
+            live["Nocturne"] == 999 and live["Brigid"] == 5000000, tostring(live["Nocturne"]))
+        local total, chars = G.Total()
+        check("[6] Gold.Total() is the same sum, live purse included", total == 999 + 5000000 and chars == 2,
+            total .. "/" .. chars)
+        local list, at, copper = G.Seen()
+        check("[6] Gold.Seen() lists the ledger alphabetically, with its timestamps",
+            #list == 2 and list[1] == "Brigid" and list[2] == "Nocturne"
+            and tonumber(at["Brigid"]) == 1 and copper["Nocturne"] == 2222222,
+            table.concat(list, ","))
+        check("[6] Gold.Ago: never / just now / 5m / 2h / 3d",
+            G.Ago(nil) == "never" and G.Ago(T0, T0) == "just now"
+            and G.Ago(T0 - 300, T0) == "5m ago" and G.Ago(T0 - 2 * HOUR, T0) == "2h ago"
+            and G.Ago(T0 - 3 * DAY, T0) == "3d ago",
+            G.Ago(T0 - 2 * HOUR, T0))
+        local many = {}
+        for i = 1, 40 do many[i] = { t = T0 + i * HOUR, total = i, chars = 2, per = { A = i } } end
+        local bucketed = G.Bucket(many, 4)
+        check("[6] Bucket keeps each bar's per (a bar is a row)",
+            #bucketed == 4 and bucketed[4].per ~= nil and bucketed[4].per["A"] == 40,
+            tostring(bucketed[4] and bucketed[4].per and bucketed[4].per["A"]))
+        check("[6] a cold toon stays in the ledger (never pruned)",
+            ns.db.gold["Brigid"] ~= nil and tonumber(ns.db.gold["Brigid"].copper) == 5000000,
+            tostring(ns.db.gold["Brigid"] and ns.db.gold["Brigid"].copper))
+    end
+
+    -- ==================================== [7] QM-039: the stack geometry
+    do
+        local ns = world(files)
+        local GG = ns.GoldGraph
+        local bar = { total = 3000000, per = { A = 1000000, B = 2000000, C = 0 } }
+        local segs = GG.Stack(bar, 200)
+        local sum = 0
+        for _, s in ipairs(segs) do sum = sum + s.h end
+        check("[7] one segment per character, bottom-up in alphabetical order",
+            #segs == 3 and segs[1].name == "A" and segs[2].name == "B" and segs[3].name == "C", #segs)
+        check("[7] the segment heights sum to the bar height within 1e-6",
+            math.abs(sum - 200) < 1e-6, sum)
+        check("[7] ...in proportion to each toon's copper",
+            math.abs(segs[1].h - 200 / 3) < 1e-6 and math.abs(segs[2].h - 400 / 3) < 1e-6,
+            segs[1].h .. "/" .. segs[2].h)
+        check("[7] a zero-copper toon gets no visible band", segs[3].h == 0, segs[3].h)
+        check("[7] ...and the segments stack without overlapping",
+            segs[1].y == 0 and math.abs(segs[2].y - segs[1].h) < 1e-9
+            and math.abs(segs[3].y + segs[3].h - 200) < 1e-6,
+            segs[2].y .. "/" .. segs[3].y)
+        local odd = GG.Stack({ total = 3, per = { A = 1, B = 1, C = 1 } }, 101)
+        local oddSum = 0
+        for _, s in ipairs(odd) do oddSum = oddSum + s.h end
+        check("[7] three equal purses still sum to an odd bar height exactly",
+            math.abs(oddSum - 101) < 1e-6, oddSum)
+        local zeros = GG.Stack({ total = 0, per = { A = 0, B = 0 } }, 60)
+        local zsum = 0
+        for _, s in ipairs(zeros) do zsum = zsum + s.h end
+        check("[7] an all-zero sample still fills its bar (no divide by zero)",
+            #zeros == 2 and math.abs(zsum - 60) < 1e-6, zsum)
+        local legacy = GG.Stack({ t = 1, total = 500000 }, 120)
+        check("[7] a sample written before QM-039 is exactly one neutral band",
+            #legacy == 1 and legacy[1].name == nil and legacy[1].h == 120, #legacy)
+        check("[7] ...and an empty per is the same single band",
+            #GG.Stack({ total = 5, per = {} }, 10) == 1)
+    end
+
+    -- ============================ [8]+[9] QM-039: drawing + the details list
+    do
+        local ns = world(files)
+        local GG = ns.GoldGraph
+        local now = clock
+        purse = 6000000
+        -- Nocturne is you (seen now), Brigid 2h ago, Mara 20d ago (cold in 7d),
+        -- Ghost was never seen at all (a ledger record with no timestamp).
+        ns.db.gold = {
+            Nocturne = { copper = 6000000, at = now },
+            Brigid = { copper = 3000000, at = now - 2 * HOUR },
+            Mara = { copper = 1000000, at = now - 20 * DAY },
+            Ghost = { copper = 0 },
+        }
+        local per = { Nocturne = 6000000, Brigid = 3000000, Mara = 1000000, Ghost = 0 }
+        local rows = {}
+        for i = 1, 3 do
+            rows[i] = { t = now - (3 - i) * HOUR, total = 10000000, chars = 4, per = per }
+        end
+        ns.db.goldHistory = rows
+        ns.Settings:Open()
+        ns.Tabs.Select("gold")
+        local bars = drawnBars()
+        check("[8] three samples in 7d draw three bars", #bars == 3, #bars)
+        local b = bars[1]
+        check("[8] a bar carries one segment per character (4 keys, one of them zero)", #b.segs == 4, #b.segs)
+        local visible = 0
+        for _, s in ipairs(b.segs) do if s.shown then visible = visible + 1 end end
+        check("[8] ...the zero-copper toon is a hidden band, not a drawn one", visible == 3, visible)
+        local segSum = 0
+        for _, s in ipairs(b.segs) do if s.shown then segSum = segSum + s.h end end
+        check("[8] ...and the drawn segments sum to the bar's own height",
+            math.abs(segSum - b.h) < 1e-6 and b.h > 0, segSum .. "/" .. b.h)
+        -- palette: alphabetical slots Brigid=1 .55, Ghost=2 .42, Mara=3 .30,
+        -- Nocturne=4 -> the accent (this is you)
+        local ar, ag, ab = ns.Skin.Accent()
+        check("[8] the first toon wears palette step 1 (.55)",
+            b.segs[1].vc and math.abs(b.segs[1].vc[4] - 0.55) < 1e-9, b.segs[1].vc and b.segs[1].vc[4])
+        check("[8] a toon not seen in the 7d window draws at HALF its step (.30 -> .15)",
+            b.segs[3].vc and math.abs(b.segs[3].vc[4] - 0.15) < 1e-9, b.segs[3].vc and b.segs[3].vc[4])
+        check("[8] the character you are on takes the accent, at the primary text alpha",
+            b.segs[4].vc ~= nil and math.abs(b.segs[4].vc[1] - ar) < 1e-6
+            and math.abs(b.segs[4].vc[2] - ag) < 1e-6 and math.abs(b.segs[4].vc[3] - ab) < 1e-6
+            and math.abs(b.segs[4].vc[4] - ns.Skin.TextAlpha("primary")) < 1e-9,
+            b.segs[4].vc and (b.segs[4].vc[1] .. "/" .. b.segs[4].vc[4]))
+        -- the ORDER is stable across a redraw (colour slots do not jump)
+        local before = {}
+        for k, s in ipairs(b.segs) do before[k] = s.vc and s.vc[4] end
+        ns.Tabs.Select("items")
+        ns.Tabs.Select("gold")
+        local again = drawnBars()[1]
+        local sameOrder = #again.segs == #b.segs
+        for k = 1, #before do
+            local vc = again.segs[k] and again.segs[k].vc
+            if not vc or math.abs(vc[4] - before[k]) > 1e-9 then sameOrder = false end
+        end
+        check("[8] a redraw keeps every toon on the same shade", sameOrder)
+
+        -- ---------------------------------------------------------- [9] details
+        local det = _G.QuartermasterGoldDetail
+        check("[9] the gold page has a details section of its own", det ~= nil)
+        local function detTexts()
+            local acc = {}
+            for _, t in ipairs(texts(det)) do
+                if type(t.text) == "string" and t.text ~= "" and rawget(t.fs, "__shown") ~= false then
+                    acc[#acc + 1] = { fs = t.fs, text = t.text }
+                end
+            end
+            return acc
+        end
+        local function detHas(needle)
+            for _, t in ipairs(detTexts()) do
+                if t.text:find(needle, 1, true) then return true end
+            end
+        end
+        local names = { Nocturne = true, Brigid = true, Mara = true, Ghost = true }
+        local nrows = 0
+        for _, t in ipairs(detTexts()) do if names[t.text] then nrows = nrows + 1 end end
+        check("[9] one row per toon of the newest sample", nrows == 4, nrows)
+        local shareSum, shares = 0, 0
+        for _, t in ipairs(detTexts()) do
+            local v = t.text:match("^(%d+%.%d)%%$")
+            if v then shareSum = shareSum + tonumber(v); shares = shares + 1 end
+        end
+        check("[9] the share column sums to 100% (+/-0.5)", shares == 4 and math.abs(shareSum - 100) <= 0.5,
+            shareSum .. "/" .. shares)
+        check("[9] ...with each toon's own share (60.0 / 30.0 / 10.0 / 0.0)",
+            detHas("60.0%") and detHas("30.0%") and detHas("10.0%") and detHas("0.0%"))
+        check("[9] the gold column carries that toon's last-known purse (600g / 300g / 100g / 0c)",
+            detHas("600g") and detHas("300g") and detHas("100g") and detHas("0c"))
+        check("[9] last seen: 'just now' for you, '2h ago', '20d ago', and 'never'",
+            detHas("just now") and detHas("2h ago") and detHas("20d ago") and detHas("never"))
+        check("[9] the summary line names the account total, the samples and the window",
+            detHas("account 1,000g · 3 samples · 7d"), (function()
+                local all = {}
+                for _, t in ipairs(detTexts()) do all[#all + 1] = t.text end
+                return table.concat(all, " | ")
+            end)())
+        local noteFS, noteText = findText(det, "account total is the sum")
+        check("[9] ...and the footnote says last-known gold", noteFS ~= nil
+            and noteText == GG.NOTE, tostring(noteText))
+        local noteCol = noteFS and rawget(noteFS, "__tc")
+        check("[9] ...in the .41 white step of the skin ramp",
+            noteCol ~= nil and math.abs(noteCol[4] - ns.Skin.T.textSection[4]) < 1e-9
+            and math.abs(noteCol[4] - 0.41) < 1e-9, noteCol and noteCol[4])
+        -- more toons than the section has rows: an overflow line, never a clip
+        local bigPer = {}
+        for i = 1, 9 do bigPer["Toon" .. i] = i * 100000 end
+        ns.db.goldHistory = {
+            { t = now - HOUR, total = 4500000, chars = 9, per = bigPer },
+            { t = now, total = 4500000, chars = 9, per = bigPer },
+        }
+        ns.Tabs.Select("items")
+        ns.Tabs.Select("gold")
+        local shownRows, more = 0, false
+        for _, t in ipairs(detTexts()) do
+            if t.text:match("^Toon%d$") then shownRows = shownRows + 1 end
+            if t.text:find("more toon", 1, true) then more = true end
+        end
+        check("[9] more toons than rows: the section caps and says so",
+            shownRows == GG.DET_MAX - 1 and more, shownRows)
+
+        -- ------------------------------------------- migration: an old sample
+        local ns2 = world(files)
+        local now2 = clock
+        ns2.db.goldHistory = {
+            { t = now2 - 2 * HOUR, total = 9000000, chars = 2 },
+            { t = now2 - HOUR, total = 9500000, chars = 2 },
+        }
+        ns2.Settings:Open()
+        ns2.Tabs.Select("gold")
+        local oldBars = drawnBars()
+        local oneBand = #oldBars == 2
+        for _, ob in ipairs(oldBars) do if #ob.segs ~= 1 then oneBand = false end end
+        check("[9] a history written before QM-039 draws one neutral band per bar", oneBand,
+            #oldBars .. "/" .. (#oldBars > 0 and #oldBars[1].segs or 0))
+        check("[9] ...and is never rewritten (no per added, totals untouched)",
+            ns2.db.goldHistory[1].per == nil and ns2.db.goldHistory[1].total == 9000000
+            and ns2.db.goldHistory[2].per == nil and ns2.db.goldHistory[2].total == 9500000)
+    end
+
+    -- ================================== [10] QM-039: the ledger's write points
+    do
+        local ns = world(files)
+        local boot = ns.GoldGraph.boot
+        purse = 777000
+        clock = T0 + 5 * HOUR
+        boot.__scripts.OnEvent(boot, "PLAYER_LOGOUT")
+        check("[10] PLAYER_LOGOUT writes this character's purse into the ledger",
+            ns.db.gold["Nocturne"] ~= nil and tonumber(ns.db.gold["Nocturne"].copper) == 777000
+            and tonumber(ns.db.gold["Nocturne"].at) == clock,
+            tostring(ns.db.gold["Nocturne"] and ns.db.gold["Nocturne"].copper))
+        check("[10] ...and takes no sample on the way out",
+            ns.db.goldHistory == nil or #ns.db.goldHistory == 0, #(ns.db.goldHistory or {}))
+        purse = 888000
+        ns.Settings:Open()
+        ns.Tabs.Select("gold")
+        check("[10] revealing the GOLD page refreshes the ledger too",
+            tonumber(ns.db.gold["Nocturne"].copper) == 888000,
+            tostring(ns.db.gold["Nocturne"] and ns.db.gold["Nocturne"].copper))
+        boot.__scripts.OnEvent(boot, "PLAYER_LOGIN")
+        local text = ns.Debug.Build()
+        check("[10] /qm debug prints the ledger size and the newest breakdown",
+            has(text, "total=sum(per) seen=2 per=") and has(text, "Nocturne=")
+            and has(text, "Brigid="), tostring(text:match("goldgraph  : ([^\n]*)")))
+        check("[10] ...saying the sample total is the sum of per",
+            has(text, "total=sum(per)"), tostring(text:match("goldgraph  : ([^\n]*)")))
+    end
+
+    -- ================================== [11] QM-040: the y-axis scale maths
+    do
+        local ns = world(files)
+        local GG = ns.GoldGraph
+        local floor, ceil, mode = GG.Scale(1000, 2000, "min")
+        check("[11] min mode floors at min * 0.98", floor == 1000 * 0.98, tostring(floor))
+        check("[11] min mode ceils at max * 1.02", ceil == 2000 * 1.02, tostring(ceil))
+        check("[11] ...and reports itself as 'min'", mode == "min", tostring(mode))
+        local f0, c0, m0 = GG.Scale(1000, 2000, "zero")
+        check("[11] 'zero' floors the same series at 0 and keeps the ceiling",
+            f0 == 0 and c0 == ceil and m0 == "zero", tostring(f0) .. "/" .. tostring(c0))
+        local fn, cn, mn = GG.Scale(1000, 2000, nil)
+        check("[11] a missing mode is min (a save from before QM-040 keeps today's look)",
+            fn == floor and cn == ceil and mn == "min", tostring(fn) .. "/" .. tostring(mn))
+        local fb, cb, mb = GG.Scale(1000, 2000, "banana")
+        check("[11] an unknown mode is min too -- never nil numbers, never a third scale",
+            fb == floor and cb == ceil and mb == "min", tostring(fb) .. "/" .. tostring(cb))
+
+        local ff, cf = GG.Scale(500, 500, "min")
+        check("[11] a flat series has a span in min mode (floor under, ceiling over)",
+            ff == 500 * 0.98 and cf == 500 * 1.02, tostring(ff) .. "/" .. tostring(cf))
+        local fz, cz = GG.Scale(500, 500, "zero")
+        check("[11] ...and in zero mode: floor 0, ceiling 2% over",
+            fz == 0 and cz == 500 * 1.02, tostring(fz) .. "/" .. tostring(cz))
+        local f00, c00 = GG.Scale(0, 0, "min")
+        local fz0, cz0 = GG.Scale(0, 0, "zero")
+        check("[11] an all-zero series still gets a positive span in BOTH modes (no divide by zero)",
+            c00 > f00 and cz0 > fz0 and fz0 == 0 and c00 == GG.FLAT_PAD,
+            tostring(f00) .. "/" .. tostring(c00) .. " | " .. tostring(fz0) .. "/" .. tostring(cz0))
+
+        local flat5 = {}
+        for i = 1, 5 do flat5[i] = { total = 5000000 } end
+        local mh = GG.Heights(flat5, 100, 2, "min")
+        local zh = GG.Heights(flat5, 100, 2, "zero")
+        local okm, okz = #mh == 5, #zh == 5
+        for i = 1, 5 do
+            if mh[i] ~= mh[i] or mh[i] <= 0 then okm = false end
+            if zh[i] ~= zh[i] or zh[i] <= 0 then okz = false end
+        end
+        check("[11] a flat series draws equal positive bars in min mode",
+            okm and mh[1] == mh[5], table.concat(mh, ","))
+        check("[11] ...and in zero mode", okz and zh[1] == zh[5], table.concat(zh, ","))
+        local zeros = { { total = 0 }, { total = 0 }, { total = 0 } }
+        local z0 = GG.Heights(zeros, 100, 2, "zero")
+        local m0h = GG.Heights(zeros, 100, 2, "min")
+        local ok0 = #z0 == 3 and #m0h == 3
+        for i = 1, 3 do
+            if z0[i] ~= z0[i] or z0[i] < 2 then ok0 = false end
+            if m0h[i] ~= m0h[i] or m0h[i] < 2 then ok0 = false end
+        end
+        check("[11] a series of zeros draws at the minimum height in both modes, never NaN", ok0,
+            table.concat(z0, ",") .. " | " .. table.concat(m0h, ","))
+
+        local series = {}
+        for i, v in ipairs({ 100, 200, 300 }) do series[i] = { total = v } end
+        local a = GG.Heights(series, 100, 2, "min")
+        local b = GG.Heights(series, 100, 2, "zero")
+        check("[11] zero mode lifts the low end of a rising series (the floor is 0)",
+            b[1] > a[1], a[1] .. " -> " .. b[1])
+        check("[11] ...and its tallest bar too (the same ceiling, a lower floor)", b[3] > a[3],
+            a[3] .. " -> " .. b[3])
+    end
+
+    -- ========================== [12] QM-040: the MIN | 0 switch in the header
+    do
+        local ns = world(files)
+        local GG = ns.GoldGraph
+        local now = clock
+        seedUi(ns, now)                 -- 30 hourly rows, 1,000.56g .. 1,290.56g
+        ns.Settings:Open()
+        ns.Tabs.Select("gold")
+        local page = win()
+        local frames0 = #frames
+        check("[12] no save key: the page builds in MIN with today's look",
+            GG.Axis() == "min" and GG.Info().axis == "min"
+            and GG.Info().floor == 10005600 * 0.98
+            and math.abs(GG.Info().ceiling - 12905600 * 1.02) < 1e-6,
+            tostring(GG.Info().axis) .. "/" .. tostring(GG.Info().floor))
+
+        local minChip, zeroChip = chipFor(page, "MIN"), chipFor(page, "0")
+        check("[12] the header row carries the two-state switch (MIN | 0)",
+            minChip ~= nil and zeroChip ~= nil, tostring(minChip) .. "/" .. tostring(zeroChip))
+        local chip7 = chipFor(page, "7d")
+        check("[12] ...same chip geometry as the range chips (38 x 18, square)",
+            minChip and zeroChip and rawget(minChip, "__size") and rawget(minChip, "__size")[1] == 38
+            and rawget(minChip, "__size")[2] == 18
+            and rawget(zeroChip, "__size")[1] == 38 and rawget(zeroChip, "__size")[2] == 18,
+            minChip and rawget(minChip, "__size") and table.concat(rawget(minChip, "__size"), "x"))
+        check("[12] ...placed LEFT of the range group, MIN then 0", (function()
+            local mp, zp, rp = rawget(minChip or {}, "__pt"), rawget(zeroChip or {}, "__pt"),
+                rawget(chip7 or {}, "__pt")
+            if type(mp) ~= "table" or type(zp) ~= "table" or type(rp) ~= "table" then return false end
+            return mp[4] < zp[4] and zp[4] < rp[4]     -- TOPRIGHT x offsets, more negative = further left
+        end)(), tostring(chip7 and chip7.__pt and chip7.__pt[4]))
+
+        local barsMin = drawnBars()
+        local drawsBefore = GG.Info().draws
+        check("[12] min mode: the accent marks MIN, not 0", chipOn(minChip) and not chipOn(zeroChip))
+        local _, labelMin = pageTextIs(page, "980g")
+        check("[12] ...the bottom label states the min mode's padded floor (980g)", labelMin == "980g",
+            tostring(labelMin))
+        local minBarMin = barsMin[1] and barsMin[1].h or 0
+        local maxBarMin = barsMin[30] and barsMin[30].h or 0
+
+        local okZ = press(zeroChip)
+        check("[12] pressing 0 writes ns.db.goldGraph.axis = 'zero'",
+            okZ and type(ns.db.goldGraph) == "table" and ns.db.goldGraph.axis == "zero",
+            tostring(type(ns.db.goldGraph) == "table" and ns.db.goldGraph.axis))
+        check("[12] ...redraws in place: one draw, the same page table, no new frame, no rebuild",
+            GG.Info().draws == drawsBefore + 1 and win() == page and #frames == frames0,
+            GG.Info().draws .. "/" .. #frames)
+        check("[12] ...the selected range survives the switch", GG.Info().range == "7d" and #drawnBars() == 30,
+            tostring(GG.Info().range) .. "/" .. #drawnBars())
+        check("[12] ...the floor is 0 and the ceiling is still max * 1.02",
+            GG.Info().floor == 0 and math.abs(GG.Info().ceiling - 12905600 * 1.02) < 1e-6,
+            tostring(GG.Info().floor) .. "/" .. tostring(GG.Info().ceiling))
+        local _, labelZero = pageTextIs(page, "0")
+        check("[12] ...the bottom label states the base: 0", labelZero == "0", tostring(labelZero))
+        check("[12] ...and the accent follows the switch", chipOn(zeroChip) and not chipOn(minChip))
+        local barsZero = drawnBars()
+        check("[12] zero mode draws the minimum bar off the floor, not as a sliver",
+            barsZero[1] and barsZero[1].h > minBarMin * 2, tostring(barsZero[1] and barsZero[1].h))
+        check("[12] ...and the tallest bar grows (the floor it no longer subtracts)",
+            barsZero[30] and barsZero[30].h > maxBarMin, tostring(barsZero[30] and barsZero[30].h))
+        check("[12] ...every segment still stacks to the bar's own height", (function()
+            local segSum = 0
+            for _, s in ipairs(barsZero[1] and barsZero[1].segs or {}) do
+                if s.shown then segSum = segSum + s.h end
+            end
+            return barsZero[1] ~= nil and math.abs(segSum - barsZero[1].h) < 1e-6
+        end)())
+
+        press(minChip)
+        check("[12] pressing MIN restores the padded floor and persists it",
+            ns.db.goldGraph.axis == "min" and GG.Info().floor == 10005600 * 0.98
+            and pageTextIs(page, "980g") ~= nil, tostring(GG.Info().floor))
+
+        -- a saved mode is read on BUILD (not only on click)
+        local ns2 = world(files)
+        ns2.db.goldGraph = { axis = "zero" }
+        seedUi(ns2, clock)
+        ns2.Settings:Open()
+        ns2.Tabs.Select("gold")
+        check("[12] a saved 'zero' is read on build: the first draw is already zero-based",
+            ns2.GoldGraph.Info().axis == "zero" and ns2.GoldGraph.Info().floor == 0
+            and pageTextIs(win(), "0") ~= nil,
+            tostring(ns2.GoldGraph.Info().axis) .. "/" .. tostring(ns2.GoldGraph.Info().floor))
+        local ns3 = world(files)
+        ns3.db.goldGraph = { axis = "nonsense" }
+        seedUi(ns3, clock)
+        ns3.Settings:Open()
+        ns3.Tabs.Select("gold")
+        check("[12] an unknown saved value builds in MIN", ns3.GoldGraph.Info().axis == "min"
+            and ns3.GoldGraph.Info().floor == 10005600 * 0.98,
+            tostring(ns3.GoldGraph.Info().axis))
+
+        -- flat and all-zero series draw through the real page in both modes
+        local ns4 = world(files)
+        local flat = {}
+        for i = 1, 10 do flat[i] = { t = clock - (10 - i) * HOUR, total = 5000000, chars = 1 } end
+        ns4.db.goldHistory = flat
+        ns4.Settings:Open()
+        ns4.Tabs.Select("gold")
+        local flatMin = drawnBars()
+        local okFlatMin = #flatMin == 10
+        for _, b in ipairs(flatMin) do if b.h ~= b.h or b.h <= 0 then okFlatMin = false end end
+        press(chipFor(win(), "0"))
+        local flatZero = drawnBars()
+        local okFlatZero = #flatZero == 10
+        for _, b in ipairs(flatZero) do if b.h ~= b.h or b.h <= 0 then okFlatZero = false end end
+        check("[12] a flat series draws in both modes (no divide by zero)",
+            okFlatMin and okFlatZero, #flatMin .. "/" .. #flatZero)
+
+        local zeros = {}
+        for i = 1, 10 do zeros[i] = { t = clock - (10 - i) * HOUR, total = 0, chars = 1 } end
+        ns4.db.goldHistory = zeros
+        ns4.Tabs.Select("items")
+        ns4.Tabs.Select("gold")            -- ns4 is still in zero mode
+        local zBars = drawnBars()
+        local okZ0 = #zBars == 10
+        for _, b in ipairs(zBars) do if b.h ~= b.h or b.h <= 0 then okZ0 = false end end
+        press(chipFor(win(), "MIN"))
+        local mBars = drawnBars()
+        local okM0 = #mBars == 10
+        for _, b in ipairs(mBars) do if b.h ~= b.h or b.h <= 0 then okM0 = false end end
+        check("[12] an all-zero series draws in both modes", okZ0 and okM0, #zBars .. "/" .. #mBars)
+    end
+
+    out((("\n%d passed, %d failure(s)"):format(passes, failures)))
     if failures > 0 then error("goldgraph failures: " .. failures) end
 end
 

@@ -448,7 +448,9 @@ local function run(files)
     local goldWin = _G.QuartermasterSettings
     check("/gold opens the settings page", goldWin and goldWin:IsShown() == true)
     check("the standalone gold window no longer exists", _G.QuartermasterGold == nil)
-    -- The ledger row for this character is drawn from the recorded purse.
+    -- QM-038: the settings page keeps the two keep inputs; the purse readout is
+    -- the GOLD tab's now. Prove the MOVE: no ledger row is left on this page,
+    -- and the graph page draws this character's purse.
     local foundRow
     for _, kid in ipairs(rawget(goldWin, "__children") or {}) do
         if kid.name and kid.name:GetText() and kid.name:GetText():find("Nocturne", 1, true)
@@ -456,7 +458,33 @@ local function run(files)
             foundRow = kid
         end
     end
-    check("the settings page lists this character's purse", foundRow ~= nil)
+    check("QM-038: the settings page draws no ledger row any more", foundRow == nil)
+    check("QM-038: ...positive control: the GOLD header is still on the page",
+        (function()
+            for _, kid in ipairs(rawget(goldWin, "__children") or {}) do
+                if rawget(kid, "__kind") == "FontString" and kid:GetText() == "GOLD" then return true end
+            end
+            return false
+        end)())
+    local function textsUnder(w, out)
+        out = out or {}
+        for _, kid in ipairs(rawget(w, "__children") or {}) do
+            local t = kid.GetText and kid:GetText()
+            if type(t) == "string" and t ~= "" then out[#out + 1] = t end
+            textsUnder(kid, out)
+        end
+        return out
+    end
+    ns.Tabs.Select("gold")
+    local graphWin = _G.QuartermasterGoldGraph
+    local foundPurse
+    if graphWin then
+        for _, t in ipairs(textsUnder(graphWin)) do
+            if t:find("Nocturne", 1, true) then foundPurse = t end
+        end
+    end
+    check("QM-038: the GOLD tab draws this character's ledger row", foundPurse ~= nil, tostring(foundPurse))
+    ns.Tabs.Select("settings")
     goldWin:Hide()
 
     -- ------------------------------------------- keep cap splits a stack (QM-004)

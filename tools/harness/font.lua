@@ -200,6 +200,16 @@ local TMPL = {
 }
 local TEMPLATE_FACE = _G.STUB_TEMPLATE_FONT   -- "Fonts\\FRIZQT__.TTF"
 
+-- QM-037: the Fill CTA's label is the ONE string whose size is a rule of its
+-- own (10.5px, uppercase, letterspaced). The audit recognises it by the button
+-- it labels -- that button carries __count, like every other suite finds it --
+-- and block [1] pins both the exemption and the value it carries.
+local function isActionLabel(fs)
+    local parent = rawget(fs, "__parent")
+    return type(parent) == "table" and rawget(parent, "__count") ~= nil
+end
+local ACTION_SIZE = 10.5    -- re-read from Skin.ACTION at the top of run()
+
 --- Read every fontstring back: how many, wrong face, wrong size, size spread.
 --- `list` defaults to everything QM has created so far; pass a subtree to audit
 --- one page (every fontstring under a frame).
@@ -215,6 +225,7 @@ local function audit(expected, list)
             wrongPath = wrongPath + 1
         end
         local want = TMPL[rawget(fs, "__tmpl")] or 12
+        if isActionLabel(fs) then want = ACTION_SIZE end
         if size ~= want then wrongSize = wrongSize + 1 end
         local n = tonumber(size) or 0
         sizes[n] = (sizes[n] or 0) + 1
@@ -237,6 +248,7 @@ local function run(files)
         local ns = world(files, function()
             override("EllesmereUI", { EXPRESSWAY = EUI })
         end)
+        ACTION_SIZE = tonumber(ns.Skin and ns.Skin.ACTION and ns.Skin.ACTION.size) or ACTION_SIZE
         local ok, err = pcall(ns.Main.Toggle, ns.Main)
         local total, wrongPath, wrongSize, spread, unreadable = audit(EUI)
         check("[1] the window builds with EllesmereUI present", ok and _G.QuartermasterFrame ~= nil, err)
@@ -244,8 +256,21 @@ local function run(files)
         check("[1] every fontstring carries EllesmereUI's EXPRESSWAY face", wrongPath == 0,
             ("%d of %d wrong; %s"):format(wrongPath, total, spread))
         check("[1] ...and no string was left without a readable face", unreadable == 0, unreadable)
-        check("[1] ...each at the size its Blizzard template gave it (family only)",
+        check("[1] ...each at its template's size, the CTA label alone at 10.5",
             wrongSize == 0, ("%d of %d; %s"):format(wrongSize, total, spread))
+        -- QM-037: the exemption is exactly one string and it carries the rule's
+        -- number -- a helper that re-sized the tree would make this wide.
+        local actionStrings = 0
+        for _, fs in ipairs(fontStrings()) do
+            if isActionLabel(fs) then
+                actionStrings = actionStrings + 1
+                local _, sz = fs:GetFont()
+                check("[1] the CTA label is the one string at Skin.ACTION.size",
+                    math.abs((tonumber(sz) or 0) - ACTION_SIZE) < 1e-6, sz)
+            end
+        end
+        check("[1] ...and exactly one string answers that rule (positive control)",
+            actionStrings == 1, actionStrings)
         -- Three distinct sizes are on the window (10 small / 12 normal / 16
         -- title): a helper that forced one size would collapse them.
         local sizes, distinct = {}, 0

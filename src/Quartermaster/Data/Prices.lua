@@ -28,6 +28,14 @@
 -- "gm<GetCurrentGameModeRecordID>-<UnitFactionGroup>" (CraftersJournal/Keys.lua,
 -- FromClient). This client's own key wins; only when CJ has no scan for it do we
 -- fall back to the newest scan of any house, and Prices.Source() says so.
+--
+-- QM-041: a SECOND source, as a FALLBACK only. CraftersJournal is the scan this
+-- addon's AH maths trusts, so it wins whenever it has the item; only when CJ has
+-- nothing does Auctionator's per-item last-seen minimum answer. The two numbers
+-- are never blended or averaged: one item, one source. The source travels with
+-- the price record as `source` ("CJ" | "Auctionator") and lands on the row as
+-- `priceSource`, so a window row and /qm debug can both say which answered.
+-- With Auctionator absent every call here degrades to nil and nothing changes.
 
 local _, ns = ...
 
@@ -38,6 +46,62 @@ local MIN_NET = 1000       -- 10s: below this the trip to the AH is not worth it
 local VENDOR_RATIO = 2     -- must beat vendoring by this factor to count (user decision 2026-11-29: 3 -> 2)
 
 local scan, scanKey, scanTime, scanHouse
+
+-- QM-041: the fallback source. Auctionator numbers live in a per-realm table it
+-- deserializes at load (AUCTIONATOR_PRICE_DATABASE, CBOR-packed), so it can only
+-- be read in game -- never from disk.
+local AUC_CALLER = "Quartermaster"   -- v357's InternalVerifyID only rejects a nil
+                                     -- or empty string (Source/API/Internal.lua:9):
+                                     -- there is NO registration step to perform.
+local AUC_STALE_DAYS = 7             -- older than a week, the row says its age
+
+--- Auctionator's last-scanned unit buyout for one item, plus how many DAYS old
+--- that price is (nil when it cannot be told). nil price when Auctionator is
+--- absent, knows nothing about the item, or throws inside either read -- a
+--- broken/older Auctionator must degrade to "no price", never error the judge.
+--- Read fresh on every call, not cached: a new Auctionator scan updates the
+--- database under us, and a cache would hide that for the session.
+local function AuctionatorUnit(itemID)
+    local auc = rawget(_G, "Auctionator")
+    if type(auc) ~= "table" then return nil end
+    local id = tonumber(itemID)
+    if not id or id <= 0 then return nil end
+
+    local price
+    -- 1. the public v1 API (Source/API/v1/GetAuctionPrice.lua:1). It ERRORS on a
+    --    non-number id (ComposeError -> error), hence the check above and the
+    --    pcall: a throw is "no price", not a broken judge.
+    local api = rawget(auc, "API")
+    local v1 = type(api) == "table" and rawget(api, "v1") or nil
+    local byID = type(v1) == "table" and rawget(v1, "GetAuctionPriceByItemID") or nil
+    if type(byID) == "function" then
+        local ok, value = pcall(byID, AUC_CALLER, id)
+        if ok then price = value end
+    end
+    -- 2. the database read the API wraps: no caller id, and it still answers
+    --    when an older/shaved Auctionator has no public v1 table.
+    local db = rawget(auc, "Database")
+    if type(price) ~= "number" and type(db) == "table" then
+        local get = rawget(db, "GetPrice") or db.GetPrice
+        if type(get) == "function" then
+            local ok, value = pcall(get, db, tostring(id))
+            if ok then price = value end
+        end
+    end
+    -- 0 is an empty slot, not a price (Auctionator seeds `.m` with 0); a string
+    -- id or the like is not a price either.
+    if type(price) ~= "number" or price ~= price or price <= 0 then return nil end
+
+    local age
+    if type(db) == "table" then
+        local getAge = rawget(db, "GetPriceAge") or db.GetPriceAge
+        if type(getAge) == "function" then
+            local ok, value = pcall(getAge, db, tostring(id))
+            if ok and type(value) == "number" and value == value and value >= 0 then age = value end
+        end
+    end
+    return math.floor(price + 0.5), age
+end
 
 --- The key Crafter's Journal files THIS client's auction house under, or nil
 --- when the client will not say (no game mode / no faction yet).
@@ -125,11 +189,19 @@ end
 --- What /qm debug prints, WITHOUT parsing anything: the packed scan is
 --- megabytes and Prices.Available()/Covered() would build the cache as a side
 --- effect. { source = "CraftersJournal"|"none", parsed = bool, entries = n|nil,
---- scanAgeDays = n|nil }. `parsed` false is the cold cache.
+--- scanAgeDays = n|nil, auctionator = bool, cj/auc/none = counts over the last
+--- judged pass }.
+--- `parsed` false is the cold cache.
 function Prices.Status()
+    local cj, auc, none = Prices.Tally()
+    local out = { parsed = scan ~= nil, auctionator = Prices.AuctionatorReady(),
+        cj = cj, auc = auc, none = none }
     local record = Track()
-    if not record then return { source = "none", parsed = false } end
-    local out = { source = "CraftersJournal", parsed = scan ~= nil }
+    if not record then
+        out.source = "none"
+        return out
+    end
+    out.source = "CraftersJournal"
     if scan then
         local n = 0
         for _ in pairs(scan) do n = n + 1 end
@@ -157,11 +229,81 @@ function Prices.Stats(itemID)
     return data[tonumber(itemID)]
 end
 
+-- QM-041: how many items the CURRENT pass priced from each source. Reset by
+-- Judge:Verdicts so /qm debug counts the bags as they were just judged.
+local tally = {}
+
+function Prices.ResetTally()
+    tally = {}
+end
+
+--- The counts behind the "cj=n auc=m none=k" part of the /qm debug line.
+function Prices.Tally()
+    local cj, auc, none = 0, 0, 0
+    for _, source in pairs(tally) do
+        if source == "CJ" then cj = cj + 1
+        elseif source == "Auctionator" then auc = auc + 1
+        else none = none + 1 end
+    end
+    return cj, auc, none
+end
+
+--- The unit price for ONE item and where it came from, or nil when no source has
+--- one: { unit = copper, source = "CJ"|"Auctionator", ageDays = days|nil }.
+--- PRIORITY (QM-041): CraftersJournal first -- it is the scan this addon's AH
+--- maths trusts -- and Auctionator only when CJ has nothing. The two numbers are
+--- never blended: one item, one source, one number.
+function Prices.Quote(itemID)
+    local id = tonumber(itemID)
+    if not id then return nil end
+    local entry = Prices.Stats(id)
+    if entry and entry.minUnit then
+        tally[id] = "CJ"
+        return { unit = math.floor(entry.minUnit + 0.5), source = "CJ" }
+    end
+    local unit, age = AuctionatorUnit(id)
+    if unit then
+        tally[id] = "Auctionator"
+        return { unit = unit, source = "Auctionator", ageDays = age }
+    end
+    tally[id] = "none"
+    return nil
+end
+
+--- Which source priced one item, or nil: "CJ" | "Auctionator".
+function Prices.Provenance(itemID)
+    local quote = Prices.Quote(itemID)
+    if not quote then return nil end
+    return quote.source
+end
+
+--- The sources QM actually asks, and which answered, for the "no price" reason:
+--- " (CJ -, Auctionator -)" / " (CJ 12c, Auctionator -)". A source that HAS a
+--- price but lost the AH rule still shows its number -- the row then says why it
+--- was left alone instead of pretending nothing was ever priced.
+function Prices.TriedText(itemID)
+    local id = tonumber(itemID)
+    local cj
+    local entry = id and Prices.Stats(id)
+    if entry and entry.minUnit then cj = Prices.Money(math.floor(entry.minUnit + 0.5)) end
+    local unit = id and AuctionatorUnit(id)
+    return (" (CJ %s, Auctionator %s)"):format(cj or "-", unit and Prices.Money(unit) or "-")
+end
+
+--- Whether Auctionator's price database is readable right now (it only becomes
+--- readable in game: the saved table is CBOR-packed per realm). Display only.
+function Prices.AuctionatorReady()
+    local auc = rawget(_G, "Auctionator")
+    if type(auc) ~= "table" then return false end
+    local ok, db = pcall(function() return auc.Database end)
+    return ok and type(db) == "table"
+end
+
 --- Copper buyout for ONE item, or nil when nothing is known.
 function Prices.Unit(itemID)
-    local entry = Prices.Stats(itemID)
-    if not entry or not entry.minUnit then return nil end
-    return math.floor(entry.minUnit + 0.5)
+    local quote = Prices.Quote(itemID)
+    if not quote then return nil end
+    return quote.unit
 end
 
 --- How many items the last scan covered (for the test line).
@@ -185,21 +327,24 @@ function Prices.Money(copper)
 end
 
 --- Worth the AH rather than the vendor?
---- returns worth(bool), netCopper, vendorCopper, unitCopper
---- (unit = the cheapest AH buyout for ONE item, nil when the scan has none;
---- the verdict text shows it so a manual price check reads the same number)
+--- returns worth(bool), netCopper, vendorCopper, unitCopper, source, ageDays
+--- (unit = the cheapest AH buyout for ONE item, nil when NO source has one;
+--- the verdict text shows it so a manual price check reads the same number).
+--- QM-041: `source` is "CJ" | "Auctionator" and rides through to the row, so the
+--- verdict never has to guess where its number came from.
 function Prices:Compare(entry)
     local count = tonumber(entry.count) or 1
     local unitVendor = tonumber(entry.sellPrice) or 0
     local vendor = unitVendor * count
 
-    local unit = Prices.Unit(entry.itemID)
-    if not unit then return false, nil, vendor, nil end
+    local quote = Prices.Quote(entry.itemID)
+    if not quote then return false, nil, vendor, nil end
+    local unit, source, ageDays = quote.unit, quote.source, quote.ageDays
 
     local net = math.floor(unit * count * AH_CUT)
-    if net < MIN_NET then return false, net, vendor, unit end
-    if vendor > 0 and net < vendor * VENDOR_RATIO then return false, net, vendor, unit end
-    return true, net, vendor, unit
+    if net < MIN_NET then return false, net, vendor, unit, source, ageDays end
+    if vendor > 0 and net < vendor * VENDOR_RATIO then return false, net, vendor, unit, source, ageDays end
+    return true, net, vendor, unit, source, ageDays
 end
 
 --- "3h" / "2d": how old the scan is, for the verdict text. nil when unknown.
@@ -211,18 +356,26 @@ function Prices.AgeText()
     return ("%dd"):format(math.floor(days))
 end
 
---- The tail of an AH verdict: " (78c ea, 3h)" = cheapest unit buyout in the
---- scan and how old that scan is; ", other AH" is added when CJ has no scan
---- for this client's own house and the prices are borrowed from another one.
---- "" when there is no unit price to show.
-function Prices.Detail(unit)
+--- The tail of an AH verdict: " (78c ea, 3h)" = cheapest unit buyout and how old
+--- that price is; ", other AH" is added when CJ has no scan for this client's
+--- own house and the prices are borrowed from another one.
+--- QM-041: an Auctionator price ages in DAYS (Auctionator.Database:GetPriceAge,
+--- Source/Database/Mixin.lua:183) and only says so past a week -- " (12s 34c ea,
+--- 9d old)". CJ's age display is untouched. "" when there is no unit price.
+function Prices.Detail(unit, source, ageDays)
     if type(unit) ~= "number" then return "" end
     local parts = { Prices.Money(unit) .. " ea" }
-    local age = Prices.AgeText()
-    if age then parts[#parts + 1] = age end
-    local ok, source = pcall(Prices.Source)
-    if ok and type(source) == "table" and source.wanted and not source.exact then
-        parts[#parts + 1] = "other AH"
+    if source == "Auctionator" then
+        if type(ageDays) == "number" and ageDays > AUC_STALE_DAYS then
+            parts[#parts + 1] = ("%dd old"):format(math.floor(ageDays))
+        end
+    else
+        local age = Prices.AgeText()
+        if age then parts[#parts + 1] = age end
+        local ok, src = pcall(Prices.Source)
+        if ok and type(src) == "table" and src.wanted and not src.exact then
+            parts[#parts + 1] = "other AH"
+        end
     end
     return " (" .. table.concat(parts, ", ") .. ")"
 end

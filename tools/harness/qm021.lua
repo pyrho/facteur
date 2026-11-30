@@ -25,6 +25,7 @@
 --       character takes it all, the second gets no row, nothing is invented.
 
 unpack = unpack or table.unpack
+local DOT = "\194\183"   -- U+00B7, the middle dot the CTA label carries (QM-037)
 
 local out = print
 local failures, passes = 0, 0
@@ -359,8 +360,10 @@ local function run(files)
         check("[2] press 1 is Nocturne's, one stack (the 6 split off the 20)",
             btn and btn.__to == NOCTURNE and btn.__count == 1,
             btn and (tostring(btn.__to) .. "/" .. tostring(btn.__count)))
-        check("[2] ...and the label says so",
-            has(ns.Main.LayoutInfo().mailButton, "Fill mail: Nocturne"), tostring(ns.Main.LayoutInfo().mailButton))
+        check("[2] ...and the label states the pile (count on the button, toon in the note)",
+            has(ns.Main.LayoutInfo().mailButton, "FILL " .. DOT)
+            and has(ns.Main.LayoutInfo().footNote, "to Nocturne"),
+            tostring(ns.Main.LayoutInfo().mailButton) .. " / " .. tostring(ns.Main.LayoutInfo().footNote))
 
         local sent = {}
         local realFill = ns.Mail.Fill

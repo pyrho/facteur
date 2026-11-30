@@ -127,7 +127,10 @@ local function run(files)
         type(hintElse) == "string" and hintElse:find("Mail the extra", 1, true) == nil,
         tostring(hintElse))
 
-    -- 5. The settings page carries the gold: ledger rows, both keep boxes.
+    -- 5. QM-038: the settings page keeps the two keep inputs only. The purse
+    -- readout (per-character ledger, account total, surplus sentence) is the
+    -- GOLD tab's now, so this block proves the page is clean AND that the
+    -- display was moved, not deleted: the graph page still names the purses.
     ns.db.gold = {
         ["Amelia Bankerson"] = { copper = 1787050 },
         ["Nocturne"] = { copper = 2500000 },
@@ -137,18 +140,49 @@ local function run(files)
     local win = _G.QuartermasterSettings
     check("qm014 [5]: the settings window builds", win ~= nil)
     local body = table.concat(texts(win), " | ")
-    check("qm014 [5]: the ledger shows a character and its exact purse",
-        body:find("Amelia Bankerson", 1, true) ~= nil and body:find("178g 70s 50c", 1, true) ~= nil,
-        body)
-    check("qm014 [5]: ...and marks this character as you",
-        body:find("Nocturne (you)", 1, true) ~= nil, body)
+    -- FontStrings only: the keep boxes' own text is an EditBox value (and the
+    -- bank alt box shows a toon NAME), so only fontstrings can be a ledger.
+    local function fontTexts(w, out, depth)
+        out, depth = out or {}, depth or 0
+        if depth > 6 then return out end
+        for _, kid in ipairs(rawget(w, "__children") or {}) do
+            if rawget(kid, "__kind") == "FontString" then
+                local t = kid.GetText and kid:GetText()
+                if type(t) == "string" and t ~= "" then out[#out + 1] = t end
+            end
+            fontTexts(kid, out, depth + 1)
+        end
+        return out
+    end
+    local function moneyText(list)
+        for _, t in ipairs(list) do
+            if t:find("%d+g") or t:find("%d+s") or t:find("%d+c") then return t end
+        end
+        return nil
+    end
+    check("qm014 [5]: QM-038: no fontstring on the settings page renders a gold value",
+        moneyText(fontTexts(win)) == nil, tostring(moneyText(fontTexts(win))))
+    check("qm014 [5]: ...the money pattern is not vacuous",
+        ("178g 70s 50c"):find("%d+g") ~= nil and ("50c"):find("%d+c") ~= nil)
+    check("qm014 [5]: ...and the ledger is not on this page any more",
+        body:find("Nocturne (you)", 1, true) == nil and body:find("178g 70s", 1, true) == nil
+        and body:find("over the keep", 1, true) == nil and body:find("toon(s)", 1, true) == nil, body)
+    check("qm014 [5]: ...positive control: both keep labels are still there",
+        body:find("keep on each toon", 1, true) ~= nil
+        and body:find("keep on this toon", 1, true) ~= nil, body)
     check("qm014 [5]: the account keep box shows the saved amount",
         _G.QuartermasterKeepGold and _G.QuartermasterKeepGold:GetText() == "100g",
         _G.QuartermasterKeepGold and _G.QuartermasterKeepGold:GetText())
     check("qm014 [5]: the per-toon keep box exists",
         _G.QuartermasterKeepToon ~= nil)
-    check("qm014 [5]: the gold section names the surplus rule",
-        body:find("over the keep", 1, true) ~= nil, body)
+    -- The readout's new home: the GOLD tab's details section.
+    ns.Tabs.Select("gold")
+    local gpage = _G.QuartermasterGoldGraph
+    check("qm014 [5]: QM-038: the GOLD tab is where the purses are drawn",
+        gpage ~= nil and hasText(gpage, "Nocturne") ~= nil
+        and hasText(gpage, "178g 70s") ~= nil,
+        tostring(hasText(gpage, "Nocturne")) .. " / " .. tostring(hasText(gpage, "178g 70s")))
+    ns.Tabs.Select("settings")
 
     -- 6. No dead buttons anywhere: no "Mail the extra", no "Rescan".
     check("qm014 [6]: no Mail the extra button on the settings page",
@@ -158,8 +192,8 @@ local function run(files)
     check("qm014 [6]: the main window builds", mainWin ~= nil)
     -- Control: the footer really is readable, so the two "no ..." checks below
     -- cannot pass by walking nothing.
-    check("qm014 [6]: the footer is readable (Fill mail is there)",
-        hasText(mainWin, "Fill mail") ~= nil, tostring(hasText(mainWin, "Fill mail")))
+    check("qm014 [6]: the footer is readable (the Fill CTA is there)",
+        hasText(mainWin, "FILL") ~= nil, tostring(hasText(mainWin, "FILL")))
     check("qm014 [6]: no Rescan button on the main window",
         hasText(mainWin, "Rescan") == nil, tostring(hasText(mainWin, "Rescan")))
     check("qm014 [6]: no Mail the extra button on the main window",

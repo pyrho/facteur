@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""mutate-qm035.py -- prove the QM-035 checks are not vacuous.
+
+QM-035: Quartermaster subscribes to EllesmereUI's skin contract (accent, panel,
+font, OnLooksChanged) and repaints live, with no palette literal outside the
+one fallback table in UI/Skin.lua.
+
+Each mutant copies src/Quartermaster into scratch/qm-mut/qm035-<n>, changes ONE
+thing, and runs euitheme.lua (the suite that owns the promise). A mutant counts
+as CAUGHT only when a real ``FAIL`` line naming the expected check appears;
+``0 PASS / 0 FAIL`` is SUITE-DID-NOT-RUN and a pattern that no longer exists is
+INVALID -- never "caught". The first three mutants are the ones the card names:
+(i) no pcall around a reader, (ii) colour cached and never refreshed on
+OnLooksChanged, (iii) a hardcoded accent literal outside the fallback table.
+
+    python3 tools/harness/mutate-qm035.py [--keep]
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+REPO = r"C:\Users\black\wow-addons\quartermaster"
+SRC = os.path.join(REPO, "src", "Quartermaster")
+HARNESS = os.path.join(REPO, "tools", "harness")
+SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
+NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
+MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
+MUTROOT = os.path.join(SCRATCH, "qm-mut")
+SUITE = "euitheme.lua"
+
+MAIN = os.path.join("UI", "Main.lua")
+SKIN = os.path.join("UI", "Skin.lua")
+EUI = os.path.join("UI", "Eui.lua")
+
+# (name, file, original, replacement, expected FAIL text, what it breaks)
+MUTANTS = [
+    ("i no-pcall-on-the-accent-reader", SKIN,
+     "        local ok, r, g, b = pcall(s.GetAccentColor)\n        if ok and IsNum(r)",
+     "        local ok, r, g, b = true, s.GetAccentColor()   -- MUTANT: no pcall\n        if ok and IsNum(r)",
+     "[4] throwing readers never propagate",
+     "an erroring reader escapes Skin.Accent() and takes the skin callback with it"),
+    ("ii refresh-never-wired", EUI,
+     "pcall(S.OnLooksChanged, function() RefreshTheme() end)",
+     "pcall(S.OnLooksChanged, function() end)   -- MUTANT: the colour is cached for good",
+     "[3] the active tab's bar is now green, no reload",
+     "OnLooksChanged fires and nothing repaints"),
+    ("iii hardcoded-accent-literal", SKIN,
+     '    Put("accent", ar, ag, ab, FB.accent[4])',
+     '    Put("accent", 0.345, 0.651, 1.0, FB.accent[4])   -- MUTANT: the accent is ours again',
+     "[6] no `0.x, 0.y` colour literal outside the fallback table in Skin.lua",
+     "a palette literal outside the fallback table (also kills every live-accent check)"),
+    ("iv section-header-back-to-plain", MAIN,
+     "ns.PaintText(h.label, C.accent)",
+     "ns.PaintText(h.label, C.textSection)",
+     "[2] the section header label IS the accent",
+     "the section header drops the accent again (QM-036 decision B: it wears it)"),
+    ("v fill-is-not-primary", MAIN,
+     "AddBorder(b, primary and C.accent or C.borderControl, px)",
+     "AddBorder(b, C.borderControl, px)",
+     "[1] the Fill mail button's outline is the fake accent (primary action)",
+     "the primary action loses its accent outline"),
+    ("vi two-refreshes-per-change", EUI,
+     "pcall(S.OnLooksChanged, function() RefreshTheme() end)",
+     "pcall(S.OnLooksChanged, function() RefreshTheme(); RefreshTheme() end)",
+     "[3] it ran ONE refresh for the whole change",
+     "one theme change repaints twice (not batched)"),
+    ("vii fonts-not-reapplied", SKIN,
+     "        Skin.RefreshFonts()\n        for i = 1, #refreshHooks do",
+     "        for i = 1, #refreshHooks do",
+     "[3] every fontstring followed the font change",
+     "the repaint skips the font"),
+    ("viii panel-ignored", SKIN,
+     "    if live then\n        Put(\"bg\", pr, pg, pb, pa)",
+     "    if false then\n        Put(\"bg\", pr, pg, pb, pa)",
+     "[1] the live tokens were rewritten (accent, panel)",
+     "the panel reader is never used"),
+    ("ix S.GetFont-ignored", SKIN,
+     'if s and type(s.GetFont) == "function" then',
+     'if false and type(s.GetFont) == "function" then',
+     "[1] Skin.FontPath() is the fake path",
+     "the contract's font reader is skipped"),
+    ("x header-underline-is-accent", SKIN,
+     '    local rule = Solid(h, "BORDER", 9, T.divider)',
+     '    local rule = Solid(h, "BORDER", 9, T.accent)',
+     "[2] the header's underline is a hairline, not the accent",
+     "the section underline wears the accent"),
+    ("xi textures-forgotten", SKIN,
+     "    boundTex[tex] = name and { name, alpha } or nil\n    return tex",
+     "    boundTex[tex] = nil\n    return tex",
+     "[3] the active tab's bar is now green, no reload",
+     "painted textures are not remembered, so a refresh has nothing to repaint"),
+    ("xii wrong-type-accepted", SKIN,
+     "        if ok and IsNum(r) and IsNum(g) and IsNum(b) then return r, g, b end",
+     "        if ok then return r, g, b end",
+     "[4] wrong-typed values (strings, booleans, numbers as a font) fall back too",
+     "the type check on the accent reader is gone"),
+]
+
+
+def run_suite(addon_dir):
+    env = dict(os.environ)
+    env["PATH"] = NODE + os.pathsep + env.get("PATH", "")
+    env["NODE_PATH"] = MODULES
+    proc = subprocess.run(
+        ["node", "run.js", addon_dir.replace("/", "\\"), "harness.lua", SUITE],
+        cwd=HARNESS, env=env, capture_output=True, text=True, timeout=600)
+    return proc.stdout + proc.stderr
+
+
+def score(out_text):
+    passes = sum(1 for l in out_text.splitlines() if l.startswith("PASS"))
+    fails = [l for l in out_text.splitlines() if l.startswith("FAIL")]
+    return passes, fails
+
+
+def main():
+    keep = "--keep" in sys.argv
+    os.makedirs(MUTROOT, exist_ok=True)
+
+    base_dir = os.path.join(MUTROOT, "qm035-base")
+    if os.path.isdir(base_dir):
+        shutil.rmtree(base_dir)
+    shutil.copytree(SRC, base_dir)
+    base_pass, base_fail = score(run_suite(base_dir))
+    print("baseline %-12s %d PASS / %d FAIL" % (SUITE, base_pass, len(base_fail)))
+    if base_fail or base_pass == 0:
+        print("BASELINE IS NOT GREEN -- refusing to score mutants")
+        for line in base_fail[:5]:
+            print("   " + line[:160])
+        return 2
+    if not keep:
+        shutil.rmtree(base_dir, ignore_errors=True)
+
+    caught = 0
+    missed = []
+    for i, (name, rel, old, new, expect, why) in enumerate(MUTANTS, 1):
+        work = os.path.join(MUTROOT, "qm035-%02d" % i)
+        if os.path.isdir(work):
+            shutil.rmtree(work)
+        shutil.copytree(SRC, work)
+        path = os.path.join(work, rel)
+        with open(path, "r", encoding="utf-8", newline="") as fh:
+            text = fh.read()
+        if old not in text:
+            print("%-34s INVALID  (pattern not found in %s)" % (name, rel))
+            missed.append(name)
+            continue
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text.replace(old, new, 1))
+
+        out_text = run_suite(work)
+        passes, fails = score(out_text)
+        if passes == 0 and not fails:
+            print("%-34s SUITE-DID-NOT-RUN  (%s)" % (name, why))
+            tail = out_text.strip().splitlines()
+            if tail:
+                print("   " + tail[-1][:200])
+            missed.append(name)
+            continue
+        named = [l for l in fails if expect in l]
+        if named:
+            caught += 1
+            print("%-34s CAUGHT  %-3d FAIL  named: %s" % (name, len(fails), named[0][:120]))
+        elif fails:
+            print("%-34s WRONG-FAIL (%d) -- expected %r, got: %s"
+                  % (name, len(fails), expect, fails[0][:110]))
+            for line in fails[:3]:
+                print("     " + line[:150])
+            missed.append(name)
+        else:
+            if "RUN error" in out_text:
+                print("%-34s RUN-ERROR (%d PASS, no named FAIL) -- the suite aborted: %s"
+                      % (name, passes, [l for l in out_text.splitlines() if "RUN error" in l][0][:140]))
+            else:
+                print("%-34s SURVIVED (%d PASS) -- %s" % (name, passes, why))
+            missed.append(name)
+        if not keep:
+            shutil.rmtree(work, ignore_errors=True)
+
+    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    if missed:
+        print("not caught: " + ", ".join(missed))
+    return 0 if caught == len(MUTANTS) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

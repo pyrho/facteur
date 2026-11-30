@@ -87,7 +87,7 @@ local state = { rows = {}, shown = false, side = nil, lastSale = nil, sold = 0,
 local function Solid(parent, layer, sublevel, col, alpha)
     local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil, math.max(-8, math.min(7, sublevel or 0)))
     t:SetTexture(WHITE8X8)
-    t:SetVertexColor(col[1], col[2], col[3], alpha or col[4] or 1)
+    ns.PaintTex(t, col, alpha)
     return t
 end
 
@@ -252,13 +252,13 @@ local function Build()
     titleFS:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -10)
     titleFS:SetWordWrap(false)
     titleFS:SetNonSpaceWrap(false)
-    titleFS:SetTextColor(C.text[1], C.text[2], C.text[3])
+    ns.PaintText(titleFS, C.text)
 
     subFS = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     subFS:SetPoint("RIGHT", frame, "RIGHT", -PAD, -10)
     subFS:SetWordWrap(false)
     subFS:SetNonSpaceWrap(false)
-    subFS:SetTextColor(C.textMuted[1], C.textMuted[2], C.textMuted[3])
+    ns.PaintText(subFS, C.textMuted)
 
     scroll = CreateFrame("ScrollFrame", "QuartermasterVendorScroll", frame)
     scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -(HEAD_H + 1))
@@ -285,7 +285,7 @@ local function Build()
     emptyFS:SetWidth(PANEL_W - 2 * PAD)
     emptyFS:SetJustifyH("LEFT")
     emptyFS:SetWordWrap(true)
-    emptyFS:SetTextColor(C.textMuted[1], C.textMuted[2], C.textMuted[3])
+    ns.PaintText(emptyFS, C.textMuted)
     emptyFS:SetText("Nothing to sell. Every stack in your bags is judged keep, "
         .. "mail, AH or look.")
     emptyFS:Hide()
@@ -294,7 +294,7 @@ local function Build()
     hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", PAD, 7)
     hintFS:SetWordWrap(false)
     hintFS:SetNonSpaceWrap(false)
-    hintFS:SetTextColor(C.textMuted[1], C.textMuted[2], C.textMuted[3])
+    ns.PaintText(hintFS, C.textMuted)
     hintFS:SetText("Click a row to sell one stack")
 
     return frame
@@ -314,7 +314,7 @@ local function RowAt(i)
 
     local hl = row:CreateTexture(nil, "HIGHLIGHT")
     hl:SetTexture(WHITE8X8)
-    hl:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
+    ns.PaintTex(hl, C.hover)
     hl:SetAllPoints(row)
 
     row.iconBorder = Solid(row, "BORDER", 0, { 1, 1, 1, 1 })
@@ -331,14 +331,14 @@ local function RowAt(i)
     row.label:SetJustifyH("LEFT")
     row.label:SetWordWrap(false)
     row.label:SetNonSpaceWrap(false)
-    row.label:SetTextColor(C.text[1], C.text[2], C.text[3])
+    ns.PaintText(row.label, C.text)
 
     row.value = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
     row.value:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2, -4)
     row.value:SetJustifyH("RIGHT")
     row.value:SetWordWrap(false)
     row.value:SetNonSpaceWrap(false)
-    row.value:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
+    ns.PaintText(row.value, C.textDim)
 
     row.hint = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
     row.hint:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -1)
@@ -346,7 +346,7 @@ local function RowAt(i)
     row.hint:SetJustifyH("LEFT")
     row.hint:SetWordWrap(false)
     row.hint:SetNonSpaceWrap(false)
-    row.hint:SetTextColor(C.textMuted[1], C.textMuted[2], C.textMuted[3])
+    ns.PaintText(row.hint, C.textMuted)
 
     row:SetScript("OnEnter", function(self)
         local e = self.__entry
@@ -359,13 +359,13 @@ local function RowAt(i)
         end
         -- QM-025: the right-click is the fast undo of an automatic verdict.
         GameTooltip:AddLine("Click: sell one stack",
-            C.textDim[1], C.textDim[2], C.textDim[3])
+            ns.Shade(C.textDim))
         GameTooltip:AddLine("Right-click: keep it (stop offering it here)",
-            C.textDim[1], C.textDim[2], C.textDim[3])
+            ns.Shade(C.textDim))
         -- Keeping writes SavedVariables only: no client call, so it is the one
         -- row action that works mid-fight.
         GameTooltip:AddLine("Works in combat (it never touches the vendor)",
-            C.textMuted[1], C.textMuted[2], C.textMuted[3])
+            ns.Shade(C.textMuted))
         GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function()

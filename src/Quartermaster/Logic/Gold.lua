@@ -54,10 +54,23 @@ function Gold.BoxMoney(copper)
 end
 
 --- Write this character's purse into the ledger. Returns the copper read.
-function Gold.Record()
+--- `copper` lets a caller that already read the purse hand it over instead of
+--- asking GetMoney twice (QM-039's sampler does).
+---
+--- QM-039: ns.db.gold IS the per-toon ledger the gold chart stacks: one
+--- last-known purse + the epoch it was seen, per character name, never pruned
+--- (a toon seen once keeps its band forever). No second ledger was added: a
+--- parallel copy would drift from the one the keep rule and the who-is-who
+--- boxes already read.
+function Gold.Record(copper)
     local name = (ns.PlayerName and ns.PlayerName()) or ""
     if name == "" then return nil end
-    local money = tonumber(ns.Call("GetMoney")) or 0
+    local money = tonumber(copper)
+    if not money then money = tonumber(ns.Call("GetMoney")) end
+    -- An unreadable purse writes nothing: a made-up 0 would put a character in
+    -- the ledger with no gold and no way to tell it apart from a real empty one.
+    if not money then return nil end
+    money = math.floor(money)
     if type(ns.db.gold) ~= "table" then ns.db.gold = {} end
     ns.db.gold[name] = {
         copper = money,
@@ -247,6 +260,13 @@ end
 --   * 720 rows (HISTORY_MAX): 720 hourly rows = exactly 30 days, so the "30d"
 --     chip is the full store and "all" is 30 days at most.
 -- No backfill is possible: the ledger only knows what each toon last reported.
+--
+-- QM-039: every row also carries `per` = { [toonName] = copper }, the breakdown
+-- the chart stacks -- this toon refreshed from the live purse, every other one
+-- from the ledger. `total` is exactly the sum of `per` (Gold.SumPer), so the
+-- stacked bar and the number above it are the same quantity. Rows written
+-- before 0.25.0 have no `per`: they keep their own `total` and draw as one
+-- neutral band, and nothing ever rewrites them.
 -- ---------------------------------------------------------------------------
 
 Gold.SAMPLE_GAP = 15 * 60          -- seconds between two samples
@@ -269,21 +289,88 @@ local function Epoch()
     return (type(time) == "function") and time() or 0
 end
 
---- The account total in copper and how many characters contributed. A record
---- without a numeric copper (or a character with no record at all) adds 0 and
---- does not count -- the tooltip's "N characters" must be the ones that did.
-function Gold.Total()
-    local total, chars = 0, 0
+--- QM-039: one sample's per-character breakdown, name -> copper.
+--- The ledger (ns.db.gold) read as a flat map, with THIS character refreshed
+--- from the purse it carries right now -- the client can only read the money of
+--- the character that is logged in, so every other toon's number is the last
+--- one it reported. A toon the ledger never saw has NO key (not a zero).
+function Gold.Per(charCopper)
+    local per = {}
     if type(ns.db) == "table" and type(ns.db.gold) == "table" then
-        for _, record in pairs(ns.db.gold) do
+        for name, record in pairs(ns.db.gold) do
             local copper = type(record) == "table" and tonumber(record.copper) or nil
-            if copper then
-                total = total + copper
-                chars = chars + 1
+            if type(name) == "string" and name ~= "" and copper then
+                per[name] = math.floor(copper)
             end
         end
     end
+    local me = (ns.PlayerName and ns.PlayerName()) or ""
+    local mine = tonumber(charCopper)
+    if me ~= "" and mine then per[me] = math.floor(mine) end
+    return per
+end
+
+--- The copper total and the number of characters behind a `per` map. Every
+--- sample's `total` is exactly this sum, so the stacked bar and the number in
+--- the title band cannot disagree (QM-039).
+function Gold.SumPer(per)
+    local total, chars = 0, 0
+    if type(per) == "table" then
+        for _, copper in pairs(per) do
+            local c = tonumber(copper)
+            if c then total = total + c; chars = chars + 1 end
+        end
+    end
     return total, chars
+end
+
+--- The ledger read for drawing: the character names ALPHABETICALLY (a stable
+--- order, so a toon keeps its colour slot between redraws), each one's
+--- last-seen epoch, and each one's last-known copper.
+--- Returns list, at, copper.
+function Gold.Seen()
+    local list, at, copper = {}, {}, {}
+    if type(ns.db) == "table" and type(ns.db.gold) == "table" then
+        for name, record in pairs(ns.db.gold) do
+            if type(name) == "string" and name ~= "" then
+                list[#list + 1] = name
+                if type(record) == "table" then
+                    at[name] = tonumber(record.at)
+                    copper[name] = tonumber(record.copper)
+                end
+            end
+        end
+        table.sort(list, function(a, b)
+            local la, lb = a:lower(), b:lower()
+            if la == lb then return a < b end
+            return la < lb
+        end)
+    end
+    return list, at, copper
+end
+
+--- "just now" / "5m ago" / "2h ago" / "3d ago", and "never" when the toon was
+--- never seen (no timestamp at all).
+function Gold.Ago(t, now)
+    t = tonumber(t)
+    if not t then return "never" end
+    now = tonumber(now) or Epoch()
+    local d = now - t
+    if d < 0 then d = 0 end
+    if d < 60 then return "just now" end
+    if d < 3600 then return ("%dm ago"):format(math.floor(d / 60)) end
+    if d < 86400 then return ("%dh ago"):format(math.floor(d / 3600)) end
+    return ("%dd ago"):format(math.floor(d / 86400))
+end
+
+--- The account total in copper and how many characters contributed.
+--- QM-039: this is now the sum of the same `per` map a sample carries --
+--- each character's last-known purse plus the live one of the toon you are on.
+--- The number the chart stacks and the number in the title band are one number.
+--- A record without a numeric copper (or a character with no record at all)
+--- adds 0 and does not count.
+function Gold.Total()
+    return Gold.SumPer(Gold.Per(tonumber(ns.Call("GetMoney"))))
 end
 
 --- Take one sample of the account total. Dot-declared like the rest of this
@@ -300,7 +387,12 @@ function Gold.Sample(now, second)
         info.combat, info.last, Gold.pendingCombat = info.combat + 1, "combat", true
         return nil, "combat"
     end
-    local total, chars = Gold.Total()
+    -- QM-039: the ledger takes this character's live purse on every tick, then
+    -- the sample's `per` is built from it. `total` is the exact sum of `per`.
+    local money = tonumber(ns.Call("GetMoney"))
+    if money then Gold.Record(money) end
+    local per = Gold.Per(money)
+    local total, chars = Gold.SumPer(per)
     if chars == 0 then
         info.empty, info.last = info.empty + 1, "empty"
         return nil, "empty"
@@ -314,7 +406,7 @@ function Gold.Sample(now, second)
         return nil, "rate"
     end
     Gold.pendingCombat = false
-    local row = { t = now, total = total, chars = chars }
+    local row = { t = now, total = total, chars = chars, per = per }
     local how = "new"
     if lastT and math.floor(now / Gold.ROLLUP) == math.floor(lastT / Gold.ROLLUP) then
         hist[#hist] = row            -- same clock hour: replace, never append
@@ -361,7 +453,8 @@ end
 --- Downsample `rows` to at most `n` bars. Rows are cut into `n` contiguous runs
 --- by position and each run is drawn as its LAST row (the closing balance), so
 --- the final bar is always the final value. `merged` says how many rows a bar
---- stands for. n >= #rows returns every row unchanged.
+--- stands for. n >= #rows returns every row unchanged. `per` rides along: a bar
+--- is a row, and a row's breakdown is part of what it says (QM-039).
 function Gold.Bucket(rows, n)
     local out = {}
     rows = type(rows) == "table" and rows or {}
@@ -370,7 +463,7 @@ function Gold.Bucket(rows, n)
     if n < 1 or count == 0 then return out end
     if count <= n then
         for i, row in ipairs(rows) do
-            out[i] = { t = row.t, total = row.total, chars = row.chars, merged = 1 }
+            out[i] = { t = row.t, total = row.total, chars = row.chars, per = row.per, merged = 1 }
         end
         return out
     end
@@ -379,7 +472,8 @@ function Gold.Bucket(rows, n)
         local upto = math.floor(i * count / n)
         if upto < from then upto = from end
         local row = rows[upto]
-        out[#out + 1] = { t = row.t, total = row.total, chars = row.chars, merged = upto - from + 1 }
+        out[#out + 1] = { t = row.t, total = row.total, chars = row.chars, per = row.per,
+            merged = upto - from + 1 }
         from = upto + 1
     end
     return out

@@ -4,7 +4,7 @@
 
 local _, ns = ...
 
-ns.version = "0.24.0"
+ns.version = "0.25.0"
 
 -- The account-wide save. TOC declares QuartermasterDB.
 ns.db = _G.QuartermasterDB or {}
@@ -271,6 +271,53 @@ function ns.FontString(parent, name, layer, template, size, flags)
         return skin.Font(fs, size, flags)
     end
     return fs
+end
+
+--- QM-035: paint a fontstring / texture from a Skin token table (Skin.T.text,
+--- C.textDim, ...) and have the skin remember it, so a theme change repaints it
+--- without a rebuild. Without UI/Skin.lua they paint once, exactly as a plain
+--- SetTextColor / SetVertexColor would. Live here (not in the UI files) so a
+--- call site costs no new local -- `ns` is already an upvalue everywhere.
+function ns.PaintText(fs, col, alpha)
+    local skin = ns.Skin
+    if type(skin) == "table" and type(skin.Text) == "function" then
+        return skin.Text(fs, col, alpha)
+    end
+    fs:SetTextColor(col[1], col[2], col[3], alpha or col[4] or 1)
+    return fs
+end
+
+-- The plain greys the text-only pages (settings, debug menu, debug dump) wore
+-- before the skin owned them. Only read when UI/Skin.lua is not loaded.
+local PLAIN_INK = {
+    text      = { 0.95, 0.95, 0.97, 1 },
+    textDim   = { 0.70, 0.70, 0.70, 1 },
+    textMuted = { 0.55, 0.55, 0.55, 1 },
+}
+
+--- A text token table by name ("text", "textDim", "textMuted"): the live skin
+--- token when the skin is there, else the plain grey it replaced.
+function ns.Ink(name)
+    local skin = ns.Skin
+    local T = type(skin) == "table" and skin.T or nil
+    return (type(T) == "table" and T[name]) or PLAIN_INK[name] or PLAIN_INK.text
+end
+
+--- r, g, b of a token as a tooltip line wants it (AddLine takes no alpha): the
+--- token's white-plus-alpha flattened onto the tooltip's dark ground, so a dim
+--- line stays dimmer than a primary one.
+function ns.Shade(col)
+    local a = col[4] or 1
+    return col[1] * a, col[2] * a, col[3] * a
+end
+
+function ns.PaintTex(tex, col, alpha)
+    local skin = ns.Skin
+    if type(skin) == "table" and type(skin.Tint) == "function" then
+        return skin.Tint(tex, col, alpha)
+    end
+    tex:SetVertexColor(col[1], col[2], col[3], alpha or col[4] or 1)
+    return tex
 end
 
 --- QM-030: the one close-button factory -- a plain Button (no template) with a
