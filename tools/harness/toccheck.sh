@@ -9,6 +9,9 @@
 #      ## Title: <Folder>, ## SavedVariables: <Folder>DB. WoW names the saved
 #      file after the folder and the global after the toc line, so a mismatch
 #      silently orphans the database.
+#   4. every load line is LOADABLE (QM-056): Lua or XML only. A texture line
+#      (Media\FacteurIcon32.tga) is handed to the code loader and takes the
+#      whole addon down with it -- textures are drawn by path from Lua.
 #
 # Usage:  bash tools/harness/toccheck.sh [src dir]
 #         (default: the repo's src/Facteur)
@@ -38,6 +41,14 @@ while IFS= read -r line; do
     [ -z "$line" ] && continue
     case "$line" in \#*) continue ;; esac
     rel="${line//\\//}"
+    # QM-056 (4th rule): a toc line names something the client LOADS, i.e. Lua
+    # or XML. A texture line (Media\FacteurIcon32.tga) is not loadable -- the
+    # client hands it to the Lua loader and the whole addon fails to load.
+    # Textures are drawn by path from Lua instead; keep them out of the toc.
+    case "${rel,,}" in
+        *.lua|*.xml) ;;
+        *) echo "FAIL  the toc lists a file the client cannot load: $rel (only .lua/.xml load)"; bad=1 ;;
+    esac
     [ -f "$DIR/$rel" ] || { echo "FAIL  listed in the toc, missing on disk: $rel"; bad=1; }
 done < "$TOC"
 

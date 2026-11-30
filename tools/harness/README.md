@@ -54,5 +54,12 @@ run from the repo. Nothing here touches the game install.
   `Main.Refresh` and `ns.ApplyVerdict`. `mutate-ux2.sh <tag>` breaks 28 lines in scratch copies; all 28 must
   FAIL the suite. The stub hides every child when a parent hides and never re-shows it: do not assert
   `IsShown()` on children of a frame the addon hides at build time (the bulk bar buttons, the hint).
+- `media.lua`: the addon's own mark on the minimap button (QM-056; replaces RUN, run it on its own):
+  `node run.js <repo>/src/Facteur harness.lua media.lua`. Asserts the icon texture path, that the
+  Blizzard ring/border overlays stay hidden (one border, one owner), and parses the shipped
+  `Media/FacteurIcon32.tga` as 32x32/32-bit/type 2. fengari has no `io.open`, so `run.js` hands the
+  suite every text file (`SRC_TEXT`) and the texture bytes as hex (`MEDIA_HEX`).  `mutate-qm056.py`
+  breaks one thing per copy (4 mutants: old ICON, ring shown again, missing .tga, a Media line in the
+  toc); all 4 must be caught.
 - fengari runs 5.3, WoW runs 5.1: number formatting differs (`100` vs `100.0`), so UI text must
   not rely on `tostring(float)`.

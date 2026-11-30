@@ -3,12 +3,14 @@
 -- who-is-who window. Its angle is remembered, and it drags around the ring the
 -- way every other addon's does.
 --
--- Self-contained on purpose: no LibDataBroker, no external texture, no
--- dependency on any other addon's minimap handling.
+-- Self-contained on purpose: no LibDataBroker, no borrowed icon, no
+-- dependency on any other addon's minimap handling. The mark ships with the
+-- addon (Media\FacteurIcon32.tga, drawn by path -- textures are never listed
+-- in the toc, which only names loadable Lua).
 
 local _, ns = ...
 
-local ICON = "Interface\\Icons\\INV_Misc_Bag_08"
+local ICON = "Interface\\AddOns\\Facteur\\Media\\FacteurIcon32"
 local BORDER = "Interface\\Minimap\\MiniMap-TrackingBorder"
 local RING = "Interface\\Minimap\\UI-Minimap-Background"
 local GLOW = "Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight"
@@ -48,22 +50,31 @@ function ns.MinimapButton()
     button:RegisterForClicks("AnyUp")
     button:RegisterForDrag("LeftButton")
 
+    -- QM-056: one border, one owner. The mark carries its own black rim, so
+    -- Blizzard's minimap ring and tracking border would draw a SECOND ring
+    -- around it -- the same doubled-glyph shape the player reported on the
+    -- close button. Both are still built (a flat icon can turn them back on)
+    -- but stay hidden; the HIGHLIGHT glow is the only overlay left.
     local ring = button:CreateTexture(nil, "BACKGROUND")
     ring:SetTexture(RING)
     ring:SetSize(52, 52)
     ring:SetPoint("CENTER", 0, 0)
+    ring:Hide()
 
     local icon = button:CreateTexture(nil, "ARTWORK")
     icon:SetTexture(ICON)
-    icon:SetSize(20, 20)
+    -- the art is 32x32 and the button is 32x32: draw it 1:1 and keep every
+    -- pixel. The old 0.07 SetTexCoord inset trimmed Blizzard's icon frame; on
+    -- the mark it would eat the rim that is the point.
+    icon:SetSize(32, 32)
     icon:SetPoint("CENTER", 0, 1)
-    icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
     button.icon = icon
 
     local border = button:CreateTexture(nil, "OVERLAY")
     border:SetTexture(BORDER)
     border:SetSize(54, 54)
     border:SetPoint("TOPLEFT", -2, 2)
+    border:Hide()
 
     local glow = button:CreateTexture(nil, "HIGHLIGHT")
     glow:SetTexture(GLOW)

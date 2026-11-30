@@ -19,7 +19,7 @@
 -- we read back the fontstrings those lines landed in.
 --
 -- Its line format (enUS, GetCoinTextureString), left/right of one double line:
---   left : "  |TInterface\Icons\INV_Enchant_Dust_Small:0|t |cff1eff00Greater Magic Essence|r"
+--   left : "  |T<dust texture>:0|t |cff1eff00Greater Magic Essence|r"
 --   right: "75% (1-2) x |TInterface\MoneyFrame\UI-GoldIcon:0:0:2:0|t 12"
 -- The percentage and the coin ICONS are locale independent, so both the
 -- probability and the unit price parse on any client; the material NAME is
