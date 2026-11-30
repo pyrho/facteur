@@ -27,10 +27,12 @@ local boxes = {}
 -- them when money changes, not only when the window is built.
 local ledgerRows, accountBox, toonBox, goldStatus, goldTotal, goldTitle = {}, nil, nil, nil, nil, nil
 
-local FRAME_W, FRAME_H = 700, 600
+local FRAME_W, FRAME_H = 700, 620   -- QM-023: +20 for the notes line above the role boxes
 local HEAD_H = 38                    -- title band, same height as /qm's
 local FOOT_H = 96                    -- footer band behind the bottom buttons
-local ROW_TOP, ROW_STEP = 96, 28
+-- QM-023: the first role box sits 16px lower than it used to, to make room for
+-- the one-line "profession routing is off" note above them.
+local ROW_TOP, ROW_STEP = 112, 28
 local LIST_W, LIST_ROW_H = 210, 20
 local LIST_MAX = 6
 
@@ -382,6 +384,22 @@ local function BuildGold()
     -- QM-013: the same accent underline as WHO IS WHO.
     if ns.Skin then ns.Skin.TitleRule(frame, goldTitle) end
 
+    -- QM-026: the gold-over-time graph, one button away. UI/GoldGraph.lua loads
+    -- AFTER this file (toc order), so the module is read at CLICK time.
+    local graphBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    graphBtn:SetSize(56, 20)
+    graphBtn:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -20, -72)
+    graphBtn:SetText("Graph")
+    graphBtn:SetScript("OnClick", function()
+        local graph = ns.GoldGraph
+        if type(graph) == "table" and type(graph.Toggle) == "function" then
+            graph.Toggle()
+        else
+            ns.Print("gold graph module not loaded (UI/GoldGraph.lua)")
+        end
+    end)
+    ns.Eui.Button(graphBtn)
+
     local sub = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     sub:SetPoint("TOPLEFT", COL_G, -94)
     sub:SetText("each character's purse, richest first")
@@ -482,7 +500,7 @@ local FLOOR_STEP = 20
 local floorUI = { rows = {} }
 
 local function FloorItemName(id)
-    local name = ns.Call("GetItemInfo", id)
+    local name = ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, id)
     if type(name) == "string" and name ~= "" then return name end
     return "item " .. tostring(id)
 end
@@ -668,6 +686,14 @@ function Settings:Build()
     frame:SetScript("OnHide", function()
         HideList()
         for _, box in pairs(boxes) do box:ClearFocus() end
+        -- QM-028: the debug copy window is opened from this page's "Copy debug"
+        -- button and is NOT in UISpecialFrames any more (one ESC used to close
+        -- the page, the dump and the /qm window together), so the page owns it:
+        -- hiding the page takes the dump with it. Looked up at hide time --
+        -- Logic/Debug.lua is loaded before this file but builds the window
+        -- lazily, so a nil module at build time is normal.
+        local dbg = ns.Debug
+        if type(dbg) == "table" and type(dbg.Hide) == "function" then pcall(dbg.Hide) end
     end)
 
     local close = CreateFrame("Button", nil, frame, "UIMenuButtonStretchTemplate")
@@ -702,6 +728,14 @@ function Settings:Build()
     -- QM-013: a one-pixel accent underline, the same treatment the /qm section
     -- headers wear (the label itself is QM-008's, untouched).
     if ns.Skin then ns.Skin.TitleRule(frame, whoTitle) end
+
+    -- QM-023: the roles are still stored and still drive the bank alt, the
+    -- floor roster and the mail candidates -- but they no longer route a
+    -- material anywhere. One line says so, above the boxes.
+    local note = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    note:SetPoint("TOPLEFT", 20, -96)
+    note:SetText("Profession routing is off - materials go to the auction house.")
+    note:SetTextColor(0.55, 0.55, 0.55)
 
     listRows = {}
     local y = ROW_TOP
@@ -879,8 +913,30 @@ function Settings:Build()
     end)
     ns.Eui.Button(debugBtn)
 
+    -- QM-022: the diagnostics menu -- Dump / Mail / Self-test with their copy
+    -- buttons, so none of it needs a slash line typed. UI/DebugMenu.lua loads
+    -- AFTER this file (toc order), so the module is looked up at CLICK time and
+    -- nothing is touched at load: a missing module says so instead of throwing
+    -- while the page is built.
+    local diagBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    diagBtn:SetSize(110, 22)
+    diagBtn:SetPoint("BOTTOMRIGHT", -178, 68)
+    diagBtn:SetText("Diagnostics")
+    diagBtn:SetScript("OnClick", function(self)
+        local menu = ns.DebugMenu
+        if type(menu) == "table" and type(menu.Toggle) == "function" then
+            menu:Toggle(self)
+        else
+            ns.Print("diagnostics module not loaded (UI/DebugMenu.lua)")
+        end
+    end)
+    ns.Eui.Button(diagBtn)
+
     frame:Hide()
-    ns.EscClose("QuartermasterSettings")
+    -- QM-028 / the 0.19.5 rule: NOT in UISpecialFrames. CloseSpecialWindows()
+    -- hides EVERY listed shown frame in one pass, so a registered page made one
+    -- ESC at a mailbox close the /qm window and this page together. The page
+    -- closes on its own X button; an edit box's ESC reverts that box only.
     return frame
 end
 

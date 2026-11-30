@@ -29,14 +29,32 @@ local function has(text, needle) return type(text) == "string" and text:find(nee
 local baseline = {}
 for k in pairs(_G) do baseline[k] = true end
 local originals = {}
+-- A stub entry replaced for one scenario. A dotted name walks the stub table,
+-- so a suite plants C_Item.GetItemInfo instead of a bare global the client does
+-- not have (wow_api_diff: bare GetItemInfo is NOT AVAILABLE on Forever).
 local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
     if originals[name] == nil then
         originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
     end
     _G[name] = value
 end
 local function reset()
-    for name, o in pairs(originals) do _G[name] = o.had and o.value or nil end
+    for name, o in pairs(originals) do
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
+    end
     originals = {}
     for k in pairs(_G) do
         if not baseline[k] then _G[k] = nil end
@@ -210,13 +228,13 @@ local function buildWorld(bagsSpec, opts)
         end,
     })
 
-    override("GetItemInfo", function(id)
+    override("C_Item.GetItemInfo", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return it.name, link(id), it.q, it.ilvl, 1, "Trade Goods", "x", it.maxStack or 100, "",
             "icon", it.sell, it.classID, it.sub, 0, 0, 0, false
     end)
-    override("GetItemInfoInstant", function(id)
+    override("C_Item.GetItemInfoInstant", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return id, "x", "x", "", "icon", it.classID, it.sub
@@ -643,7 +661,9 @@ local function run(files)
             [5] = { size = 4, family = 0, slots = { [2] = { id = 4306, count = 1 } } },
         })
         local ns = loadFresh(files)
-        ns.Alts:Set("tailoring", "Amelia Bankerson")
+        -- QM-023: cloth is not routed to the tailor any more, so the delivery
+        -- to Amelia is the PLAYER's own classification (a real path).
+        ns.Judge:SetOverride(4306, "mail", "Amelia Bankerson")
         local rows = ns.Judge:Verdicts()
         local to, items = ns.Judge:FirstDeliveryFrom(rows)
         check("[9a] the scan offers 1x Silk Cloth from bag 5 to Amelia Bankerson",
@@ -685,7 +705,9 @@ local function run(files)
             [0] = { size = 4, family = 0, slots = { [1] = { id = 4306, count = 1 } } },
         })
         local ns = loadFresh(files)
-        ns.Alts:Set("tailoring", "Amelia Bankerson")
+        -- QM-023: cloth is not routed to the tailor any more, so the delivery
+        -- to Amelia is the PLAYER's own classification (a real path).
+        ns.Judge:SetOverride(4306, "mail", "Amelia Bankerson")
         local to, items = ns.Judge:FirstDeliveryFrom(ns.Judge:Verdicts())
         w.bags[0].slots[1].locked = true
         ns.Mail:Fill({ to = to, items = items })

@@ -1,0 +1,539 @@
+-- qm022.lua -- QM-022 evidence: the diagnostics menu (UI/DebugMenu.lua).
+-- Run AFTER harness.lua (it uses that strict widget/API stub); it replaces RUN,
+-- so it runs on its own:
+--
+--   node run.js <addonDir> harness.lua qm022.lua
+--
+-- What the card asks for, one block each:
+--   [1] the settings page carries a Diagnostics BUTTON, and pressing it opens
+--       the popup (the player path, not ns.DebugMenu.Toggle directly); pressing
+--       it again closes it; the popup hangs above that button.
+--   [2] the popup is the card's shape: ~260px wide, three action buttons
+--       (Dump / Mail / Self-test) plus Copy, and it is NOT in UISpecialFrames
+--       (QM-027 / the 0.19.5 rule: ESC hides every listed frame, so a listed
+--       popup would close the /qm window and the settings page with it).
+--   [3] clicking DUMP renders EXACTLY what ns.Debug.Build() produces (no
+--       second dump implementation: same text, same first line, same section
+--       labels) and hands that same text to CopyToClipboard from the click.
+--   [4] clicking MAIL renders the /qm debug mail variant (the last-Fill block)
+--       and copies that, while the plain dump still carries no mail block.
+--   [5] clicking SELF-TEST runs the real /qm test runner through the /qm
+--       handler -- its own stage names and its PASS/FAIL lines land in the box,
+--       ns.Print is put back afterwards, and a main window the player had up
+--       is not left hidden by it.
+--   [6] READ-ONLY: no click rescans the bags and none moves the ns.Call error
+--       counters; no clipboard call happens on show (a restricted call).
+--   [7] the popup works with the /qm window hidden, and it neither hides nor
+--       opens the settings page or the vendor panel around it.
+--   [8] QM-027 ESC rule: UISpecialFrames carries the /qm window and NOT the
+--       diagnostics menu; the popup's own Close button still closes it; hiding
+--       the settings page (its X, or ESC in game) takes the menu with it, and
+--       the button still reopens it afterwards.
+
+unpack = unpack or table.unpack
+
+local out = print
+local failures, passes = 0, 0
+local function check(name, cond, detail)
+    if cond then
+        passes = passes + 1
+        out("PASS  " .. name)
+    else
+        failures = failures + 1
+        out("FAIL  " .. name .. (detail and ("  :: " .. tostring(detail)) or ""))
+    end
+end
+
+local function has(text, needle)
+    return type(text) == "string" and text:find(needle, 1, true) ~= nil
+end
+
+local function firstLine(text)
+    return (tostring(text or ""):match("^([^\n]*)"))
+end
+
+-- ----------------------------------------------------------------- the world
+local baseline = {}
+for k in pairs(_G) do baseline[k] = true end
+local originals = {}
+
+local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
+    if originals[name] == nil then
+        originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
+    end
+    _G[name] = value
+end
+
+local function reset()
+    for name, o in pairs(originals) do
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
+    end
+    originals = {}
+    for k in pairs(_G) do
+        if not baseline[k] then _G[k] = nil end
+    end
+    _G.SlashCmdList = {}
+    _G.UISpecialFrames = {}
+    _G.QuartermasterDB = nil
+end
+
+local frames = {}
+
+--- Wrap CreateFrame BEFORE the load so every frame the popup makes is visible
+--- to the suite, and record the geometry + colours the strict stub forgets.
+local function instrument()
+    local base = _G.CreateFrame
+    override("CreateFrame", function(kind, name, parent, template)
+        local w = base(kind, name, parent, template)
+        frames[#frames + 1] = w
+        local ct = w.CreateTexture
+        w.CreateTexture = function(self, ...)
+            local t = ct(self, ...)
+            t.SetVertexColor = function(s, r, g, b, a) rawset(s, "__vc", { r, g, b, a }) end
+            t.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+            t.SetTexture = function(s, tex) rawset(s, "__tex", tex) end
+            return t
+        end
+        w.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+        w.SetWidth = function(s, ww) rawset(s, "__w", ww) end
+        w.SetHeight = function(s, hh) rawset(s, "__h", hh) end
+        w.SetPoint = function(s, ...)
+            local pts = rawget(s, "__pts") or {}
+            pts[#pts + 1] = { ... }
+            rawset(s, "__pts", pts)
+        end
+        w.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
+        return w
+    end)
+    return base
+end
+
+local function loadFresh(files)
+    local ns = {}
+    for _, f in ipairs(files) do
+        local chunk, err = load(f.code, "@" .. f.name)
+        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
+        local ok, e = pcall(chunk, "Quartermaster", ns)
+        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
+    end
+    return ns
+end
+
+--- A fresh addon with a scanned world and the settings page OPEN (the card's
+--- entry point is a button on that page).
+local function openSettings(files)
+    reset()
+    frames = {}
+    instrument()
+    local ns = loadFresh(files)
+    ns.db.roles = { blacksmithing = "Brigid", bank = "Coppergate" }
+    ns.Scan:All()
+    ns.Judge:Verdicts()
+    ns.Settings:Open()
+    return ns
+end
+
+-- ------------------------------------------------------------------- readers
+local function menu() return _G.QuartermasterDebugMenu end
+
+local function box()
+    return _G.QuartermasterDebugMenuEdit
+end
+
+local function boxText()
+    local e = box()
+    return e and e:GetText() or ""
+end
+
+local function buttonIn(parent, label)
+    for _, kid in ipairs(rawget(parent or {}, "__children") or {}) do
+        if rawget(kid, "__kind") == "Button" and kid:GetText() == label then return kid end
+    end
+end
+
+local function diagButton()
+    return buttonIn(_G.QuartermasterSettings, "Diagnostics")
+end
+
+local function menuButton(label)
+    return buttonIn(menu(), label)
+end
+
+local function press(btn)
+    if type(btn) ~= "table" or type(btn.__scripts) ~= "table"
+        or type(btn.__scripts.OnClick) ~= "function" then
+        return false, "no OnClick handler on " .. tostring(btn and btn.GetText and btn:GetText())
+    end
+    return pcall(btn.__scripts.OnClick, btn)
+end
+
+--- The popup's status strip: the FontString whose text carries `needle`.
+local function statusText(needle)
+    for _, kid in ipairs(rawget(menu() or {}, "__children") or {}) do
+        if rawget(kid, "__kind") == "FontString" then
+            local t = kid:GetText()
+            if type(t) == "string" and t:find(needle, 1, true) then return t end
+        end
+    end
+end
+
+--- The strict stub does not record geometry, so a frame that REPORT the
+--- rectangle the client would give it (qm019's rect() helper does the same).
+local function rect(f, w, h)
+    rawset(f, "GetWidth", function() return w end)
+    rawset(f, "GetHeight", function() return h end)
+end
+
+local function escList()
+    local seen = {}
+    for _, n in ipairs(_G.UISpecialFrames or {}) do seen[n] = true end
+    return seen
+end
+
+-- ===========================================================================
+local function run(files)
+    -- ============== 1 the settings button is the entry point
+    do
+        local ns = openSettings(files)
+        check("[1] the settings page finished building", _G.QuartermasterSettings ~= nil)
+        local btn = diagButton()
+        check("[1] the settings page has a Diagnostics button", btn ~= nil)
+        check("[1] ...and it sits in the footer band, right of the left column",
+            btn ~= nil and type(rawget(btn, "__pts")) == "table" and (function()
+                local p = rawget(btn, "__pts")[1]
+                return p and p[1] == "BOTTOMRIGHT" and p[2] == -178 and p[3] == 68
+            end)())
+
+        check("[1] nothing is built before the player presses it (lazy, no load hunk)",
+            menu() == nil and escList()["QuartermasterDebugMenu"] == nil)
+
+        rect(btn, 110, 22)      -- a laid-out button, as the client reports it
+        local ok, err = press(btn)
+        check("[1] pressing Diagnostics opens the menu", ok and menu() ~= nil
+            and menu():IsShown() == true, err)
+        check("[1] ...and the settings page stays up", _G.QuartermasterSettings:IsShown() == true)
+
+        -- The card: anchored ABOVE the settings button.
+        local pts = rawget(menu(), "__pts") or {}
+        local last = pts[#pts]
+        check("[1] the popup hangs above that button",
+            last ~= nil and last[1] == "BOTTOMLEFT" and last[2] == btn
+            and last[3] == "TOPLEFT", last and tostring(last[1]) .. "/" .. tostring(last[3]))
+
+        -- A button the client has not laid out yet (width 0/nil) must not hang
+        -- the popup off an empty rectangle: it centres instead.
+        ns.DebugMenu.Popup({ GetWidth = function() return 0 end })
+        local pts2 = rawget(menu(), "__pts") or {}
+        local last2 = pts2[#pts2]
+        check("[1] an unlaid-out anchor centres the popup instead of anchoring to it",
+            last2 ~= nil and last2[1] == "CENTER",
+            last2 and tostring(last2[1]))
+        ns.DebugMenu.Popup(btn)
+
+        press(btn)
+        check("[1] pressing it again closes the menu", menu():IsShown() == false)
+        press(btn)
+        check("[1] ...and a third press reopens it", menu():IsShown() == true)
+    end
+
+    -- ============== 2 the popup's shape
+    do
+        local ns = openSettings(files)
+        press(diagButton())
+        local m = menu()
+        check("[2] the popup is ~260px wide", (rawget(m, "__size") or {})[1] == 260,
+            (rawget(m, "__size") or {})[1])
+        check("[2] the three actions the card names are buttons on it",
+            menuButton("Dump") ~= nil and menuButton("Mail") ~= nil
+            and menuButton("Self-test") ~= nil)
+        check("[2] it has a Copy button", menuButton("Copy") ~= nil)
+        check("[2] the list is a read-only multiline edit box in a scroll frame",
+            box() ~= nil and box().__kind == "EditBox"
+            and _G.QuartermasterDebugMenuScroll ~= nil)
+        check("[2] it opens with instructions instead of a blank box",
+            has(boxText(), "Press Dump"), boxText():sub(1, 60))
+
+        local esc = escList()
+        check("[2] the popup is NOT in UISpecialFrames (one ESC must not close /qm too)",
+            esc["QuartermasterDebugMenu"] == nil)
+        -- QM-028: the settings page left that list too (CloseSpecialWindows()
+        -- hides every entry), so it closes on its own X like this popup does.
+        check("[2] the settings page is NOT in UISpecialFrames either (QM-028)",
+            esc["QuartermasterSettings"] == nil, esc["QuartermasterSettings"])
+        -- The 0.19.5 rule: UISpecialFrames is not a stack -- CloseSpecialWindows()
+        -- hides every entry -- so no popup of ours is registered; each one is
+        -- closed by its own button and by the frame that owns it.
+        check("[2] the main window's own popups are still not registered",
+            esc["QuartermasterMenu"] == nil and esc["QuartermasterKeepPrompt"] == nil)
+    end
+
+    -- ============== 3 Dump = the /qm debug text, verbatim
+    do
+        local ns = openSettings(files)
+        press(diagButton())
+
+        -- Read the dump the same way the button does (silenced), then press.
+        local okB, expected = ns.Silent(ns.Debug.Build)
+        check("[3] the debug module still builds a dump", okB and type(expected) == "string"
+            and #expected > 100)
+
+        local copied
+        override("CopyToClipboard", function(t) copied = t; return #t end)
+        local ok, err = press(menuButton("Dump"))
+        check("[3] pressing Dump does not error", ok, err)
+
+        local text = boxText()
+        check("[3] the box holds EXACTLY the /qm debug text (no second dump format)",
+            text == expected, ("popup %d chars vs dump %d"):format(#text, #expected or -1))
+        check("[3] ...same first line", firstLine(text) == firstLine(expected)
+            and has(firstLine(text), "=== Quartermaster "))
+        check("[3] ...and the section labels /qm debug prints",
+            has(text, "prices     :") and has(text, "verdicts   :") and has(text, "errors     :"))
+        check("[3] ...with real verdict rows in it (not an empty shell)",
+            has(text, "judged="), text:sub(1, 200))
+        check("[3] the copy is that same text (click-privileged, full length)",
+            copied == expected, copied and #copied)
+        check("[3] the popup's status line says it copied",
+            statusText("copied") ~= nil, statusText("copied"))
+        check("[3] the plain dump carries no mail block",
+            not has(text, "--- mail: last Fill() attempt ---"))
+    end
+
+    -- ============== 4 Mail = the /qm debug mail variant
+    do
+        local ns = openSettings(files)
+        press(diagButton())
+        local okM, expected = ns.Silent(ns.Debug.Build, "mail")
+        local copied
+        override("CopyToClipboard", function(t) copied = t; return #t end)
+        local ok, err = press(menuButton("Mail"))
+        check("[4] pressing Mail does not error", ok, err)
+        local text = boxText()
+        check("[4] the box holds the mail variant", text == expected
+            and has(text, "--- mail: last Fill() attempt ---"))
+        check("[4] ...which the plain dump does not have",
+            not has(ns.Debug.Build(), "--- mail: last Fill() attempt ---"))
+        check("[4] ...and that text was copied", copied == expected)
+    end
+
+    -- ============== 5 Self-test = the real /qm test runner
+    do
+        local ns = openSettings(files)
+        press(diagButton())
+        local realPrint = ns.Print
+        local ok, err = press(menuButton("Self-test"))
+        check("[5] pressing Self-test does not error", ok, err)
+        local text = boxText()
+        check("[5] the stage names only the real runner prints are in the box",
+            has(text, "core loaded") and has(text, "settings window builds")
+            and has(text, "bag scan runs"), text:sub(1, 200))
+        check("[5] ...as PASS lines, colour codes stripped for the box",
+            has(text, "PASS  core loaded") and not has(text, "|cff28f43"))
+
+        local pass, fail = 0, 0
+        for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+            if line:find("^PASS") then pass = pass + 1
+            elseif line:find("^FAIL") then fail = fail + 1 end
+        end
+        check(("[5] the runner's own tally line is there (%d pass / %d fail)"):format(pass, fail),
+            has(text, ("passed, %d failed ---"):format(fail)) and pass >= 5)
+
+        check("[5] ns.Print is put back after the run (no capture left behind)",
+            ns.Print == realPrint)
+
+        -- A main window the player already had up must not be left hidden.
+        ns.Main:Toggle()
+        check("[5] (the /qm window is up before the self-test)", _G.QuartermasterFrame:IsShown() == true)
+        press(menuButton("Self-test"))
+        check("[5] ...and Self-test leaves it up, not hidden by /qm test's own Hide",
+            _G.QuartermasterFrame:IsShown() == true)
+
+        local copied
+        override("CopyToClipboard", function(t) copied = t; return #t end)
+        press(menuButton("Copy"))
+        check("[5] Copy hands the self-test list to the clipboard", copied == boxText()
+            and has(copied, "PASS"))
+    end
+
+    -- ============== 6 read-only
+    do
+        local ns = openSettings(files)
+
+        local scans = 0
+        local realAll = ns.Scan.All
+        ns.Scan.All = function(...) scans = scans + 1 return realAll(...) end
+
+        local stats = ns.CallStats()
+        local e0, m0 = stats.errors, stats.missing
+        local copied = 0
+        override("CopyToClipboard", function(t) copied = copied + 1; return #t end)
+
+        press(diagButton())
+        check("[6] showing the menu copies nothing (show is not a click)",
+            copied == 0, copied)
+
+        press(menuButton("Dump"))
+        press(menuButton("Mail"))
+        check("[6] no click rescans the bags", scans == 0, scans)
+        check("[6] ...and none moves the ns.Call error counters",
+            stats.errors == e0 and stats.missing == m0,
+            ("%d/%d -> %d/%d"):format(e0, m0, stats.errors, stats.missing))
+        check("[6] only the two click-driven copies happened", copied == 2, copied)
+        ns.Scan.All = realAll
+    end
+
+    -- ============== 7 independent of the main window
+    do
+        local ns = openSettings(files)
+        ns.Main:Toggle()
+        check("[7] (the /qm window is up)", _G.QuartermasterFrame:IsShown() == true)
+        _G.QuartermasterFrame:Hide()
+        local ok, err = press(diagButton())
+        check("[7] the menu opens with the /qm window hidden", ok and menu():IsShown() == true, err)
+        local okD = press(menuButton("Dump"))
+        check("[7] ...and Dump still renders", okD and has(boxText(), "=== Quartermaster "))
+        check("[7] ...and it did not show the /qm window behind the player's back",
+            _G.QuartermasterFrame:IsShown() == false)
+        check("[7] the settings page keeps its own place", _G.QuartermasterSettings:IsShown() == true)
+
+        -- Nothing else of ours may be opened or hidden by it. (This world has
+        -- no merchant, so the panel must stay unbuilt -- a diagnostics popup
+        -- that built one would be a write.)
+        local vp = _G.QuartermasterVendorPanel
+        press(diagButton())
+        press(diagButton())
+        check("[7] no vendor panel is built or hidden by it",
+            _G.QuartermasterVendorPanel == vp)
+        check("[7] closing the menu leaves the settings page up",
+            menu():IsShown() == true and _G.QuartermasterSettings:IsShown() == true)
+    end
+
+    -- ============== 8 QM-027: the ESC rule and the popup's own close paths
+    do
+        local ns = openSettings(files)
+        ns.Main:Toggle()            -- builds the /qm window (its ESC entry)
+        check("[8] (the /qm window is built)", _G.QuartermasterFrame ~= nil)
+        _G.QuartermasterFrame:Hide()
+
+        press(diagButton())
+        local esc = escList()
+        check("[8] UISpecialFrames carries the /qm window", esc["QuartermasterFrame"] == true)
+        check("[8] ...and NOT QuartermasterDebugMenu (one ESC must not close both)",
+            esc["QuartermasterDebugMenu"] == nil, esc["QuartermasterDebugMenu"])
+        check("[8] (the menu is up before the close paths run)",
+            menu() ~= nil and menu():IsShown() == true)
+
+        -- (c) the popup's own Close button still closes it.
+        local x = buttonIn(menu(), "X")
+        check("[8] the popup has its own Close button", x ~= nil)
+        local okX, errX = press(x)
+        check("[8] ...and pressing it closes the menu", okX and menu():IsShown() == false, errX)
+
+        -- (b) the page that opened it never leaves it behind. The popup watches
+        -- the page it came from: hiding the page (its X here; ESC in game hides
+        -- the same frame) closes the menu on the next client tick.
+        press(diagButton())
+        check("[8] (reopened from the settings button)", menu():IsShown() == true)
+        local tick = menu():GetScript("OnUpdate")
+        check("[8] the popup watches the page it was opened from", type(tick) == "function")
+        if type(tick) == "function" then tick(menu(), 0.05) end
+        check("[8] ...and stays put while the page is up", menu():IsShown() == true)
+
+        local pageClose = buttonIn(_G.QuartermasterSettings, "X")
+        check("[8] (the settings page has its own Close button)", pageClose ~= nil)
+        local okP, errP = press(pageClose)
+        check("[8] (the settings page is hidden)", okP
+            and _G.QuartermasterSettings:IsShown() == false, errP)
+        if type(tick) == "function" then tick(menu(), 0.05) end   -- one client frame
+        check("[8] hiding the settings page hides the diagnostics menu with it",
+            menu():IsShown() == false, "menu still up after the page closed")
+
+        -- ...and the menu is not dead: the page's button brings it straight back.
+        ns.Settings:Open()
+        press(diagButton())
+        check("[8] ...and the button still reopens it after that",
+            menu():IsShown() == true)
+    end
+
+    -- ============== 9 QM-028: one ESC closes the /qm window ALONE
+    do
+        local ns = openSettings(files)
+        ns.Main:Toggle()                -- builds the /qm window (its ESC entry)
+        check("[9] (the /qm window is built)", _G.QuartermasterFrame ~= nil)
+        _G.QuartermasterFrame:Hide()
+
+        -- The dump the player opens from this page ("Copy debug").
+        local copyDebug
+        for _, kid in ipairs(rawget(_G.QuartermasterSettings, "__children") or {}) do
+            if rawget(kid, "__kind") == "Button" and kid:GetText() == "Copy debug" then copyDebug = kid end
+        end
+        check("[9] the settings page has a Copy debug button", copyDebug ~= nil)
+        local okB, errB = press(copyDebug)
+        local dbgWin = _G.QuartermasterDebug
+        check("[9] pressing it opens the debug copy window",
+            okB and dbgWin ~= nil and dbgWin:IsShown() == true, errB)
+
+        local esc = escList()
+        check("[9] UISpecialFrames carries the /qm window", esc["QuartermasterFrame"] == true)
+        check("[9] ...and NOT the settings page (ESC must not close both)",
+            esc["QuartermasterSettings"] == nil, esc["QuartermasterSettings"])
+        check("[9] ...and NOT the debug dump window (ESC must not close three)",
+            esc["QuartermasterDebug"] == nil, esc["QuartermasterDebug"])
+
+        -- The client's own CloseSpecialWindows(): walk the whole list and hide
+        -- EVERY shown entry (no early break). A registered page or dump would be
+        -- hidden here, which is exactly the bug this card fixes. The window is
+        -- up for the walk: that is the ESC the player presses at the mailbox.
+        _G.QuartermasterFrame:Show()
+        local hiddenByEsc = {}
+        for _, name in ipairs(_G.UISpecialFrames or {}) do
+            local f = rawget(_G, name)
+            if type(f) == "table" and f:IsShown() then
+                f:Hide()
+                hiddenByEsc[#hiddenByEsc + 1] = name
+            end
+        end
+        check("[9] one ESC hides the /qm window",
+            #hiddenByEsc == 1 and hiddenByEsc[1] == "QuartermasterFrame",
+            table.concat(hiddenByEsc, ","))
+        check("[9] ...and leaves the settings page up", _G.QuartermasterSettings:IsShown() == true)
+        check("[9] ...and leaves the debug dump up", dbgWin ~= nil and dbgWin:IsShown() == true)
+
+        -- The page that opened the dump owns it: its X takes the dump with it.
+        local pageClose = buttonIn(_G.QuartermasterSettings, "X")
+        check("[9] (the settings page has its Close button)", pageClose ~= nil)
+        local okP, errP = press(pageClose)
+        check("[9] closing the settings page does not error", okP, errP)
+        check("[9] the page is hidden", _G.QuartermasterSettings:IsShown() == false)
+        check("[9] ...and the debug dump goes with it (it belongs to that page)",
+            dbgWin ~= nil and dbgWin:IsShown() == false, "dump still up after the page closed")
+
+        -- ...and the dump's own Close button still works on its own.
+        ns.Settings:Open()
+        press(copyDebug)
+        check("[9] (reopened from the page's button)", dbgWin ~= nil and dbgWin:IsShown() == true)
+        local dumpClose = buttonIn(dbgWin, "X")
+        check("[9] the dump has its own Close button", dumpClose ~= nil)
+        local okX, errX = press(dumpClose)
+        check("[9] ...and pressing it closes the dump", okX and dbgWin:IsShown() == false, errX)
+        check("[9] ...leaving the settings page up", _G.QuartermasterSettings:IsShown() == true)
+    end
+
+    out(("\n%d passed, %d failure(s)"):format(passes, failures))
+    if failures > 0 then error("qm022 failures: " .. failures) end
+end
+
+_G.RUN = run

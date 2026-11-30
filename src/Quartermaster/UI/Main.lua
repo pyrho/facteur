@@ -25,7 +25,6 @@
 
 local _, ns = ...
 local Judge, Scan, Alts, Mail = ns.Judge, ns.Scan, ns.Alts, ns.Mail
-local Professions = ns.Professions
 
 local Main = {}
 
@@ -592,19 +591,16 @@ local function MailboxOpen()
     return ok and shown and true or false
 end
 
---- Who a chip click mails an item to: the profession toon for a trade good,
---- else the bank alt, else any other configured toon. Never the toon you are
---- on. nil = no role is configured, so MAIL cannot be offered.
+--- Who a chip click mails an item to: the bank alt, else any other configured
+--- toon. Never the toon you are on. nil = no toon is configured, so MAIL
+--- cannot be offered. QM-023: a trade good has NO profession destination any
+--- more -- the tool no longer reads Professions.SUBCLASS_TO_ROLE to pick a
+--- recipient; a material the player mails by hand goes where every other
+--- item's MAIL click goes.
 local function MailTargetFor(entry)
     local me = ns.PlayerName and ns.PlayerName() or ""
     local function usable(name)
         return type(name) == "string" and name ~= "" and not ns.SameToon(name, me)
-    end
-    local roleKey = Professions and entry.classID == Professions.TRADE_GOODS
-        and Professions.SUBCLASS_TO_ROLE[entry.subclassID]
-    if roleKey then
-        local toon = Alts:Toon(roleKey)
-        if usable(toon) then return toon end
     end
     local bank = Alts:Bank()
     if usable(bank) then return bank end
@@ -732,7 +728,7 @@ end
 --- Mail targets of a verdict list, biggest pile first (ties: name), and the
 --- row count per target. A mail row with no target files under "?".
 local function MailTargets(rows)
-    local targets, counts = {}, {}
+    local targets, counts, rank = {}, {}, {}
     for _, r in ipairs(rows) do
         if VerdictOf(r) == "mail" then
             local to = (type(r.to) == "string" and r.to ~= "") and r.to or "?"
@@ -740,11 +736,18 @@ local function MailTargets(rows)
                 counts[to] = 0
                 targets[#targets + 1] = to
             end
-            counts[to] = counts[to] + 1
+            -- QM-021: a floor row is one recipient's share, drawn from `parts`
+            -- bag stacks; the pile is counted in the stacks Fill will attach.
+            counts[to] = counts[to] + ((type(r.parts) == "table" and #r.parts > 0) and #r.parts or 1)
+            -- ...and a tie goes to whoever the floor's allocation served first.
+            local fr = tonumber(r.fillRank)
+            if fr and (not rank[to] or fr < rank[to]) then rank[to] = fr end
         end
     end
     table.sort(targets, function(a, b)
         if counts[a] ~= counts[b] then return counts[a] > counts[b] end
+        local ra, rb = rank[a] or 1e9, rank[b] or 1e9
+        if ra ~= rb then return ra < rb end
         return a:lower() < b:lower()
     end)
     return targets, counts
@@ -752,7 +755,8 @@ end
 
 --- Count one scan: per-verdict totals, mail piles, and what the AH + vendor
 --- piles are worth when a price is known. An "item" is one bag stack, which is
---- what a row is.
+--- what a row is -- except a FLOORED item (QM-021), which is one row per
+--- recipient share (`row.units`, `row.parts`) plus one keep row for what stays.
 ---
 --- QM-016: quest items are not in any count unless the player asked for them.
 --- The window draws, the summary bar, the mail piles and the header counts all
@@ -786,7 +790,7 @@ local function GroupRows(rows)
         local g = key and byKey[key] or nil
         if g and type(g.group) == "table" then
             g.group.stacks = g.group.stacks + 1
-            g.group.total = g.group.total + (tonumber(e.count) or 1)
+            g.group.total = g.group.total + (tonumber(r.units) or tonumber(e.count) or 1)
         else
             -- A junk row (a string, an empty table) is passed through untouched:
             -- the window already tolerates it, and grouping must not add a way
@@ -795,7 +799,7 @@ local function GroupRows(rows)
             if type(r) == "table" then
                 copy = {}
                 for k, v in pairs(r) do copy[k] = v end
-                copy.group = { stacks = 1, total = tonumber(e.count) or 1 }
+                copy.group = { stacks = 1, total = tonumber(r.units) or tonumber(e.count) or 1 }
             end
             out[#out + 1] = copy
             if key and type(copy) == "table" then byKey[key] = copy end
@@ -1808,10 +1812,10 @@ end
 
 --- The item's name, for the one chat line ApplyVerdict prints.
 function Main.ItemName(id)
-    local fn = rawget(_G, "GetItemInfo")
-    if type(fn) ~= "function" then return nil end
-    local ok, name = pcall(fn, id)
-    if ok and type(name) == "string" and name ~= "" then return name end
+    -- 16001 keeps the item cache behind C_Item (wow_api_diff: bare GetItemInfo
+    -- is NOT AVAILABLE), so the legacy global is only the fallback.
+    local name = ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, id)
+    if type(name) == "string" and name ~= "" then return name end
     return nil
 end
 

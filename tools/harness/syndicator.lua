@@ -38,14 +38,32 @@ local function has(text, needle) return type(text) == "string" and text:find(nee
 local baseline = {}
 for k in pairs(_G) do baseline[k] = true end
 local originals = {}
+-- A stub entry replaced for one scenario. A dotted name walks the stub table,
+-- so a suite plants C_Item.GetItemInfo instead of a bare global the client does
+-- not have (wow_api_diff: bare GetItemInfo is NOT AVAILABLE on Forever).
 local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
     if originals[name] == nil then
         originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
     end
     _G[name] = value
 end
 local function reset()
-    for name, o in pairs(originals) do _G[name] = o.had and o.value or nil end
+    for name, o in pairs(originals) do
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
+    end
     originals = {}
     for k in pairs(_G) do
         if not baseline[k] then _G[k] = nil end
@@ -145,7 +163,7 @@ local function buildMailWorld(slots, chat)
             cursor = { bag = b, slot = s, id = st.id, count = st.count }
         end,
     })
-    override("GetItemInfo", function(id)
+    override("C_Item.GetItemInfo", function(id)
         local name = ITEM[id]
         if not name then return nil end
         return name, link(id), 1, 1, 1, "Trade Goods", "x", 20, "", "icon", 1, 7, 5, 0, 0, 0, false
@@ -235,6 +253,9 @@ local function run(files)
         local w = buildMailWorld({ [1] = { id = 2589, count = 6 }, [2] = { id = 2589, count = 6 } }, chat)
         local ns = loadFresh(files)
         ns.Alts:Set("bank", "Coppergate")
+        -- QM-023: cloth has no automatic bank-alt route any more (materials are
+        -- sold), so the mail row this scenario hints is the PLAYER's own call.
+        ns.Judge:SetOverride(2589, "mail", "Coppergate")
 
         check("[1] Syndicator is detected", ns.Synd.Available() == true, tostring(ns.Synd.Available()))
         check("[1] Status names the API", ns.Synd.Status() == "on", ns.Synd.Status())
@@ -255,8 +276,8 @@ local function run(files)
         check("[1] the hint reads 'Coppergate has 40 [already stocked]'",
             clothRow and clothRow.stockHint == "Coppergate has 40 [already stocked]",
             clothRow and clothRow.stockHint)
-        check("[1] verdict, reason and target are untouched",
-            clothRow and clothRow.verdict == "mail" and clothRow.reason == "bank alt"
+        check("[1] verdict, reason and target are untouched (the hint adds nothing)",
+            clothRow and clothRow.verdict == "mail" and clothRow.reason == "You set this"
             and clothRow.to == "Coppergate",
             clothRow and (clothRow.verdict .. "/" .. tostring(clothRow.reason)))
         check("[1] one API call per (toon, item), not per stack", #calls == 1, #calls)
@@ -268,7 +289,7 @@ local function run(files)
         -- The window: the row draws the hint, a keep row does not.
         ns.Main:Toggle()
         local drawn = drawnRows()
-        local clothRowWidget = hintFor(drawn, "bank alt", "Linen Cloth")
+        local clothRowWidget = hintFor(drawn, "You set this", "Linen Cloth")
         -- QM-017: the grouped Linen row now carries its stack subtext after the
         -- stock hint; the stock hint itself is unchanged and still first.
         check("[1] the mail row widget draws the hint",
@@ -277,13 +298,13 @@ local function run(files)
             and has(clothRowWidget.hint:GetText(), "12 total in 2 stacks"),
             clothRowWidget and tostring(clothRowWidget.hint:GetText()))
         check("[1] the reason column still says why", clothRowWidget
-            and clothRowWidget.reason:GetText() == "bank alt",
+            and clothRowWidget.reason:GetText() == "You set this",
             clothRowWidget and clothRowWidget.reason:GetText())
 
         -- The /qm debug paste carries it too.
         local dbg = ns.Debug.Build()
         check("[1] /qm debug rows prints the hint after the reason",
-            has(dbg, "bank alt Coppergate has 40 [already stocked]"), "no hint in the verdicts section")
+            has(dbg, "You set this Coppergate has 40 [already stocked]"), "no hint in the verdicts section")
         check("[1] /qm debug mail says synd=on", has(dbg, "synd=on"), "no synd= line")
     end
 
@@ -295,6 +316,9 @@ local function run(files)
         buildMailWorld({ [1] = { id = 2589, count = 6 } }, chat)
         local ns = loadFresh(files)
         ns.Alts:Set("bank", "Coppergate")
+        -- QM-023: cloth has no automatic bank-alt route any more (materials are
+        -- sold), so the mail row this scenario hints is the PLAYER's own call.
+        ns.Judge:SetOverride(2589, "mail", "Coppergate")
 
         check("[2] Syndicator is not detected", ns.Synd.Available() == false,
             tostring(ns.Synd.Available()))
@@ -326,6 +350,9 @@ local function run(files)
         buildMailWorld({ [1] = { id = 2589, count = 6 } }, chat)
         local ns = loadFresh(files)
         ns.Alts:Set("bank", "Coppergate")
+        -- QM-023: cloth has no automatic bank-alt route any more (materials are
+        -- sold), so the mail row this scenario hints is the PLAYER's own call.
+        ns.Judge:SetOverride(2589, "mail", "Coppergate")
 
         local ok, rows = pcall(function() return ns.Judge:Verdicts() end)
         check("[3] a throwing API does not break the scan", ok and type(rows) == "table", tostring(rows))
@@ -337,7 +364,7 @@ local function run(files)
         check("[3] nothing was printed into chat", #chat == 0,
             table.concat(chat, " | "))
         check("[3] the verdict is still the plain one",
-            rows and rows[1] and rows[1].verdict == "mail" and rows[1].reason == "bank alt",
+            rows and rows[1] and rows[1].verdict == "mail" and rows[1].reason == "You set this",
             rows and rows[1] and tostring(rows[1].reason))
     end
 
@@ -351,6 +378,9 @@ local function run(files)
         buildMailWorld({ [1] = { id = 2589, count = 6 } }, chat)
         local ns = loadFresh(files)
         ns.Alts:Set("bank", "Coppergate")
+        -- QM-023: cloth has no automatic bank-alt route any more (materials are
+        -- sold), so the mail row this scenario hints is the PLAYER's own call.
+        ns.Judge:SetOverride(2589, "mail", "Coppergate")
         local rows = ns.Judge:Verdicts()
         check("[4] held = 2x send -> hinted", rows[1].stockHint ~= nil, rows[1].stockHint)
         check("[4] ...and says 12", has(rows[1].stockHint or "", "has 12"), rows[1].stockHint)
@@ -377,6 +407,9 @@ local function run(files)
         local w = buildMailWorld({ [1] = { id = 2589, count = 6 }, [2] = { id = 2589, count = 6 } }, chat)
         local ns = loadFresh(files)
         ns.Alts:Set("bank", "Coppergate")
+        -- QM-023: cloth has no automatic bank-alt route any more (materials are
+        -- sold), so the mail row this scenario hints is the PLAYER's own call.
+        ns.Judge:SetOverride(2589, "mail", "Coppergate")
 
         ns.Main:Toggle()
         ns.Main.FillMail()
@@ -452,6 +485,9 @@ local function run(files)
         buildMailWorld({ [1] = { id = 2589, count = 6 } }, {})
         local ns = loadFresh(files)
         ns.Alts:Set("bank", "Coppergate")
+        -- QM-023: cloth has no automatic bank-alt route any more (materials are
+        -- sold), so the mail row this scenario hints is the PLAYER's own call.
+        ns.Judge:SetOverride(2589, "mail", "Coppergate")
         check("[7] Held = bags 3 + bank 4 + mail 5 = 12 (equipped/auctions/void left out)",
             ns.Synd.Held("Coppergate", 2589) == 12, tostring(ns.Synd.Held("Coppergate", 2589)))
         local list, why = ns.Synd.Short(2589, 20)

@@ -155,19 +155,32 @@ _G.C_Container = {
     PickupContainerItem = function() return nil end,   -- returns nothing, like the client
 }
 
-function _G.GetItemInfo(id)
+-- The item cache, exactly where 16001 keeps it: C_Item. There is NO bare
+-- GetItemInfo / GetItemInfoInstant on this client (wow_api_diff, flavor
+-- forever: both NOT AVAILABLE, "Moved into a namespace: C_Item.GetItemInfo").
+-- The returns below are the client's documented 18, in the client's order
+-- (wow_api_search flavor forever): name, link, quality, iLevel, minLevel,
+-- itemType, itemSubType, stackCount, equipLoc, texture, sellPrice, classID,
+-- subclassID, bindType, expansionID, setID, isCraftingReagent, description.
+local function StubItemInfo(id)
     local it = ITEMS[id]
     if not it then return nil end
     local link = ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, it.name)
     return it.name, link, it.q, it.ilvl, 1, "Trade Goods", "x", 20,
-        it.equip or "", "icon", it.sell, it.classID, it.sub, it.bind, 0, 0, false
+        it.equip or "", "icon", it.sell, it.classID, it.sub, it.bind, 0, 0, false,
+        "stub item"
 end
 
-function _G.GetItemInfoInstant(id)
+local function StubItemInfoInstant(id)
     local it = ITEMS[id]
     if not it then return nil end
     return id, "x", "x", it.equip or "", "icon", it.classID, it.sub
 end
+
+_G.C_Item = {
+    GetItemInfo = StubItemInfo,
+    GetItemInfoInstant = StubItemInfoInstant,
+}
 
 local SLOTS = { HeadSlot = 1, NeckSlot = 2, ShoulderSlot = 3, BackSlot = 15, ChestSlot = 5,
     WaistSlot = 6, LegsSlot = 7, FeetSlot = 8, WristSlot = 9, HandsSlot = 10,
@@ -275,10 +288,23 @@ local function run(files)
     end
     local function v(name) return verdicts[name] or {} end
 
-    check("leather -> leatherworker", v("Light Leather").to == "Zephyrine", v("Light Leather").to)
-    check("ore -> blacksmith", v("Copper Ore").to == "Brigid", v("Copper Ore").to)
-    check("herb -> alchemist", v("Silverleaf").to == "Mara", v("Silverleaf").to)
-    check("cloth -> bank alt (no tailor set)", v("Linen Cloth").to == "Coppergate", v("Linen Cloth").to)
+    -- QM-023: a trade good has NO profession destination any more. With no
+    -- CraftersJournal price it is left alone ("No AH price yet") -- never
+    -- mailed to the leatherworker/blacksmith/alchemist, never parked on the
+    -- bank alt. The old checks here pinned "leather -> leatherworker" etc.
+    local function soldNoPrice(name)
+        local row = v(name)
+        return row.verdict == "look" and row.reason == "No AH price yet" and row.to == nil,
+            tostring(row.verdict) .. "/" .. tostring(row.reason) .. "/" .. tostring(row.to)
+    end
+    local okAll, detailAll = soldNoPrice("Light Leather")
+    check("leather is not routed to a profession toon (no AH price -> look)", okAll, detailAll)
+    local okOre, detailOre = soldNoPrice("Copper Ore")
+    check("ore is not routed to a profession toon (no AH price -> look)", okOre, detailOre)
+    local okHerb, detailHerb = soldNoPrice("Silverleaf")
+    check("herb is not routed to a profession toon (no AH price -> look)", okHerb, detailHerb)
+    local okCloth, detailCloth = soldNoPrice("Linen Cloth")
+    check("cloth is not parked on the bank alt (no AH price -> look)", okCloth, detailCloth)
     check("wearable BoE into empty slot = upgrade", v("Green Mail Vest").verdict == "keep",
         v("Green Mail Vest").verdict .. "/" .. tostring(v("Green Mail Vest").reason))
     -- QM-016: bound and not an upgrade (a plate chest on a hunter) is vendor
@@ -359,8 +385,12 @@ local function run(files)
     ns.Alts:Set("blacksmithing", "Nocturne")
     local seen = {}
     for _, row in ipairs(ns.Judge:Verdicts()) do seen[row.entry.name] = row end
-    check("never routes to the toon you are on", seen["Copper Ore"].verdict == "keep",
-        seen["Copper Ore"].verdict)
+    -- QM-023: there is no profession destination to redirect, so the rule that
+    -- must hold is the general one -- nothing is ever mailed to the toon you
+    -- are on, and a material does not become a mail at all.
+    check("never routes the toon you are on (materials are not mailed)",
+        seen["Copper Ore"].verdict == "look" and seen["Copper Ore"].to == nil,
+        tostring(seen["Copper Ore"].verdict) .. "/" .. tostring(seen["Copper Ore"].to))
 
     -- Windows build (this is what the strict stub is for).
     local okMain, errMain = pcall(function() ns.Main:Build() end)
@@ -407,22 +437,35 @@ local function run(files)
     _G.Auctionator = { old = true }
     _G.CraftersJournalDB = { track = { ["gm14-Alliance"] = {
         v = 3, time = 1795821523,
-        packed = ";2589:5:250000:?=1;2770:2:100:?=1;3333:1:40000:?=1;",
+        -- QM-023: ore is priced to clear the AH thresholds (20g each) so a
+        -- material with a real price can be seen going to the AH, not to a
+        -- profession toon.
+        packed = ";2589:5:250000:?=1;2770:2:40000:?=1;3333:1:40000:?=1;",
     } } }
     check("price scan is parsed", ns.Prices.Covered() >= 2, ns.Prices.Covered())
     check("unit price = buyout / count", ns.Prices.Unit(2589) == 50000,
         tostring(ns.Prices.Unit(2589)))
-    local pricedCloth = ns.Judge:Verdict(entryFor(2589))
-    check("priced cloth goes to the AH", pricedCloth == "auction", tostring(pricedCloth))
+    -- QM-023 acceptance: a TAILOR IS SET and the cloth is still sold, not
+    -- mailed to her (the old rule sent it to the tailoring role).
+    ns.Alts:Set("tailoring", "Zephyrine")
+    local pricedCloth, pricedClothReason, pricedClothTo = ns.Judge:Verdict(entryFor(2589))
+    check("cloth with a tailor set is sold on the AH, not mailed to the tailor",
+        pricedCloth == "auction" and pricedClothTo == nil,
+        tostring(pricedCloth) .. "/" .. tostring(pricedClothTo) .. "/" .. tostring(pricedClothReason))
     local pricedOre = ns.Judge:Verdict(entryFor(2770))
-    check("profession routing still beats selling", pricedOre == "mail", tostring(pricedOre))
+    -- QM-023: the old check pinned "profession routing still beats selling";
+    -- there is no profession route, so a priced material is simply sold.
+    check("priced ore is sold, never routed to a profession toon", pricedOre == "auction",
+        tostring(pricedOre))
     local pricedJunk = ns.Judge:Verdict(entryFor(3333))
     check("verdicts come from CraftersJournal, not Auctionator", pricedJunk == "auction",
         tostring(pricedJunk))
     _G.CraftersJournalDB = nil
     _G.Auctionator = nil
-    local bareCloth = ns.Judge:Verdict(entryFor(2589))
-    check("no price source -> bank alt as before", bareCloth == "mail", tostring(bareCloth))
+    local bareCloth, bareReason, bareTo = ns.Judge:Verdict(entryFor(2589))
+    check("cloth with a tailor set and no price -> look 'No AH price yet', never her",
+        bareCloth == "look" and bareTo == nil and bareReason == "No AH price yet",
+        tostring(bareCloth) .. "/" .. tostring(bareTo) .. "/" .. tostring(bareReason))
 
     -- Professions come from the client itself, never from another addon.
     local profs = ns.MyProfessions()

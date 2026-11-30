@@ -31,7 +31,18 @@ local baseline = {}
 for k in pairs(_G) do baseline[k] = true end
 local originals = {}
 
+-- A stub entry replaced for one scenario. A dotted name walks the stub table,
+-- so a suite plants C_Item.GetItemInfo instead of a bare global the client does
+-- not have (wow_api_diff: bare GetItemInfo is NOT AVAILABLE on Forever).
 local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
     if originals[name] == nil then
         originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
     end
@@ -40,7 +51,12 @@ end
 
 local function reset()
     for name, o in pairs(originals) do
-        _G[name] = o.had and o.value or nil
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
     end
     originals = {}
     for k in pairs(_G) do
@@ -89,13 +105,13 @@ local function installBags(contents)
         end,
         PickupContainerItem = function() return nil end,
     })
-    override("GetItemInfo", function(id)
+    override("C_Item.GetItemInfo", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return it.name, link(id), it.q, it.ilvl, 1, "x", "x", it.stack or 1, it.equip or "",
             "icon", it.sell, it.classID, it.sub, it.bind or 0, 0, 0, false
     end)
-    override("GetItemInfoInstant", function(id)
+    override("C_Item.GetItemInfoInstant", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return id, "x", "x", it.equip or "", "icon", it.classID, it.sub
@@ -191,6 +207,14 @@ local function openWindow(files, contents, roles, withPrices)
     local ns = loadFresh(files)
     for key, toon in pairs(roles or {}) do ns.Alts:Set(key, toon) end
     ns.db.showQuestItems = true
+    -- QM-023: a material has no automatic profession route any more, so a
+    -- non-priced world keeps its two MAIL rows as PLAYER classifications (the
+    -- window must still draw a mail group). A priced world is left alone: there
+    -- the linen is sold, which is exactly what block [2] measures.
+    if not withPrices then
+        ns.Judge:SetOverride(2589, "mail", "Coppergate")   -- Linen Cloth
+        ns.Judge:SetOverride(2770, "mail", "Coppergate")   -- Copper Ore
+    end
     instrument()
     ns.Main:Toggle()
     return ns

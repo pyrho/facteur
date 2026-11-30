@@ -355,6 +355,16 @@ function Mail:CanFill(to)
     return true
 end
 
+--- QM-026: a finished Fill is one of the moments the gold history samples (the
+--- module lives in UI/GoldGraph.lua and loads later, so it is read at call time;
+--- the sample itself is rate-limited and never runs in combat).
+local function SampleGold()
+    local graph = ns.GoldGraph
+    if type(graph) == "table" and type(graph.Take) == "function" then
+        pcall(graph.Take)
+    end
+end
+
 --- Fill the Send Mail page for one delivery: { to, items = { {link,...} } }.
 --- Every attempt leaves a record in Mail.lastFill (the slots it tried, what
 --- each click left on the cursor, how it ended) for /qm debug mail.
@@ -418,6 +428,7 @@ function Mail:Fill(delivery)
         ApplyMoney()
         if attempt.money then
             attempt.result = "gold-only mail (0 items)"
+            SampleGold()
             ns.Print((ns.Prices.Money(attempt.money))
                 .. " rides alone - no items, one Send covers the gold.")
         else
@@ -482,6 +493,7 @@ function Mail:Fill(delivery)
             end
         end
         ApplyMoney()
+        if attached > 0 then SampleGold() end
     end
 
     local function Aborted()

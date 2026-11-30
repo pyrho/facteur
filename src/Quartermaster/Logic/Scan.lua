@@ -5,9 +5,13 @@
 --
 -- Type resolution order matters: C_Container.GetContainerItemInfo gives the
 -- bag-side truth (stack size, bound flag, item id, quest id) without needing
--- the item cache, and GetItemInfoInstant always answers class/subclass/
--- equipLoc for a valid id. GetItemInfo only fills the cosmetic/economic
+-- the item cache, and C_Item.GetItemInfoInstant always answers class/subclass/
+-- equipLoc for a valid id. C_Item.GetItemInfo only fills the cosmetic/economic
 -- fields and can be nil for a moment after login.
+--
+-- 16001 has NO bare GetItemInfo / GetItemInfoInstant (wow_api_diff, flavor
+-- forever: both NOT AVAILABLE; only C_Item.GetItemInfo exists). Every read
+-- keeps the legacy name in the fallback list for other flavors, modern first.
 
 local _, ns = ...
 
@@ -44,7 +48,7 @@ local function Info(itemID)
     local info = {}
     local name, link, quality, iLvl, reqLevel, class, subclass, maxStack,
         equipLoc, texture, sellPrice, classID, subclassID, bindType =
-        ns.Call("GetItemInfo", itemID)
+        ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, itemID)
     -- GetItemInfo answers nil until the client has the item cached; /qm debug
     -- counts those as unknownItemInfo.
     info.cached = false
@@ -66,7 +70,7 @@ local function Info(itemID)
     if not info.classID then
         -- itemID, itemType, itemSubType, itemEquipLoc, icon, classID, subclassID
         local iid, itemType, itemSubType, itemEquipLoc, icon, cID, sID =
-            ns.Call("GetItemInfoInstant", itemID)
+            ns.Call({ "C_Item.GetItemInfoInstant", "GetItemInfoInstant" }, itemID)
         if tonumber(cID) then
             info.classID = tonumber(cID)
             info.subclassID = tonumber(sID)

@@ -24,6 +24,20 @@
 --     sale, so a stack that moved or was reclassified is left alone.
 --   * Draws through UI/Skin.lua only (QM-013 tokens); it writes nothing to
 --     another addon and nothing to SavedVariables.
+--
+-- QM-024 -- the "only opens on the second try" report. Two client facts:
+--   * an item's data lives in the CLIENT's cache, not in the bags. On the first
+--     MERCHANT_SHOW that cache is still cold: C_Item.GetItemInfo answers nil for
+--     most of the bags (the player's dump: 38 of 46), so the first draw had no
+--     sell prices and the panel opened with zero rows -- read as "it did not
+--     open"; the second open drew a warm cache. ITEM_DATA_LOAD_RESULT (payload
+--     itemID, success -- wow_api_event_search, flavor forever) is the client
+--     saying an item just landed; the boot frame below coalesces those into ONE
+--     rescan + redraw, for this panel and for /qm.
+--   * MERCHANT_SHOW can arrive before the client has laid the merchant window
+--     out, so its rectangle is nil or 0x0 for a frame or two. The panel parks at
+--     the screen edge then and a bounded OnUpdate retry re-places it the moment
+--     the real rectangle exists (zero counts as "not laid out yet", like nil).
 
 local _, ns = ...
 
@@ -63,10 +77,12 @@ local frame, scroll, content, titleFS, subFS, hintFS, emptyFS
 local pool = {}                -- row buttons, reused
 local panelH = 240
 local refreshQueued = false
+local RETRY_TICKS = 60         -- QM-024: ~1s of frames to wait for the merchant's real rect
 
 -- What the panel last drew, and what the last sale did. Read-only, for
 -- /qm debug: a paste has to say what the panel thinks it is doing.
-local state = { rows = {}, shown = false, side = nil, lastSale = nil, sold = 0 }
+local state = { rows = {}, shown = false, side = nil, lastSale = nil, sold = 0,
+    lastKeep = nil, kept = 0 }
 
 local function Solid(parent, layer, sublevel, col, alpha)
     local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil, math.max(-8, math.min(7, sublevel or 0)))
@@ -116,6 +132,12 @@ local function Rect(f)
     local h = type(f.GetHeight) == "function" and f:GetHeight() or nil
     if type(l) ~= "number" or type(b) ~= "number"
         or type(w) ~= "number" or type(h) ~= "number" then return nil end
+    -- QM-024: a frame the client has not laid out yet answers 0x0, not nil
+    -- (MERCHANT_SHOW arrives before the merchant window is placed). A zero
+    -- rectangle is "no geometry yet", exactly like nil: anchoring a 300px panel
+    -- to it drops the panel in the screen's bottom-left corner instead of beside
+    -- the vendor, which the player reports as "it did not open".
+    if w <= 0 or h <= 0 then return nil end
     return { frame = f, left = l, bottom = b, width = w, height = h,
         right = l + w, top = b + h }
 end
@@ -285,7 +307,10 @@ local function RowAt(i)
     if row then return row end
     row = CreateFrame("Button", nil, content)
     row:SetSize(PANEL_W - 2 * PAD, ROW_H)
-    row:RegisterForClicks("LeftButtonUp")
+    -- QM-025: right-click keeps the item (writes the player's override). The
+    -- client only delivers an OnClick for a button registered here, so both
+    -- entries are the feature: drop "RightButtonUp" and the click never arrives.
+    row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
     local hl = row:CreateTexture(nil, "HIGHLIGHT")
     hl:SetTexture(WHITE8X8)
@@ -332,8 +357,15 @@ local function RowAt(i)
         else
             GameTooltip:AddLine(tostring(self.__name or "?"), 1, 1, 1)
         end
-        GameTooltip:AddLine("Click: sell one stack to this vendor",
+        -- QM-025: the right-click is the fast undo of an automatic verdict.
+        GameTooltip:AddLine("Click: sell one stack",
             C.textDim[1], C.textDim[2], C.textDim[3])
+        GameTooltip:AddLine("Right-click: keep it (stop offering it here)",
+            C.textDim[1], C.textDim[2], C.textDim[3])
+        -- Keeping writes SavedVariables only: no client call, so it is the one
+        -- row action that works mid-fight.
+        GameTooltip:AddLine("Works in combat (it never touches the vendor)",
+            C.textMuted[1], C.textMuted[2], C.textMuted[3])
         GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function()
@@ -342,11 +374,17 @@ local function RowAt(i)
     -- The only place the addon ever sells: the player's click, on this row.
     row:SetScript("OnMouseDown", function()
         -- Diagnostic: fires before any game logic, so a dead click is visible
-        -- in /qm debug even if OnClick itself never runs.
+        -- in /qm debug even if OnClick itself never runs. Both buttons count.
         state.clicks = (state.clicks or 0) + 1
     end)
-    row:SetScript("OnClick", function(self)
-        Vendor:SellRow(self)
+    -- QM-025: the button decides. Right = keep (a player override, SavedVariables
+    -- only), left = sell one stack, exactly as before. Anything that is not a
+    -- right-click keeps the old behaviour, so a nil button cannot switch paths.
+    row:SetScript("OnClick", function(self, button)
+        if button == "RightButton" then
+            return Vendor:KeepRow(self)
+        end
+        return Vendor:SellRow(self)
     end)
 
     pool[i] = row
@@ -362,11 +400,12 @@ local function QualityColor(quality)
     return nil
 end
 
---- Where the panel goes: beside the vendor's own window -- right if there is
---- room on screen, else left -- clamped to the screen, and moved to the other
---- side when the chosen one would sit on top of the /qm window. It never
+--- Where the panel goes, right now: beside the vendor's own window -- right if
+--- there is room on screen, else left -- clamped to the screen, and moved to the
+--- other side when the chosen one would sit on top of the /qm window. It never
 --- overlaps the vendor's item list, because it is anchored outside its frame.
-function Vendor.Place()
+--- Idempotent and cheap: Draw() calls it, and so does the retry tick.
+local function PlaceNow()
     if not frame then return nil end
 
     -- Once the player has dragged the panel somewhere, keep the parked spot:
@@ -423,6 +462,39 @@ function Vendor.Place()
     frame:SetClampedToScreen(true)
     state.side = side
     state.anchored = "merchant"
+    return side
+end
+
+-- QM-024: the retry. MERCHANT_SHOW can beat the client's layout of the merchant
+-- window, so PlaceNow() parks the panel at the screen edge and this loop asks
+-- again on every frame -- stopping the moment it anchors to the merchant, the
+-- moment the player drags it, or after RETRY_TICKS (~1s), whichever comes first.
+-- Bounded on purpose: a client that never hands over a rectangle (a reskin that
+-- hides the merchant frame) must settle, not spin.
+local retryTicks = nil         -- nil = no retry armed
+
+local function StopRetry()
+    retryTicks = nil
+    if frame and type(frame.SetScript) == "function" then frame:SetScript("OnUpdate", nil) end
+end
+
+local function RetryTick()
+    if not frame then return StopRetry() end
+    retryTicks = (retryTicks or 0) - 1
+    PlaceNow()
+    if state.anchored ~= "screen" or (retryTicks or 0) <= 0 then StopRetry() end
+end
+
+local function ArmRetry()
+    if retryTicks ~= nil or not frame then return end
+    retryTicks = RETRY_TICKS
+    frame:SetScript("OnUpdate", RetryTick)
+end
+
+--- Place the panel, and keep trying while it sits on the fallback spot.
+function Vendor.Place()
+    local side = PlaceNow()
+    if state.anchored == "screen" and not state.moved then ArmRetry() end
     return side
 end
 
@@ -501,6 +573,42 @@ function Vendor.QueueRefresh()
         refreshQueued = false
         Vendor.Draw()
     end
+end
+
+-- ------------------------------------------------------- the item cache (QM-024)
+
+-- The bags carry ids; the client's item CACHE carries names, prices, quality.
+-- MERCHANT_SHOW arrives while that cache is cold (C_Item.GetItemInfo answers nil
+-- for most stacks), so the first draw cannot classify them and the panel opens
+-- with zero rows. ITEM_DATA_LOAD_RESULT(itemID, success) is the client saying an
+-- item just landed: coalesce the burst into ONE rescan + redraw.
+local CACHE_DELAY = 0.2        -- one rescan per cache-fill burst, not per item
+local cacheQueued = false
+local cacheHits, cacheScans = 0, 0
+
+local function CacheRun()
+    cacheQueued = false
+    cacheScans = cacheScans + 1
+    if frame and frame:IsShown() then Vendor.Draw() end
+    local Main = ns.Main
+    -- Main.Refresh re-scans and redraws only when its own window is up, so a
+    -- cold cache settles in /qm without a second open and without a cost when
+    -- the window is closed.
+    if type(Main) == "table" and type(Main.Refresh) == "function" then Main.Refresh() end
+end
+
+--- An item just became readable. Debounced: a burst costs one rescan.
+function Vendor.ItemLoaded(itemID, success)
+    if success == false then return false end   -- a failed load is not a warm cache
+    cacheHits = cacheHits + 1
+    if cacheQueued then return false end
+    cacheQueued = true
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(CACHE_DELAY, CacheRun)
+    else
+        CacheRun()
+    end
+    return true
 end
 
 -- ------------------------------------------------------------------ the click
@@ -582,6 +690,43 @@ function Vendor:SellRow(row)
     return true
 end
 
+--- Right-click: stop offering one item to a vendor. This is the player's own
+--- override (`keep`), so the automatic judge leaves it alone from now on; the
+--- row has to leave the panel NOW, because a client-side override fires no
+--- BAG_UPDATE and nothing else would redraw. No client call at all -- it only
+--- writes SavedVariables, so it is safe in combat (the tooltip says so).
+--- Undo: /qm -> the row's menu -> "Automatic again".
+function Vendor:KeepRow(row)
+    local itemID = type(row) == "table" and rawget(row, "__itemID") or nil
+    if not itemID then
+        state.lastBlock = "row lost its item id"
+        return false
+    end
+    local judge = ns.Judge
+    local ok, why = false, "no judge"
+    if type(judge) == "table" and type(judge.SetOverride) == "function" then
+        ok, why = judge:SetOverride(itemID, "keep")
+    end
+    if not ok then
+        state.lastBlock = "keep refused: " .. tostring(why)
+        ns.Print("Could not keep that item: " .. tostring(why))
+        return false
+    end
+    local name = rawget(row, "__name")
+    if type(name) ~= "string" or name == "" then name = "item " .. tostring(itemID) end
+    state.kept = (state.kept or 0) + 1
+    state.lastKeep = {
+        itemID = itemID, name = name,
+        at = (type(time) == "function") and time() or true,
+    }
+    state.lastBlock = nil          -- this attempt worked: no stale block to report
+    ns.Print("Kept " .. name .. " - it will not be offered to a vendor")
+    -- No event will fire for this: draw now, or the row sits there contradicting
+    -- the verdict it just wrote.
+    Vendor.Draw()
+    return true
+end
+
 -- ------------------------------------------------------------------ the panel
 
 --- MERCHANT_SHOW: open beside the vendor and fill with the VEND rows. Never in
@@ -592,6 +737,14 @@ function Vendor:Open()
     Vendor.Draw()
     frame:Show()
     state.shown = true
+    -- QM-024: the client lays the merchant window out on the frame AFTER this
+    -- event, so ask again once it has run one (the OnUpdate retry covers a
+    -- slower client). Cheap and idempotent.
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(0, function()
+            if frame and frame:IsShown() then Vendor.Place() end
+        end)
+    end
     return true
 end
 
@@ -599,6 +752,7 @@ end
 function Vendor:Close()
     state.shown = false
     if frame and frame:IsShown() then frame:Hide() end
+    StopRetry()            -- a hidden panel gets no OnUpdate; drop the loop anyway
     return true
 end
 
@@ -614,9 +768,18 @@ function Vendor.Info()
         value = state.value or 0,
         sold = state.sold or 0,
         lastSale = state.lastSale,
+        -- QM-025: the right-click path, side by side with the sale one.
+        kept = state.kept or 0,
+        lastKeep = state.lastKeep,
         moved = state.moved and true or false,
         clicks = state.clicks or 0,
         lastBlock = state.lastBlock,
+        -- QM-024: the placement retry and the item-cache watcher, so a paste
+        -- says whether the panel settled beside the vendor and whether the
+        -- cache ever told us anything.
+        retryTicks = retryTicks,
+        cacheHits = cacheHits,
+        cacheScans = cacheScans,
         merchantOpen = VendorOpen(false),
     }
 end
@@ -626,12 +789,15 @@ Vendor.IsShown = function() return (frame and frame:IsShown()) and true or false
 -- The panel follows the vendor's window. MERCHANT_SHOW / MERCHANT_CLOSED are
 -- the event pair on this client (wow_api_event_search: VENDOR_SHOW does not
 -- exist on Forever); BAG_UPDATE keeps the list live while it is up, the same
--- pipeline the main window uses.
+-- pipeline the main window uses. ITEM_DATA_LOAD_RESULT (QM-024) is the cold
+-- cache filling: without it the first draw of a vendor is all `look` rows and
+-- the player has to open the vendor a second time.
 local boot = CreateFrame("Frame")
 boot:RegisterEvent("MERCHANT_SHOW")
 pcall(boot.RegisterEvent, boot, "MERCHANT_CLOSED")
 pcall(boot.RegisterEvent, boot, "BAG_UPDATE")
-boot:SetScript("OnEvent", function(_, event)
+pcall(boot.RegisterEvent, boot, "ITEM_DATA_LOAD_RESULT")
+boot:SetScript("OnEvent", function(_, event, a, b)
     if event == "MERCHANT_SHOW" then
         Vendor:Open()
         return
@@ -641,4 +807,5 @@ boot:SetScript("OnEvent", function(_, event)
         return
     end
     if event == "BAG_UPDATE" then Vendor.QueueRefresh() end
+    if event == "ITEM_DATA_LOAD_RESULT" then Vendor.ItemLoaded(a, b) end
 end)

@@ -1,7 +1,7 @@
 -- qm016.lua -- QM-016 evidence: a soulbound non-upgrade is vendor trash, quest
--- items leave the window (one Settings switch brings them back), and a
--- disenchant number that beats the vendor and the auction house routes the item
--- to the enchanter.
+-- items leave the window (one Settings switch brings them back), and the
+-- disenchant number is a HINT on the row -- QM-023 removed the old
+-- mail-to-the-enchanter route, so a DE value never picks a destination.
 --
 --   node run.js <addonDir> harness.lua qm016.lua
 --
@@ -12,13 +12,11 @@
 --       compared); a bound non-equippable keeps the old Soulbound verdict.
 --   [2] Quest items are out of the window: no section, no count, no summary
 --       number. /qm debug still prints them. The Settings switch flips it.
---   [3] Disenchant above both the vendor and the AH net -> mail to the
---       enchanter, reason "DE ~X (vendor Y)". Below either -> the ordinary
---       verdict stands.
---   [4] No enchanter role -> today's verdict plus the number as a hint, never
---       as a verdict.
---   [5] The enchanter IS this toon -> keep it here (a bound item cannot be
---       mailed; an unbound one need not be).
+--   [3] Disenchant above both the vendor and the AH net -> the ordinary sell
+--       verdict, with "DE ~X" as the row hint (QM-023: never a mail).
+--   [4] No enchanter role set -> the same verdict and the same hint.
+--   [5] The enchanter role is not an input at all: bound -> vendor, unbound
+--       -> auction, whoever fills the enchanting box.
 --   [6] Disenchant Buddy absent -> nothing changes, and no ns.Call counter
 --       moves (the module degrades without asking the client anything).
 --   [7] DE.Parse reads the addon's real line format (icon coins, both quantity
@@ -44,14 +42,32 @@ end
 local baseline = {}
 for k in pairs(_G) do baseline[k] = true end
 local originals = {}
+-- A stub entry replaced for one scenario. A dotted name walks the stub table,
+-- so a suite plants C_Item.GetItemInfo instead of a bare global the client does
+-- not have (wow_api_diff: bare GetItemInfo is NOT AVAILABLE on Forever).
 local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
     if originals[name] == nil then
         originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
     end
     _G[name] = value
 end
 local function reset()
-    for name, o in pairs(originals) do _G[name] = o.had and o.value or nil end
+    for name, o in pairs(originals) do
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
+    end
     originals = {}
     for k in pairs(_G) do
         if not baseline[k] then _G[k] = nil end
@@ -150,14 +166,14 @@ local function buildWorld(slots, opts)
                 isBound = slot.bound == true, isLocked = false, hyperlink = link(slot.id) }
         end,
     })
-    override("GetItemInfo", function(id)
+    override("C_Item.GetItemInfo", function(id)
         local d = info[id]
         if not d then return nil end
         return d.name, link(id), d.quality, d.iLvl, d.reqLevel or 1, d.class,
             d.subclass, 20, d.equipLoc or "", "icon", d.sell or 0, d.classID,
             d.subclassID, d.bound and 1 or 0
     end)
-    override("GetItemInfoInstant", function(id)
+    override("C_Item.GetItemInfoInstant", function(id)
         local d = info[id]
         if not d then return nil end
         return id, d.class, d.subclass, d.equipLoc or "", "icon", d.classID, d.subclassID
@@ -260,7 +276,7 @@ local function run(files)
 
         -- worn item not cached yet -> Upgrade answers nil -> keep, never destroy
         _G.GetInventoryItemLink = function() return link(WORN) end
-        _G.GetItemInfo = function(id)
+        _G.C_Item.GetItemInfo = function(id)
             if id == WORN then return nil end
             local d = INFO[id]
             if not d then return nil end
@@ -351,7 +367,7 @@ local function run(files)
     end
 
     -- ================================================================== 3
-    -- Disenchanting beats the vendor and the AH -> the enchanter.
+    -- QM-023: DE above both the vendor and the AH is a HINT, never a route.
     reset()
     do
         plantDisenchantBuddy()
@@ -360,34 +376,41 @@ local function run(files)
         local ns = loadFresh(files)
         ns.Alts:Set("enchanting", "Amelia Bankerson")
 
-        -- 12345 DE vs 4750 AH net vs 100 vendor -> the enchanter
+        -- 12345 DE vs 4750 AH net vs 100 vendor -> still the AH, with the number
         ns.DE.Ingest(2, 4, 30, 12345)
         local entry = { itemID = TUNIC, classID = 4, subclassID = 2,
             equipLoc = "INVTYPE_CHEST", iLvl = 30, quality = 2, count = 1, sellPrice = 100 }
-        local verdict, reason, to = ns.Judge:Verdict(entry)
-        check("[3] DE above both routes it to the enchanter", verdict == "mail", verdict)
-        check("[3] ...to the enchanter role", to == "Amelia Bankerson", tostring(to))
-        check("[3] ...and the reason compares the two numbers",
-            reason == "DE ~1g 23s (vendor 1s 0c)", reason)
+        local verdict, reason, to, hint = ns.Judge:Verdict(entry)
+        check("[3] DE above both does not mail the item: the AH verdict stands",
+            verdict == "auction", verdict)
+        check("[3] ...nothing is mailed anywhere", to == nil, tostring(to))
+        check("[3] ...the DE number rides the row as a hint", hint == "DE ~1g 23s",
+            tostring(hint))
 
-        -- 2000 is above the vendor but below the AH net: the AH wins.
+        -- 2000 is above the vendor but below the AH net: the AH wins, no hint.
         ns.DE.Ingest(2, 4, 30, 2000)
-        local v2, r2 = ns.Judge:Verdict(entry)
+        local v2, r2, _, h2 = ns.Judge:Verdict(entry)
         check("[3] DE below the AH net leaves the AH verdict", v2 == "auction", v2)
-        check("[3] ...and no DE hint claims otherwise", not has(tostring(r2), "DE ~"), r2)
+        check("[3] ...and no DE hint claims otherwise", not has(tostring(r2), "DE ~") and h2 == nil,
+            tostring(r2) .. "/" .. tostring(h2))
 
-        -- no AH price at all: DE must only beat the vendor
+        -- no AH price at all: DE above the vendor still routes nowhere -- the
+        -- vendor verdict stands with the number as a hint.
         _G.CraftersJournalDB = nil
         ns.DE.Ingest(2, 4, 30, 500)
-        local v3 = ns.Judge:Verdict(entry)
-        check("[3] with no AH price DE above the vendor still routes", v3 == "mail", v3)
+        local v3, _, to3, h3 = ns.Judge:Verdict(entry)
+        check("[3] with no AH price DE above the vendor routes nothing either",
+            v3 == "vendor" and to3 == nil, v3 .. "/" .. tostring(to3))
+        check("[3] ...the vendor verdict carries the number as a hint", h3 == "DE ~5s 0c",
+            tostring(h3))
         ns.DE.Ingest(2, 4, 30, 50)
-        local v4 = ns.Judge:Verdict(entry)
-        check("[3] DE below the vendor is vendor", v4 == "vendor", v4)
+        local v4, _, _, h4 = ns.Judge:Verdict(entry)
+        check("[3] DE below the vendor is vendor, with no hint",
+            v4 == "vendor" and h4 == nil, v4 .. "/" .. tostring(h4))
     end
 
     -- ================================================================== 4
-    -- No enchanter: today's verdict, plus the number as a hint.
+    -- No enchanter role at all: the same verdict, the same hint.
     reset()
     do
         plantDisenchantBuddy()
@@ -399,8 +422,8 @@ local function run(files)
         local entry = { itemID = TUNIC, classID = 4, subclassID = 2,
             equipLoc = "INVTYPE_CHEST", iLvl = 30, quality = 2, count = 1, sellPrice = 100 }
         local verdict, _, _, hint = ns.Judge:Verdict(entry)
-        check("[4] no enchanter -> the ordinary verdict", verdict == "auction", verdict)
-        check("[4] ...with the DE number as a hint", hint == "DE ~1g 23s (no enchanter set)", hint)
+        check("[4] no enchanter role -> the ordinary verdict", verdict == "auction", verdict)
+        check("[4] ...with the DE number as a hint", hint == "DE ~1g 23s", hint)
 
         local rows = ns.Judge:Verdicts()
         check("[4] the row carries the hint", rows[1] and rows[1].deHint == hint,
@@ -409,11 +432,13 @@ local function run(files)
             rows[1] and rows[1].verdict)
         local dump = ns.Debug.Build()
         check("[4] /qm debug prints the hint after the reason",
-            has(dump, "no enchanter set"), "no hint in the dump")
+            has(dump, "DE ~1g 23s"), "no hint in the dump")
     end
 
     -- ================================================================== 5
-    -- The enchanter is this toon: it stays, it does not get mailed.
+    -- QM-023: the enchanter role is not a verdict input any more. Whoever
+    -- fills the box, a bound item is vendored (hint on the row) and an unbound
+    -- one is sold -- never a mail to the enchanter.
     reset()
     do
         plantDisenchantBuddy()
@@ -426,30 +451,28 @@ local function run(files)
         ns.Alts:Set("enchanting", "Brinwen")     -- the player
         ns.DE.Ingest(2, 4, 30, 12345)
 
-        -- bound: vendor trash with a DE number, and the enchanter is me
-        local bound = ns.Judge:Verdict({ itemID = TUNIC, classID = 4, subclassID = 2,
+        local bound = { itemID = TUNIC, classID = 4, subclassID = 2,
             equipLoc = "INVTYPE_CHEST", iLvl = 30, quality = 2, count = 1, bound = true,
-            sellPrice = 100 })
-        check("[5] a bound item stays for disenchanting here", bound == "keep", bound)
+            sellPrice = 100 }
+        local bv, _, bto, bhint = ns.Judge:Verdict(bound)
+        check("[5] a bound item is vendored, never kept for disenchanting here",
+            bv == "vendor", bv)
+        check("[5] ...and never mailed anywhere", bto == nil, tostring(bto))
+        check("[5] ...the number is a hint on the row", bhint == "DE ~1g 23s", tostring(bhint))
 
-        -- unbound: keep too, never a mail to yourself
-        local free = ns.Judge:Verdict({ itemID = TUNIC, classID = 4, subclassID = 2,
-            equipLoc = "INVTYPE_CHEST", iLvl = 30, quality = 2, count = 1, sellPrice = 100 })
-        check("[5] an unbound one is kept here too", free == "keep", free)
+        local free = { itemID = TUNIC, classID = 4, subclassID = 2,
+            equipLoc = "INVTYPE_CHEST", iLvl = 30, quality = 2, count = 1, sellPrice = 100 }
+        local fv, _, fto, fhint = ns.Judge:Verdict(free)
+        check("[5] an unbound one is sold on the AH, not mailed", fv == "auction" and fto == nil,
+            fv .. "/" .. tostring(fto))
+        check("[5] ...with the number as a hint", fhint == "DE ~1g 23s", tostring(fhint))
 
-        -- and the other way round: the enchanter is someone else, the item is
-        -- bound, so no mailbox can carry it -- vendor, with the number as a hint
+        -- The box says someone else: every answer is identical.
         ns.Alts:Set("enchanting", "Amelia Bankerson")
-        local boundElsewhere = ns.Judge:Verdict({ itemID = TUNIC, classID = 4, subclassID = 2,
-            equipLoc = "INVTYPE_CHEST", iLvl = 30, quality = 2, count = 1, bound = true,
-            sellPrice = 100 })
-        local _, _, _, boundHint = ns.Judge:Verdict({ itemID = TUNIC, classID = 4,
-            subclassID = 2, equipLoc = "INVTYPE_CHEST", iLvl = 30, quality = 2, count = 1,
-            bound = true, sellPrice = 100 })
-        check("[5] a bound item cannot be mailed to another toon: vendor",
-            boundElsewhere == "vendor", boundElsewhere)
-        check("[5] ...and the row says why the number was not used",
-            has(tostring(boundHint), "bound"), boundHint)
+        local bv2, _, bto2, bhint2 = ns.Judge:Verdict(bound)
+        check("[5] the enchanting box changes nothing: the same vendor verdict",
+            bv2 == "vendor" and bto2 == nil and bhint2 == "DE ~1g 23s",
+            bv2 .. "/" .. tostring(bto2) .. "/" .. tostring(bhint2))
     end
 
     -- ================================================================== 6

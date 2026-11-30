@@ -194,7 +194,12 @@ local function run(files)
             win ~= nil and win:IsShown() == true)
         local seen = {}
         for _, n in ipairs(_G.UISpecialFrames) do seen[n] = true end
-        check("qm014 [8]: ESC closes it", seen["QuartermasterSettings"] == true)
+        -- QM-028: the page left the list (CloseSpecialWindows() hides every
+        -- entry); it closes on its own X. The window is the only ESC entry.
+        check("qm014 [8]: the page is NOT in UISpecialFrames (ESC closes the window alone)",
+            seen["QuartermasterSettings"] == nil)
+        check("qm014 [8]: ...positive control: the /qm window is still there",
+            seen["QuartermasterFrame"] == true)
     else
         check("qm014 [8]: /gold opens the settings window", false, "no handler")
     end

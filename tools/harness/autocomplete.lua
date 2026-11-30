@@ -140,7 +140,12 @@ local function run(files)
     local seen = {}
     for _, n in ipairs(UISpecialFrames) do seen[n] = true end
     check("ESC closes the main window", seen["QuartermasterFrame"] == true)
-    check("ESC closes the settings window", seen["QuartermasterSettings"] == true)
+    -- QM-028: the settings page left the list -- CloseSpecialWindows() hides
+    -- EVERY registered frame, so one ESC at the mailbox closed the window and
+    -- the page together. The page closes on its own X button instead.
+    check("QM-028: the settings page is NOT in UISpecialFrames (ESC closes the window alone)",
+        seen["QuartermasterSettings"] == nil)
+    check("QM-028: ...positive control: the window still is (ESC works)", seen["QuartermasterFrame"] == true)
 
     local content = _G.QuartermasterScrollContent
     local row

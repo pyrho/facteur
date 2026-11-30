@@ -36,7 +36,18 @@ local baseline = {}
 for k in pairs(_G) do baseline[k] = true end
 local originals = {}
 
+-- A stub entry replaced for one scenario. A dotted name walks the stub table,
+-- so a suite plants C_Item.GetItemInfo instead of a bare global the client does
+-- not have (wow_api_diff: bare GetItemInfo is NOT AVAILABLE on Forever).
 local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
     if originals[name] == nil then
         originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
     end
@@ -45,7 +56,12 @@ end
 
 local function reset()
     for name, o in pairs(originals) do
-        _G[name] = o.had and o.value or nil
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
     end
     originals = {}
     for k in pairs(_G) do
@@ -103,13 +119,13 @@ local function installBags(contents)
         end,
         PickupContainerItem = function() pickups = pickups + 1 return nil end,
     })
-    override("GetItemInfo", function(id)
+    override("C_Item.GetItemInfo", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return it.name, link(id), it.q, it.ilvl, 1, "x", "x", it.stack or 1, it.equip or "",
             "icon", it.sell, it.classID, it.sub, it.bind or 0, 0, 0, false
     end)
-    override("GetItemInfoInstant", function(id)
+    override("C_Item.GetItemInfoInstant", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return id, "x", "x", it.equip or "", "icon", it.classID, it.sub
@@ -299,6 +315,13 @@ local function openWindow(files, contents, roles, withPrices)
     -- QM-016: the fixture's quest row stays visible so the row order these
     -- tests walk is unchanged; the hide-by-default rule is pinned in qm016.lua.
     ns.db.showQuestItems = true
+    -- QM-023: a material has no automatic profession route any more, so this
+    -- fixture's three MAIL rows come from an explicit player classification.
+    -- Same ids as before (leather -> Zephyrine, the two ores -> Brigid), so the
+    -- sections, the row order and every selection index stay what they were.
+    ns.Judge:SetOverride(2318, "mail", "Zephyrine")   -- Light Leather
+    ns.Judge:SetOverride(2770, "mail", "Brigid")      -- Copper Ore
+    ns.Judge:SetOverride(2771, "mail", "Brigid")      -- Tin Ore
     instrument()
     ns.Main:Toggle()
     return ns
@@ -400,6 +423,10 @@ local function run(files)
     do
         local ns = openWindow(files, eight(), ROLES, true)
         local s = spy(ns)
+        -- QM-023: the fixture's three mail rows are player classifications (see
+        -- openWindow); this block COUNTS overrides, so it starts from none. The
+        -- batch below re-creates the mail rows it needs.
+        ns.db.overrides = {}
         capture()
         local n = ns.ApplyVerdict({ 2589, 2770, 2771 }, "mail", "Coppergate")
         check("[1] 3 itemIDs -> SetOverride called 3 times", #s.set == 3, #s.set)
@@ -1151,6 +1178,9 @@ local function run(files)
     -- =========================================================== 6 hint + debug
     do
         local ns, win = dragSetup()
+        -- QM-023: this block counts the overrides a drop writes, so the fixture's
+        -- three player-classified mail rows are cleared first (openWindow).
+        ns.db.overrides = {}
         local want = "Click a row to select " .. DOT .. " shift = range " .. DOT .. " drag onto a group to move"
         local hint, old
         for _, k in ipairs(kids(win)) do
@@ -1187,6 +1217,9 @@ local function run(files)
     -- ================================================== 7 the card's 60-item bag
     do
         local ns = openWindow(files, sixty(), ROLES, true)
+        -- QM-023: 60 items and 60 overrides expected -- start from the fixture's
+        -- three player-classified mail rows cleared (their items are not in this bag).
+        ns.db.overrides = {}
         local win = _G.QuartermasterFrame
         local s = spy(ns)
         capture()

@@ -48,7 +48,18 @@ local baseline = {}
 for k in pairs(_G) do baseline[k] = true end
 local originals = {}
 
+-- A stub entry replaced for one scenario. A dotted name walks the stub table,
+-- so a suite plants C_Item.GetItemInfo instead of a bare global the client does
+-- not have (wow_api_diff: bare GetItemInfo is NOT AVAILABLE on Forever).
 local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
     if originals[name] == nil then
         originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
     end
@@ -57,7 +68,12 @@ end
 
 local function reset()
     for name, o in pairs(originals) do
-        _G[name] = o.had and o.value or nil
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
     end
     originals = {}
     for k in pairs(_G) do
@@ -105,13 +121,13 @@ local function installBags(contents)
         end,
         PickupContainerItem = function() return nil end,
     })
-    override("GetItemInfo", function(id)
+    override("C_Item.GetItemInfo", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return it.name, link(id), it.q, it.ilvl, 1, "x", "x", it.stack or 1, it.equip or "",
             "icon", it.sell, it.classID, it.sub, it.bind or 0, 0, 0, false
     end)
-    override("GetItemInfoInstant", function(id)
+    override("C_Item.GetItemInfoInstant", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return id, "x", "x", it.equip or "", "icon", it.classID, it.sub
@@ -507,7 +523,14 @@ local function run(files)
         local ns = openWindow(files, { [0] = { 2589 } }, { roles = ROLES })
         ns.Judge:SetMinimum(2589, 2)
         ns.Main.Refresh()
-        local r = rowFor("Linen Cloth")
+        -- QM-021: the stack is now TWO rows (the 2 that stay, the 4 that go);
+        -- the Judge's hint rides the MAIL row.
+        local function mailRow(name)
+            for _, row in ipairs(shownRows()) do
+                if has(text(row.label), name) and rawget(row, "__verdict") == "mail" then return row end
+            end
+        end
+        local r = mailRow("Linen Cloth")
         check("[7] Syndicator off + surplus: the Judge's 'nobody checked' line shows",
             r and has(r.__hint, "everyone needs 2 (nobody checked"), r and tostring(r.__hint))
         check("[7] ...not the generic 'everyone needs 2' on its own", r and r.__hint ~= "everyone needs 2")
@@ -518,7 +541,7 @@ local function run(files)
             chars = { "Amelia-Test", "Coppergate-Test" } } })
         ns2.Judge:SetMinimum(2589, 2)
         ns2.Main.Refresh()
-        r = rowFor("Linen Cloth")
+        r = mailRow("Linen Cloth")
         check("[7] nobody short: the Judge's 'everyone has 2 - surplus to the bank' shows",
             r and r.__hint == "everyone has 2 - surplus to the bank", r and tostring(r.__hint))
     end

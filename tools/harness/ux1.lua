@@ -33,7 +33,18 @@ local baseline = {}
 for k in pairs(_G) do baseline[k] = true end
 local originals = {}
 
+-- A stub entry replaced for one scenario. A dotted name walks the stub table,
+-- so a suite plants C_Item.GetItemInfo instead of a bare global the client does
+-- not have (wow_api_diff: bare GetItemInfo is NOT AVAILABLE on Forever).
 local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
     if originals[name] == nil then
         originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
     end
@@ -42,7 +53,12 @@ end
 
 local function reset()
     for name, o in pairs(originals) do
-        _G[name] = o.had and o.value or nil
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
     end
     originals = {}
     for k in pairs(_G) do
@@ -103,13 +119,13 @@ local function installBags(contents)
         end,
         PickupContainerItem = function() return nil end,
     })
-    override("GetItemInfo", function(id)
+    override("C_Item.GetItemInfo", function(id)
         local it = ITEMS[id]
         if not it or it.uncached then return nil end
         return it.name, link(id), it.q, it.ilvl, 1, "x", "x", it.stack or 1, it.equip or "",
             "icon", it.sell, it.classID, it.sub, it.bind or 0, 0, 0, false
     end)
-    override("GetItemInfoInstant", function(id)
+    override("C_Item.GetItemInfoInstant", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return id, "x", "x", it.equip or "", "icon", it.classID, it.sub
@@ -222,6 +238,14 @@ local function openWindow(files, contents, roles, withPrices)
     -- qm016.lua, and this fixture needs its quest row to keep the row indices
     -- these drawing tests use meaningful.
     ns.db.showQuestItems = true
+    -- QM-023: a material has no automatic profession route any more (the player
+    -- sells mats on the AH), so this drawing fixture keeps its three MAIL rows
+    -- the way a player can produce one: an explicit classification. The window
+    -- must draw mail sections whatever produced them (header, sort by count,
+    -- chips, summary, mute) -- that is what these checks are about.
+    ns.Judge:SetOverride(2318, "mail", "Zephyrine")   -- Light Leather
+    ns.Judge:SetOverride(2770, "mail", "Brigid")      -- Copper Ore
+    ns.Judge:SetOverride(2771, "mail", "Brigid")      -- Tin Ore
     instrument()
     ns.Main:Toggle()
     return ns, reads
@@ -454,8 +478,8 @@ local function run(files)
         clickChip(rowFor("Light Leather"))
         check("[3] LOOK wraps around to KEEP", calls[4].verdict == "keep")
         clickChip(rowFor("Light Leather"))
-        check("[3] KEEP goes to MAIL with a target (the leather's own toon)",
-            calls[5].verdict == "mail" and calls[5].to == "Zephyrine", tostring(calls[5].verdict) .. "/" .. tostring(calls[5].to))
+        check("[3] KEEP goes to MAIL with a target (the bank alt: no profession route)",
+            calls[5].verdict == "mail" and calls[5].to == "Coppergate", tostring(calls[5].verdict) .. "/" .. tostring(calls[5].to))
         shift = true
         clickChip(rowFor("Light Leather"))
         shift = false
@@ -479,7 +503,10 @@ local function run(files)
         check("[3] a plain item's MAIL target is the bank alt", v1 == "mail" and t1 == "Coppergate", tostring(t1))
         local ore = { itemID = 2, classID = 7, subclassID = 7 }
         local v2, t2 = ns.Main.NextVerdict(ore, "keep", false)
-        check("[3] ore's MAIL target is the blacksmith", v2 == "mail" and t2 == "Brigid", tostring(t2))
+        -- QM-023: no profession destination for a material any more -- a manual
+        -- MAIL click goes where every other item's does.
+        check("[3] a trade good's MAIL target is the bank alt too", v2 == "mail" and t2 == "Coppergate",
+            tostring(t2))
         -- Never the toon you are on.
         ns.Alts:Set("blacksmithing", "Nocturne")
         local v3, t3 = ns.Main.NextVerdict(ore, "keep", false)
@@ -913,8 +940,10 @@ local function run(files)
 
     -- ============================================ 10 the card's 58-item bag
     do
-        -- 12 keep, 18 to the bank alt, 13 to the blacksmith, 4 AH, 6 vendor, 5 unknown:
-        -- the exact example line from the card.
+        -- QM-023 re-pin: the card's old example read "18 to the bank alt, 13 to
+        -- the blacksmith". Neither exists any more -- the materials are sold, so
+        -- the same bag is 12 keep, 4 AH, 6 vendor and 36 left alone (13 ore + 18
+        -- cloth with no price yet + 5 uncached).
         local bag, nextId, packed = {}, 30000, { ";" }
         local function addItems(n, proto, extra)
             for _ = 1, n do
@@ -951,18 +980,18 @@ local function run(files)
         local okOpen, errOpen = pcall(ns.Main.Toggle, ns.Main)
         check("[10] 58 items: the window builds and draws", okOpen, errOpen)
         local info = ns.Main.LayoutInfo()
-        check("[10] 6 sections: Keep, Mail to Coppergate, Mail to Brigid, AH, Vendor, Look",
-            sectionKeys(ns) == "keep=12 mail:Coppergate=18 mail:Brigid=13 auction=4 vendor=6 look=5", sectionKeys(ns))
+        check("[10] 4 sections: Keep, AH, Vendor, Look (materials are not routed anywhere)",
+            sectionKeys(ns) == "keep=12 auction=4 vendor=6 look=36", sectionKeys(ns))
         -- 4 Fine Silk at 100000c each, minus the 5% cut = 95000c each; 6 rags at 40c each.
         check("[10] the summary is the card's line, with the total",
-            info.summary == "58 items " .. DOT .. " keep 12 " .. DOT .. " mail 31 (Coppergate 18, Brigid 13) " .. DOT
-            .. " AH 4 " .. DOT .. " vendor 6 " .. DOT .. " look 5 " .. DOT .. " ~38g 2s", info.summary)
-        check("[10] Fill mail reads 'Fill mail: Coppergate (18)'", info.mailButton == "Fill mail: Coppergate (18)",
-            tostring(info.mailButton))
+            info.summary == "58 items " .. DOT .. " keep 12 " .. DOT .. " mail 0 " .. DOT
+            .. " AH 4 " .. DOT .. " vendor 6 " .. DOT .. " look 36 " .. DOT .. " ~38g 2s", info.summary)
+        check("[10] nothing is due mail, so Fill mail has no name to show",
+            info.mailButton == "Fill mail", tostring(info.mailButton))
         check("[10] all 58 rows are drawn", #shownRows() == 58, #shownRows())
         -- Fold everything: no row left, headers stay, and nothing errors.
         for _, h in ipairs(shownHeaders()) do h.__scripts.OnClick(h) end
-        check("[10] folding every section leaves 6 headers and 0 rows", #shownRows() == 0 and #shownHeaders() == 6,
+        check("[10] folding every section leaves 4 headers and 0 rows", #shownRows() == 0 and #shownHeaders() == 4,
             #shownRows() .. "/" .. #shownHeaders())
         for _, h in ipairs(shownHeaders()) do h.__scripts.OnClick(h) end
         check("[10] unfolding brings all 58 back", #shownRows() == 58, #shownRows())
@@ -971,7 +1000,7 @@ local function run(files)
         box:SetText("ore")
         box.__scripts.OnTextChanged(box, true)
         check("[10] 'ore' leaves only the 13 ore rows (Spare Cloth, Fine Silk... do not match)",
-            #shownRows() == 13 and sectionKeys(ns) == "mail:Brigid=13", #shownRows() .. " " .. sectionKeys(ns))
+            #shownRows() == 13 and sectionKeys(ns) == "look=13", #shownRows() .. " " .. sectionKeys(ns))
         local visible = 0
         for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
             if rawget(k, "__entry") and rawget(k, "__shown") then visible = visible + 1 end
@@ -986,7 +1015,7 @@ local function run(files)
         capture()
         clickChip(silk)
         check("[10] AH -> VEND moves that one item and nothing else",
-            sectionKeys(ns) == "keep=12 mail:Coppergate=18 mail:Brigid=13 auction=3 vendor=7 look=5"
+            sectionKeys(ns) == "keep=12 auction=3 vendor=7 look=36"
             and ns.db.overrides[itemId].verdict == "vendor", sectionKeys(ns))
     end
 

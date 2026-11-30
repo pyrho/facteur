@@ -58,7 +58,18 @@ local baseline = {}
 for k in pairs(_G) do baseline[k] = true end
 local originals = {}
 
+-- A stub entry replaced for one scenario. A dotted name walks the stub table,
+-- so a suite plants C_Item.GetItemInfo instead of a bare global the client does
+-- not have (wow_api_diff: bare GetItemInfo is NOT AVAILABLE on Forever).
 local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
     if originals[name] == nil then
         originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
     end
@@ -66,7 +77,14 @@ local function override(name, value)
 end
 
 local function reset()
-    for name, o in pairs(originals) do _G[name] = o.had and o.value or nil end
+    for name, o in pairs(originals) do
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
+    end
     originals = {}
     for k in pairs(_G) do
         if not baseline[k] then _G[k] = nil end
@@ -151,7 +169,7 @@ local function buildWorld(slots, chat)
         end,
         PickupContainerItem = function() return nil end,
     })
-    override("GetItemInfo", function(id)
+    override("C_Item.GetItemInfo", function(id)
         local name = ITEM[id]
         if not name then return nil end
         return name, link(id), 1, 1, 1, "Trade Goods", "x", 20, "", "icon", 1, 7, 5, 0, 0, 0, false
@@ -244,22 +262,28 @@ local function run(files)
         ns.Alts:Set("bank", "Coppergate")
         ns.Judge:SetMinimum(2589, 8)
         local rows = clothRows(ns.Judge:Verdicts())
-        check("[2] both cloth stacks are judged", #rows == 2, #rows)
+        -- QM-021: a floor works per ITEM and every unit sits in exactly one row:
+        -- the whole first stack, the 2 that stay of the second, the 4 that go.
+        check("[2] the item is judged as three rows (whole keep, partial keep, mail)",
+            #rows == 3, #rows)
         check("[2] the first stack stays whole with the floor reason",
             rows[1] and rows[1].verdict == "keep" and rows[1].reason == "Everyone needs 8"
             and rows[1].sendCount == nil,
             rows[1] and (rows[1].verdict .. "/" .. tostring(rows[1].reason)))
-        check("[2] the second keeps 2 and sends 4",
-            rows[2] and rows[2].verdict == "mail" and rows[2].to == "Coppergate"
-            and rows[2].sendCount == 4 and rows[2].keepCount == 2,
+        check("[2] the second stack keeps 2 here (a keep row of 2 units)",
+            rows[2] and rows[2].verdict == "keep" and rows[2].units == 2
+            and rows[2].keepCount == 2 and rows[2].reason == "Everyone needs 8 (you keep 2)",
             rows[2] and ("%s/%s/%s"):format(tostring(rows[2].verdict),
-                tostring(rows[2].sendCount), tostring(rows[2].keepCount)))
-        check("[2] ...and the reason says so",
-            rows[2] and rows[2].reason == "Everyone needs 8 (you keep 2)",
-            rows[2] and tostring(rows[2].reason))
-        check("[2] both rows carry the floor value (QM-020b/c read it)",
-            rows[1] and rows[1].floor == 8 and rows[2] and rows[2].floor == 8,
-            rows[2] and tostring(rows[2].floor))
+                tostring(rows[2].units), tostring(rows[2].reason)))
+        check("[2] ...and sends 4 (one mail row, 4 units)",
+            rows[3] and rows[3].verdict == "mail" and rows[3].to == "Coppergate"
+            and rows[3].sendCount == 4 and rows[3].reason == "Everyone needs 8 (send 4)",
+            rows[3] and ("%s/%s/%s"):format(tostring(rows[3].verdict),
+                tostring(rows[3].sendCount), tostring(rows[3].reason)))
+        check("[2] every row carries the floor value (QM-020b/c read it)",
+            rows[1] and rows[1].floor == 8 and rows[2] and rows[2].floor == 8
+            and rows[3] and rows[3].floor == 8,
+            rows[3] and tostring(rows[3].floor))
         local to, items = ns.Judge:FirstDelivery()
         check("[2] the delivery carries exactly the surplus (4 of a 6-stack, split)",
             to == "Coppergate" and items and #items == 1 and items[1].count == 4
@@ -305,13 +329,15 @@ local function run(files)
         ns.Judge:SetMinimum(2589, 20)
         local rows = { row(2589, 47) }
         ns.Judge:ApplyKeepCounts(rows)
-        check("[4] a straddling stack keeps 20 and mails 27",
-            rows[1].verdict == "mail" and rows[1].sendCount == 27 and rows[1].keepCount == 20,
-            ("%s/%s/%s"):format(tostring(rows[1].verdict), tostring(rows[1].sendCount),
-                tostring(rows[1].keepCount)))
-        check("[4] ...with the straddle reason",
-            rows[1].reason == "Everyone needs 20 (you keep 20)",
-            tostring(rows[1].reason))
+        check("[4] a straddling stack keeps 20 and mails 27 (two rows: keep 20, mail 27)",
+            #rows == 2 and rows[1].verdict == "keep" and rows[1].units == 20
+            and rows[1].keepCount == 20
+            and rows[2].verdict == "mail" and rows[2].sendCount == 27,
+            ("%s rows/%s/%s"):format(#rows, tostring(rows[1].verdict), tostring(rows[1].units)))
+        check("[4] ...with the straddle reasons",
+            rows[1].reason == "Everyone needs 20 (you keep 20)"
+            and rows[2].reason == "Everyone needs 20 (send 27)",
+            tostring(rows[1].reason) .. " | " .. tostring(rows[2].reason))
         local to, items = ns.Judge:FirstDeliveryFrom(rows)
         check("[4] the delivery splits the stack",
             to == "Coppergate" and items and items[1].count == 27 and items[1].split == true,
@@ -329,16 +355,21 @@ local function run(files)
         ns.Judge:SetKeepCount(2589, 6)
         ns.Judge:SetMinimum(2589, 20)
         local rows = clothRows(ns.Judge:Verdicts())
-        check("[5] two cloth stacks judged", #rows == 2, #rows)
-        check("[5] the floor wins over the cap: 47 -> keep 20, send 27",
-            rows[1] and rows[1].verdict == "mail" and rows[1].sendCount == 27
+        check("[5] two cloth stacks judged as two rows (the 20 that stay, the 28 that go)", #rows == 2, #rows)
+        check("[5] the floor wins over the cap: 47 -> keep 20 ...",
+            rows[1] and rows[1].verdict == "keep" and rows[1].units == 20
             and rows[1].keepCount == 20,
-            rows[1] and ("%s/%s"):format(tostring(rows[1].sendCount), tostring(rows[1].keepCount)))
+            rows[1] and (("%s/%s"):format(tostring(rows[1].verdict), tostring(rows[1].units))))
+        check("[5] ...and send 27 + the 1-stack = one mail row of 28, two stacks",
+            rows[2] and rows[2].verdict == "mail" and rows[2].sendCount == 28
+            and rows[2].parts and #rows[2].parts == 2 and rows[2].parts[1].count == 27
+            and rows[2].parts[2].count == 1,
+            rows[2] and tostring(rows[2].sendCount))
         check("[5] the reason says it overrides the keep cap",
             rows[1] and has(rows[1].reason, "Everyone needs 20") and has(rows[1].reason, "overrides keep 6"),
             rows[1] and tostring(rows[1].reason))
-        check("[5] the second stack (already past the floor) still says so",
-            rows[2] and rows[2].verdict == "mail" and rows[2].sendCount == 1
+        check("[5] the mail row (already past the floor) still says so",
+            rows[2] and has(rows[2].reason, "send 28")
             and has(rows[2].reason, "overrides keep 6"),
             rows[2] and tostring(rows[2].reason))
         local notices = countOf(chat, function(line) return has(line, "the keep cap 6 is ignored") end)
@@ -362,7 +393,9 @@ local function run(files)
     end
 
     -- ================================================================== 6
-    -- On the bank alt: keep the lot, no floor enforced, nothing mailed.
+    -- QM-022: ON the bank alt the floor means the same thing -- keep N here, the
+    -- rest is surplus. With Syndicator off nobody can be checked, so the 4 over
+    -- the floor stay too and the row says why.
     reset()
     do
         local chat = {}
@@ -371,15 +404,18 @@ local function run(files)
         ns.Alts:Set("bank", "Nocturne Shadowglide")
         ns.Judge:SetMinimum(2589, 8)
         local rows = clothRows(ns.Judge:Verdicts())
-        check("[6] the bank alt keeps both stacks", #rows == 2 and rows[1].verdict == "keep"
-            and rows[2].verdict == "keep",
+        check("[6] the bank alt holds its own floor: 8 of 12 stay",
+            #rows == 2 and rows[1].verdict == "keep" and rows[2].verdict == "keep",
             ("%s/%s"):format(tostring(rows[1] and rows[1].verdict), tostring(rows[2] and rows[2].verdict)))
-        check("[6] ...with the bank-alt reason, not the floor arithmetic",
-            rows[1] and rows[1].reason == "Everyone needs 8 (bank alt)"
-            and rows[1].sendCount == nil,
-            rows[1] and tostring(rows[1].reason))
-        check("[6] nothing of this item is queued for mail",
+        check("[6] ...the first stack fills it whole, the second keeps its last 2 + the 4 nobody can take",
+            rows[1] and rows[1].reason == "Everyone needs 8"
+            and rows[2] and rows[2].verdict == "keep" and rows[2].units == nil
+            and rows[2].entry.count == 6,
+            rows[2] and (tostring(rows[2].reason) .. "/" .. tostring(rows[2].units)))
+        check("[6] ...nothing of this item is queued for mail",
             rows[1] and rows[1].to == nil and rows[2] and rows[2].to == nil)
+        check("[6] ...and the row over the floor says the surplus stays",
+            rows[2] and has(rows[2].reason, "(stays here)"), rows[2] and tostring(rows[2].reason))
     end
 
     -- ================================================================== 7
@@ -552,12 +588,19 @@ local function run(files)
             over and ("%s/%s/%s"):format(tostring(over.to),
                 tostring(over.sendCount), tostring(over.floor)))
         -- Positive control: an ordinary row in the same scan still gets the floor.
+        -- QM-021: the floor writes a keep row (the 2 that stay) AND a mail row
+        -- (the 1 that goes) for this stack, so the control is its MAIL row.
+        local controlMail
+        for _, r in ipairs(rows) do
+            if r.entry.itemID == 765 and r.verdict == "mail" then controlMail = r end
+        end
         check("[11] an ordinary row on the same list still becomes mail (control)",
-            control and control.verdict == "mail" and control.to == "Coppergate"
-            and control.sendCount == 1 and control.keepCount == 2
+            controlMail and controlMail.to == "Coppergate"
+            and controlMail.sendCount == 1 and control.keepCount == 2
+            and controlMail.reason == "Everyone needs 2 (send 1)"
             and control.reason == "Everyone needs 2 (you keep 2)",
-            control and ("%s/%s/%s"):format(tostring(control.verdict),
-                tostring(control.sendCount), tostring(control.reason)))
+            controlMail and ("%s/%s/%s"):format(tostring(controlMail.verdict),
+                tostring(controlMail.sendCount), tostring(controlMail.reason)))
         check("[11] the three skips are counted, one per rule",
             ns.Judge.SkipCount() == 3 and ns.Judge.skipped.bound == 1
             and ns.Judge.skipped.quest == 1 and ns.Judge.skipped.override == 1,
@@ -627,12 +670,14 @@ local function run(files)
         ns.Judge:SetMinimum(2589, 6)
         local rows = clothRows(ns.Judge:Verdicts())
         check("[13] one 7-stack, floor 6: keep 6 here, mail exactly 1 (floor + 1)",
-            rows[1] and rows[1].verdict == "mail" and rows[1].sendCount == 1
-            and rows[1].keepCount == 6 and rows[1].to == "Coppergate",
-            rows[1] and ("%s/%s/%s"):format(tostring(rows[1].verdict), tostring(rows[1].sendCount),
-                tostring(rows[1].keepCount)))
-        check("[13] ...and its reason says 'you keep 6'",
-            rows[1] and rows[1].reason == "Everyone needs 6 (you keep 6)",
+            #rows == 2 and rows[1].verdict == "keep" and rows[1].units == 6
+            and rows[1].keepCount == 6
+            and rows[2].verdict == "mail" and rows[2].sendCount == 1 and rows[2].to == "Coppergate",
+            ("%s rows/%s/%s"):format(#rows, tostring(rows[1] and rows[1].verdict),
+                tostring(rows[2] and rows[2].sendCount)))
+        check("[13] ...and its reasons say 'you keep 6' / 'send 1'",
+            rows[1] and rows[1].reason == "Everyone needs 6 (you keep 6)"
+            and rows[2] and rows[2].reason == "Everyone needs 6 (send 1)",
             rows[1] and tostring(rows[1].reason))
     end
     reset()
@@ -647,10 +692,10 @@ local function run(files)
             rows[1] and rows[1].verdict == "keep" and rows[1].sendCount == nil,
             rows[1] and tostring(rows[1].verdict))
         check("[13] ...the second keeps 2 and mails exactly 1 (the straddle is off by one if this is 0)",
-            rows[2] and rows[2].verdict == "mail" and rows[2].sendCount == 1
-            and rows[2].keepCount == 2,
-            rows[2] and ("%s/%s/%s"):format(tostring(rows[2].verdict), tostring(rows[2].sendCount),
-                tostring(rows[2].keepCount)))
+            rows[2] and rows[2].verdict == "keep" and rows[2].units == 2 and rows[2].keepCount == 2
+            and rows[3] and rows[3].verdict == "mail" and rows[3].sendCount == 1,
+            rows[3] and ("%s/%s/%s"):format(tostring(rows[2].verdict), tostring(rows[3].verdict),
+                tostring(rows[3].sendCount)))
     end
     reset()
     do

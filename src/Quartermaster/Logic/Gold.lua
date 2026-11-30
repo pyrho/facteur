@@ -232,4 +232,194 @@ function Gold.FillMailMoney(to, second)
         :format(Gold.BoxMoney(excess), bank)
 end
 
+-- ---------------------------------------------------------------------------
+-- QM-026: account gold history. `ns.db.gold` stays what it was -- one purse
+-- snapshot per character. `ns.db.goldHistory` is the new part: one row per
+-- sample, { t = <epoch>, total = <copper>, chars = <n> }, oldest first.
+--
+-- Sample math (the numbers the card fixed, and why):
+--   * 15 min between samples (SAMPLE_GAP): PLAYER_MONEY fires on every loot and
+--     vendor sale; a row per event would bury the series in noise and the save
+--     file in rows. 15 min still catches a farming session's shape.
+--   * one row per hour (ROLLUP): a sample in the same clock hour as the last row
+--     REPLACES it, so the series is hourly however busy the hour was, and the
+--     row keeps the hour's LAST value (the closing balance).
+--   * 720 rows (HISTORY_MAX): 720 hourly rows = exactly 30 days, so the "30d"
+--     chip is the full store and "all" is 30 days at most.
+-- No backfill is possible: the ledger only knows what each toon last reported.
+-- ---------------------------------------------------------------------------
+
+Gold.SAMPLE_GAP = 15 * 60          -- seconds between two samples
+Gold.ROLLUP = 3600                 -- one row per this many seconds
+Gold.HISTORY_MAX = 720             -- rows kept (720 h = 30 d)
+Gold.RANGES = { ["7d"] = 7 * 86400, ["30d"] = 30 * 86400, all = false }
+Gold.RANGE_ORDER = { "7d", "30d", "all" }
+
+-- What Sample did lately, read-only for /qm debug.
+Gold.sampleInfo = { taken = 0, rolled = 0, limited = 0, combat = 0, empty = 0, last = "none yet" }
+
+local function InCombat()
+    local fn = rawget(_G, "InCombatLockdown")
+    if type(fn) ~= "function" then return false end
+    local ok, v = pcall(fn)
+    return ok and v and true or false
+end
+
+local function Epoch()
+    return (type(time) == "function") and time() or 0
+end
+
+--- The account total in copper and how many characters contributed. A record
+--- without a numeric copper (or a character with no record at all) adds 0 and
+--- does not count -- the tooltip's "N characters" must be the ones that did.
+function Gold.Total()
+    local total, chars = 0, 0
+    if type(ns.db) == "table" and type(ns.db.gold) == "table" then
+        for _, record in pairs(ns.db.gold) do
+            local copper = type(record) == "table" and tonumber(record.copper) or nil
+            if copper then
+                total = total + copper
+                chars = chars + 1
+            end
+        end
+    end
+    return total, chars
+end
+
+--- Take one sample of the account total. Dot-declared like the rest of this
+--- table: a colon call (`ns.Gold:Sample(now)`) lands the module in `now`, so a
+--- table there is read as "the real argument is the second one".
+--- Returns the row and "new" / "rolled", or nil and why it did not sample:
+--- "combat", "rate" (inside the 15 minutes), "empty" (no purse known yet).
+function Gold.Sample(now, second)
+    if type(now) == "table" then now = second end
+    now = tonumber(now) or Epoch()
+    local info = Gold.sampleInfo
+    if type(ns.db) ~= "table" then return nil, "no db" end
+    if InCombat() then
+        info.combat, info.last, Gold.pendingCombat = info.combat + 1, "combat", true
+        return nil, "combat"
+    end
+    local total, chars = Gold.Total()
+    if chars == 0 then
+        info.empty, info.last = info.empty + 1, "empty"
+        return nil, "empty"
+    end
+    if type(ns.db.goldHistory) ~= "table" then ns.db.goldHistory = {} end
+    local hist = ns.db.goldHistory
+    local lastRow = hist[#hist]
+    local lastT = type(lastRow) == "table" and tonumber(lastRow.t) or nil
+    if lastT and now - lastT < Gold.SAMPLE_GAP then
+        info.limited, info.last = info.limited + 1, "rate"
+        return nil, "rate"
+    end
+    Gold.pendingCombat = false
+    local row = { t = now, total = total, chars = chars }
+    local how = "new"
+    if lastT and math.floor(now / Gold.ROLLUP) == math.floor(lastT / Gold.ROLLUP) then
+        hist[#hist] = row            -- same clock hour: replace, never append
+        how = "rolled"
+        info.rolled = info.rolled + 1
+    else
+        hist[#hist + 1] = row
+        info.taken = info.taken + 1
+    end
+    while #hist > Gold.HISTORY_MAX do table.remove(hist, 1) end
+    info.last = how
+    return row, how
+end
+
+--- Rows inside `range` ("7d" / "30d" / "all", default "all"), oldest first,
+--- with { min, max, avg, count, oldest, newest } over their totals (all 0 when
+--- there are none). `now` defaults to the clock; the window is [now - span, now].
+function Gold.History(range, now)
+    local span = Gold.RANGES[range or "all"]
+    now = tonumber(now) or Epoch()
+    local rows, lo, hi, sum = {}, nil, nil, 0
+    local hist = type(ns.db) == "table" and ns.db.goldHistory
+    if type(hist) == "table" then
+        for _, row in ipairs(hist) do
+            local t = type(row) == "table" and tonumber(row.t) or nil
+            local v = type(row) == "table" and tonumber(row.total) or nil
+            if t and v and (not span or (t >= now - span and t <= now)) then
+                rows[#rows + 1] = row
+                if not lo or v < lo then lo = v end
+                if not hi or v > hi then hi = v end
+                sum = sum + v
+            end
+        end
+    end
+    local n = #rows
+    return rows, {
+        min = lo or 0, max = hi or 0, count = n,
+        avg = n > 0 and math.floor(sum / n) or 0,
+        oldest = n > 0 and rows[1].t or nil,
+        newest = n > 0 and rows[n].t or nil,
+    }
+end
+
+--- Downsample `rows` to at most `n` bars. Rows are cut into `n` contiguous runs
+--- by position and each run is drawn as its LAST row (the closing balance), so
+--- the final bar is always the final value. `merged` says how many rows a bar
+--- stands for. n >= #rows returns every row unchanged.
+function Gold.Bucket(rows, n)
+    local out = {}
+    rows = type(rows) == "table" and rows or {}
+    n = math.floor(tonumber(n) or 0)
+    local count = #rows
+    if n < 1 or count == 0 then return out end
+    if count <= n then
+        for i, row in ipairs(rows) do
+            out[i] = { t = row.t, total = row.total, chars = row.chars, merged = 1 }
+        end
+        return out
+    end
+    local from = 1
+    for i = 1, n do
+        local upto = math.floor(i * count / n)
+        if upto < from then upto = from end
+        local row = rows[upto]
+        out[#out + 1] = { t = row.t, total = row.total, chars = row.chars, merged = upto - from + 1 }
+        from = upto + 1
+    end
+    return out
+end
+
+--- "1,234g 56s" (gold with thousands commas, silver only when there is some);
+--- under 1g: "56s 3c" / "3c". goldOnly: "1,234g" for an axis label.
+function Gold.Coin(copper, goldOnly)
+    copper = math.floor(tonumber(copper) or 0)
+    if copper < 0 then copper = 0 end
+    local g = math.floor(copper / 10000)
+    local s = math.floor(copper / 100) % 100
+    local c = copper % 100
+    local digits = tostring(g)
+    while true do
+        local grouped, hits = digits:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
+        digits = grouped
+        if hits == 0 then break end
+    end
+    if goldOnly then return digits .. "g" end
+    if g > 0 then
+        if s > 0 then return digits .. "g " .. s .. "s" end
+        return digits .. "g"
+    end
+    if s > 0 then
+        if c > 0 then return s .. "s " .. c .. "c" end
+        return s .. "s"
+    end
+    return c .. "c"
+end
+
+--- "2026-11-30 12:05" for a row's time (the epoch itself when date() is absent).
+function Gold.Stamp(t)
+    t = tonumber(t)
+    if not t then return "?" end
+    if type(date) == "function" then
+        local ok, text = pcall(date, "%Y-%m-%d %H:%M", t)
+        if ok and type(text) == "string" then return text end
+    end
+    return tostring(t)
+end
+
 ns.Gold = Gold

@@ -7,11 +7,12 @@
 --   1. Soulbound, and an upgrade to wear now           Keep
 --      Soulbound, and not an upgrade                   Vendor (yours to destroy)
 --   2. An upgrade to wear now                         Keep
---   3. A Trade Good that a profession role uses ->    Mail to that toon
---      (and if the current toon IS that role, read again as Keep)
---   4. Disenchanting pays more than the vendor or     Mail to the enchanter
---      the AH (Disenchant Buddy's number, QM-016)      (Keep when it IS you)
---   5. A Trade Good / unloved item with a bank alt -> Mail to the bank alt
+--   3. (QM-023: a material has NO profession destination. Trade goods are
+--      sold -- auction with a CraftersJournal price, "look" without one.)
+--   4. Disenchanting pays more than the vendor or     the number rides the row
+--      the AH (Disenchant Buddy's number, QM-016)      as a hint, never a route
+--   5. An unloved item with a bank alt ->             Mail to the bank alt
+--      (never a trade good, QM-023)
 --   6. No vendor buys it                              Keep
 --   7. Anything else                                  Look (leave it)
 --
@@ -124,7 +125,8 @@ function Judge:Upgrade(entry)
         local link = ns.Call({ "GetInventoryItemLink" }, "player", body) or ""
         local wornID = tonumber(tostring(link):match("item:(%d+)"))
         if not wornID then return true end   -- empty slot: anything beats nothing
-        local _, _, _, wornILvl = ns.Call("GetItemInfo", wornID)
+        -- 16001 has no bare GetItemInfo (wow_api_diff): C_Item carries it.
+        local _, _, _, wornILvl = ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, wornID)
         wornILvl = tonumber(wornILvl)
         -- Worn gear whose item data is not cached yet must not read as ilvl 0,
         -- or every carried BoE looks like a free upgrade.
@@ -136,10 +138,10 @@ function Judge:Upgrade(entry)
 end
 
 --- Route a Trade Good by subclass to a profession role; nil when none.
-local function TradeRoute(entry)
-    if entry.classID ~= Professions.TRADE_GOODS then return nil end
-    return Professions.SUBCLASS_TO_ROLE[entry.subclassID]
-end
+--- QM-023: DELETED. A trade good has no profession destination any more (the
+--- player: "drop the professions affinity entirely -- I want to sell all my
+--- mats on the AH"). Data/Professions.lua keeps its tables (the card says so,
+--- and ROLES still drives the who-is-who page); nothing routes on them now.
 
 local function IsMe(name)
     return ns.SameToon(name, MyName())
@@ -161,10 +163,8 @@ local function Money(copper)
     return tostring(math.floor(tonumber(copper) or 0)) .. "c"
 end
 
---- The toon filling the enchanting role, or nil.
-local function Enchanter()
-    return ns.Alts and ns.Alts:Toon("enchanting") or nil
-end
+--- QM-023: no Enchanter() any more -- the enchanting role is not a mail
+--- destination, so the verdict never asks who fills it.
 
 --- What Disenchant Buddy says the stack is worth disenchanted, or nil when it
 --- has no answer (absent addon, no price data, bracket still probing). Read
@@ -177,10 +177,9 @@ local function DEValue(entry)
     return tonumber(copper)
 end
 
---- "DE ~1g 20s (vendor 40s)" -- why disenchanting is the better home.
-local function DEReason(disenchant, vendor)
-    return ("DE ~%s (vendor %s)"):format(Money(disenchant), Money(vendor))
-end
+--- QM-023: the DE line above the vendor/AH value is only ever a row HINT
+--- ("DE ~1g 20s"). There is no mail-to-the-enchanter route any more, so the
+--- "why the better home" sentence (DEReason) is gone with it.
 
 --- QM-020e: the player's own classification for this item id, or nil. Read
 --- through ONE function so Judge:Verdict and the floor/cap pass can never
@@ -213,9 +212,9 @@ function Judge:Verdict(entry)
     -- 0. Quest item.
     if InQuest(entry) then return "keep", "Quest item" end
     -- 1-2. Soulbound: it can never leave this toon, so it either upgrades
-    -- what is worn or it is vendor trash (QM-016). No mailbox move can carry
-    -- a bound item, so the enchanter route only exists when the enchanter IS
-    -- the toon holding it.
+    -- what is worn or it is vendor trash (QM-016). QM-023: a disenchant number
+    -- is only a HINT on the row now -- a bound item is never mailed anywhere,
+    -- and there is no enchanter destination left to consider.
     if entry.bound then
         local equippable = (entry.classID == ARMOR or entry.classID == WEAPON)
             and EQUIPLOC_SLOTS[entry.equipLoc or ""] ~= nil
@@ -227,13 +226,14 @@ function Judge:Verdict(entry)
             if upgrade == nil then return "keep", "Soulbound" end
             local vendor = VendorValue(entry)
             local disenchant = DEValue(entry)
+            local hint
             if disenchant and disenchant > vendor then
-                if IsMe(Enchanter()) then return "keep", DEReason(disenchant, vendor) end
-                return "vendor", ("Vendor %s"):format(Money(vendor)), nil,
-                    ("DE ~%s (bound: enchanter can't get it)"):format(Money(disenchant))
+                hint = ("DE ~%s"):format(Money(disenchant))
             end
-            if vendor > 0 then return "vendor", ("Vendor %s"):format(Money(vendor)) end
-            return "keep", "Vendors won't buy it"
+            if vendor > 0 then
+                return "vendor", ("Vendor %s"):format(Money(vendor)), nil, hint
+            end
+            return "keep", "Vendors won't buy it", nil, hint
         end
         -- Not equippable: there is nothing to compare it against, so it stays
         -- exactly as it always did.
@@ -245,41 +245,22 @@ function Judge:Verdict(entry)
             return "keep", "Upgrade for you"
         end
     end
-    -- 3. Trade goods routed to a profession role.
-    local roleKey = TradeRoute(entry)
-    if roleKey then
-        local toon = ns.Alts:Toon(roleKey)
-        if toon then
-            if IsMe(toon) then
-                -- It belongs to the toon I'm on: keep it here.
-                return "keep", ("Material for your %s"):format(
-                    Professions.SUBCLASS_TO_PROF[entry.subclassID] or "craft")
-            end
-            return "mail", ("%s (%s)"):format(toon,
-                Professions.SUBCLASS_TO_PROF[entry.subclassID] or "craft"), toon
-        end
-    end
+    -- 3. QM-023: no profession route. A trade good is SOLD (below) -- never
+    -- mailed to the tailor/blacksmith/... and never parked on the bank alt.
+    local tradeGood = entry.classID == Professions.TRADE_GOODS
     -- 4. Sell it: auction house first, vendor as the fallback. This sits above
     -- the bank-alt catch-all because 40g in the post beats 40g of clutter
     -- parked in a bank. Only unbound, non-quest items can be sold.
+    local hint
     if entry.classID ~= QUEST and not entry.bound and ns.Prices then
         local ok, worth, net, vendor, unit = pcall(ns.Prices.Compare, ns.Prices, entry)
         local ahNet = ok and tonumber(net) or nil
         vendor = tonumber(ok and vendor) or 0
-        -- 3b. Disenchanting beats both the vendor and the auction house: send
-        -- it to the enchanter instead (QM-016). With no enchanter known the
-        -- ordinary verdict stands and the row carries the number as a hint.
+        -- 3b. Disenchanting beats both the vendor and the auction house: the
+        -- number rides the row as a hint (QM-016), it never picks a toon.
         local disenchant = DEValue(entry)
-        local hint
         if disenchant and disenchant > math.max(vendor, ahNet or 0) then
-            local enchanter = Enchanter()
-            if enchanter then
-                if IsMe(enchanter) then
-                    return "keep", DEReason(disenchant, vendor)
-                end
-                return "mail", DEReason(disenchant, vendor), enchanter
-            end
-            hint = ("DE ~%s (no enchanter set)"):format(Money(disenchant))
+            hint = ("DE ~%s"):format(Money(disenchant))
         end
         if ok and worth and net then
             -- "AH 14s 82c (78c ea, 3h)": the net for the whole stack after the cut,
@@ -288,22 +269,27 @@ function Judge:Verdict(entry)
             return "auction", ("AH %s%s"):format(ns.Prices.Money(net), ns.Prices.Detail(unit)),
                 nil, hint
         end
-        -- Trade goods keep going to the bank alt: their value is in crafting,
-        -- not in the coppers a vendor pays for a stack.
-        if vendor > 0 and entry.classID ~= Professions.TRADE_GOODS then
+        -- A trade good never takes the vendor branch: its value is on the AH,
+        -- and the coppers a vendor pays for a stack are not what the player
+        -- asked for ("I want to sell all my mats on the AH").
+        if vendor > 0 and not tradeGood then
             -- When the AH had a price and still lost, say what it would have netted.
             return "vendor", ("Vendor %s%s"):format(ns.Prices.Money(vendor),
                 ahNet and (" (AH %s)"):format(ns.Prices.Money(ahNet)) or ""), nil, hint
         end
     end
+    -- 3b. QM-023: a material with no price to sell it on is LEFT ALONE -- the
+    -- player sells it once the scan has a price, and it is never parked on the
+    -- bank alt in the meantime.
+    if tradeGood then return "look", "No AH price yet", nil, hint end
 
-    -- 5. Bank alt fallback: trade goods, vendor trash, and gear the current
-    -- toon can't use -- send it to whoever holds the bank.
+    -- 5. Bank alt fallback: vendor trash and gear the current toon can't use --
+    -- send it to whoever holds the bank. QM-023: never a trade good.
     local bank = ns.Alts:Bank()
     if bank then
         local gearSinking = (entry.classID == ARMOR or entry.classID == WEAPON)
             and not entry.bound and not self:Upgrade(entry)
-        if gearSinking or entry.classID == Professions.TRADE_GOODS or entry.noValue then
+        if gearSinking or entry.noValue then
             if IsMe(bank) then
                 return "keep", "For your bank alt"   -- already on the bank alt
             end
@@ -448,45 +434,59 @@ local function ShortName(name)
     return text:match("^(%S+)") or text
 end
 
---- QM-020b: who gets the surplus of one floored item. Syndicator's short
---- roster is asked ONCE per pass (`state[id]`), best shortfall first, and the
---- toon you are on is dropped from it. The Nth surplus stack of that item goes
---- to the Nth short character; a used-up roster falls back to the bank alt.
---- Returns toon, hint. The hint is a row field, never a verdict, and is set
---- only for the fallback: nobody asked, or nobody is short.
-local function FloorTarget(state, id, floor, me, bank)
-    local route = state[id]
-    if not route then
-        route = {}
-        state[id] = route
-        -- Dot-declared on purpose: Synd.Short(itemID, minimum) takes no self.
-        local asked = ns.Synd and ns.Synd.Short
-        if type(asked) == "function" then
-            local ok, list = pcall(asked, id, floor)
-            if ok and type(list) == "table" then
-                local short = {}
-                for _, entry in ipairs(list) do
-                    local name = type(entry) == "table" and entry.name or entry
-                    if type(name) == "string" and name ~= "" and not ns.SameToon(name, me) then
-                        short[#short + 1] = name
-                    end
-                end
-                route.short = short
-            end
+--- QM-021: the short roster of one floored item, asked ONCE per pass
+--- (`st.rosters[id]`): Syndicator's list, best shortfall first, as
+--- { name, need } with the toon you are on AND the bank alt left out. The bank
+--- alt is the source (and the fallback sink), never a competing recipient, or a
+--- big bank shortfall would starve the characters that really are short.
+--- nil when Syndicator cannot answer (absent or it threw): the floor was never
+--- checked against the other characters, and the caller says so.
+local function FloorRoster(st, id, floor)
+    local route = st.rosters[id]
+    if route then return route.short end
+    route = {}
+    st.rosters[id] = route
+    -- Dot-declared on purpose: Synd.Short(itemID, minimum) takes no self.
+    local asked = ns.Synd and ns.Synd.Short
+    if type(asked) ~= "function" then return nil end
+    local ok, list = pcall(asked, id, floor)
+    if not ok or type(list) ~= "table" then return nil end
+    local short = {}
+    for _, entry in ipairs(list) do
+        local name = type(entry) == "table" and entry.name or entry
+        local need = type(entry) == "table" and tonumber(entry.short) or floor
+        if type(name) == "string" and name ~= "" and need and need >= 1
+            and not ns.SameToon(name, st.me)
+            and not (st.bank and ns.SameToon(name, st.bank)) then
+            short[#short + 1] = { name = name, need = math.floor(need) }
         end
     end
-    local short = route.short
-    if not short then
-        -- Syndicator absent or threw: the floor was never checked against the
-        -- other characters, so say that instead of pretending nobody needs it.
-        return bank, ("everyone needs %d (nobody checked: syndicator off)"):format(floor)
+    route.short = short
+    return short
+end
+
+--- QM-021: pour the surplus into the short characters IN ORDER, each capped at
+--- its own shortfall. `pieces` is the surplus per bag stack, smallest first
+--- (so whole stacks go out whole and the fewest stacks are split); every piece
+--- carries `left`, the units nobody has claimed yet. Returns the grants, one per
+--- recipient that got something: { to, units, parts = { {entry, count} } }.
+local function Allocate(pieces, shorts)
+    local grants, p = {}, 1
+    for _, s in ipairs(shorts or {}) do
+        if not pieces[p] then break end
+        local need, parts, units = s.need, {}, 0
+        while need > 0 and pieces[p] do
+            local pc = pieces[p]
+            local take = math.min(need, pc.left)
+            parts[#parts + 1] = { entry = pc.entry, count = take }
+            pc.left = pc.left - take
+            need = need - take
+            units = units + take
+            if pc.left <= 0 then p = p + 1 end
+        end
+        if units > 0 then grants[#grants + 1] = { to = s.name, units = units, parts = parts } end
     end
-    local n = (route.taken or 0) + 1
-    if short[n] then
-        route.taken = n
-        return short[n], nil
-    end
-    return bank, ("everyone has %d - surplus to the bank"):format(floor)
+    return grants
 end
 
 --- QM-020e: rows the floor/cap pass must leave alone. A soulbound item can
@@ -498,22 +498,176 @@ local skipped = { total = 0, bound = 0, quest = 0, override = 0 }
 Judge.skipped = skipped
 
 --- The rule that puts this row off limits to a cap or a floor, or nil.
-local function SkipReason(row)
+--- QM-021: an item that HAS a floor lets the floor beat the player's MAIL
+--- override (the override alone sent every unit to one toon, whatever it
+--- needed); the player's keep/vendor/auction/look calls still stand.
+local function SkipReason(row, floored)
     local entry = type(row) == "table" and row.entry
     if type(entry) ~= "table" then return nil end
     if entry.bound == true then return "bound" end
     if row.questItem or entry.quest or entry.classID == QUEST then return "quest" end
-    if PlayerOverride(entry) then return "override" end
+    local ov = PlayerOverride(entry)
+    if ov then
+        if floored and ov.verdict == "mail" then return nil end
+        return "override"
+    end
     return nil
 end
 
 --- How many rows the last pass left alone (0 when no floor/cap is set).
 function Judge.SkipCount() return skipped.total end
 
+--- "Everyone needs 20 (send 14, overrides keep 5)".
+local function FloorReason(floor, cap, detail)
+    local parts = {}
+    if detail then parts[#parts + 1] = detail end
+    if cap then parts[#parts + 1] = ("overrides keep %d"):format(cap) end
+    local reason = ("Everyone needs %d"):format(floor)
+    if #parts > 0 then reason = reason .. " (" .. table.concat(parts, ", ") .. ")" end
+    return reason
+end
+
+--- Once per item per session: the player's mail override just yielded.
+local overrideWarned = {}
+
+--- QM-021: what one floored ITEM becomes on this toon. `g.rows` are its bag
+--- stacks in bag order. The first `floor` units stay here; the rest is surplus
+--- and is poured into the short characters in order, each capped at its
+--- shortfall. QM-022: the floor means the same thing ON THE BANK ALT -- keep N
+--- there too, send the surplus (the GOLD rule's bank-alt exemption is another
+--- rule and stays). What nobody claims goes to the player's own mail target when
+--- the item carries one, else to the bank alt, else (on the bank alt, or with
+--- neither) it stays. Returns the rows that replace the item's stack rows
+--- (stack order), plus how many of them are mail; nil leaves the rows alone.
+local function FloorRows(g, id, st)
+    local floor, stacks = g.floor, g.rows
+    local onBank = st.onBank
+    -- QM-020a: a floor set on the same item as a cap WINS; the cap is only
+    -- named in the reason (QM-022: on the bank alt too, where the floor now runs).
+    local capShown = g.cap
+    -- 1. which units stay, in bag order; the rest of each stack is surplus
+    local budget = floor
+    local stays, pieces = {}, {}
+    for i, row in ipairs(stacks) do
+        local count = math.max(1, math.floor(tonumber(row.entry.count) or 1))
+        local keep = math.min(budget, count)
+        budget = budget - keep
+        stays[i] = keep
+        if count > keep then
+            pieces[#pieces + 1] = { i = i, entry = row.entry, row = row,
+                qty = count - keep, left = count - keep }
+        end
+    end
+    local shorts = #pieces > 0 and FloorRoster(st, id, floor) or nil
+    if #pieces > 0 and shorts == nil and g.override then
+        -- Nobody could check the floor: the player's own mail call stands.
+        for _, row in ipairs(stacks) do
+            row.floor = nil
+            row.floorHint = "your mail override stands (floor not checked: syndicator off)"
+        end
+        return nil
+    end
+    table.sort(pieces, function(a, b)
+        if a.qty ~= b.qty then return a.qty < b.qty end
+        return a.i < b.i
+    end)
+    -- 2. the short characters, in order, each up to its shortfall
+    local grants = Allocate(pieces, shorts)
+    -- 3. what nobody claimed: the player's own mail target when the item carries
+    -- a `mail` override (QM-022: the floor owns the local amount, the override
+    -- owns the fallback destination), else the bank alt -- unless it IS the bank
+    -- alt, where the surplus simply stays.
+    local left = 0
+    for _, pc in ipairs(pieces) do left = left + pc.left end
+    local ovTo = g.override and type(g.override.to) == "string" and g.override.to or nil
+    local sink = ovTo or (not onBank and st.bank) or nil
+    if left > 0 and sink and not ns.SameToon(sink, st.me) then
+        local rest = {}
+        for _, pc in ipairs(pieces) do
+            if pc.left > 0 then rest[#rest + 1] = pc end
+        end
+        table.sort(rest, function(a, b) return a.i < b.i end)
+        local parts = {}
+        for _, pc in ipairs(rest) do
+            parts[#parts + 1] = { entry = pc.entry, count = pc.left }
+            pc.left = 0
+        end
+        local hint
+        if ovTo then
+            -- QM-022: the player's own target is the fallback now.
+            hint = shorts == nil
+                and "nobody checked: the surplus goes to your mail target"
+                or (("everyone has %d - surplus to your mail target"):format(floor))
+        else
+            hint = shorts == nil
+                and (("everyone needs %d (nobody checked: syndicator off)"):format(floor))
+                or (("everyone has %d - surplus to the bank"):format(floor))
+        end
+        grants[#grants + 1] = { to = sink, units = left, parts = parts, hint = hint }
+        left = 0
+    end
+    -- 4. units that stay (the first `floor`, and anything nobody could take)
+    local made, seq = {}, 0
+    local stuck = {}
+    for _, pc in ipairs(pieces) do if pc.left > 0 then stuck[pc.i] = pc.left end end
+    for i, row in ipairs(stacks) do
+        local count = math.max(1, math.floor(tonumber(row.entry.count) or 1))
+        local kept = stays[i] + (stuck[i] or 0)
+        if kept > 0 then
+            local detail = kept < count and ("you keep %d"):format(kept) or nil
+            local reason = FloorReason(floor, capShown, detail)
+            -- QM-022: units nobody could take stay where they are; say why
+            -- instead of pretending the floor was met and the rest left.
+            if stuck[i] then
+                reason = reason .. (onBank and " (stays here)" or " (no bank alt set)")
+            end
+            row.verdict, row.reason, row.to = "keep", reason, nil
+            row.sendCount, row.floorHint, row.parts, row.fillRank = nil, nil, nil, nil
+            row.keepCount = kept < count and kept or nil
+            row.units = kept < count and kept or nil
+            seq = seq + 1
+            made[#made + 1] = { row = row, at = i, seq = seq }
+        end
+    end
+    -- 5. one mail row per recipient, in allocation order
+    for k, grant in ipairs(grants) do
+        local first = grant.parts[1]
+        local at = #stacks + 1
+        for _, part in ipairs(grant.parts) do
+            for i, row in ipairs(stacks) do
+                if row.entry == part.entry and i < at then at = i end
+            end
+        end
+        local source
+        for _, row in ipairs(stacks) do if row.entry == first.entry then source = row end end
+        seq = seq + 1
+        made[#made + 1] = { at = at, seq = seq, row = {
+            verdict = "mail", to = grant.to, entry = first.entry,
+            reason = FloorReason(floor, capShown, ("send %d"):format(grant.units)),
+            deHint = source and source.deHint or nil,
+            floor = floor, floorHint = grant.hint,
+            sendCount = grant.units, units = grant.units, parts = grant.parts,
+            fillRank = k } }
+    end
+    table.sort(made, function(a, b)
+        if a.at ~= b.at then return a.at < b.at end
+        return a.seq < b.seq
+    end)
+    local out = {}
+    for _, m in ipairs(made) do out[#out + 1] = m.row end
+    if g.override and #grants > 0 and not overrideWarned[id] then
+        overrideWarned[id] = true
+        ns.Print(("Everyone needs %d %s - your mail override yields to the floor"):format(
+            floor, tostring(stacks[1].entry.name or id)))
+    end
+    return out, #grants
+end
+
 --- Rewrite the verdicts of a finished scan so the cap -- or the floor -- wins.
 --- Walking in bag order keeps the first units up to the limit; a stack that
 --- straddles it gets `sendCount` set to the surplus so Mail:Fill splits off
---- only what is over, and `keepCount` to what stays here.
+--- only what is over, and `keepCount` to what stays here. A FLOOR works per
+--- item, not per stack (QM-021): see FloorRows.
 
 function Judge:ApplyKeepCounts(rows)
     local caps = type(ns.db.keepCounts) == "table" and ns.db.keepCounts or nil
@@ -532,29 +686,31 @@ function Judge:ApplyKeepCounts(rows)
     local me = MyName()
     local onBankAlt = bank ~= nil and ns.SameToon(bank, me)
 
-    local seen = {}
+    local seen, groups, order = {}, {}, {}
     for _, row in ipairs(rows) do
         local id = row.entry and row.entry.itemID
         -- QM-020b/c read `row.floor` to know which rows came from a floor rule;
         -- clear it first so a second pass over the same rows cannot be stale.
         row.floor, row.floorHint = nil, nil
+        local floor = id and floors and tonumber(floors[id]) or nil
+        floor = floor and math.floor(floor) or nil
+        if floor and floor <= 0 then floor = nil end
         -- QM-020e: a soulbound row (the mailbox refuses it), a quest row (it
         -- has to stay) and a row the PLAYER classified are off limits to both
         -- passes: their verdict, reason and destination stay exactly as
         -- Judge:Verdict wrote them. Nor do they count in `seen` -- a unit that
         -- cannot be mailed must not eat the quota the floor leaves here.
-        local blocked = SkipReason(row)
+        -- QM-021: ...except that a floor beats the player's MAIL override.
+        local blocked = SkipReason(row, floor ~= nil)
         if blocked then
             skipped[blocked] = (skipped[blocked] or 0) + 1
             skipped.total = skipped.total + 1
             row.floor, row.sendCount, row.keepCount = nil, nil, nil
+            floor = nil
         end
         local cap = not blocked and id and caps and tonumber(caps[id]) or nil
         cap = cap and math.floor(cap) or nil
         if cap and cap <= 0 then cap = nil end
-        local floor = not blocked and id and floors and tonumber(floors[id]) or nil
-        floor = floor and math.floor(floor) or nil
-        if floor and floor <= 0 then floor = nil end
         if floor then
             -- QM-020b/c read this to know the row came from a floor rule.
             row.floor = floor
@@ -565,41 +721,14 @@ function Judge:ApplyKeepCounts(rows)
                 ns.Print(("Everyone needs %d %s - the keep cap %d is ignored"):format(
                     floor, tostring(row.entry.name or id), cap))
             end
-            if onBankAlt then
-                -- The bank alt holds the surplus: keep the lot, no floor here.
-                row.verdict, row.reason, row.to = "keep",
-                    ("Everyone needs %d (bank alt)"):format(floor), nil
-                row.sendCount, row.keepCount = nil, nil
-            else
-                local count = tonumber(row.entry.count) or 1
-                local already = seen[id] or 0
-                local keepHere, send = nil, count
-                if already >= floor then
-                    keepHere, send = nil, count          -- whole stack is surplus
-                elseif already + count > floor then
-                    keepHere = floor - already           -- the stack straddles
-                    send = count - keepHere
-                else
-                    keepHere, send = count, 0            -- whole stack stays
-                end
-                local parts = {}
-                if keepHere and send > 0 then
-                    parts[#parts + 1] = ("you keep %d"):format(keepHere)
-                elseif send > 0 then
-                    parts[#parts + 1] = ("send %d"):format(send)
-                end
-                if cap then parts[#parts + 1] = ("overrides keep %d"):format(cap) end
-                local reason = ("Everyone needs %d"):format(floor)
-                if #parts > 0 then reason = reason .. " (" .. table.concat(parts, ", ") .. ")" end
-                if send > 0 then
-                    row.verdict, row.reason, row.to = "mail", reason, bank
-                    row.sendCount, row.keepCount = send, keepHere
-                else
-                    row.verdict, row.reason, row.to = "keep", reason, nil
-                    row.sendCount, row.keepCount = nil, nil
-                end
-                seen[id] = already + count
+            local g = groups[id]
+            if not g then
+                g = { floor = floor, cap = cap, rows = {} }
+                groups[id] = g
+                order[#order + 1] = id
             end
+            g.rows[#g.rows + 1] = row
+            g.override = g.override or PlayerOverride(row.entry)
         elseif cap then
             if onBankAlt then
                 -- The bank alt is where the surplus lands: keep the lot.
@@ -627,35 +756,35 @@ function Judge:ApplyKeepCounts(rows)
             end
         end
     end
-    -- QM-020b: retarget the floored rows' surplus at whoever is SHORT, and say
-    -- once where the fill goes. The arithmetic above is left exactly as it was.
-    self:RouteFloorSends(rows, bank, me)
+    if #order > 0 then self:ApplyFloors(rows, groups, order, bank, me, onBankAlt) end
 end
 
---- QM-020b: give every floored row's surplus its real destination: the short
---- roster of that item, best shortfall first, one stack per character, then the
---- bank alt. Read-only apart from the row fields and the one chat line.
-function Judge:RouteFloorSends(rows, bank, me)
-    me = me or MyName()
-    local routes, routed = {}, 0
-    for _, row in ipairs(rows) do
-        local id = tonumber(row.entry and row.entry.itemID)
-        if row.floor and row.sendCount and row.verdict == "mail" and id then
-            local to, hint = FloorTarget(routes, id, row.floor, me, bank)
-            -- Why it had to go to the bank, when that is what happened.
-            row.floorHint = hint
-            if to then
-                row.to = to
-                routed = routed + 1
-            else
-                -- Nobody short, and no bank alt to fall back on: keep it here,
-                -- and let the reason say why it is not on its way anywhere.
-                row.verdict, row.to = "keep", nil
-                row.reason = ("%s (no bank alt set)"):format(tostring(row.reason or ""))
-                row.sendCount, row.keepCount = nil, nil
-            end
+--- QM-021: swap every floored item's stack rows for the rows FloorRows made,
+--- in place (`rows` is the table Judge.last keeps), then say once where the
+--- fill goes. Returns how many mail rows the floors produced.
+function Judge:ApplyFloors(rows, groups, order, bank, me, onBankAlt)
+    local st = { me = me, bank = bank, onBank = onBankAlt, rosters = {} }
+    local swap, drop, routed = {}, {}, 0
+    for _, id in ipairs(order) do
+        local g = groups[id]
+        local made, n = FloorRows(g, id, st)
+        if made then
+            swap[g.rows[1]] = made
+            for i = 2, #g.rows do drop[g.rows[i]] = true end
+            routed = routed + (n or 0)
         end
     end
+    local out = {}
+    for _, row in ipairs(rows) do
+        local rep = swap[row]
+        if rep then
+            for _, r in ipairs(rep) do out[#out + 1] = r end
+        elseif not drop[row] then
+            out[#out + 1] = row
+        end
+    end
+    for i = #rows, 1, -1 do rows[i] = nil end
+    for i, r in ipairs(out) do rows[i] = r end
     if routed > 0 then
         local line = self:FillLine(rows)
         if line and line ~= lastFillLine then
@@ -699,29 +828,41 @@ end
 --- uses this on the last scan's rows.
 function Judge:FirstDeliveryFrom(rows)
     local byToon, order = {}, {}
+    --- One delivery entry: `sendCount` units off the bag stack `entry`.
+    local function Add(to, entry, sendCount)
+        if type(entry) ~= "table" then return end
+        local stackCount = tonumber(entry and entry.count) or 1
+        sendCount = tonumber(sendCount) or stackCount
+        if sendCount > stackCount then sendCount = stackCount end
+        if sendCount <= 0 then return end
+        if not byToon[to] then
+            byToon[to] = { items = {} }
+            order[#order + 1] = to
+        end
+        local list = byToon[to].items
+        -- One entry per bag stack: Mail:Fill attaches one stack per
+        -- entry, so merging same-link stacks here would silently leave
+        -- the extra stacks behind in the bags.
+        list[#list + 1] = {
+            link = entry.link,
+            itemID = entry.itemID,
+            count = sendCount,
+            stackCount = stackCount,
+            split = sendCount < stackCount,
+            bag = entry.bag,
+            slot = entry.slot,
+        }
+    end
     for _, row in ipairs(rows) do
         if row.verdict == "mail" and row.to then
-            local stackCount = tonumber(row.entry and row.entry.count) or 1
-            local sendCount = tonumber(row.sendCount) or stackCount
-            if sendCount > stackCount then sendCount = stackCount end
-            if sendCount > 0 then
-                if not byToon[row.to] then
-                    byToon[row.to] = { items = {} }
-                    order[#order + 1] = row.to
+            if type(row.parts) == "table" and #row.parts > 0 then
+                -- QM-021: a floor row is ONE recipient's share of an item, which
+                -- may be drawn from several bag stacks (and part of the last).
+                for _, part in ipairs(row.parts) do
+                    if type(part.entry) == "table" then Add(row.to, part.entry, part.count) end
                 end
-                local list = byToon[row.to].items
-                -- One entry per bag stack: Mail:Fill attaches one stack per
-                -- entry, so merging same-link stacks here would silently leave
-                -- the extra stacks behind in the bags.
-                list[#list + 1] = {
-                    link = row.entry.link,
-                    itemID = row.entry.itemID,
-                    count = sendCount,
-                    stackCount = stackCount,
-                    split = sendCount < stackCount,
-                    bag = row.entry.bag,
-                    slot = row.entry.slot,
-                }
+            else
+                Add(row.to, row.entry, row.sendCount)
             end
         end
     end

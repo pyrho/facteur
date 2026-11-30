@@ -22,7 +22,9 @@ const files = [
   'UI/Skin.lua',
   'UI/Vendor.lua',
   'UI/Settings.lua',
+  'UI/DebugMenu.lua',
   'UI/Main.lua',
+  'UI/GoldGraph.lua',
   'UI/Minimap.lua',
 ].map((rel) => ({
   name: rel,

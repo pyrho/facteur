@@ -35,7 +35,18 @@ local baseline = {}
 for k in pairs(_G) do baseline[k] = true end
 local originals = {}
 
+-- A stub entry replaced for one scenario. A dotted name walks the stub table,
+-- so a suite plants C_Item.GetItemInfo instead of a bare global the client does
+-- not have (wow_api_diff: bare GetItemInfo is NOT AVAILABLE on Forever).
 local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
     if originals[name] == nil then
         originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
     end
@@ -44,7 +55,12 @@ end
 
 local function reset()
     for name, o in pairs(originals) do
-        _G[name] = o.had and o.value or nil
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
     end
     originals = {}
     for k in pairs(_G) do
@@ -96,13 +112,13 @@ local function installBags(contents)
         PickupContainerItem = function() return nil end,
         PickupInventoryItem = function() return nil end,
     })
-    override("GetItemInfo", function(id)
+    override("C_Item.GetItemInfo", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return it.name, link(id), it.q, it.ilvl, 1, "x", "x", it.stack or 1, it.equip or "",
             "icon", it.sell, it.classID, it.sub, it.bind or 0, 0, 0, false
     end)
-    override("GetItemInfoInstant", function(id)
+    override("C_Item.GetItemInfoInstant", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return id, "x", "x", it.equip or "", "icon", it.classID, it.sub
@@ -458,8 +474,17 @@ local function run(files)
         local gilt = findText(sx, "GOLD")
         check("[13] GOLD carries the accent underline",
             gilt ~= nil and gilt.__qmUnderline ~= nil)
-        check("[13] the page is still the 700x600 it was",
-            rawget(sx, "__size")[1] == 700 and rawget(sx, "__size")[2] == 600)
+        -- QM-023: the page grew 20px so the one-line "profession routing is off"
+        -- note could sit above the role boxes without moving the gold column.
+        check("[13] the page is the 700x620 the QM-023 note line needs",
+            rawget(sx, "__size")[1] == 700 and rawget(sx, "__size")[2] == 620,
+            tostring(rawget(sx, "__size")[1]) .. "x" .. tostring(rawget(sx, "__size")[2]))
+        -- ...and the note is on the page, above the boxes (a positive control:
+        -- the role boxes themselves are still there).
+        local note = findText(sx, "Profession routing is off - materials go to the auction house.")
+        check("[13] the QM-023 note line is drawn", note ~= nil, note and text(note))
+        check("[13] ...and the role boxes are still on the page",
+            findText(sx, "Tailoring") ~= nil and findText(sx, "Bank alt") ~= nil)
 
         -- The autocomplete list is part of the page's look: same black glass.
         pcall(ns.Settings.DebugOpen, ns.Settings, "leatherworking")

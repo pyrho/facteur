@@ -1,0 +1,394 @@
+-- UI/DebugMenu.lua
+-- QM-022: the diagnostics menu -- Dump, Mail and Self-test as buttons, so a
+-- bug report never needs a slash line typed. The standing rule behind it:
+-- "I want UI buttons, not typing anything in chat".
+--
+-- Self-contained on purpose (the shape UI/Vendor.lua already proved): its own
+-- frames, its own state table, and NO hunk in UI/Main.lua -- so it cannot
+-- collide with a sibling worker editing the window and cannot push Main's
+-- upvalue count anywhere.
+--
+-- Nothing here re-implements the diagnostics:
+--   * Dump and Mail call ns.Debug.Build(), the same function /qm debug uses,
+--     so the list in this popup, the /qm debug copy window and the slash line
+--     can never drift apart. No section is formatted twice.
+--   * Self-test drives the REAL /qm test runner through the /qm handler
+--     (SlashCmdList.QUARTERMASTER "test"), which pcall's every stage. The
+--     runner is not forked: this module only swaps ns.Print for the duration
+--     to keep the lines it prints.
+--
+-- Read-only discipline: every read runs under ns.Silent (the wrapper the slash
+-- dump uses), so opening the menu neither rescans the bags nor moves the
+-- ns.Call error counters the dump reports. CopyToClipboard is a restricted
+-- call on 16001: it is called from a button's own OnClick and never from
+-- Show/OnShow/refresh.
+--
+-- CreateFrame is a global, not a frame method.
+
+local _, ns = ...
+
+local DebugMenu = {}
+
+-- Everything kept between calls lives in one table: chunk locals are upvalues
+-- for every function in this file and the Lua 5.1 budget is 60 per function.
+local state = {
+    frame = nil, edit = nil, scroll = nil, status = nil,
+    buttons = {}, text = "", arg = nil, page = nil,
+}
+
+local W, H = 260, 340        -- the popup: ~260px wide per the card
+local PAD = 10
+local HEAD_H = 26
+local FOOT_H = 26
+local ROW_H = 20
+local LINE_H = 13
+
+-- ------------------------------------------------------------------ helpers
+
+--- Run one of the addon's own readers without its ns.Call misses counting
+--- toward the numbers the dump reports. Returns pcall's results, like Quiet()
+--- in Logic/Debug.lua.
+local function Quiet(fn, ...)
+    if type(ns.Silent) == "function" then return ns.Silent(fn, ...) end
+    return pcall(fn, ...)
+end
+
+--- Chat colour escapes off a line: |cAARRGGBB ... |r. /qm test paints PASS
+--- green and FAIL red; an edit box would show the codes as literal text.
+local function Plain(s)
+    s = tostring(s or "")
+    return (s:gsub("|c%x+", ""):gsub("|r", ""))
+end
+
+--- One line per element of a multi-line string (never throws on nil).
+local function Lines(text)
+    local out = {}
+    text = tostring(text or "")
+    if text == "" then return out end
+    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+        out[#out + 1] = line
+    end
+    return out
+end
+
+--- The popup's status line, plus one chat line: the status strip can be cut
+--- short by a long message, the chat line never is.
+local function Report(msg)
+    msg = tostring(msg or "")
+    if state.status then state.status:SetText(msg) end
+    local say = ns.Print
+    if type(say) == "function" then pcall(say, "diagnostics: " .. msg) end
+    return msg
+end
+
+--- Hand `text` to the clipboard. CLICK ONLY -- every caller is a button's
+--- OnClick. A refusal is not an error: the box holds the text either way.
+local function CopyText(text)
+    local fn = rawget(_G, "CopyToClipboard")
+    if type(fn) ~= "function" then
+        return false, "no clipboard call on this client - select the box and press Ctrl+C"
+    end
+    local ok, chars = pcall(fn, text)
+    if not ok then
+        return false, "the clipboard call refused - select the box and press Ctrl+C"
+    end
+    return true, ("copied %s characters"):format(tostring(chars or #text))
+end
+
+--- Put `lines` into the popup's read-only box and remember the text so the
+--- Copy button copies exactly what is on screen.
+local function Render(lines, arg)
+    lines = type(lines) == "table" and lines or {}
+    local text = table.concat(lines, "\n")
+    state.text = text
+    state.arg = arg
+    if state.edit then
+        state.edit:SetText(text)
+        state.edit:SetHeight(math.max(1, #lines) * LINE_H + 24)
+        if state.scroll and state.scroll.UpdateScrollChildRect then
+            state.scroll:UpdateScrollChildRect()
+        end
+        if state.scroll then state.scroll:SetVerticalScroll(0) end
+    end
+    return text
+end
+
+-- -------------------------------------------------------------------- dumps
+
+--- The dump exactly as /qm debug prints it. ns.Debug.Build owns every section;
+--- this module never formats one of its own. Returns the text, or nil when the
+--- debug module is not loaded.
+local function Dump(arg)
+    local dbg = ns.Debug
+    if type(dbg) ~= "table" or type(dbg.Build) ~= "function" then
+        Render({ "<the debug module is not loaded - nothing to dump>" }, arg)
+        return nil
+    end
+    local ok, text = Quiet(dbg.Build, arg)
+    if not ok or type(text) ~= "string" or text == "" then
+        text = "=== Quartermaster debug ===\n(the dump failed: "
+            .. tostring(text) .. ")\n=== end ==="
+    end
+    Render(Lines(text), arg)
+    return text
+end
+
+--- Run the real /qm test stage runner and keep everything it prints. The
+--- previous ns.Print goes back even when the run throws. READ ONLY in the sense
+--- that matters here: no verdict, bag, mail or saved variable is written, and
+--- the whole run sits under ns.Silent so it cannot move the error counters.
+local function SelfTest()
+    local out, saved = {}, ns.Print
+    ns.Print = function(line) out[#out + 1] = Plain(line) end
+    local handler = type(_G.SlashCmdList) == "table" and _G.SlashCmdList.QUARTERMASTER
+    local ok, err
+    if type(handler) == "function" then
+        ok, err = Quiet(handler, "test")
+    else
+        ok, err = false, "the /qm handler is not loaded (UI/Main.lua missing)"
+    end
+    ns.Print = saved
+    if not ok then
+        out[#out + 1] = "FAIL  self-test crashed: " .. tostring(err)
+    end
+
+    local pass, fail = 0, 0
+    for _, line in ipairs(out) do
+        if line:find("^PASS") then pass = pass + 1
+        elseif line:find("^FAIL") then fail = fail + 1 end
+    end
+    if #out == 0 then
+        out[1] = "FAIL  the /qm test runner printed nothing"
+        fail = 1
+    end
+    out[#out + 1] = ("--- %d passed, %d failed ---"):format(pass, fail)
+    Render(out, "test")
+    return pass, fail
+end
+
+-- ------------------------------------------------------------------ actions
+-- One function per button, so the click handler is a plain reference and Build
+-- keeps a small upvalue set.
+
+local function ActDump()
+    local text = Dump(nil)
+    if not text then return Report("the debug module is not loaded") end
+    local _, msg = CopyText(text)
+    Report("dump ready - " .. msg)
+end
+
+local function ActMail()
+    local text = Dump("mail")
+    if not text then return Report("the debug module is not loaded") end
+    local _, msg = CopyText(text)
+    Report("mail dump ready - " .. msg)
+end
+
+local function ActTest()
+    -- /qm test shows the main window and hides it again; put a window the
+    -- player already had up back the way it was (Show only paints -- Main's
+    -- OnShow never rescans).
+    local main = _G.QuartermasterFrame
+    local wasShown = false
+    if type(main) == "table" and type(main.IsShown) == "function" then
+        local ok, shown = pcall(main.IsShown, main)
+        wasShown = ok and shown and true or false
+    end
+    local pass, fail = SelfTest()
+    if wasShown then
+        local okShown, shown = pcall(main.IsShown, main)
+        if okShown and not shown then pcall(main.Show, main) end
+    end
+    Report(("self-test: %d passed, %d failed"):format(pass, fail))
+end
+
+local function ActCopy()
+    local _, msg = CopyText(state.text or "")
+    Report(msg)
+end
+
+-- -------------------------------------------------------------------- frame
+
+local function MakeButton(parent, label, width, x, onClick)
+    local btn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    btn:SetSize(width, ROW_H)
+    btn:SetPoint("TOPLEFT", x, -(HEAD_H + 6))
+    btn:SetText(label)
+    btn:SetScript("OnClick", onClick)
+    if ns.Eui and ns.Eui.Button then ns.Eui.Button(btn) end
+    state.buttons[#state.buttons + 1] = btn
+    return btn
+end
+
+--- Build once: the popup frame, its title band, the three action buttons, the
+--- scrollable read-only list and the Copy footer.
+local function Build()
+    local f = CreateFrame("Frame", "QuartermasterDebugMenu", UIParent, "BackdropTemplate")
+    f:SetSize(W, H)
+    f:SetPoint("CENTER")
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:SetClampedToScreen(true)
+    -- FULLSCREEN_DIALOG, like Logic/Debug.lua's copy window: the popup hangs
+    -- over the settings page it is opened from, and a DIALOG-level frame can be
+    -- buried under it (the suites cannot see draw order).
+    f:SetFrameStrata("FULLSCREEN_DIALOG")
+    f:SetToplevel(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+
+    -- The house layer (UI/Skin.lua): the same glass, hairline, title band,
+    -- accent rule and footer band the window and the settings page wear. Kept
+    -- behind the ns.Skin check so the module still works without it.
+    if ns.Skin then
+        local px = (ns.Skin.Px and ns.Skin.Px(f)) or 1
+        ns.Skin.Ground(f, px)
+        ns.Skin.HeaderBar(f, HEAD_H, px)
+        ns.Skin.AccentRule(f, HEAD_H, px)
+        ns.Skin.FooterBar(f, FOOT_H, px)
+    else
+        f:SetBackdrop({
+            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+            tile = true, tileSize = 16, edgeSize = 16,
+            insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+    end
+    f:SetScript("OnShow", function()
+        if ns.Eui and ns.Eui.PaintShell then ns.Eui.PaintShell(f) end
+    end)
+
+    local close = CreateFrame("Button", nil, f, "UIMenuButtonStretchTemplate")
+    close:SetSize(20, 20)
+    close:SetPoint("TOPRIGHT", -4, -3)
+    close:SetText("X")
+    close:SetScript("OnClick", function() f:Hide() end)
+    if ns.Eui and ns.Eui.CloseButton then ns.Eui.CloseButton(close) end
+
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", PAD, -(HEAD_H - 8))
+    title:SetText("Diagnostics")
+    title:SetTextColor(0.95, 0.95, 0.97)
+
+    MakeButton(f, "Dump", 74, PAD, ActDump)
+    MakeButton(f, "Mail", 74, PAD + 80, ActMail)
+    MakeButton(f, "Self-test", 88, PAD + 160, ActTest)
+
+    -- The list: a multi-line, read-only EditBox inside a scroll frame -- the
+    -- same pair Logic/Debug.lua's copy window uses, proven on this client.
+    local scroll = CreateFrame("ScrollFrame", "QuartermasterDebugMenuScroll", f,
+        "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", PAD, -(HEAD_H + 32))
+    scroll:SetPoint("BOTTOMRIGHT", -PAD - 12, FOOT_H + 6)
+
+    local edit = CreateFrame("EditBox", "QuartermasterDebugMenuEdit", scroll)
+    edit:SetMultiLine(true)
+    edit:SetAutoFocus(false)
+    edit:SetMaxLetters(65535)
+    edit:SetFontObject(_G.ChatFontNormal or _G.GameFontHighlightSmall or "GameFontHighlightSmall")
+    edit:SetWidth(W - 2 * PAD - 16)
+    edit:SetHeight(H)
+    scroll:SetScrollChild(edit)
+    -- Display-only: a typed or pasted change snaps back to the dump.
+    edit:SetScript("OnTextChanged", function(self, userInput)
+        if userInput and state.text and self:GetText() ~= state.text then
+            self:SetText(state.text)
+        end
+    end)
+    edit:SetScript("OnEscapePressed", function(self) self:ClearFocus() f:Hide() end)
+
+    local status = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    status:SetPoint("BOTTOMLEFT", PAD, 9)
+    status:SetWidth(W - 2 * PAD - 66)
+    status:SetJustifyH("LEFT")
+    status:SetWordWrap(false)
+    status:SetTextColor(0.7, 0.7, 0.7)
+
+    local copy = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    copy:SetSize(58, ROW_H)
+    copy:SetPoint("BOTTOMRIGHT", -PAD, 4)
+    copy:SetText("Copy")
+    copy:SetScript("OnClick", ActCopy)
+    if ns.Eui and ns.Eui.Button then ns.Eui.Button(copy) end
+
+    state.frame, state.edit, state.scroll, state.status = f, edit, scroll, status
+    state.buttons[#state.buttons + 1] = copy
+
+    f:Hide()
+    -- QM-027 / the 0.19.5 rule: NOT in UISpecialFrames. CloseSpecialWindows()
+    -- walks the whole list and hides EVERY shown entry -- no early break -- so a
+    -- registered popup made one ESC close the /qm window and this together. It
+    -- is closed by its own Close button, and while it is up it watches the page
+    -- it was opened from: the page going away (its X, or ESC on the page) takes
+    -- the menu with it, so the popup can never outlive the page that owns it.
+    -- An OnUpdate only ticks while the frame is shown, so a closed menu costs
+    -- nothing; no hook, so the page's own OnHide stays its own business.
+    f:SetScript("OnUpdate", function(self)
+        local page = state.page
+        if type(page) ~= "table" or type(page.IsShown) ~= "function" then return end
+        local ok, shown = pcall(page.IsShown, page)
+        if ok and not shown then self:Hide() end
+    end)
+
+    Render({ "Press Dump for the state dump, Mail for the last Fill() block, or",
+        "Self-test for the /qm test stages. Read-only: nothing is scanned,",
+        "mailed or sold. Copy puts this list on the clipboard." }, nil)
+    if state.status then state.status:SetText("press a button") end
+    return f
+end
+
+--- Hang the popup above `anchor` (the settings Diagnostics button). A missing
+--- or zero-size rect (a frame that is not laid out yet) centres it instead, and
+--- ClampedToScreen keeps it inside the screen either way.
+local function Place(anchor)
+    local f = state.frame
+    if not f then return end
+    f:ClearAllPoints()
+    local usable = type(anchor) == "table" and type(anchor.GetWidth) == "function"
+    if usable then
+        local ok, w = pcall(anchor.GetWidth, anchor)
+        if not ok or type(w) ~= "number" or w <= 0 then usable = false end
+    end
+    if usable then
+        f:SetPoint("BOTTOMLEFT", anchor, "TOPLEFT", 0, 6)
+    else
+        f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+    end
+end
+
+--- Build (once), place and show the menu. `anchor` is the settings button it
+--- hangs above; without one it centres on the screen.
+function DebugMenu.Popup(anchor)
+    if not state.frame then Build() end
+    -- The page that owns the popup: it is the frame the button hangs on. The
+    -- OnUpdate watch hides the menu the moment that page goes away (QM-027).
+    state.page = rawget(_G, "QuartermasterSettings")
+    Place(anchor)
+    state.frame:Show()
+    return state.frame
+end
+
+--- The settings button's handler: open the menu, or close it when it is up.
+function DebugMenu:Toggle(anchor)
+    if not state.frame then return DebugMenu.Popup(anchor) end
+    if state.frame:IsShown() then
+        state.frame:Hide()
+        return state.frame
+    end
+    return DebugMenu.Popup(anchor)
+end
+
+--- What the menu is showing right now (the settings page and /qm debug read
+--- this; display state only, never a verdict).
+function DebugMenu.Info()
+    return {
+        built = state.frame ~= nil,
+        shown = state.frame ~= nil and state.frame:IsShown() or false,
+        buttons = #state.buttons,
+        chars = #(state.text or ""),
+        arg = state.arg,
+    }
+end
+
+ns.DebugMenu = DebugMenu

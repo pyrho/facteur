@@ -41,7 +41,18 @@ local baseline = {}
 for k in pairs(_G) do baseline[k] = true end
 local originals = {}
 
+-- A stub entry replaced for one scenario. A dotted name walks the stub table,
+-- so a suite plants C_Item.GetItemInfo instead of a bare global the client does
+-- not have (wow_api_diff: bare GetItemInfo is NOT AVAILABLE on Forever).
 local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
     if originals[name] == nil then
         originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
     end
@@ -50,7 +61,12 @@ end
 
 local function reset()
     for name, o in pairs(originals) do
-        _G[name] = o.had and o.value or nil
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
     end
     originals = {}
     for k in pairs(_G) do
@@ -115,13 +131,13 @@ local function installBags(contents)
     for _, name in ipairs({ "PickupContainerItem", "SplitContainerItem", "UseContainerItem" }) do
         override(name, function() cur.pickups = cur.pickups + 1 end)
     end
-    override("GetItemInfo", function(id)
+    override("C_Item.GetItemInfo", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return it.name, link(id), it.q, it.ilvl, 1, "x", "x", it.stack or 1, it.equip or "",
             "icon", it.sell, it.classID, it.sub, it.bind or 0, 0, 0, false
     end)
-    override("GetItemInfoInstant", function(id)
+    override("C_Item.GetItemInfoInstant", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return id, "x", "x", it.equip or "", "icon", it.classID, it.sub
@@ -254,6 +270,20 @@ local function openWindow(files, contents, roles, priced)
     local ns = loadFresh(files)
     for key, toon in pairs(roles or {}) do ns.Alts:Set(key, toon) end
     ns.db.showQuestItems = true
+    -- QM-023: a material has no automatic destination any more (no profession
+    -- route, no bank-alt catch-all), so the mail section these drop tests target
+    -- is the PLAYER's own classification of the fixture's cloth. Same ids the
+    -- old routing used to move, so every section key below stays what it was.
+    -- A PRICED world is left alone: there the linen is sold, which is what the
+    -- AH-header case in [4] needs.
+    if not priced then
+        local present = {}
+        for _, list in pairs(contents or {}) do
+            for _, id in ipairs(list) do present[id] = true end
+        end
+        if present[2589] then ns.Judge:SetOverride(2589, "mail", "Amelia Bankerson") end
+        if present[2770] then ns.Judge:SetOverride(2770, "mail", "Amelia Bankerson") end
+    end
     instrument()
     captureChat()
     ns.Main:Toggle()
@@ -306,7 +336,7 @@ local function run(files)
         check("[2] one chat line says what happened",
             said("Tattered Rag") == 1 and said("MAIL Amelia Bankerson") == 1, said("Tattered Rag"))
         check("[2] the same write the chip makes (Judge override pipeline)",
-            ns.Judge.OverrideCount() == 1, ns.Judge.OverrideCount())
+            ns.Judge.OverrideCount() == 2, ns.Judge.OverrideCount())   -- fixture's cloth + this drop
     end
 
     -- =============== 3 Keep header: the grouped Linen row moves as one row
@@ -341,10 +371,13 @@ local function run(files)
         local muted = headerFor("muted")
         check("[4] ...and Muted is NOT a drop target",
             muted ~= nil and ns.Main.DropVerdict(muted) == nil, muted and tostring(muted.__verdict))
+        -- QM-023: the fixture's own classification is already stored, so the
+        -- rule to pin is "a Muted drop writes NOTHING NEW".
+        local stored = ns.Judge.OverrideCount()
         cur.id = 7001
         release(muted)
-        check("[4] a drop on Muted writes nothing", ns.db.overrides == nil or next(ns.db.overrides) == nil,
-            ns.db.overrides and ns.Judge.OverrideCount())
+        check("[4] a drop on Muted writes nothing", ns.Judge.OverrideCount() == stored,
+            ns.Judge.OverrideCount() .. " was " .. stored)
         check("[4] ...says so once, and still hands the item back",
             said("can't take a drop") == 1 and cur.clears == 1, said("can't take a drop"))
         release(muted)
@@ -423,8 +456,8 @@ local function run(files)
             and keep.__dropOn == false, tostring(keep.__dropOn))
         release(keep)
         check("[6] a drop in combat writes no override",
-            ns.db.overrides == nil or next(ns.db.overrides) == nil,
-            ns.db.overrides and ns.Judge.OverrideCount())
+            ns.db.overrides[7001] == nil,
+            ns.db.overrides[7001] and tostring(ns.db.overrides[7001].verdict))
         check("[6] ...and the row stays where it was", sectionKeys(ns) == "keep=1 mail:Amelia Bankerson=1 vendor=1",
             sectionKeys(ns))
         check("[6] ...the item still goes back to its slot", cur.clears == 1, cur.clears)
@@ -447,7 +480,7 @@ local function run(files)
         local before = sectionKeys(ns)
         release(headerFor("mail:Amelia Bankerson"))
         check("[7] a release with an empty cursor writes nothing",
-            ns.db.overrides == nil or next(ns.db.overrides) == nil)
+            ns.db.overrides[7001] == nil and ns.Judge.OverrideCount() == 1)
         check("[7] ...and changes nothing on screen", sectionKeys(ns) == before, sectionKeys(ns))
         check("[7] ...and prints nothing", #chat == 0, #chat)
         check("[7] /qm debug says the cursor was empty", has(ns.Debug.Build(), "curs=none"),
@@ -456,7 +489,7 @@ local function run(files)
         override("GetCursorInfo", function() return "spell", 133 end)
         release(headerFor("keep"))
         check("[7] a spell on the cursor is not an item drop",
-            ns.db.overrides == nil or next(ns.db.overrides) == nil)
+            ns.db.overrides[133] == nil and ns.Judge.OverrideCount() == 1)
     end
 
     -- ============================ 8 the poll backstop catches an undelivered drop
@@ -502,13 +535,14 @@ local function run(files)
 
     -- ================================ 9 the Felcloth case from the card, in game
     do
-        -- Threadbare is the tailor, so the Felcloth's own verdict sends it to
-        -- HER; Amelia's section exists because the ore falls through to the bank
-        -- alt. The card's acceptance is a row that really moves.
+        -- QM-023: Threadbare is still the tailor and the Felcloth is STILL not
+        -- routed to her -- that is the rule now. Amelia's section exists because
+        -- the ore is the player's own classification (see openWindow); the
+        -- card's acceptance (a row that really moves) is what this block drives.
         local roles9 = { bank = "Amelia Bankerson", tailoring = "Threadbare" }
         local ns = openWindow(files, { [0] = { 9999, 2770, 7001, 3333 } }, roles9)
-        check("[9] Felcloth starts in the tailor's section",
-            sectionKeys(ns) == "keep=1 mail:Amelia Bankerson=1 mail:Threadbare=1 vendor=1",
+        check("[9] Felcloth starts where the judge leaves it: look, no AH price, tailor set or not",
+            sectionKeys(ns) == "keep=1 mail:Amelia Bankerson=1 vendor=1 look=1",
             sectionKeys(ns))
         -- Exactly the acceptance: drag the Felcloth onto Mail-to-Amelia Bankerson.
         cur.id = 9999
@@ -520,10 +554,10 @@ local function run(files)
         check("[9] ...and the debug line names the drop and the cursor",
             has(dbg, "drop=Felcloth -> mail Amelia Bankerson via header mail:Amelia Bankerson")
             and has(dbg, "curs=none"), dbg:match("folded=[^\n]*"))
-        check("[9] the row leaves the tailor's section for hers",
+        check("[9] the row leaves Look for her section",
             sectionKeys(ns) == "keep=1 mail:Amelia Bankerson=2 vendor=1", sectionKeys(ns))
-        check("[9] ...one override, no bag write",
-            ns.Judge.OverrideCount() == 1 and cur.pickups == 0,
+        check("[9] ...the drop is the only override it wrote, no bag write",
+            ns.Judge.OverrideCount() == 2 and cur.pickups == 0,
             ns.Judge.OverrideCount() .. "/" .. cur.pickups)
     end
 

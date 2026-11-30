@@ -18,6 +18,15 @@
 --   [6] no combat-open, MERCHANT_CLOSED takes it down, BAG_UPDATE keeps it live.
 --   [7] the empty state says so instead of drawing nothing.
 --   [8] /qm debug carries a read-only vendor line.
+--   [9] QM-024: a COLD item cache still opens the panel; ITEM_DATA_LOAD_RESULT
+--       fills it in without a second open, and a burst costs one rescan.
+--  [10] QM-024: /qm settles the same way, without being reopened.
+--  [11] QM-024: MERCHANT_SHOW before the layout -> a bounded retry anchors the
+--       panel to the merchant frame once its real rectangle exists.
+--  [12] QM-024: a 0x0 merchant rect counts as "not laid out yet".
+--  [13] QM-024: a merchant that never lays out settles at the edge, no spinning.
+--  [14] QM-025: right-click keeps an item (writes the override, drops the row
+--       now, never sells); left-click still sells; the tooltip says both.
 
 unpack = unpack or table.unpack
 
@@ -41,7 +50,18 @@ local baseline = {}
 for k in pairs(_G) do baseline[k] = true end
 local originals = {}
 
+-- A stub entry replaced for one scenario. A dotted name walks the stub table,
+-- so a suite plants C_Item.GetItemInfo instead of a bare global the client does
+-- not have (wow_api_diff: bare GetItemInfo is NOT AVAILABLE on Forever).
 local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
     if originals[name] == nil then
         originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
     end
@@ -50,7 +70,12 @@ end
 
 local function reset()
     for name, o in pairs(originals) do
-        _G[name] = o.had and o.value or nil
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
     end
     originals = {}
     for k in pairs(_G) do
@@ -88,6 +113,14 @@ local function instrument()
             rawset(s, "__pts", pts)
         end
         w.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
+        -- QM-025: the client only delivers an OnClick for a button the frame
+        -- registered, so WHAT a row registers is part of the feature. The strict
+        -- stub has RegisterForClicks as a no-op; record the names.
+        w.RegisterForClicks = function(s, ...)
+            local list = rawget(s, "__clicks") or {}
+            for i = 1, select("#", ...) do list[#list + 1] = tostring((select(i, ...))) end
+            rawset(s, "__clicks", list)
+        end
         return w
     end)
 end
@@ -142,6 +175,12 @@ local ITEMS = {
 
 local sells = {}          -- every UseContainerItem call the fake client saw
 
+--- QM-024: model the client's COLD item cache. While this is true the client
+--- answers C_Item.GetItemInfo with nil (the player's dump: 38 of 46 items
+--- unknown on the first open). GetItemInfoInstant keeps answering, exactly like
+--- the real client -- it is the call that works without the cache.
+local cacheCold = false
+
 local function installBags(contents)
     local function link(id)
         return ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, ITEMS[id].name)
@@ -172,13 +211,14 @@ local function installBags(contents)
             sells[#sells + 1] = { bag = bag, slot = slot, pickup = true }
         end,
     })
-    override("GetItemInfo", function(id)
+    override("C_Item.GetItemInfo", function(id)
+        if cacheCold then return nil end   -- QM-024: the client's cache is still cold
         local it = ITEMS[id]
         if not it then return nil end
         return it.name, link(id), it.q, it.ilvl, 1, "x", "x", it.stack or 1, it.equip or "",
             "Interface\\Icons\\INV_Misc_Bag_08", it.sell, it.classID, it.sub, it.bind or 0, 0, 0, false
     end)
-    override("GetItemInfoInstant", function(id)
+    override("C_Item.GetItemInfoInstant", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return id, "x", "x", it.equip or "", "icon", it.classID, it.sub
@@ -270,9 +310,24 @@ local function anchor()
     return table.concat(parts, ",")
 end
 
+--- The frame the panel's first anchor point hangs off (UIParent = the fallback
+--- spot; MerchantFrame = beside the vendor).
+local function anchorFrame()
+    local p = panel()
+    local pts = rawget(p, "__pts") or {}
+    local first = pts[1]
+    return first and first[2] or nil
+end
+
 local function click(row)
     local h = rawget(row, "__scripts") and rawget(row, "__scripts").OnClick
     if h then return h(row, "LeftButton") end
+end
+
+--- QM-025: the same OnClick script, with the button the client would pass.
+local function rightClick(row)
+    local h = rawget(row, "__scripts") and rawget(row, "__scripts").OnClick
+    if h then return h(row, "RightButton") end
 end
 
 --- A sale empties a bag slot, so the CLIENT fires BAG_UPDATE and the panel redraws
@@ -500,10 +555,273 @@ local function run(files)
             has(text, "lastSale: Tattered Rag x5"), text)
         check("[8] ...and the rows it is showing",
             has(text, "rows: Soulbound Plate x1, Tattered Rag x10"), text)
+        -- QM-024: the retry outcome is visible, and the cache counters say whether
+        -- the client ever told the panel anything.
+        check("[8] ...and where it ended up anchored (QM-024)",
+            has(text, "anchored=merchant") and has(text, "cache="), text)
+    end
+
+    -- ================================ 9 the cold item cache (QM-024)
+    -- The client's item cache is COLD when MERCHANT_SHOW arrives: the player's own
+    -- dump (0.20.0, client 1.60.1) showed the panel up and anchored with
+    -- vendRows=0 while 38 of 46 bag items had no cache record. The rows appeared
+    -- on a SECOND open, once C_Item.GetItemInfo had been populated -- "only opens
+    -- on the second try". ITEM_DATA_LOAD_RESULT is the client saying an item
+    -- landed in that cache.
+    do
+        cacheCold = true
+        local ns = openVendor(files)
+        check("[9] a cold cache still opens the panel", panel() and panel():IsShown() == true)
+        check("[9] ...with no vend rows yet: nothing could be classified",
+            #vendorRows() == 0 and ns.VendorPanel.Info().rows == 0, #vendorRows())
+        check("[9] ...still anchored to the vendor, not hidden in a corner",
+            ns.VendorPanel.Info().anchored == "merchant", tostring(ns.VendorPanel.Info().anchored))
+
+        -- The cache fills; the client fires one event per item that landed.
+        cacheCold = false
+        local scans = ns.VendorPanel.Info().cacheScans
+        fireEvent("ITEM_DATA_LOAD_RESULT", 7001, true)
+        _G.RUN_TIMERS()
+        check("[9] the vend rows appear WITHOUT reopening the vendor",
+            #vendorRows() == 2 and rowFor(7001) ~= nil and rowFor(3322) ~= nil, #vendorRows())
+        check("[9] ...through one rescan", ns.VendorPanel.Info().cacheScans == scans + 1,
+            ns.VendorPanel.Info().cacheScans)
+        check("[9] ...with the count and price the warm cache gives",
+            rowFor(7001) and has(labelOf(rowFor(7001)), "x15")
+            and has(valueOf(rowFor(7001)), "6s"), rowFor(7001) and labelOf(rowFor(7001)))
+
+        -- A burst is ONE rescan, not one per item: the client fires these in
+        -- batches while a vendor's first page loads.
+        scans = ns.VendorPanel.Info().cacheScans
+        local hits = ns.VendorPanel.Info().cacheHits
+        for i = 1, 10 do fireEvent("ITEM_DATA_LOAD_RESULT", 5000 + i, true) end
+        check("[9] a burst is queued, not scanned per event",
+            ns.VendorPanel.Info().cacheScans == scans, ns.VendorPanel.Info().cacheScans)
+        _G.RUN_TIMERS()
+        check("[9] ...and lands as exactly ONE rescan",
+            ns.VendorPanel.Info().cacheScans == scans + 1, ns.VendorPanel.Info().cacheScans)
+        check("[9] ...counting every event", ns.VendorPanel.Info().cacheHits == hits + 10,
+            ns.VendorPanel.Info().cacheHits)
+
+        -- A failed load is not a warm cache: no rescan, no hit.
+        scans = ns.VendorPanel.Info().cacheScans
+        fireEvent("ITEM_DATA_LOAD_RESULT", 7001, false)
+        _G.RUN_TIMERS()
+        check("[9] a failed load queues no rescan", ns.VendorPanel.Info().cacheScans == scans,
+            ns.VendorPanel.Info().cacheScans)
+        check("[9] ...and is not counted as a hit",
+            ns.VendorPanel.Info().cacheHits == hits + 10, ns.VendorPanel.Info().cacheHits)
+    end
+
+    -- ====================== 10 /qm settles without a second open (QM-024)
+    do
+        cacheCold = true
+        local ns = openVendor(files, { bags = { [0] = { 7001, 3322 } } })
+        ns.Main:Build()
+        ns.Main:Toggle()
+        local function vendorSection()
+            local info = ns.Main.LayoutInfo() or {}
+            for _, s in ipairs(info.sections or {}) do
+                if type(s) == "table" and s.verdict == "vendor" then return s end
+            end
+        end
+        check("[10] a cold /qm window has no vendor section yet", vendorSection() == nil,
+            tostring(ns.Main.LayoutInfo() and ns.Main.LayoutInfo().rowsShown))
+        cacheCold = false
+        fireEvent("ITEM_DATA_LOAD_RESULT", 7001, true)
+        _G.RUN_TIMERS()
+        local s = vendorSection()
+        check("[10] the cache filling redraws /qm by itself", s ~= nil, s and s.label)
+        check("[10] ...with both vend stacks in the section", s and s.count == 2, s and s.count)
+        check("[10] ...and the window was never reopened", panel() ~= nil and ns.Main.LayoutInfo() ~= nil)
+    end
+
+    -- ================== 11 the merchant frame is not laid out yet (QM-024)
+    do
+        -- MERCHANT_SHOW beats the client's layout of the merchant window: Rect()
+        -- reads nil for a frame or two and the panel parks at the screen edge.
+        local ns = openVendor(files, { noRect = true })
+        local p = panel()
+        check("[11] no merchant rect yet -> the panel parks at the screen edge",
+            ns.VendorPanel.Info().anchored == "screen" and has(anchor(), "TOPRIGHT,-4,-140"),
+            anchor())
+        local cb = rawget(p, "__scripts") and rawget(p, "__scripts").OnUpdate
+        check("[11] ...and arms a bounded retry",
+            cb ~= nil and (ns.VendorPanel.Info().retryTicks or 0) > 0,
+            tostring(ns.VendorPanel.Info().retryTicks))
+
+        rect(_G.MerchantFrame, 400, 300, 308, 400)   -- the client lays it out
+        cb(p, 0.016)
+        check("[11] the retry anchors the panel to the MERCHANT frame, not UIParent",
+            ns.VendorPanel.Info().anchored == "merchant" and anchorFrame() == _G.MerchantFrame,
+            tostring(ns.VendorPanel.Info().anchored) .. " / " .. tostring(anchorFrame()))
+        check("[11] ...on the vendor's right edge", has(anchor(), "TOPRIGHT,8,0"), anchor())
+        check("[11] ...and stops retrying once it settled",
+            rawget(p, "__scripts").OnUpdate == nil and ns.VendorPanel.Info().retryTicks == nil,
+            tostring(ns.VendorPanel.Info().retryTicks))
+    end
+
+    -- ================ 12 a ZERO merchant rect means "not laid out yet" (QM-024)
+    do
+        local ns = openVendor(files, { w = 0, h = 0 })
+        check("[12] a 0x0 merchant rect is not a rectangle to anchor to",
+            ns.VendorPanel.Info().anchored == "screen" and anchorFrame() == _G.UIParent,
+            tostring(ns.VendorPanel.Info().anchored) .. " / " .. tostring(anchorFrame()))
+        local p = panel()
+        rect(_G.MerchantFrame, 400, 300, 308, 400)
+        local cb = rawget(p, "__scripts") and rawget(p, "__scripts").OnUpdate
+        if cb then cb(p, 0.016) end
+        check("[12] the retry moves it beside the vendor once the rect is real",
+            ns.VendorPanel.Info().anchored == "merchant" and anchorFrame() == _G.MerchantFrame,
+            tostring(ns.VendorPanel.Info().anchored))
+        check("[12] ...on the vendor's right edge (room there)", has(anchor(), "TOPRIGHT,8,0"), anchor())
+    end
+
+    -- ============ 13 a merchant that never lays out settles, it does not spin
+    do
+        local ns = openVendor(files, { noRect = true })
+        local p = panel()
+        local ticks = 0
+        while true do
+            local cb = rawget(p, "__scripts") and rawget(p, "__scripts").OnUpdate
+            if not cb then break end
+            cb(p, 0.016)
+            ticks = ticks + 1
+            if ticks > 200 then break end
+        end
+        check("[13] a merchant that never gives a rect stays at the screen edge",
+            ns.VendorPanel.Info().anchored == "screen" and has(anchor(), "TOPRIGHT,-4,-140"), anchor())
+        check("[13] ...and the retry gives up instead of spinning",
+            rawget(p, "__scripts").OnUpdate == nil, tostring(ns.VendorPanel.Info().retryTicks))
+        check("[13] ...after a bounded number of ticks", ticks <= 62, ticks)
+    end
+
+    -- ================================= 14 right-click keeps (QM-025)
+    -- The row click is the only place the addon acts on the bags. QM-025 splits
+    -- it by button: left sells one stack (unchanged), right writes the player's
+    -- own `keep` override and drops the row at once -- a client-side override
+    -- fires no BAG_UPDATE, so nothing else would ever redraw it away.
+    do
+        local ns = openVendor(files, { bags = { [0] = { 7001, 3322 } } })
+        local said, tips = {}, {}
+        override("print", function(...)
+            local p = {}
+            for i = 1, select("#", ...) do p[#p + 1] = tostring((select(i, ...))) end
+            said[#said + 1] = table.concat(p, " ")
+        end)
+        -- The tooltip is the only place the player learns the two buttons, and
+        -- the stub's GameTooltip throws its lines away: record them at the source.
+        override("GameTooltip.AddLine", function(self, text) tips[#tips + 1] = tostring(text) end)
+        local function textOf(list) return table.concat(list, " | ") end
+        local function hasLine(list, needle)
+            for _, line in ipairs(list) do
+                if has(line, needle) then return line end
+            end
+        end
+
+        local rag, plate = rowFor(7001), rowFor(3322)
+        check("[14] two vend rows to work with", rag ~= nil and plate ~= nil, #vendorRows())
+
+        -- Spec 1: the client only delivers OnClick for a button the row
+        -- registered. Registering LeftButtonUp alone is a dead feature in game,
+        -- and calling OnClick by hand here would never notice -- so pin it.
+        local seen = {}
+        for _, b in ipairs(rawget(rag, "__clicks") or {}) do seen[b] = true end
+        check("[14] the row registers BOTH buttons (else the client never sends the right-click)",
+            seen["LeftButtonUp"] == true and seen["RightButtonUp"] == true,
+            table.concat(rawget(rag, "__clicks") or {}, ","))
+
+        -- Spec 4: the tooltip says what each button does.
+        local enter = rawget(rag, "__scripts") and rawget(rag, "__scripts").OnEnter
+        if enter then enter(rag) end
+        check("[14] the tooltip offers the sale", has(textOf(tips), "Click: sell one stack"), textOf(tips))
+        check("[14] ...the keep", has(textOf(tips), "Right-click: keep it (stop offering it here)"),
+            textOf(tips))
+        check("[14] ...and that keeping works in combat (SavedVariables only)",
+            has(textOf(tips), "Works in combat"), textOf(tips))
+        check("[14] ...and no longer claims the sale needs this vendor",
+            has(textOf(tips), "to this vendor") == false, textOf(tips))
+
+        -- The right-click. NO BAG_UPDATE and NO timer run before the asserts:
+        -- the row must leave on the keep's own redraw.
+        local before = ns.Judge:OverrideCount()
+        local okKeep, keptRes = pcall(function() return rightClick(rag) end)
+        check("[14] a right-click is handled, not sold", okKeep and keptRes == true,
+            tostring(keptRes))
+        check("[14] it wrote exactly one override", ns.Judge:OverrideCount() == before + 1,
+            ns.Judge:OverrideCount())
+        check("[14] ...and sold nothing", #sells == 0, #sells)
+        check("[14] ...the kept row left the panel on the spot (no bag event waited for)",
+            rowFor(7001) == nil, #vendorRows())
+        check("[14] ...without taking the other row with it",
+            rowFor(3322) ~= nil and #vendorRows() == 1, #vendorRows())
+        check("[14] ...and one chat line said so",
+            hasLine(said, "Kept Tattered Rag - it will not be offered to a vendor") ~= nil,
+            textOf(said))
+        local over = type(ns.db.overrides) == "table" and ns.db.overrides[7001] or nil
+        check("[14] the stored override is keep on the item id",
+            type(over) == "table" and over.verdict == "keep",
+            type(over) == "table" and tostring(over.verdict) or "none")
+        -- The judge itself, from scratch: not just the panel's row list.
+        local fresh
+        for _, r in ipairs(ns.Judge:Verdicts()) do
+            if type(r.entry) == "table" and r.entry.itemID == 7001 then fresh = r end
+        end
+        check("[14] a fresh verdict for that item is keep", fresh and fresh.verdict == "keep",
+            fresh and tostring(fresh.verdict))
+
+        -- Spec 5: diagnostics, next to the sale ones.
+        check("[14] the panel counts what it kept", ns.VendorPanel.Info().kept == 1,
+            ns.VendorPanel.Info().kept)
+        local lastKeep = ns.VendorPanel.Info().lastKeep
+        check("[14] ...and remembers the last keep",
+            type(lastKeep) == "table" and lastKeep.itemID == 7001 and lastKeep.name == "Tattered Rag",
+            type(lastKeep) == "table" and tostring(lastKeep.name) or "none")
+        local text = ns.Debug and ns.Debug.Build and ns.Debug.Build() or ""
+        check("[14] /qm debug carries kept=N next to clicks=",
+            has(text, "kept=1") and has(text, "clicks="), text)
+        check("[14] ...and the last keep by name", has(text, "lastKeep: Tattered Rag #7001"), text)
+
+        -- Both buttons still land in the click counter.
+        local counted = ns.VendorPanel.Info().clicks
+        local down = rawget(rowFor(3322), "__scripts") and rawget(rowFor(3322), "__scripts").OnMouseDown
+        if down then
+            down(rowFor(3322), "RightButton")
+            down(rowFor(3322), "LeftButton")
+        end
+        check("[14] the click diagnostic counts both buttons",
+            ns.VendorPanel.Info().clicks == counted + 2, ns.VendorPanel.Info().clicks)
+
+        -- Positive control in the same panel: the LEFT button still sells.
+        local soldBefore = ns.VendorPanel.Info().sold
+        clickAndRefresh(rowFor(3322))
+        check("[14] left-click still sells one stack",
+            #sells == 1 and ns.VendorPanel.Info().sold == soldBefore + 1, #sells)
+        check("[14] ...and drops only that row", rowFor(3322) == nil and #vendorRows() == 0,
+            #vendorRows())
+        check("[14] ...while the kept item stays out of the panel", rowFor(7001) == nil)
+
+        -- A row with no item id: nothing written, nothing thrown.
+        said = {}
+        local beforeNil = ns.Judge:OverrideCount()
+        local okNil, resNil = pcall(function() return rightClick({ __name = "Ghost" }) end)
+        check("[14] a right-click on a row with no item id does not throw", okNil == true, resNil)
+        check("[14] ...writes nothing", ns.Judge:OverrideCount() == beforeNil,
+            ns.Judge:OverrideCount())
+        check("[14] ...and claims nothing in chat", hasLine(said, "Kept ") == nil, textOf(said))
+
+        -- Spec 3: in combat keeping still works -- it never calls the client.
+        local ns2 = openVendor(files, { bags = { [0] = { 7001, 3322 } } })
+        override("InCombatLockdown", function() return true end)
+        local okC, keptC = pcall(function() return rightClick(rowFor(7001)) end)
+        check("[14] a right-click in combat still keeps", okC and keptC == true, tostring(keptC))
+        check("[14] ...writes the override", ns2.Judge:OverrideCount() == 1, ns2.Judge:OverrideCount())
+        check("[14] ...drops the row", rowFor(7001) == nil, #vendorRows())
+        check("[14] ...and sells nothing", #sells == 0, #sells)
+        _G.InCombatLockdown = nil
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
     if failures > 0 then error("qm019 failures: " .. failures) end
 end
-
 _G.RUN = run

@@ -54,10 +54,18 @@ local function B(v) return v and "true" or "false" end
 local function Floor(v) return math.floor(tonumber(v) or 0) end
 
 --- Resolve "Name" or "C_Foo.Bar" to a function WITHOUT recording a miss in
---- ns.CallStats (the dump must not change what it reports).
+--- ns.CallStats (the dump must not change what it reports). A list is tried in
+--- order, modern first -- the same rule ns.Call applies.
 local function Resolve(path)
+    if type(path) == "table" then
+        for _, name in ipairs(path) do
+            local fn = Resolve(name)
+            if fn then return fn end
+        end
+        return nil
+    end
     local obj = _G
-    for part in tostring(path):gmatch("[^.]+") do
+    for part in tostring(path):gmatch("[^%.]+") do
         if type(obj) ~= "table" then return nil end
         obj = obj[part]
     end
@@ -262,7 +270,7 @@ local function Minimums(ctx)
             local e = type(row) == "table" and row.entry
             if type(e) == "table" and tonumber(e.itemID) == id then return ItemName(e) end
         end
-        local name = Try("GetItemInfo", id)
+        local name = Try({ "C_Item.GetItemInfo", "GetItemInfo" }, id)
         if type(name) == "string" and name ~= "" then return name end
         return "item " .. tostring(id)
     end
@@ -353,8 +361,10 @@ local function Verdicts(ctx)
                 if type(row.deHint) == "string" and row.deHint ~= "" then
                     reason = (reason and (reason .. " ") or "") .. row.deHint
                 end
+                -- QM-021: a floor row says how many UNITS it carries (the split
+                -- share, not the whole bag stack it was cut from).
                 lines[#lines + 1] = ("%s %dx %s %s -> %s [%s]"):format(
-                    T(row.verdict), math.max(1, Floor(e.count)), T(e.itemID),
+                    T(row.verdict), math.max(1, Floor(row.units or e.count)), T(e.itemID),
                     T(ItemName(e), 60), T(row.to), T(reason, 100))
             end
         end
@@ -617,9 +627,12 @@ local function VendorPanel()
         return (tostring(tonumber(value) or 0) .. "c")
     end
     local lines = {
-        ("shown=%s side=%s vendRows=%d value=%s sold=%d merchantOpen=%s clicks=%d blocked=%s"):format(
-            B(info.shown), T(info.side or "none"), Floor(info.rows), T(coin(info.value)),
-            Floor(info.sold), B(info.merchantOpen), Floor(info.clicks), T(info.lastBlock or "-", 60)),
+        ("shown=%s side=%s anchored=%s retry=%s vendRows=%d value=%s sold=%d merchantOpen=%s clicks=%d kept=%d blocked=%s cache=%d/%d"):format(
+            B(info.shown), T(info.side or "none"), T(info.anchored or "none"), T(info.retryTicks),
+            Floor(info.rows), T(coin(info.value)),
+            Floor(info.sold), B(info.merchantOpen), Floor(info.clicks), Floor(info.kept),
+            T(info.lastBlock or "-", 60),
+            Floor(info.cacheHits), Floor(info.cacheScans)),
     }
     local last = type(info.lastSale) == "table" and info.lastSale or nil
     if last then
@@ -628,6 +641,13 @@ local function VendorPanel()
             T(coin(last.worth)), B(last.took))
     else
         lines[#lines + 1] = "lastSale: none yet"
+    end
+    -- QM-025: what the last RIGHT-click kept (a player override, not a sale).
+    local kept = type(info.lastKeep) == "table" and info.lastKeep or nil
+    if kept then
+        lines[#lines + 1] = ("lastKeep: %s #%s"):format(T(kept.name, 40), Floor(kept.itemID))
+    else
+        lines[#lines + 1] = "lastKeep: none yet"
     end
     local parts = {}
     for _, d in ipairs(type(info.list) == "table" and info.list or {}) do
@@ -638,10 +658,42 @@ local function VendorPanel()
     return lines, chat
 end
 
+--- The gold history (QM-026), read from the saved rows and the sampler's own
+--- counters. READ-ONLY: it never samples, redraws or opens the window.
+local function GoldGraphLine()
+    local hist = Db().goldHistory
+    hist = type(hist) == "table" and hist or {}
+    local n = #hist
+    local epoch = (type(time) == "function") and time() or 0
+    local function ago(row)
+        local t = type(row) == "table" and tonumber(row.t) or nil
+        if not t or epoch <= 0 then return "?" end
+        return Age(epoch - t)
+    end
+    local info = type(ns.Gold) == "table" and ns.Gold.sampleInfo or {}
+    local win = { built = false, shown = false, range = "-", draws = 0, bars = 0 }
+    local graph = ns.GoldGraph
+    if type(graph) == "table" and type(graph.Info) == "function" then
+        local ok, got = Quiet(graph.Info)
+        if ok and type(got) == "table" then win = got end
+    end
+    local cap = type(ns.Gold) == "table" and ns.Gold.HISTORY_MAX or 0
+    local newest = hist[n]
+    local line = ("samples=%d/%d oldest=%s ago newest=%s ago total=%s | taken=%d rolled=%d rate=%d combat=%d empty=%d last=%s | window built=%s shown=%s range=%s bars=%d draws=%d")
+        :format(n, Floor(cap), n > 0 and ago(hist[1]) or "-", n > 0 and ago(newest) or "-",
+            n > 0 and T(type(newest) == "table" and newest.total) or "-",
+            Floor(info.taken), Floor(info.rolled), Floor(info.limited), Floor(info.combat),
+            Floor(info.empty), T(info.last), B(win.built), B(win.shown), T(win.range),
+            Floor(win.bars), Floor(win.draws))
+    if win.error then line = line .. " error=" .. T(win.error, 80) end
+    return { line }, ("samples=%d oldest=%s ago"):format(n, n > 0 and ago(hist[1]) or "-")
+end
+
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
     { "keep", Keep }, { "minimums", Minimums }, { "scan", Scan }, { "verdicts", Verdicts }, { "sections", Sections },
     { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "money", Money },
+    { "goldgraph", GoldGraphLine },
     { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },
 }
 
@@ -925,9 +977,19 @@ local function BuildWindow()
     f:SetScript("OnHide", function() edit:ClearFocus() end)
 
     f:Hide()
-    ns.EscClose("QuartermasterDebug")
+    -- QM-028 / the 0.19.5 rule: NOT in UISpecialFrames. CloseSpecialWindows()
+    -- hides EVERY listed shown frame in one pass, so a registered copy window
+    -- made one ESC at a mailbox close the /qm window, the settings page and
+    -- this dump together. It has its own Close (X) button and ESC in the box.
     win = { frame = f, edit = edit, scroll = scroll }
     return win
+end
+
+--- Close the copy window if it is up. The settings page that opens it calls
+--- this from its own OnHide, so the dump a player opened from that page never
+--- outlives it (QM-028: the page is the owner now that ESC is not).
+function Debug.Hide()
+    if win and win.frame then win.frame:Hide() end
 end
 
 --- Open the copy window on `text` (read-only, selected, focused).

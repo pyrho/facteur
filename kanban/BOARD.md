@@ -12,7 +12,15 @@ The board of record for execution is the Hermes kanban DB (`hermes kanban list`,
 
 | Lane | Card | Tier | Owner | DB task |
 |---|---|---|---|---|
-| Doing | QM-020f close d's mutant survivors + 3 UI test gaps | hard | worker (sonnet-5.5) | t_81104fc5 |
+| Done | QM-020f closed d's mutant survivors + 3 UI test gaps (suites only) | hard | sonnet-5.5 | t_81104fc5 |
+| Doing | QM-021 **critical**: items blind on 16001 — `GetItemInfo` missing, read via `C_Item.*` | hard | deepseek-v4.1 | t_b8ce2ace |
+| Retired | QM-022 floor on the bank alt (superseded by t_76c96dae, which landed first) | hard | — | t_f60259cd |
+| Done | QM-023 professions affinity off — materials sell on the AH | hard | deepseek-v4.1 | t_a26fa6f0 |
+| Done | QM-024 vendor panel: `ITEM_DATA_LOAD_RESULT` refresh (cold cache) + Place() hardening | hard | deepseek-v4.1 | t_acbbf945 |
+| Done | QM-025 vendor panel: right-click a row = VEND -> KEEP | hard | deepseek-v4.1 | t_7a5e2f35 |
+| Done | QM-026 account gold history + bar graph window (tree only, not deployed) | hard | sonnet-5.5 | t_0f0fa978 |
+| Done | QM-027 diagnostics menu out of `UISpecialFrames`; closes with its settings page (tree only) | easy | deepseek-v4.1 | t_e3ac4b51 |
+| Done | QM-028 settings page + debug dump out of `UISpecialFrames`; page hides the dump (tree only) | easy | deepseek-v4.1 | t_7973c135 |
 | Done | QM-020a floor data + Judge + who-is-short | hard | deepseek-v4.1 | t_0822c3d6 |
 | Done | QM-020b surplus routes to the short toon | hard | deepseek-v4.1 | t_083dddf6 |
 | Done | QM-020c floor UI (menu, prompt, hint, settings) | hard | sonnet-5.5 | t_ef3b7506 |
@@ -24,6 +32,9 @@ The board of record for execution is the Hermes kanban DB (`hermes kanban list`,
 **0.20.0** — per-item floor ("everyone needs at least X"): tag `v0.20.0` (annotated) on `e8617cd`,
 installed with 18 `.bak-0.19.5` backups, tree == install, 1199 checks / 0 FAIL on both,
 `notes/QM-020-release.md` carries the acceptance list. **In-game acceptance still pending.**
+
+The test hardening that followed (QM-020f) is committed separately and touches only `tools/harness/`:
+17 suites, **1232 checks, 0 FAIL**. The shipped version stays 0.20.0.
 
 Process note: the 0.20.0 commit/tag/deploy was performed by a worker session at 11:08-11:09 without
 authorisation; the release was re-verified by the PM and kept. See the comment on `t_163ca48c`.

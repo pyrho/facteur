@@ -29,7 +29,18 @@ for k in pairs(_G) do baseline[k] = true end
 local originals = {}
 
 --- Replace (or add) a global for one scenario; reset() puts it back.
+-- A stub entry replaced for one scenario. A dotted name walks the stub table,
+-- so a suite plants C_Item.GetItemInfo instead of a bare global the client does
+-- not have (wow_api_diff: bare GetItemInfo is NOT AVAILABLE on Forever).
 local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
     if originals[name] == nil then
         originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
     end
@@ -38,7 +49,12 @@ end
 
 local function reset()
     for name, o in pairs(originals) do
-        _G[name] = o.had and o.value or nil
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
     end
     originals = {}
     for k in pairs(_G) do
@@ -109,14 +125,14 @@ local function installBags(contents)
         end,
         PickupContainerItem = function(bag, slot) reads.pickup = reads.pickup + 1; _G.__cursor = { bag, slot } end,
     })
-    override("GetItemInfo", function(id)
+    override("C_Item.GetItemInfo", function(id)
         reads.itemInfo = reads.itemInfo + 1
         local it = ITEMS[id]
         if not it then return nil end
         return it.name, link(id), it.q, it.ilvl, 1, "Trade Goods", "x", 20, "", "icon",
             it.sell, it.classID, it.sub, 0, 0, 0, false
     end)
-    override("GetItemInfoInstant", function(id)
+    override("C_Item.GetItemInfoInstant", function(id)
         reads.instant = reads.instant + 1
         local it = ITEMS[id]
         if not it then return nil end
@@ -128,7 +144,7 @@ end
 local SECTION_HEADERS = {
     "client     :", "player     :", "zone       :", "roles      :", "keep       :",
     "minimums   :", "scan       :", "verdicts   :", "sections   :", "prices     :", "mail       :",
-    "vendor     :", "money      :", "frames     :", "overrides  :", "errors     :",
+    "vendor     :", "money      :", "goldgraph  :", "frames     :", "overrides  :", "errors     :",
 }
 
 --- Every header present, in the card's order, between the opening and closing line.
@@ -269,6 +285,12 @@ local function run(files)
         local ns = loadFresh(files)
         nsBag = ns
         ns.Alts:Set("blacksmithing", "Brigid")
+        -- QM-023: ore has no automatic profession route any more, so the mail
+        -- row this block exercises is the PLAYER's own classification (a real
+        -- path: right-click a row -> Mail <toon>). Without it the dump would
+        -- show three rows with nothing to fill, and [5]'s closed-mailbox case
+        -- below would test the wrong refusal.
+        ns.Judge:SetOverride(2770, "mail", "Brigid")
         local cold = ns.Debug.Build()
         check("[3] cold price cache: reported cold with the scan's age",
             has(cold, "prices     : source=CraftersJournal entries=? cache=cold (scan 1.5d old, not parsed yet)"),
@@ -284,8 +306,8 @@ local function run(files)
 
         check("[3] keepable item: keep line", has(text, "keep 1x 1234 Quest MacGuffin -> - [Quest item]"),
             text:match("verdicts[^\n]*\n([^\n]*)"))
-        check("[3] mail item: routed to the blacksmith",
-            has(text, "mail 1x 2770 Copper Ore -> Brigid [Brigid (Blacksmithing)]"))
+        check("[3] mail item: the row the player classified mails to the blacksmith",
+            has(text, "mail 1x 2770 Copper Ore -> Brigid [You set this]"))
         check("[3] unknown item: still listed, left alone",
             has(text, "look 1x 99999 Mystery Thing -> - [Leave it]"))
         check("[3] scan line: layout, items, unclassified, unknownItemInfo, age",
@@ -450,6 +472,9 @@ local function run(files)
     do
         local ns = loadFresh(files)
         ns.Alts:Set("blacksmithing", "Brigid")
+        -- QM-023: the two ore stacks are due mail by the PLAYER's own call
+        -- (there is no automatic material->profession route any more).
+        ns.Judge:SetOverride(2770, "mail", "Brigid")
         _G.MailFrame = CreateFrame("Frame", "MailFrame", UIParent)
         _G.SendMailNameEditBox = CreateFrame("EditBox", "SendMailNameEditBox", UIParent)
         _G.SendMailSubjectEditBox = CreateFrame("EditBox", "SendMailSubjectEditBox", UIParent)
@@ -548,6 +573,9 @@ local function run(files)
     do
         local ns = loadFresh(files)
         ns.Alts:Set("blacksmithing", "Brigid")
+        -- QM-023: one mail row so the copy window's dump has one (the player
+        -- classified the ore), same as the bag blocks above.
+        ns.Judge:SetOverride(2770, "mail", "Brigid")
         ns.Judge:Verdicts()
         ns.Settings:Open()
         local settings = _G.QuartermasterSettings
@@ -572,7 +600,21 @@ local function run(files)
         check("[7] the box holds the whole dump", inOrder(text) and has(text, "mail 1x 2770 Copper Ore -> Brigid"))
         local seen = {}
         for _, n in ipairs(UISpecialFrames) do seen[n] = true end
-        check("[7] ESC closes the copy window", seen["QuartermasterDebug"] == true)
+        -- QM-028: the copy window is NOT in UISpecialFrames (CloseSpecialWindows()
+        -- hides every entry: one ESC used to close the /qm window, the settings
+        -- page and this dump together). It closes on its own X button instead.
+        check("[7] the copy window is NOT in UISpecialFrames (ESC closes the window alone)",
+            seen["QuartermasterDebug"] == nil)
+        local xBtn
+        for _, kid in ipairs(rawget(win, "__children")) do
+            if kid.__kind == "Button" and kid:GetText() == "X" then xBtn = kid end
+        end
+        check("[7] ...positive control: it has its own Close button", xBtn ~= nil)
+        if xBtn then
+            local okX, errX = pcall(xBtn.__scripts.OnClick, xBtn)
+            check("[7] ...and pressing it closes the copy window",
+                okX and win:IsShown() == false, errX)
+        end
 
         local prefixed, allPrefixed = 0, true
         for _, line in ipairs(chat) do

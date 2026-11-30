@@ -53,7 +53,18 @@ local baseline = {}
 for k in pairs(_G) do baseline[k] = true end
 local originals = {}
 
+-- A stub entry replaced for one scenario. A dotted name walks the stub table,
+-- so a suite plants C_Item.GetItemInfo instead of a bare global the client does
+-- not have (wow_api_diff: bare GetItemInfo is NOT AVAILABLE on Forever).
 local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
     if originals[name] == nil then
         originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
     end
@@ -61,7 +72,14 @@ local function override(name, value)
 end
 
 local function reset()
-    for name, o in pairs(originals) do _G[name] = o.had and o.value or nil end
+    for name, o in pairs(originals) do
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
+    end
     originals = {}
     for k in pairs(_G) do
         if not baseline[k] then _G[k] = nil end
@@ -144,7 +162,7 @@ local function buildWorld(slots, chat)
         end,
         PickupContainerItem = function() return nil end,
     })
-    override("GetItemInfo", function(id)
+    override("C_Item.GetItemInfo", function(id)
         local name = ITEM[id]
         if not name then return nil end
         return name, link(id), 1, 1, 1, "Trade Goods", "x", 20, "", "icon", 1, 7, 5, 0, 0, 0, false
@@ -211,15 +229,18 @@ local function run(files)
         check("[1] surplus 1 goes to the biggest shortfall (Amelia)",
             rows[2] and rows[2].to == "Amelia" and rows[2].sendCount == 6,
             rows[2] and (tostring(rows[2].to) .. "/" .. tostring(rows[2].sendCount)))
-        check("[1] surplus 2 goes to the next short character (Brinwen)",
-            rows[3] and rows[3].to == "Brinwen" and rows[3].sendCount == 6,
+        -- QM-021: each short character is capped at its OWN shortfall. Brinwen
+        -- holds 2 of 6 (short 4): she gets 4, split off the third stack, and the
+        -- 2 left of it ride with the fourth stack to the bank alt (8 in all).
+        check("[1] surplus 2 goes to the next short character (Brinwen), capped at her shortfall of 4",
+            rows[3] and rows[3].to == "Brinwen" and rows[3].sendCount == 4,
             rows[3] and (tostring(rows[3].to) .. "/" .. tostring(rows[3].sendCount)))
-        check("[1] surplus 3 falls back to the bank alt",
-            rows[4] and rows[4].to == "Coppergate" and rows[4].sendCount == 6,
+        check("[1] surplus 3 falls back to the bank alt: the rest of that stack + the fourth (8)",
+            rows[4] and rows[4].to == "Coppergate" and rows[4].sendCount == 8,
             rows[4] and (tostring(rows[4].to) .. "/" .. tostring(rows[4].sendCount)))
         local units = unitsByTo(rows)
-        check("[1] counts per recipient: 6 each to Amelia, Brinwen and the bank",
-            units.Amelia == 6 and units.Brinwen == 6 and units.Coppergate == 6,
+        check("[1] counts per recipient: 6 to Amelia, 4 to Brinwen, 8 to the bank",
+            units.Amelia == 6 and units.Brinwen == 4 and units.Coppergate == 8,
             ("%s/%s/%s"):format(tostring(units.Amelia), tostring(units.Brinwen),
                 tostring(units.Coppergate)))
         check("[1] routing is not a verdict: the reason is still the floor's",
@@ -236,13 +257,16 @@ local function run(files)
             to1 and items1 and items1[1] and ("%s/%s/%s/%s"):format(tostring(to1),
                 tostring(items1[1].count), tostring(items1[1].split), tostring(items1[1].slot)))
         local to2, items2 = ns.Judge:FirstDeliveryFrom({ rows[3] })
-        check("[1] Brinwen's delivery is her own stack",
-            to2 == "Brinwen" and items2 and items2[1].count == 6 and items2[1].slot == 3,
+        check("[1] Brinwen's delivery is 4 split off the third stack",
+            to2 == "Brinwen" and items2 and #items2 == 1 and items2[1].count == 4
+            and items2[1].split == true and items2[1].slot == 3,
             to2 and items2 and items2[1] and ("%s/%s"):format(tostring(to2),
                 tostring(items2[1].slot)))
         local to3, items3 = ns.Judge:FirstDeliveryFrom({ rows[4] })
-        check("[1] the bank alt's delivery is its own stack",
-            to3 == "Coppergate" and items3 and items3[1].count == 6 and items3[1].slot == 4,
+        check("[1] the bank alt's delivery is two stacks: 2 split off slot 3, the whole slot 4",
+            to3 == "Coppergate" and items3 and #items3 == 2 and items3[1].count == 2
+            and items3[1].slot == 3 and items3[1].split == true
+            and items3[2].count == 6 and items3[2].slot == 4 and items3[2].split == false,
             to3 and items3 and items3[1] and ("%s/%s"):format(tostring(to3),
                 tostring(items3[1].slot)))
 
@@ -501,6 +525,125 @@ local function run(files)
         check("[10] ...with the exact \"nobody checked\" hint, not \"everyone has\"",
             rows[2] and rows[2].floorHint == "everyone needs 6 (nobody checked: syndicator off)",
             rows[2] and tostring(rows[2].floorHint))
+    end
+
+    -- ================================================================== 11
+    -- QM-022, the player's own dump: he IS the bank alt. 26 units in two stacks
+    -- (6 + 20, the order his dump printed), floor 20, a `mail -> Nocturne`
+    -- override on the item, Nocturne +14 and Brinwen +5 short. 0.20.0 mailed all
+    -- 26 to Nocturne. His words: "each character should have 20" -- 20 stay
+    -- HERE, the 6 over it go to the biggest shortfall, nobody gets 26.
+    reset()
+    do
+        local chat = {}
+        override("UnitName", function() return "Amelia Bankerson", nil end)
+        buildWorld({ [1] = { id = 2589, count = 6 }, [2] = { id = 2589, count = 20 } }, chat)
+        plantSyndicator(function()
+            return spread({ person("Amelia Bankerson", 26, 0, 0),
+                person("Nocturne Shadowglide", 6, 0, 0), person("Brinwen Stonecursed", 15, 0, 0) })
+        end, { chars = { "Amelia Bankerson-Forever-Test", "Nocturne Shadowglide-Forever-Test",
+            "Brinwen Stonecursed-Forever-Test" } })
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Amelia Bankerson")
+        ns.Judge:SetMinimum(2589, 20)
+        -- the production path, not a hand-written db row
+        local okOv = ns.Judge:SetOverride(2589, "mail", "Nocturne Shadowglide")
+        check("[11] the player's mail override is stored", okOv == true)
+        local roster = ns.Synd.Short(2589, 20)
+        check("[11] positive control: the roster is Nocturne +14 then Brinwen +5",
+            roster and #roster == 2 and roster[1].name == "Nocturne Shadowglide"
+            and roster[1].short == 14 and roster[2].name == "Brinwen Stonecursed"
+            and roster[2].short == 5, roster and #roster)
+        local okV, verdicts = pcall(ns.Judge.Verdicts, ns.Judge)
+        check("[11] judging does not throw", okV == true, tostring(verdicts))
+        local rows = clothRows(okV and verdicts or {})
+        local mailed = unitsByTo(rows)
+        local kept = 0
+        for _, r in ipairs(rows) do
+            if r.verdict == "keep" then
+                kept = kept + (tonumber(r.units) or tonumber(r.entry.count) or 0)
+            end
+        end
+        check("[11] 20 units stay in the bags, 6 are mailed -- no row sends 26",
+            kept == 20 and mailed["Nocturne Shadowglide"] == 6
+            and countOf(rows, function(r) return (tonumber(r.sendCount) or 0) > 6 end) == 0,
+            kept .. "/" .. tostring(mailed["Nocturne Shadowglide"]))
+        check("[11] ...every unit is in exactly one row (20 stay + 6 sent = 26)",
+            kept + (mailed["Nocturne Shadowglide"] or 0) == 26)
+        check("[11] the 6 go to the biggest shortfall (Nocturne) and nobody else",
+            mailed["Brinwen Stonecursed"] == nil and mailed["Amelia Bankerson"] == nil,
+            tostring(mailed["Brinwen Stonecursed"]))
+        check("[11] the override did not take the lot: no row says 'You set this'",
+            countOf(rows, function(r) return r.reason == "You set this" end) == 0)
+        check("[11] ...and the mail override is not counted as skipped",
+            ns.Judge.SkipCount() == 0, ns.Judge.SkipCount())
+        local dump = ns.Debug.Build()
+        check("[11] /qm debug shows no 'mail 26x' / 'mail 20x' row",
+            not has(dump, "mail 26x") and not has(dump, "mail 20x"))
+        check("[11] ...and shows the 'mail 6x' to Nocturne plus the 20 that stay",
+            has(dump, "mail 6x") and has(dump, "-> Nocturne Shadowglide")
+            and has(dump, "keep 6x") and has(dump, "keep 14x"), "")
+        check("[11] one fill line, naming Nocturne only",
+            countOf(chat, function(l) return has(l, "Fill goes to Nocturne") end) == 1,
+            table.concat(chat, " | "))
+
+        -- The negative: a KEEP override is the player's call -- nothing is mailed.
+        ns.Judge:SetOverride(2589, "keep")
+        local okK, again = pcall(ns.Judge.Verdicts, ns.Judge)
+        local krows = clothRows(okK and again or {})
+        check("[11] a keep override still stands: nothing is mailed",
+            okK == true and #krows == 2
+            and countOf(krows, function(r) return r.verdict == "mail" end) == 0
+            and krows[1].reason == "You set this", #krows)
+        check("[11] ...and both rows are counted as skipped",
+            ns.Judge.SkipCount() == 2, ns.Judge.SkipCount())
+    end
+
+    -- ================================================================== 12
+    -- QM-022: nobody is short. The floor keeps its 20 here and the surplus goes to
+    -- the PLAYER's own mail target -- not to the bank alt, which is where 0.20.0
+    -- would have sent it.
+    reset()
+    do
+        local chat = {}
+        override("UnitName", function() return "Brigid", nil end)
+        buildWorld({ [1] = { id = 2589, count = 30 } }, chat)
+        plantSyndicator(function()
+            return spread({ person("Amelia", 100, 0, 0), person("Nocturne", 100, 0, 0),
+                person("Coppergate", 0, 0, 0) })
+        end, { chars = { "Amelia-Forever-Test", "Nocturne-Forever-Test", "Coppergate-Forever-Test" } })
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        ns.Judge:SetMinimum(2589, 20)
+        check("[12] the player's mail override is stored",
+            ns.Judge:SetOverride(2589, "mail", "Amelia") == true)
+        local roster = ns.Synd.Short(2589, 20)
+        check("[12] positive control: the only shortfall is the bank alt's own",
+            type(roster) == "table" and #roster == 1 and roster[1].name == "Coppergate"
+            and roster[1].short == 20, tostring(roster and roster[1] and roster[1].name))
+        local okV, verdicts = pcall(ns.Judge.Verdicts, ns.Judge)
+        check("[12] judging does not throw", okV == true, tostring(verdicts))
+        local rows = clothRows(okV and verdicts or {})
+        local mailed = unitsByTo(rows)
+        check("[12] the 10 over the floor go to the override's toon (Amelia)",
+            mailed["Amelia"] == 10, tostring(mailed["Amelia"]))
+        check("[12] ...and NOT to the bank alt", mailed["Coppergate"] == nil,
+            tostring(mailed["Coppergate"]))
+        local kept = 0
+        for _, r in ipairs(rows) do
+            if r.verdict == "keep" then kept = kept + (tonumber(r.units) or tonumber(r.entry.count) or 0) end
+        end
+        check("[12] the floor's 20 stay here", kept == 20, kept)
+        check("[12] the surplus row says whose target took it",
+            (function()
+                for _, r in ipairs(rows) do
+                    if r.verdict == "mail" then return has(r.floorHint, "your mail target") end
+                end
+                return false
+            end)(), "")
+        check("[12] the fill line goes to Amelia, not the bank alt",
+            has(ns.Judge:FillLine(rows) or "", "Fill goes to Amelia"),
+            tostring(ns.Judge:FillLine(rows)))
     end
 
     out(("\n%d passed, %d failed"):format(passes, failures))

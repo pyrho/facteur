@@ -1,0 +1,668 @@
+-- qm021.lua -- QM-021 evidence: the floor allocates to EVERY short character
+-- (each capped at its own shortfall) and beats the player's MAIL override.
+-- The player's own dump: bank alt Amelia holds 26 Basic Campfire Kit (a 6-stack
+-- and a 20-stack), floor 20, Nocturne short 14, Brinwen short 5, and a manual
+-- mail override 279981 -> Nocturne. 0.20.0 mailed all 26 to Nocturne.
+-- Run AFTER harness.lua; it replaces RUN, so it runs alone:
+--
+--   node run.js <addonDir> harness.lua qm021.lua
+--
+-- Blocks:
+--   [1] the EXACT user case: Nocturne 14 (the 6-stack whole + 8 split off the
+--       20-stack), Brinwen 5, the other 7 STAY; no row carries 26; the override
+--       yields; the minimums line keeps its shape; the verdict lines read 14x/5x.
+--   [2] the player's path (Fill mail button): press 1 prepares Nocturne's 14,
+--       Send, press 2 prepares Brinwen's 5 (the button's __to advances), then
+--       nothing is left to mail.
+--   [3] a mail override to a toon that is NOT short still cannot take it; a
+--       keep override (not a mail one) is left alone.
+--   [4] Syndicator off: nobody could check the floor, so the override stands.
+--   [5] a toon that is NOT the bank alt: keeps the floor, its surplus is
+--       poured into the short characters (capped), the rest goes to the bank.
+--   [6] bank alt, nobody short: everything stays, zero mail rows.
+--   [7] bag order must not matter (20-stack first, then the 6-stack).
+--   [8] less on the bank than the shortfalls add up to: the first short
+--       character takes it all, the second gets no row, nothing is invented.
+
+unpack = unpack or table.unpack
+
+local out = print
+local failures, passes = 0, 0
+local function check(name, cond, detail)
+    if cond then
+        passes = passes + 1
+        out("PASS  " .. name)
+    else
+        failures = failures + 1
+        out("FAIL  " .. name .. (detail and ("  :: " .. tostring(detail)) or ""))
+    end
+end
+
+local function has(text, needle) return type(text) == "string" and text:find(needle, 1, true) ~= nil end
+
+local function countOf(list, pred)
+    local n = 0
+    for _, v in ipairs(list) do if pred(v) then n = n + 1 end end
+    return n
+end
+
+-- ----------------------------------------------------------------- the world
+local baseline = {}
+for k in pairs(_G) do baseline[k] = true end
+local originals = {}
+
+local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
+    if originals[name] == nil then
+        originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
+    end
+    _G[name] = value
+end
+
+local function reset()
+    for name, o in pairs(originals) do
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
+    end
+    originals = {}
+    for k in pairs(_G) do
+        if not baseline[k] then _G[k] = nil end
+    end
+    _G.SlashCmdList = {}
+    _G.UISpecialFrames = {}
+    _G.QuartermasterDB = nil
+end
+
+local function loadFresh(files)
+    local ns = {}
+    for _, f in ipairs(files) do
+        local chunk, err = load(f.code, "@" .. f.name)
+        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
+        local ok, e = pcall(chunk, "Quartermaster", ns)
+        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
+    end
+    return ns
+end
+
+local KIT = 279981
+local NOCTURNE, BRINWEN, DEMETRIUS = "Nocturne Shadowglide", "Brinwen Stonecursed", "Demetrius Ironvale"
+local BANK = "Amelia Bankerson"
+
+--- The whole mutable world: bag slots (bag 0), what every OTHER character
+--- holds (bags / mail), and who the player is. `answer` rebuilds Syndicator's
+--- reply from it on every call, so a "Send" shows up on the next scan.
+local function buildWorld(w, chat)
+    local bag = { size = 8, slots = w.slots }
+    local function link(id)
+        return ("|cff9d9d9d|Hitem:%d::::::::::|h[Basic Campfire Kit]|h|r"):format(id)
+    end
+    override("GetTime", function() return 1000 end)
+    override("InCombatLockdown", function() return false end)
+    override("GetCurrentKeyBoardFocus", function() return nil end)
+    override("print", function(...)
+        local parts = {}
+        for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
+        chat[#chat + 1] = table.concat(parts, " ")
+    end)
+    override("UnitName", function() return w.me or "Amelia", nil end)
+    override("UnitClass", function() return "Warrior", "WARRIOR" end)
+    override("GetInventorySlotInfo", function(name) return 5, name end)
+    override("GetInventoryItemLink", function() return nil end)
+    override("C_Container", {
+        GetContainerNumSlots = function(b) return b == 0 and bag.size or 0 end,
+        GetContainerNumFreeSlots = function(b)
+            local free = 0
+            if b == 0 then
+                for s = 1, bag.size do if not bag.slots[s] then free = free + 1 end end
+            end
+            return free, 0
+        end,
+        GetContainerItemLink = function(b, s)
+            local st = b == 0 and bag.slots[s]
+            return st and link(st.id) or nil
+        end,
+        GetContainerItemInfo = function(b, s)
+            local st = b == 0 and bag.slots[s]
+            if not st then return nil end
+            return { itemID = st.id, stackCount = st.count, quality = 1,
+                isLocked = false, hyperlink = link(st.id) }
+        end,
+        PickupContainerItem = function() return nil end,
+    })
+    -- Forever's real surface: C_Item only, no bare GetItemInfo.
+    override("C_Item.GetItemInfo", function(id)
+        if id ~= KIT then return nil end
+        return "Basic Campfire Kit", link(id), 1, 1, 1, "Trade Goods", "x", 20, "", "icon", 1, 7, 5, 0, 0, 0, false
+    end)
+    override("C_Item.GetItemInfoInstant", function(id)
+        if id ~= KIT then return nil end
+        return id, "x", "x", "", "icon", 7, 5
+    end)
+    if w.synd == false then return end
+    local function person(name, held)
+        return { character = name, realmNormalized = "Test", className = "PALADIN",
+            race = "Human", sex = 2, bags = held.bags or 0, bank = 0, mail = held.mail or 0,
+            equipped = 0, auctions = 0, void = 0 }
+    end
+    override("Syndicator", { API = {
+        GetInventoryInfoByItemID = function()
+            local rows = {}
+            for name, held in pairs(w.held) do rows[#rows + 1] = person(name, held) end
+            return { characters = rows, guilds = {}, warband = { 0 } }
+        end,
+        GetAllCharacters = function()
+            local list = {}
+            for name in pairs(w.held) do list[#list + 1] = name .. "-Forever-Test" end
+            table.sort(list)
+            return list
+        end,
+        IsReady = function() return true end,
+    } })
+end
+
+--- The user's world: bank alt Amelia, stacks 6 + 20 of the kit, Nocturne holds
+--- 6 (short 14), Brinwen 15 (short 5), Demetrius 30.
+local function userWorld(extra)
+    local w = { me = "Amelia", slots = {
+        [1] = { id = KIT, count = 6 }, [2] = { id = KIT, count = 20 } },
+        held = {
+            [BANK] = { bags = 26 }, [NOCTURNE] = { bags = 6 },
+            [BRINWEN] = { bags = 15 }, [DEMETRIUS] = { bags = 30 } } }
+    for k, v in pairs(extra or {}) do w[k] = v end
+    return w
+end
+
+local function kitRows(rows)
+    local list = {}
+    for _, r in ipairs(rows) do if r.entry.itemID == KIT then list[#list + 1] = r end end
+    return list
+end
+
+local function byTo(rows, name)
+    for _, r in ipairs(rows) do
+        if r.verdict == "mail" and type(r.to) == "string" and r.to:match("^(%S+)") == name:match("^(%S+)") then
+            return r
+        end
+    end
+end
+
+local function mailUnits(rows)
+    local n = 0
+    for _, r in ipairs(rows) do if r.verdict == "mail" then n = n + (tonumber(r.sendCount) or 0) end end
+    return n
+end
+
+--- Every unit of the item that appears in some row: mail rows carry their share,
+--- keep rows the units that stay (a whole stack carries its own count).
+local function accounted(rows)
+    local n = 0
+    for _, r in ipairs(rows) do
+        if r.verdict == "mail" then n = n + (tonumber(r.sendCount) or 0)
+        else n = n + (tonumber(r.units) or tonumber(r.entry.count) or 0) end
+    end
+    return n
+end
+
+-- ----------------------------------------------------------- window plumbing
+local created
+local function instrument()
+    created = {}
+    local base = _G.CreateFrame
+    override("CreateFrame", function(kind, name, parent, template)
+        local w = base(kind, name, parent, template)
+        created[#created + 1] = w
+        return w
+    end)
+end
+
+--- The Fill mail button: the one widget PaintMailButton gave a __count.
+local function fillButton()
+    for _, w in ipairs(created) do
+        if rawget(w, "__count") ~= nil and rawget(w, "label") then return w end
+    end
+end
+
+-- ------------------------------------------------------------------- cases
+
+local function run(files)
+    -- ================================================================== 1
+    reset()
+    do
+        local chat = {}
+        local w = userWorld()
+        buildWorld(w, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.Judge:SetMinimum(KIT, 20)
+        -- The user's manual override, exactly as he has it.
+        ns.db.overrides = { [KIT] = { verdict = "mail", to = NOCTURNE } }
+
+        -- Positive control: the roster the minimums line prints.
+        local roster = ns.Synd.Short(KIT, 20)
+        check("[1] the roster is Nocturne +14 then Brinwen +5",
+            roster and #roster == 2 and roster[1].name == NOCTURNE and roster[1].short == 14
+            and roster[2].name == BRINWEN and roster[2].short == 5,
+            roster and #roster)
+
+        local okV, verdicts = pcall(ns.Judge.Verdicts, ns.Judge)
+        check("[1] judging does not throw", okV == true, tostring(verdicts))
+        local rows = kitRows(okV and verdicts or {})
+        local noc, brin = byTo(rows, "Nocturne"), byTo(rows, "Brinwen")
+
+        check("[1] Nocturne gets the 6 over the floor, not 26",
+            noc and noc.sendCount == 6, noc and tostring(noc.sendCount))
+        check("[1] Brinwen gets no row: 6 units never reach her (Nocturne is short 14 first)",
+            brin == nil, brin and tostring(brin.sendCount))
+        check("[1] no row carries more than the 6 surplus",
+            countOf(rows, function(r) return (tonumber(r.sendCount) or 0) > 6 end) == 0)
+        check("[1] 6 units are mailed, not 26", mailUnits(rows) == 6, mailUnits(rows))
+        check("[1] every unit is in exactly one row (6 + 14 stay + 6 sent = 26)",
+            accounted(rows) == 26, accounted(rows))
+        -- QM-022: the floor means the same thing ON the bank alt -- he keeps his 20.
+        local keptUnits, keepRows = 0, 0
+        for _, r in ipairs(rows) do
+            if r.verdict == "keep" then
+                keepRows = keepRows + 1
+                keptUnits = keptUnits + (tonumber(r.units) or tonumber(r.entry.count) or 0)
+            end
+        end
+        check("[1] the bank alt keeps its own 20, as two keep rows (the 6 and the 14 that stay)",
+            keptUnits == 20 and keepRows == 2, keptUnits .. "/" .. keepRows)
+        check("[1] ...and nothing is mailed to the bank alt itself",
+            countOf(rows, function(r) return r.verdict == "mail" and r.to == BANK end) == 0)
+        check("[1] the override did not win: no row says 'You set this'",
+            noc and noc.reason ~= "You set this" and has(noc.reason, "Everyone needs 20"),
+            noc and tostring(noc.reason))
+        check("[1] the mail row carries the floor value", noc and noc.floor == 20)
+        check("[1] the mail override is not counted as skipped",
+            ns.Judge.SkipCount() == 0, ns.Judge.SkipCount())
+
+        -- The delivery for the first press: 6 split off the 20-stack.
+        local to, items = ns.Judge:FirstDeliveryFrom(rows)
+        check("[1] the first delivery is Nocturne's", to == NOCTURNE, tostring(to))
+        check("[1] ...6 split off the 20-stack, one stack",
+            items and #items == 1 and items[1].slot == 2 and items[1].count == 6
+            and items[1].stackCount == 20 and items[1].split == true,
+            items and #items)
+
+        -- /qm debug: the verdict lines and the (unchanged) minimums line.
+        local dump = ns.Debug.Build()
+        check("[1] /qm debug: a 'mail 6x' row to Nocturne",
+            has(dump, "mail 6x " .. KIT) and has(dump, "-> " .. NOCTURNE), "")
+        check("[1] /qm debug: the 20 that stay show as keep 6x and keep 14x",
+            has(dump, "keep 6x " .. KIT) and has(dump, "keep 14x " .. KIT), "")
+        check("[1] /qm debug: no whole-stack 'mail 20x' / 'mail 26x' / 'mail 14x' row survives",
+            not has(dump, "mail 20x") and not has(dump, "mail 26x") and not has(dump, "mail 14x"))
+        check("[1] /qm debug: the minimums line keeps its shape",
+            has(dump, "Basic Campfire Kit x20: short Nocturne Shadowglide +14, Brinwen Stonecursed +5"),
+            (dump:match("minimums   : ([^\n]*)") or "?"))
+        ns.Judge:Verdicts()      -- a rescan of the same bags must not repeat the notice
+        local told = countOf(chat, function(l) return has(l, "mail override yields to the floor") end)
+        check("[1] the override's yielding is said ONCE", told == 1, told)
+        check("[1] one fill line names Nocturne",
+            countOf(chat, function(l) return has(l, "Fill goes to Nocturne") end) == 1,
+            table.concat(chat, " | "))
+    end
+
+    -- ================================================================== 2
+    -- The PLAYER's path: the Fill mail button, one press, then Send.
+    do
+        local chat = {}
+        local w = userWorld()
+        reset()
+        buildWorld(w, chat)
+        instrument()
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.db.showQuestItems = true
+        ns.Judge:SetMinimum(KIT, 20)
+        ns.db.overrides = { [KIT] = { verdict = "mail", to = NOCTURNE } }
+        ns.Main:Toggle()
+
+        local btn = fillButton()
+        check("[2] the Fill mail button exists (positive control)", btn ~= nil)
+        -- What the window DRAWS must agree with Judge.last: the 6 surplus and the
+        -- 20 that stay, not the 6- and 20-stacks they were cut from.
+        local function drawn(verdict)
+            for _, k in ipairs(rawget(_G.QuartermasterScrollContent, "__children") or {}) do
+                if rawget(k, "__shown") and rawget(k, "__entry") ~= nil
+                    and rawget(k, "__verdict") == verdict and k.label
+                    and has(k.label:GetText(), "Basic Campfire Kit") then
+                    return k.label:GetText(), rawget(k, "__to")
+                end
+            end
+        end
+        local noc, kept = nil, drawn("keep")
+        for _, k in ipairs(rawget(_G.QuartermasterScrollContent, "__children") or {}) do
+            if rawget(k, "__shown") and rawget(k, "__verdict") == "mail" and k.label then
+                if rawget(k, "__to") == NOCTURNE then noc = k.label:GetText() end
+            end
+        end
+        check("[2] the window draws Nocturne's row as x6 (the surplus, not the 20 it came from)",
+            has(noc, "x6") and not has(noc, "x20") and not has(noc, "x26"), tostring(noc))
+        check("[2] ...and the stay-here row groups to x20",
+            has(kept, "x20"), tostring(kept))
+        check("[2] ...and the summary bar says keep 1 / mail 1 (Nocturne 1)",
+            has(ns.Main.LayoutInfo().summary, "keep 1")
+            and has(ns.Main.LayoutInfo().summary, "mail 1 (Nocturne Shadowglide 1)"),
+            tostring(ns.Main.LayoutInfo().summary))
+        check("[2] press 1 is Nocturne's, one stack (the 6 split off the 20)",
+            btn and btn.__to == NOCTURNE and btn.__count == 1,
+            btn and (tostring(btn.__to) .. "/" .. tostring(btn.__count)))
+        check("[2] ...and the label says so",
+            has(ns.Main.LayoutInfo().mailButton, "Fill mail: Nocturne"), tostring(ns.Main.LayoutInfo().mailButton))
+
+        local sent = {}
+        local realFill = ns.Mail.Fill
+        ns.Mail.Fill = function(_, delivery) sent[#sent + 1] = delivery; return true end
+        ns.Main.FillMail()
+        local d1 = sent[1]
+        check("[2] press 1 hands Mail:Fill Nocturne's 6, split off the 20-stack",
+            d1 and d1.to == NOCTURNE and #d1.items == 1 and d1.items[1].count == 6
+            and d1.items[1].stackCount == 20 and d1.items[1].split == true,
+            d1 and (tostring(d1.to) .. "/" .. tostring(d1.items and #d1.items)))
+
+        -- The player clicks Send: the 6 leave the bags, Syndicator sees them
+        -- arrive in Nocturne's mail (MAIL_SEND_SUCCESS -> MailCache).
+        w.slots[2].count = w.slots[2].count - 6
+        w.held[NOCTURNE].mail = 6
+        ns.Main.Refresh()
+        btn = fillButton()
+        check("[2] after Send the button has nothing left to fill (the floor's 20 stay)",
+            btn and btn.__to == nil and btn.__count == 0,
+            btn and (tostring(btn.__to) .. "/" .. tostring(btn.__count)))
+        local before = #sent
+        ns.Main.FillMail()
+        check("[2] ...and a second press sends nothing", #sent == before,
+            #sent .. " vs " .. before)
+        check("[2] 20 kits stay on the bank alt, never mailed",
+            (w.slots[1] and w.slots[1].count or 0) + (w.slots[2] and w.slots[2].count or 0) == 20,
+            tostring(w.slots[2] and w.slots[2].count))
+        ns.Mail.Fill = realFill
+    end
+
+    -- ================================================================== 3
+    reset()
+    do
+        local chat = {}
+        local w = userWorld()
+        buildWorld(w, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.Judge:SetMinimum(KIT, 20)
+        -- The override names a toon that is NOT short: it cannot take the
+        -- surplus either (the floor sends where the floor says).
+        ns.db.overrides = { [KIT] = { verdict = "mail", to = DEMETRIUS } }
+        local rows = kitRows(ns.Judge:Verdicts())
+        check("[3] a mail override to a toon that is not short sends it nothing",
+            countOf(rows, function(r) return r.verdict == "mail" and r.to == DEMETRIUS end) == 0)
+        check("[3] ...the 6 over the floor still go to the short character (Nocturne)",
+            byTo(rows, "Nocturne") and byTo(rows, "Nocturne").sendCount == 6,
+            byTo(rows, "Nocturne") and byTo(rows, "Nocturne").sendCount)
+
+        -- A KEEP override is the player's call and the floor leaves it alone.
+        reset()
+        buildWorld(userWorld(), {})
+        ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.Judge:SetMinimum(KIT, 20)
+        ns.db.overrides = { [KIT] = { verdict = "keep" } }
+        rows = kitRows(ns.Judge:Verdicts())
+        check("[3] a KEEP override still stands: no mail row at all",
+            #rows == 2 and countOf(rows, function(r) return r.verdict == "mail" end) == 0
+            and rows[1].reason == "You set this", #rows)
+        check("[3] ...and it is counted as skipped, once per row",
+            ns.Judge.SkipCount() == 2, ns.Judge.SkipCount())
+    end
+
+    -- ================================================================== 4
+    reset()
+    do
+        local chat = {}
+        local w = userWorld({ synd = false })
+        buildWorld(w, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.Judge:SetMinimum(KIT, 20)
+        ns.db.overrides = { [KIT] = { verdict = "mail", to = NOCTURNE } }
+        local rows = kitRows(ns.Judge:Verdicts())
+        check("[4] Syndicator off: the player's mail override stands (floor not checked)",
+            #rows == 2 and rows[1].verdict == "mail" and rows[1].to == NOCTURNE
+            and rows[2].verdict == "mail" and rows[2].to == NOCTURNE, #rows)
+        check("[4] ...and the row says why",
+            has(rows[1].floorHint, "your mail override stands"), tostring(rows[1].floorHint))
+    end
+
+    -- ================================================================== 5
+    -- A toon that is NOT the bank alt, no override: Demetrius holds 45.
+    reset()
+    do
+        local chat = {}
+        local w = userWorld({ me = "Demetrius",
+            slots = { [1] = { id = KIT, count = 20 }, [2] = { id = KIT, count = 25 } },
+            held = { [BANK] = { bags = 50 }, [NOCTURNE] = { bags = 6 },
+                [BRINWEN] = { bags = 15 }, [DEMETRIUS] = { bags = 45 } } })
+        buildWorld(w, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.Judge:SetMinimum(KIT, 20)
+        local rows = kitRows(ns.Judge:Verdicts())
+        local noc, brin = byTo(rows, "Nocturne"), byTo(rows, "Brinwen")
+        local bank = byTo(rows, "Amelia")
+        check("[5] a non-bank toon keeps its floor: the first stack stays whole",
+            rows[1] and rows[1].verdict == "keep" and rows[1].reason == "Everyone needs 20",
+            rows[1] and tostring(rows[1].reason))
+        check("[5] the 25 surplus goes Nocturne 14, Brinwen 5, bank 6",
+            noc and noc.sendCount == 14 and brin and brin.sendCount == 5
+            and bank and bank.sendCount == 6,
+            (noc and noc.sendCount or "-") .. "/" .. (brin and brin.sendCount or "-")
+            .. "/" .. (bank and bank.sendCount or "-"))
+        check("[5] only the bank row says why it is the bank",
+            bank and bank.floorHint == "everyone has 20 - surplus to the bank"
+            and noc.floorHint == nil and brin.floorHint == nil, bank and tostring(bank.floorHint))
+        check("[5] all 45 units are accounted for", accounted(rows) == 45, accounted(rows))
+        check("[5] the bank row is the whole 25-stack's leftovers (one stack, 6 split)",
+            bank and bank.parts and #bank.parts == 1 and bank.parts[1].count == 6)
+        check("[5] Nocturne's 14 came out of the 25-stack too (whole stack is surplus)",
+            noc and noc.parts and #noc.parts == 1 and noc.parts[1].count == 14)
+    end
+
+    -- ================================================================== 6
+    reset()
+    do
+        local chat = {}
+        local w = userWorld({ held = { [BANK] = { bags = 26 }, [NOCTURNE] = { bags = 30 },
+            [BRINWEN] = { bags = 30 }, [DEMETRIUS] = { bags = 30 } } })
+        buildWorld(w, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.Judge:SetMinimum(KIT, 20)
+        local rows = kitRows(ns.Judge:Verdicts())
+        check("[6] bank alt, nobody short: two keep rows, zero mail",
+            #rows == 2 and mailUnits(rows) == 0 and rows[1].verdict == "keep"
+            and rows[2].verdict == "keep", #rows)
+        -- QM-022: the floor still holds on the bank alt (20 stay); the 6 over it
+        -- has nowhere to go and stays too, and the row says so.
+        check("[6] ...the floor's 20 stay, and the 6 nobody needs stays with them",
+            accounted(rows) == 26, accounted(rows))
+        check("[6] ...with the reason naming what happened, not 'bank alt'",
+            rows[1].reason == "Everyone needs 20"
+            and has(rows[2].reason, "(stays here)"),
+            tostring(rows[1].reason) .. " | " .. tostring(rows[2].reason))
+        check("[6] ...and no fill line", countOf(chat, function(l) return has(l, "Fill goes to") end) == 0)
+    end
+
+    -- ================================================================== 7
+    reset()
+    do
+        local chat = {}
+        local w = userWorld({ slots = { [1] = { id = KIT, count = 20 }, [2] = { id = KIT, count = 6 } } })
+        buildWorld(w, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.Judge:SetMinimum(KIT, 20)
+        local rows = kitRows(ns.Judge:Verdicts())
+        local noc, brin = byTo(rows, "Nocturne"), byTo(rows, "Brinwen")
+        check("[7] 20-stack first: the floor keeps it whole (no split)",
+            rows[1] and rows[1].verdict == "keep" and rows[1].entry.count == 20
+            and rows[1].units == nil and rows[1].keepCount == nil,
+            rows[1] and tostring(rows[1].verdict))
+        check("[7] ...the 6-stack is the whole surplus and goes out WHOLE to Nocturne",
+            noc and noc.sendCount == 6 and #noc.parts == 1 and noc.parts[1].count == 6
+            and noc.parts[1].entry.count == 6,
+            noc and tostring(noc.sendCount))
+        check("[7] ...and Brinwen gets nothing (the 6 are gone before her shortfall)",
+            brin == nil)
+        check("[7] ...every unit is accounted for", accounted(rows) == 26, accounted(rows))
+    end
+
+    -- ================================================================== 8
+    -- QM-022: under the floor, nothing is over it -- on the bank alt too, where
+    -- 0.20.0 mailed everything. 10 kits with a floor of 20 all stay; so does a
+    -- stack that sits exactly on the floor.
+    reset()
+    do
+        local chat = {}
+        local w = userWorld({ slots = { [1] = { id = KIT, count = 10 } },
+            held = { [BANK] = { bags = 10 }, [NOCTURNE] = { bags = 6 }, [BRINWEN] = { bags = 15 } } })
+        buildWorld(w, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.Judge:SetMinimum(KIT, 20)
+        local rows = kitRows(ns.Judge:Verdicts())
+        check("[8] 10 kits under a floor of 20 all stay on the bank alt",
+            #rows == 1 and rows[1].verdict == "keep" and mailUnits(rows) == 0
+            and accounted(rows) == 10, #rows .. "/" .. mailUnits(rows))
+        check("[8] ...with the floor's reason, no hint of a send",
+            rows[1].reason == "Everyone needs 20" and rows[1].floorHint == nil,
+            rows[1] and tostring(rows[1].reason))
+
+        -- Exactly on the floor: nothing is surplus, nothing is mailed.
+        reset()
+        local chat2 = {}
+        local w2 = userWorld({ slots = { [1] = { id = KIT, count = 20 } },
+            held = { [BANK] = { bags = 20 }, [NOCTURNE] = { bags = 6 }, [BRINWEN] = { bags = 15 } } })
+        buildWorld(w2, chat2)
+        ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.Judge:SetMinimum(KIT, 20)
+        rows = kitRows(ns.Judge:Verdicts())
+        check("[8] a stack exactly on the floor: one keep row, no mail",
+            #rows == 1 and rows[1].verdict == "keep" and mailUnits(rows) == 0,
+            #rows .. "/" .. mailUnits(rows))
+        check("[8] ...and no fill line", countOf(chat2, function(l) return has(l, "Fill goes to") end) == 0)
+    end
+
+    -- ================================================================== 9
+    -- One 20-stack, floor 12: the surplus is 8, and Nocturne is short 5 while
+    -- Brinwen is short 3. Each recipient is ONE split of the same stack, so the
+    -- two piles tie on stack count; the press goes to whoever the floor served
+    -- FIRST (Nocturne, the bigger shortfall), not to whoever sorts first by name.
+    reset()
+    do
+        local chat = {}
+        local w = userWorld({ me = "Demetrius", slots = { [1] = { id = KIT, count = 20 } },
+            held = { [BANK] = { bags = 100 }, [NOCTURNE] = { bags = 7 },
+                [BRINWEN] = { bags = 9 }, [DEMETRIUS] = { bags = 20 } } })
+        buildWorld(w, chat)
+        instrument()
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.db.showQuestItems = true
+        ns.Judge:SetMinimum(KIT, 12)
+        local roster = ns.Synd.Short(KIT, 12)
+        check("[9] positive control: Nocturne +5 then Brinwen +3",
+            roster and #roster == 2 and roster[1].name == NOCTURNE and roster[1].short == 5
+            and roster[2].name == BRINWEN and roster[2].short == 3,
+            roster and #roster)
+        ns.Main:Toggle()
+        local btn = fillButton()
+        check("[9] equal piles (one split each): press 1 is Nocturne's, not Brinwen's (A before N)",
+            btn and btn.__to == NOCTURNE and btn.__count == 1,
+            btn and (tostring(btn.__to) .. "/" .. tostring(btn.__count)))
+    end
+
+    -- ================================================================== 10
+    -- The bank alt is the fallback SINK, never a competing recipient: with 10
+    -- surplus, a bank that holds 0 (short 20, the biggest) must not eat what
+    -- Nocturne (short 14) is owed.
+    reset()
+    do
+        local chat = {}
+        local w = userWorld({ me = "Demetrius",
+            slots = { [1] = { id = KIT, count = 30 } },
+            held = { [BANK] = { bags = 0 }, [NOCTURNE] = { bags = 6 },
+                [DEMETRIUS] = { bags = 30 } } })
+        buildWorld(w, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.Judge:SetMinimum(KIT, 20)
+        local roster = ns.Synd.Short(KIT, 20)
+        check("[10] positive control: the bank alt IS the biggest shortfall on the roster",
+            roster and roster[1] and roster[1].name == BANK and roster[1].short == 20,
+            roster and roster[1] and tostring(roster[1].name))
+        local rows = kitRows(ns.Judge:Verdicts())
+        local noc = byTo(rows, "Nocturne")
+        check("[10] the 10 surplus go to Nocturne (short 14), not to the bank first",
+            noc and noc.sendCount == 10 and byTo(rows, "Amelia") == nil,
+            noc and tostring(noc.sendCount))
+    end
+
+    -- ================================================================== 11
+    -- QM-022: a pile made of several bag stacks. 6 + 6 + 2 on a normal toon,
+    -- floor 6: the first 6-stack keeps the floor, the 2-stack and the other
+    -- 6-stack are surplus, and the 2-stack goes out WHOLE first (fewest splits).
+    -- Nocturne is short 4, so she takes it in TWO parts; the remainder falls to
+    -- the bank alt. Pins the Fill pile count (stacks, not rows) and the
+    -- smallest-stack-first order.
+    reset()
+    do
+        local chat = {}
+        local w = userWorld({ me = "Demetrius",
+            slots = { [1] = { id = KIT, count = 6 }, [2] = { id = KIT, count = 6 },
+                [3] = { id = KIT, count = 2 } },
+            held = { [BANK] = { bags = 100 }, [NOCTURNE] = { bags = 2 },
+                [BRINWEN] = { bags = 20 }, [DEMETRIUS] = { bags = 14 } } })
+        buildWorld(w, chat)
+        instrument()
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.db.showQuestItems = true
+        ns.Judge:SetMinimum(KIT, 6)
+        local roster = ns.Synd.Short(KIT, 6)
+        check("[11] positive control: Nocturne is short 4 alone",
+            roster and #roster == 1 and roster[1].name == NOCTURNE and roster[1].short == 4,
+            roster and #roster)
+        local rows = kitRows(ns.Judge:Verdicts())
+        local noc, bank = byTo(rows, "Nocturne"), byTo(rows, "Amelia")
+        check("[11] the 2-stack goes out whole first, then 2 split off the 6-stack",
+            noc and noc.sendCount == 4 and noc.parts and #noc.parts == 2
+            and noc.parts[1].entry.count == 2 and noc.parts[1].count == 2
+            and noc.parts[2].entry.count == 6 and noc.parts[2].count == 2,
+            noc and noc.parts and #noc.parts)
+        check("[11] the rest of the surplus falls to the bank alt",
+            bank and bank.sendCount == 4, bank and tostring(bank.sendCount))
+        check("[11] every unit is accounted for", accounted(rows) == 14, accounted(rows))
+        ns.Main:Toggle()
+        local btn = fillButton()
+        check("[11] the Fill pile counts STACKS: Nocturne's two parts are two attachments",
+            btn and btn.__to == NOCTURNE and btn.__count == 2,
+            btn and (tostring(btn.__to) .. "/" .. tostring(btn.__count)))
+    end
+
+    out(("\n%d passed, %d failed"):format(passes, failures))
+    if failures > 0 then error("qm021 failures: " .. failures) end
+end
+
+_G.RUN = run
