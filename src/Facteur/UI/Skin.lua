@@ -336,7 +336,7 @@ local function ResolveFontPath()
     if type(eui) ~= "table" then return nil end
     local get = eui.GetFontPath
     if type(get) == "function" then
-        local ok, path = pcall(get, "quartermaster")
+        local ok, path = pcall(get, "facteur")
         if ok and type(path) == "string" and path ~= "" then return path end
     end
     local exp = eui.EXPRESSWAY

@@ -49,7 +49,7 @@ ui-source tools worked in the same session right after the sync with no restart.
 
 ## 3. Lint (step 3)
 
-Output: `notes/lint-forever.txt` (all 13 files under `src/Quartermaster`, flavor `forever`).
+Output: `notes/lint-forever.txt` (all 13 files under `src/Facteur`, flavor `forever`).
 **0 errors, 0 warnings, 15 notes**: 9 files clean; 13x `global-frame-name` (named frames:
 Gold.lua 2, Main.lua 6, Minimap.lua 1, Settings.lua 4) and 2x `onupdate-string-alloc` (Minimap.lua:81, :88).
 
@@ -160,7 +160,7 @@ a fallback:
 Every lookup is `self.ScrollBar or <by-name>`, and `parentKey="ScrollBar"` always sets `self.ScrollBar`, so an
 anonymous parent never reaches the `GetName()..` branch. **A name is not required; use `frame.ScrollBar`,
 `.ScrollUpButton`, `.ScrollDownButton`, `.ThumbTexture`.** In any case `Main.lua:650` names its scroll frame
-`QuartermasterScrollFrame`, so the claim was never load-bearing here. *Unverified:* what global name the engine gives a
+`FacteurScrollFrame`, so the claim was never load-bearing here. *Unverified:* what global name the engine gives a
 `$parent...` child of an anonymous frame. The source cannot show engine behaviour, and keyed access makes it irrelevant.
 Cleanup suggestion: in `StyleScrollBar` (Main.lua:481-483) read `sf.ScrollBar` first and `_G[name.."ScrollBar"]`
 second, and reword the header comment. The whole `SecureScrollTemplates.xml` is tagged deprecated
@@ -224,7 +224,7 @@ plus the Main.lua comment/`StyleScrollBar` order fix. Verify the mail money poin
     npx -y hated-wow-mcp sync ui-source -- forever        # UI source + index (fast-forwards if present)
     npx -y hated-wow-mcp sync game-data -- forever        # FileDataIDs + atlas (optional, not yet built)
     npx -y hated-wow-mcp sync all                         # everything that applies to an install
-    node tools/mcp-lint.js                                # lint src/Quartermaster -> notes/lint-forever.txt
+    node tools/mcp-lint.js                                # lint src/Facteur -> notes/lint-forever.txt
 
 After a game patch: re-run the `ui-source` sync, then compare `git -C %LOCALAPPDATA%\hated-wow-mcp\Cache\uisource\forever
 log -1` against `.build.info` (`1.60.1.71139` today). The API index only updates by upgrading the package

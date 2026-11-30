@@ -49,7 +49,7 @@ MUTANTS = [
     ("iii override-ignored", SKIN,
      "    if type(get) == \"function\" then",
      "    if false and type(get) == \"function\" then   -- MUTANT: key never asked",
-     "[2] GetFontPath('quartermaster') beats EXPRESSWAY",
+     "[2] GetFontPath('facteur') beats EXPRESSWAY",
      "the per-module font override is ignored; EXPRESSWAY always wins"),
     ("iv replay-does-not-refont", EUI,
      "    RefreshFonts()\nend\n\nlocal function Register()",

@@ -1,3 +1,8 @@
+> At the time of this release the addon was called Quartermaster; from 0.26.0 it is Facteur.
+>
+> **Status: executed.** QM-047 shipped the full rename as 0.26.0 — the addon is `Facteur`, the save is
+> `FacteurDB`, and there is no `/qm` alias (§5). The measurements below are the pre-rename ones.
+
 # Renaming Quartermaster — what it actually costs
 
 Read-only investigation on this install, 0.25.2. Question: "Quartermaster" is a well-known addon name;
@@ -54,9 +59,8 @@ for one install.
 
 ## 3. What stays as an alias regardless of depth
 
-- **Slash strings**: keep `/qm` registered even after the rename (`SLASH_<NEW>1, SLASH_<NEW>2 = "/qm",
-  "/<new>"`) — muscle memory is free. The global `SLASH_QUARTERMASTER*` names are internal and can be
-  renamed without changing what you type.
+- **Slash strings**: this memo recommended keeping `/qm` as an alias — **the player overruled it (§5): no
+  `/qm` alias.** The global `SLASH_QUARTERMASTER*` names are internal and were renamed outright.
 - **EUI skin name** (`EllesmereUI.RegisterSkin("Quartermaster", …)`) is **user-visible in EUI's skin
   list** — it should change with the addon name.
 - **Auctionator callerID** (`Prices.lua:53`, `"Quartermaster"`) is cosmetic (their `InternalVerifyID`
@@ -141,8 +145,8 @@ Sequencing matters more than effort: this touches every file, so it must run **a
 ## 7. Recommendation
 
 Do the **full rename** as one 0.26.0 card once the name is chosen — dropping the database removed the only
-risk, so there is no reason to stage it. Keep `/qm` as an alias so muscle memory survives, and re-point the
-install, the repo dir, the board slug and the skill paths in the same pass.
+risk, so there is no reason to stage it. The player declined any `/qm` alias (§5), and the install, the repo
+dir, the board slug and the skill paths were re-pointed in the same pass.
 
 What is left is volume, not danger: 105 files carrying the name, 27 frame names, and 89 harness path
 references. That is exactly the kind of work that goes wrong when two workers touch it at once, so it runs

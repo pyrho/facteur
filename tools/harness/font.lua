@@ -9,8 +9,8 @@
 --
 --   [1] EUI present: EVERY fontstring the window draws reports EUI's face and
 --       keeps the size its Blizzard template gave it (family only).
---   [2] a per-module override (GetFontPath("quartermaster")) wins over
---       EXPRESSWAY, and the key asked for is "quartermaster".
+--   [2] a per-module override (GetFontPath("facteur")) wins over
+--       EXPRESSWAY, and the key asked for is "facteur".
 --   [3] no EllesmereUI at all: the template face is untouched -- the addon
 --       looks exactly as it did before QM-033.
 --   [4] EUI registers/re-themes after load: its skin callback re-reads the
@@ -291,17 +291,17 @@ local function run(files)
                 EXPRESSWAY = EUI,
                 GetFontPath = function(key)
                     asked[#asked + 1] = key
-                    if key == "quartermaster" then return QMF end
+                    if key == "facteur" then return QMF end
                     return EUI
                 end,
             })
         end)
         pcall(ns.Main.Toggle, ns.Main)
         local total, wrongPath, wrongSize, spread = audit(QMF)
-        check("[2] GetFontPath('quartermaster') beats EXPRESSWAY", total >= 20 and wrongPath == 0,
+        check("[2] GetFontPath('facteur') beats EXPRESSWAY", total >= 20 and wrongPath == 0,
             ("%d of %d wrong (wanted the override, got %s); %s"):format(
                 wrongPath, total, tostring(_G.EllesmereUI.EXPRESSWAY), spread))
-        check("[2] ...it is asked for THIS addon's key", asked[1] == "quartermaster",
+        check("[2] ...it is asked for THIS addon's key", asked[1] == "facteur",
             tostring(asked[1]))
         check("[2] ...and the sizes still come from the templates", wrongSize == 0,
             ("%d of %d; %s"):format(wrongSize, total, spread))

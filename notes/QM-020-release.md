@@ -1,3 +1,5 @@
+> At the time of this release the addon was called Quartermaster; from 0.26.0 it is Facteur.
+
 # QM-020 — "everyone needs at least X" (release note, 0.20.0)
 
 ## What it does

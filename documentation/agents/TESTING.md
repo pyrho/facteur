@@ -41,7 +41,7 @@ bash tools/harness/runall.sh "C:/Program Files (x86)/Battle.net/World of Warcraf
 bash tools/harness/toccheck.sh "$INST"
 ```
 
-Healthy tree, 2026-11-30 (`quartermaster` 0.19.3): `17 ok, 0 failed` · `compiled ok=17 FAIL=0` ·
+Healthy tree, 2026-11-30 (`Facteur` 0.19.3): `17 ok, 0 failed` · `compiled ok=17 FAIL=0` ·
 **14 suites, 1000 checks, 0 FAIL** · `OK toc: 17 files listed` · lint `0 error(s), 0 warning(s)`.
 
 Environment (only needed when you call node/`compile51.sh` directly — `runall.sh` sets these itself):

@@ -18,7 +18,7 @@ v3, scanned 2026-11-28 21:52, 26,757 listings, 2,171 priced items). Reproduce wi
    Known limit: `Vendor 5g 47s (AH 13g 25s)` is cut to `Vendor 5g 47s (AH 13g 2` in the row, which reads like a wrong
    number, and the `other AH` flag falls past character 24 so it is tooltip-only. Read the tooltip, not the row, when comparing.
 2. **House selection.** CJ files each scan under `gm<GetCurrentGameModeRecordID>-<UnitFactionGroup>` (CraftersJournal/Keys.lua) and
-   the AH is per game mode and faction. Quartermaster read "the newest scan of any house". It now reads this client's own house
+   the AH is per game mode and faction. Facteur read "the newest scan of any house". It now reads this client's own house
    first and only falls back to the newest of any house (flagged `other AH` in the text, `Prices.Source().exact == false`).
    Only one house exists in the save today, so this is hardening, not a fix of a visible bug.
 3. Doc fix: CJ stores only auctions within 10% of each item's minimum (`History.NearMin`), so the cheapest price is exact and
@@ -39,7 +39,7 @@ save and the `.bak`. Result: `tools/qm002/real-data-run.txt`.
   between 1x and 3x vendor and get a `vendor` verdict: Thorium Poleaxe 13g 25s on the AH vs 5g 47s vendor, Truesilver Champion
   6g 84s vs 3g 85s. If that is too timid, the constant is the one-line change in `Data/Prices.lua`.
 - **Deposit is still not modelled.** CJ's own planner (`Planner.AuctionCosts`) uses 5% of vendor price per 2 h on the faction AH
-  (60% for 24 h), lost if the auction does not sell, 15% cut / 5x deposit on the neutral AH. Quartermaster assumes the 5% cut only.
+  (60% for 24 h), lost if the auction does not sell, 15% cut / 5x deposit on the neutral AH. Facteur assumes the 5% cut only.
 
 ## User decisions (2026-11-29, recorded by PM)
 - VENDOR_RATIO is 2 (was 3): a full buyout stack must net at least twice its vendor sale before QM suggests the AH.
