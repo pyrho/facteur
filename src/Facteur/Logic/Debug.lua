@@ -356,6 +356,36 @@ local function Verdicts(ctx)
         #ctx.rows, #parts > 0 and table.concat(parts, ", ") or "none")
 end
 
+--- QM-054: what the client said about WEARABILITY this pass. A nonzero
+--- fallback= means the addon assumed "wearable" because neither
+--- C_Item.IsUsableItem nor C_Item.IsEquippableItem answered -- which is exactly
+--- how a paladin was shown a dagger as an upgrade, so a wrong verdict is visible
+--- here instead of silent.
+local function Wear()
+    local tally = type(ns.Judge) == "table" and ns.Judge.wear or nil
+    if type(tally) ~= "table" then
+        return { "usable=? equippable=? fallback=?" }, "judge not loaded"
+    end
+    local line = ("usable=%d equippable=%d fallback=%d"):format(
+        Floor(tally.usable), Floor(tally.equippable), Floor(tally.fallback))
+    return { line }, line
+end
+
+--- QM-055: which authority decided each upgrade verdict this pass. pawn= means
+--- Pawn's own scales answered (its answer outranks ilvl); ilvl= means the raw
+--- comparison did; none= means neither could (a worn item's data not cached);
+--- noLink= counts the items Pawn was skipped on because the client has no item
+--- link yet. pawn=0 with gear in the bags is a Pawn outage made visible.
+local function UpgradeTally()
+    local tally = type(ns.Judge) == "table" and ns.Judge.upgrade or nil
+    if type(tally) ~= "table" then
+        return { "pawn=? ilvl=? none=? noLink=?" }, "judge not loaded"
+    end
+    local line = ("pawn=%d ilvl=%d none=%d noLink=%d"):format(
+        Floor(tally.pawn), Floor(tally.ilvl), Floor(tally.none), Floor(tally.noLink))
+    return { line }, line
+end
+
 local function Prices()
     local status
     if ns.Prices and ns.Prices.Status then
@@ -727,7 +757,7 @@ end
 
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
-    { "keep", Keep }, { "minimums", Minimums }, { "scan", Scan }, { "verdicts", Verdicts }, { "sections", Sections },
+    { "keep", Keep }, { "minimums", Minimums }, { "scan", Scan }, { "verdicts", Verdicts }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
     { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "money", Money },
     { "gold", GoldSource }, { "goldgraph", GoldGraphLine },
     { "tooltip", TooltipState }, { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },

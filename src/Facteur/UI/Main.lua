@@ -2109,6 +2109,35 @@ local function FillRow(widget, r, isMuted)
     -- (0.19.5).
 end
 
+--- QM-052: the refresh instrument. A *manual* pass (the REFRESH button and
+--- /fac rescan) prints one chat line so a stale verdict can be told apart from
+--- a stale paint in game:
+---   refresh: rows=N changed=M [repainted=K]
+--- M counts judged rows whose verdict/reason/to moved since the previous pass
+--- (changed=0 on an unchanged world is correct -- no hint is printed then).
+--- K counts drawn rows whose chip or reason text moved on the same pass, and
+--- is only printed when the data moved: changed>0 with repainted=0 is the
+--- pooled-row paint bug. Automatic passes (OnShow, BAG_UPDATE, a chip click,
+--- /fac test) print nothing.
+local lastPass                      -- [row key] = "verdict|reason|to", previous pass
+local painted                       -- [draw index] = "chip|reason", previous draw
+
+--- Stable identity of one judged row across passes: the bag stack it came from.
+--- A floor row (QM-021) is one of several rows built from the same stack, so
+--- its recipient rank is part of the key.
+local function RowKey(row, i)
+    local e = type(row) == "table" and type(row.entry) == "table" and row.entry or nil
+    if not e or e.itemID == nil then return "row" .. i end
+    return tostring(e.itemID) .. "@" .. tostring(e.bag) .. ":" .. tostring(e.slot)
+        .. "#" .. tostring(row.fillRank or "")
+end
+
+--- What one row DECIDED: the three fields a player reads as the verdict.
+local function RowSig(row)
+    if type(row) ~= "table" then return tostring(row) end
+    return tostring(row.verdict) .. "|" .. tostring(row.reason) .. "|" .. tostring(row.to)
+end
+
 --- QM-042: a button label must FIT its own box -- measured, never assumed.
 --- The label owns the button's inner height and is justified MIDDLE (build),
 --- so the box is fixed and the one free variable is the type size: start from
@@ -2324,12 +2353,22 @@ Render = function()
     -- QM-018: headers are pooled, so the drop outline has to be re-asked for on
     -- every draw (a header redrawn while an item was on the cursor keeps it).
     Main.SyncDropTargets()
+    -- QM-052: what this draw ACTUALLY put on each row, in draw order, so a
+    -- manual Refresh can tell "the data moved" from "the paint moved".
+    local snap = {}
+    for i, v in ipairs(visibleRows) do
+        local w = v.widget
+        snap[i] = tostring(w.chip.label:GetText()) .. "|" .. tostring(w.reason:GetText())
+    end
+    painted = snap
     layout = info
 end
 Main.Render = Render
 
---- Re-scan the bags, judge every stack, then draw.
-Refresh = function()
+--- Re-scan the bags, judge every stack, then draw. `manual` is set by the two
+--- player-facing entry points (the REFRESH button, /fac rescan): those report
+--- one line about what moved. Every automatic pass stays quiet (QM-052).
+Refresh = function(manual)
     if not frame or not frame:IsShown() then return end
     local rows = {}
     if Judge and Judge.Verdicts then
@@ -2344,8 +2383,31 @@ Refresh = function()
             rows = r
         end
     end
+    -- QM-052: what moved in the DATA on this pass, against the previous one.
+    local changed, pass = 0, {}
+    for i, row in ipairs(rows) do
+        local key = RowKey(row, i)
+        pass[key] = RowSig(row)
+        if not lastPass or lastPass[key] ~= pass[key] then changed = changed + 1 end
+    end
+    lastPass = pass
+    local paintBefore = painted
     data = Analyze(rows)
     Render()
+    if manual then
+        -- QM-052: ...and what moved on SCREEN. changed>0 with repainted=0 is
+        -- the paint reusing a pooled row without re-setting its text; changed=0
+        -- is an input that did not move. One line, both answers.
+        local repainted, n = 0, math.max(#(paintBefore or {}), #(painted or {}))
+        for i = 1, n do
+            local a = paintBefore and paintBefore[i]
+            local b = painted and painted[i]
+            if a ~= b then repainted = repainted + 1 end
+        end
+        local line = ("refresh: rows=%d changed=%d"):format(#rows, changed)
+        if changed > 0 then line = line .. (" repainted=%d"):format(repainted) end
+        ns.Print(line)
+    end
 end
 Main.Refresh = Refresh
 
@@ -3115,7 +3177,7 @@ function Main.BuildFooter(px)
     -- scans and BAG_UPDATE keeps it current. QM-037 puts a ghost Refresh back for
     -- the cases nothing fires for (a vendor sale, a trade, a mail the client did
     -- not report): it is a redraw of the same path, not a second scanner.
-    local refreshButton = Make("REFRESH", 92, function() Refresh() end)
+    local refreshButton = Make("REFRESH", 92, function() Refresh(true) end)
     refreshButton:SetPoint("LEFT", mailButton, "RIGHT", 8, 0)
     rawset(refreshButton, "__qmGhost", true)
 
@@ -3296,7 +3358,13 @@ SlashCmdList.FACTEUR = function(msg)
     -- already up).
     if msg:match("^rescan") then
         if not frame then Main:Build() end
-        if frame and not frame:IsShown() then frame:Show() else Refresh() end
+        if frame and not frame:IsShown() then
+            -- Showing runs the automatic pass (no report); the manual one below
+            -- is the one that speaks, so /fac rescan reads exactly like the
+            -- button (QM-052: one function, one line).
+            frame:Show()
+        end
+        Refresh(true)
         ns.Print(("rescanned: %d stack(s) in the bags"):format(data and data.total or 0))
         return
     end

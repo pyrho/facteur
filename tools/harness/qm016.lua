@@ -7,7 +7,8 @@
 --   node run.js <addonDir> harness.lua qm016.lua
 --
 -- What it proves:
---   [1] Soulbound + equippable: higher ilvl -> keep [Upgrade for you]; equal,
+--   [1] Soulbound + equippable: higher ilvl -> keep [Upgrade: iLvl N vs M
+--       worn, QM-054]; equal,
 --       lower -> vendor with the coin; empty slot -> keep; a worn item whose
 --       own data is not cached -> keep (never destroy what could not be
 --       compared); a bound non-equippable keeps the old Soulbound verdict.
@@ -262,7 +263,10 @@ local function run(files)
         local _, reason = ns.Judge:Verdict({ itemID = TUNIC_BIG, classID = 4, subclassID = 2,
             equipLoc = "INVTYPE_CHEST", iLvl = 50, quality = 2, count = 1, bound = true,
             sellPrice = 100 })
-        check("[1] ...with the upgrade reason", reason == "Upgrade for you", reason)
+        -- QM-054 D3: the keep reason carries the comparison, never a bare
+        -- "Upgrade for you" with no number behind it.
+        check("[1] ...with the upgrade reason and its numbers",
+            reason == "Upgrade: iLvl 50 vs 40 worn", reason)
 
         -- the reason on the vendor row names the coin
         local _, vendorReason = ns.Judge:Verdict({ itemID = TUNIC, classID = 4,

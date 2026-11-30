@@ -54,9 +54,55 @@ local function MyClass()
     return classFile:upper()
 end
 
+--- QM-054 D1: what the client said about weapons this pass. A weapon is
+--- wearable when C_Item.IsUsableItem says so -- that is the call Blizzard
+--- itself colours quest-reward icons with, so it already knows class and
+--- weapon-skill rules (`C_Item.IsUsableItem(itemID)`,
+--- Blizzard_UIPanels_Game/Camelot/PaperDollFrame.lua:1845). Both the bare
+--- globals are absent on 16001 (wow_api_diff): the namespaced pair is the API.
+--- The counters are read by /fac debug's `wear:` line, so a permissive answer
+--- is visible instead of silent.
+local wear = { usable = 0, equippable = 0, fallback = 0 }
+Judge.wear = wear
+-- One answer per item per pass: Judge:Verdict asks twice for a gear row (the
+-- "can't use" note and the comparison), and the dump should count items.
+local wearSeen = {}
+Judge.wearSeen = wearSeen
+
+--- The client's wearability answer for one item id: true/false, or nil when
+--- neither API answers (then the caller keeps the old permissive behaviour).
+local function ClientUsable(itemID)
+    if not itemID then return nil end
+    local seen = wearSeen[itemID]
+    if seen ~= nil then return seen end
+    local answer = ns.Call({ "C_Item.IsUsableItem" }, itemID)
+    if type(answer) == "boolean" then
+        wear.usable = wear.usable + 1
+    else
+        answer = ns.Call({ "C_Item.IsEquippableItem" }, itemID)
+        if type(answer) == "boolean" then
+            wear.equippable = wear.equippable + 1
+        end
+    end
+    if type(answer) ~= "boolean" then
+        -- Not cached: an answer that may arrive once the item is in the cache
+        -- (or once C_Item exists at all) must not be frozen for the session.
+        wear.fallback = wear.fallback + 1
+        return nil
+    end
+    wearSeen[itemID] = answer
+    return answer
+end
+
 local function CanWear(entry)
     local cls = MyClass()
-    if entry.classID == WEAPON then return true end   -- weapon skills not modelled
+    if entry.classID == WEAPON then
+        -- QM-054: no hand-built weapon-skill table -- ask the client, and fall
+        -- back to the old "assume wearable" only when it cannot answer.
+        local usable = ClientUsable(entry.itemID)
+        if usable ~= nil then return usable end
+        return true
+    end
     if entry.classID ~= ARMOR then return false end
     local sub = entry.subclassID
     if sub == SUBCLASS_SHIELD then return SHIELD_CLASSES[cls] == true end
@@ -115,33 +161,220 @@ local function InQuest(entry)
     return entry.classID == QUEST
 end
 
---- Is this gear a usable upgrade over what the toon wears now?
---- true = upgrade, false/nil = not worth keeping here.
-function Judge:Upgrade(entry)
-    if entry.classID ~= ARMOR and entry.classID ~= WEAPON then return nil end
-    if not CanWear(entry) then return false end
-    local slotNames = entry.equipLoc and EQUIPLOC_SLOTS[entry.equipLoc]
-    if not slotNames then return false end
+--- QM-054 D2: which worn items a candidate may honestly be compared against.
+--- The three one-hand weapon locations are one family (a one-hand sword and a
+--- one-hand mace both go in the main hand); a two-hander, a shield, a holdable
+--- and every armour location are their own. Anything else is never "a free
+--- upgrade" -- it is simply not comparable.
+local WEAR_FAMILY = {
+    INVTYPE_WEAPON = "onehand",
+    INVTYPE_WEAPONMAINHAND = "onehand",
+    INVTYPE_WEAPONOFFHAND = "onehand",
+    INVTYPE_2HWEAPON = "twohand",
+}
+local function WearFamily(loc)
+    return WEAR_FAMILY[loc] or loc
+end
+
+--- QM-054 D2: is the main hand filled by a two-hander? The off hand is then
+--- occupied by definition, whatever the secondary slot reports.
+local function MainHandIsTwoHander()
+    local body = ns.Call("GetInventorySlotInfo", "MainHandSlot")
+    if not body then return false end
+    local link = ns.Call({ "GetInventoryItemLink" }, "player", body) or ""
+    local wornID = tonumber(tostring(link):match("item:(%d+)"))
+    if not wornID then return false end
+    local _, _, _, _, _, _, _, _, loc =
+        ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, wornID)
+    return loc == "INVTYPE_2HWEAPON"
+end
+
+--------------------------------------------------------------------------------
+-- QM-055: Pawn's own rating, when it has one.
+--
+-- Pawn scores an item against the player's own scales, so its answer is better
+-- evidence than a raw iLvl comparison -- but only where it HAS an answer. The
+-- installed Pawn (2.14.10, ## Interface: 16001) publishes:
+--
+--   PawnIsItemDefinitivelyAnUpgrade(ItemLink, CheckLevel)      Pawn.lua:965
+--       true  = an upgrade, false = definitively not,
+--       nil   = "we're not sure or don't care because it isn't gear" (no stats,
+--               no min level, below the player's level). CheckLevel = true is
+--               what makes a too-high-level item answer nil instead of false,
+--               so QM keeps judging it by ilvl.
+--   PawnGetItemData(ItemLink) / PawnIsItemAnUpgrade(Item)     Pawn.lua:1398
+--       the UpgradeInfo list whose entries carry { ScaleName, LocalizedScaleName,
+--       PercentUpgrade, ExistingItem } -- the scale and the percentage the row
+--       prints. Read through Pawn's own functions; PawnCommon is Pawn's save
+--       file and is never touched here.
+--
+-- PawnIsInitialized is a LOCAL in Pawn, so there is no global to test: before
+-- Pawn's init the upgrade call raises through VgerCore.Fail, and a pcall is the
+-- only honest guard. An absent Pawn, a throw, a non-boolean answer and a missing
+-- item link all mean "no opinion", and the ilvl rule decides instead -- Pawn is
+-- an OptionalDep (Facteur.toc), never a requirement.
+local upgrade = { pawn = 0, ilvl = 0, none = 0, noLink = 0 }
+Judge.upgrade = upgrade
+
+local function PawnFunction(name)
+    local fn = rawget(_G, name)
+    if type(fn) ~= "function" then return nil end
+    return fn
+end
+
+--- The scale and percentage a Pawn upgrade carries, or nil. Never throws: a
+--- probe that fails costs the row its percentage, never its verdict.
+local function PawnEvidence(link)
+    local getData = PawnFunction("PawnGetItemData")
+    local isUpgrade = PawnFunction("PawnIsItemAnUpgrade")
+    if not getData or not isUpgrade then return nil end
+    local ok, info = pcall(function()
+        local item = getData(link)
+        if type(item) ~= "table" then return nil end
+        -- DoNotRescan: the definitive answer above already paid for any scan.
+        local list = isUpgrade(item, true)
+        if type(list) ~= "table" then return nil end
+        for _, one in ipairs(list) do
+            if type(one) == "table" then return one end
+        end
+        return nil
+    end)
+    if not ok or type(info) ~= "table" then return nil end
+    local scale = info.LocalizedScaleName
+    if type(scale) ~= "string" or scale == "" then scale = info.ScaleName end
+    return {
+        scale = (type(scale) == "string" and scale ~= "") and scale or nil,
+        percent = tonumber(info.PercentUpgrade),
+    }
+end
+
+--- Pawn's answer for one item: true / false when it has an opinion, nil when it
+--- has none (Pawn absent, Pawn uninitialised, a throw, or no link yet). The
+--- second return is the row's evidence on a true answer; the third says Pawn was
+--- skipped because the client has no item link for it yet (cold cache).
+local function PawnOpinion(entry)
+    local definitive = PawnFunction("PawnIsItemDefinitivelyAnUpgrade")
+    if not definitive then return nil end
+    -- Pawn needs an item LINK, not an id: PawnGetItemData rejects anything else.
+    local _, link = ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, entry.itemID)
+    if type(link) ~= "string" or link == "" then return nil, nil, true end
+    local ok, answer = pcall(definitive, link, true)
+    if not ok or type(answer) ~= "boolean" then return nil end
+    if answer ~= true then return false end
+    return true, PawnEvidence(link)
+end
+
+--- QM-054's rule, unchanged: the ilvl comparison and its pair-slot correction.
+--- true = upgrade, false = not an upgrade, nil = the comparison could not be
+--- made (a worn item's data is not cached yet) and nothing may be destroyed on it.
+local function IlvlUpgrade(entry, slotNames)
     local ilvl = tonumber(entry.iLvl)
     if not ilvl or ilvl <= 0 then return false end
 
-    local worst = nil
+    local family = WearFamily(entry.equipLoc)
+    -- Which halves of the weapon pair this candidate touches.
+    local pairHasMain, pairHasOff = false, false
+    for _, slotName in ipairs(slotNames) do
+        if slotName == "MainHandSlot" then pairHasMain = true end
+        if slotName == "SecondaryHandSlot" then pairHasOff = true end
+    end
+    -- QM-054 D2: a two-hander leaves the off hand EMPTY BY DEFINITION, so an
+    -- off-hand-only candidate (shield, holdable, off-hand weapon) is not a free
+    -- upgrade while one is worn -- that is the "Painwalker Buckler" row.
+    if pairHasOff and not pairHasMain and MainHandIsTwoHander() then return false end
+    local filled, twoHand = 0, false
+    local worst, comparable = nil, 0
     for _, slotName in ipairs(slotNames) do
         local body = ns.Call("GetInventorySlotInfo", slotName)
         if not body then return false end
         local link = ns.Call({ "GetInventoryItemLink" }, "player", body) or ""
         local wornID = tonumber(tostring(link):match("item:(%d+)"))
-        if not wornID then return true end   -- empty slot: anything beats nothing
-        -- 16001 has no bare GetItemInfo (wow_api_diff): C_Item carries it.
-        local _, _, _, wornILvl = ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, wornID)
-        wornILvl = tonumber(wornILvl)
-        -- Worn gear whose item data is not cached yet must not read as ilvl 0,
-        -- or every carried BoE looks like a free upgrade.
-        if not wornILvl then return nil end
-        if not worst or wornILvl < worst then worst = wornILvl end
+        if wornID then
+            filled = filled + 1
+            -- 16001 has no bare GetItemInfo (wow_api_diff): C_Item carries it.
+            -- The 9th return is equipLoc (Scan.lua:50-52 unpacks the same order).
+            local _, _, _, wornILvl, _, _, _, _, wornLoc =
+                ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, wornID)
+            wornILvl = tonumber(wornILvl)
+            -- Worn gear whose item data is not cached yet must not read as
+            -- ilvl 0, or every carried BoE looks like a free upgrade.
+            if not wornILvl then return nil end
+            if wornLoc == "INVTYPE_2HWEAPON" then twoHand = true end
+            local wornFamily = WearFamily(wornLoc)
+            -- A worn item with no location is compared anyway: the client
+            -- always answers one, and the pre-QM-054 rule compared it.
+            if wornFamily == nil or wornFamily == "" or wornFamily == family then
+                comparable = comparable + 1
+                if not worst or wornILvl < worst then worst = wornILvl end
+            end
+        end
     end
-    if not worst then return false end
-    return ilvl > worst
+    -- QM-054 D2: EVERY slot of the pair empty is the one free upgrade. A filled
+    -- sibling slot never makes the pair free (this used to early-return true).
+    if filled == 0 then return true, { ilvl = ilvl, worn = nil } end
+    -- A two-hander fills the main hand and leaves the off hand EMPTY BY
+    -- DEFINITION, so no one-hander or shield beats it on ilvl alone.
+    if twoHand and family ~= "twohand" then return false end
+    -- Nothing of the same kind is worn: not comparable, so not an upgrade.
+    if comparable == 0 then return false end
+    return ilvl > worst, { ilvl = ilvl, worn = worst }
+end
+
+--- Is this gear a usable upgrade over what the toon wears now?
+--- true = upgrade, false/nil = not worth keeping here. The second return is the
+--- comparison the row prints (QM-054 D3, QM-055 for Pawn's own number), or nil
+--- when there was none.
+function Judge:Upgrade(entry)
+    if entry.classID ~= ARMOR and entry.classID ~= WEAPON then return nil end
+    -- 1. Usability first (QM-054): the client says this toon cannot wear it, so
+    -- it is not an upgrade -- Pawn never overrides that, however well the item
+    -- scores (a dagger can score on a scale a paladin still cannot wield).
+    if not CanWear(entry) then return false end
+    local loc = entry.equipLoc
+    local slotNames = loc and EQUIPLOC_SLOTS[loc]
+    if not slotNames then return false end
+
+    -- 2. Pawn when it has an opinion (QM-055): its scale score outranks raw iLvl.
+    local opinion, evidence, noLink = PawnOpinion(entry)
+    if noLink then upgrade.noLink = upgrade.noLink + 1 end
+    if opinion ~= nil then
+        upgrade.pawn = upgrade.pawn + 1
+        if opinion then
+            return true, { ilvl = tonumber(entry.iLvl), source = "pawn",
+                scale = evidence and evidence.scale or nil,
+                percent = evidence and evidence.percent or nil }
+        end
+        return false
+    end
+
+    -- 3. The ilvl fallback, unchanged -- QM-054's pair-slot correction included.
+    local answer, detail = IlvlUpgrade(entry, slotNames)
+    if answer == nil then
+        upgrade.none = upgrade.none + 1
+    else
+        upgrade.ilvl = upgrade.ilvl + 1
+    end
+    return answer, detail
+end
+
+--- QM-054 D3: the row's evidence. "Upgrade for you" was a conclusion with no
+--- number behind it, which is what made the player ask "how is this an upgrade".
+--- QM-055: the line names its AUTHORITY -- Pawn's scale and percentage when Pawn
+--- decided (and gave us one), the ilvl comparison otherwise.
+local function UpgradeReason(detail)
+    if type(detail) ~= "table" then return "Upgrade for you" end
+    if detail.source == "pawn" then
+        if type(detail.scale) == "string" and detail.scale ~= ""
+            and type(detail.percent) == "number" then
+            return ("Upgrade: Pawn %s +%d%%"):format(detail.scale,
+                math.floor(detail.percent * 100 + 0.5))
+        end
+        return "Upgrade: Pawn"
+    end
+    if type(detail.worn) ~= "number" then
+        return ("Upgrade: iLvl %d (slot empty)"):format(detail.ilvl)
+    end
+    return ("Upgrade: iLvl %d vs %d worn"):format(detail.ilvl, detail.worn)
 end
 
 --- QM-023 DELETED the trade-good -> profession route; QM-031 deleted the
@@ -214,6 +447,38 @@ local function Money(copper)
     return tostring(math.floor(tonumber(copper) or 0)) .. "c"
 end
 
+--- QM-053: "10s" for 1000 -- Money() says "10s 0c", and a gate sentence reads
+--- better without the empty copper tail.
+local function ShortMoney(copper)
+    return (Money(copper):gsub(" 0c$", ""))
+end
+
+--- QM-053 D1: the sentence for an AH price the gate REFUSED, keyed on the
+--- why-code Prices:Compare returns. A row with a price on it may never say
+--- "No AH price yet", so each gate says its own name:
+---   under_floor -> "AH 6s 46c for this stack - under the 10s floor"
+---   thin_margin -> "AH nets 18s 52c - under 2x vendor (30s)"
+--- nil for "no_quote" (the caller has its own "asked CJ and Auctionator" line)
+--- and for anything unrecognised, so an unknown code never invents a sentence.
+--- The floor and the ratio are READ from Data/Prices.lua, never copied here
+--- (the literals are only a guard for a VM that loaded Judge without Prices).
+function Judge.RefusalText(why, net, vendor)
+    local floor = tonumber(ns.Prices and ns.Prices.MIN_NET) or 1000
+    local ratio = tonumber(ns.Prices and ns.Prices.VENDOR_RATIO) or 2
+    net = tonumber(net)
+    if why == "under_floor" then
+        if not net then return nil end
+        return ("AH %s for this stack - under the %s floor"):format(Money(net), ShortMoney(floor))
+    end
+    if why == "thin_margin" then
+        vendor = tonumber(vendor)
+        if not net or not vendor then return nil end
+        return ("AH nets %s - under %dx vendor (%s)"):format(Money(net), ratio,
+            ShortMoney(vendor * ratio))
+    end
+    return nil
+end
+
 --- QM-023: no Enchanter() any more -- the enchanting role is not a mail
 --- destination, so the verdict never asks who fills it.
 
@@ -243,8 +508,9 @@ local function PlayerOverride(entry)
     return nil
 end
 
---- The single verdict for one slot.
-function Judge:Verdict(entry)
+--- The single verdict for one slot. QM-054 renamed this to VerdictOf: the
+--- public Judge:Verdict below wraps it with the "can't use" note.
+local function VerdictOf(self, entry)
     -- The player's own call beats everything: right-click a row and set it.
     local ov = PlayerOverride(entry)
     if ov then
@@ -273,8 +539,8 @@ function Judge:Verdict(entry)
         local equippable = (entry.classID == ARMOR or entry.classID == WEAPON)
             and EQUIPLOC_SLOTS[entry.equipLoc or ""] ~= nil
         if equippable then
-            local upgrade = self:Upgrade(entry)
-            if upgrade == true then return "keep", "Upgrade for you" end
+            local upgrade, detail = self:Upgrade(entry)
+            if upgrade == true then return "keep", UpgradeReason(detail) end
             -- nil: the worn item's own data is not cached yet. Never destroy
             -- on a comparison that could not be made.
             if upgrade == nil then return "keep", "Soulbound" end
@@ -295,9 +561,11 @@ function Judge:Verdict(entry)
     end
     -- 2. Upgrade to wear now.
     if entry.classID == ARMOR or entry.classID == WEAPON then
-        if CanWear(entry) and self:Upgrade(entry) then
-            return "keep", "Upgrade for you"
-        end
+        -- QM-054: the comparison rides the reason ("iLvl 34 vs 27 worn"), so a
+        -- keep row never reads as an opinion without evidence. CanWear is part
+        -- of Upgrade, so this is one wearability question per row.
+        local upgrade, detail = self:Upgrade(entry)
+        if upgrade then return "keep", UpgradeReason(detail) end
     end
     -- 3. QM-023: no profession route. A trade good is SOLD (below) -- never
     -- mailed to the tailor/blacksmith/... and never parked on the bank alt.
@@ -306,14 +574,18 @@ function Judge:Verdict(entry)
     -- the bank-alt catch-all because 40g in the post beats 40g of clutter
     -- parked in a bank. Only unbound, non-quest items can be sold.
     local hint
+    local ahNet, ahVendor, ahWhy        -- QM-053: the price the gate saw, and the gate that refused
     if entry.classID ~= QUEST and not entry.bound and ns.Prices then
         -- QM-041: `source` is "CJ" | "Auctionator" -- which of the two sources
         -- priced this item -- and it rides to the row so the tooltip-free window
         -- can say where its AH number came from.
-        local ok, worth, net, vendor, unit, source, priceAge =
+        -- QM-053: `why` names the gate ("no_quote" | "under_floor" | "thin_margin").
+        local ok, worth, net, vendor, unit, source, priceAge, why =
             pcall(ns.Prices.Compare, ns.Prices, entry)
-        local ahNet = ok and tonumber(net) or nil
+        ahNet = ok and tonumber(net) or nil
         vendor = tonumber(ok and vendor) or 0
+        ahVendor = vendor
+        ahWhy = ok and type(why) == "string" and why or nil
         -- 3b. Disenchanting beats both the vendor and the auction house: the
         -- number rides the row as a hint (QM-016), it never picks a toon.
         local disenchant = DEValue(entry)
@@ -346,6 +618,11 @@ function Judge:Verdict(entry)
     -- QM-041: say which sources were asked, so "no AH price" names the two QM
     -- actually reads instead of implying the market is empty.
     if tradeGood then
+        -- QM-053 D1: a quote the gate REFUSED is not a missing price. Say which
+        -- gate refused and with what number: "AH 6s 46c for this stack - under
+        -- the 10s floor". Only a row with NO quote at all may say it has none.
+        local refused = ahWhy and Judge.RefusalText(ahWhy, ahNet, ahVendor)
+        if refused then return "look", refused, nil, hint end
         local tried = ""
         if ns.Prices and ns.Prices.TriedText then
             local okTried, text = pcall(ns.Prices.TriedText, entry.itemID)
@@ -373,6 +650,24 @@ function Judge:Verdict(entry)
     return "look", "Leave it"
 end
 
+--- QM-054 D1, second half: gear the client refuses keeps its normal route (sell
+--- / bank alt / look) -- it only must never read as an upgrade, and the reason
+--- has to say why instead of leaving the player to guess. One sentence, added
+--- in one place, so no branch can forget it.
+function Judge:Verdict(entry)
+    local verdict, reason, to, hint = VerdictOf(self, entry)
+    local gear = type(entry) == "table"
+        and (entry.classID == ARMOR or entry.classID == WEAPON)
+        and EQUIPLOC_SLOTS[entry.equipLoc or ""] ~= nil
+    -- A quest item and the player's own classification keep their own sentence.
+    if gear and type(reason) == "string"
+        and not PlayerOverride(entry) and not InQuest(entry)
+        and CanWear(entry) == false then
+        reason = reason .. " (can't use)"
+    end
+    return verdict, reason, to, hint
+end
+
 ns.Judge = Judge
 
 --------------------------------------------------------------------------------
@@ -384,6 +679,12 @@ function Judge:Verdicts()
     local rows = {}
     -- QM-029: a fresh pass re-reads the toon's name (the cache MyName keeps).
     myName = nil
+    -- QM-054: a fresh pass is a fresh wearability count for /fac debug's
+    -- `wear:` line, and a fresh per-item answer cache.
+    wear.usable, wear.equippable, wear.fallback = 0, 0, 0
+    for id in pairs(wearSeen) do wearSeen[id] = nil end
+    -- QM-055: and a fresh count of which authority decided each upgrade.
+    upgrade.pawn, upgrade.ilvl, upgrade.none, upgrade.noLink = 0, 0, 0, 0
     -- QM-041: a fresh pass is a fresh per-source count for /fac debug.
     if ns.Prices and ns.Prices.ResetTally then ns.Prices.ResetTally() end
     local ok, slots = pcall(function() return ns.Scan:All() end)

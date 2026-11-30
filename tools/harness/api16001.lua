@@ -241,8 +241,10 @@ local function run(files)
 
         -- ============================================================== 6-8
         local keep = byRow[9001] or {}
-        check("[6] the plate is a real keep (Upgrade for you), not look/override",
-            keep.verdict == "keep" and keep.reason == "Upgrade for you",
+        -- QM-054 D3: the keep reason names the comparison (plate 61 over the
+        -- worn 40), so the row is not an opinion without evidence.
+        check("[6] the plate is a real keep (upgrade + its numbers), not look/override",
+            keep.verdict == "keep" and keep.reason == "Upgrade: iLvl 61 vs 40 worn",
             tostring(keep.verdict) .. "/" .. tostring(keep.reason))
         local mat = byRow[9002] or {}
         check("[7] the priced trade good gets an AH verdict, not look",

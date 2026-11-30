@@ -45,6 +45,22 @@ local AH_CUT = 0.95        -- what the seller keeps after the auction cut
 local MIN_NET = 1000       -- 10s: below this the trip to the AH is not worth it
 local VENDOR_RATIO = 2     -- must beat vendoring by this factor to count (user decision 2026-11-29: 3 -> 2)
 
+-- QM-053: the three numbers are read by Logic/Judge.lua so a refusal sentence
+-- speaks the SAME floor and ratio the gate used -- never a copy that drifts.
+Prices.AH_CUT, Prices.MIN_NET, Prices.VENDOR_RATIO = AH_CUT, MIN_NET, VENDOR_RATIO
+
+-- QM-053 D2: is this bag entry a trade good? A material is never sold to a
+-- vendor (Judge refuses that branch), so the "beat vendoring by 2x" comparison
+-- cannot apply to it -- the 10s floor still does. Data/Professions.lua loads
+-- before this file (Facteur.toc), but the lookup is done per call so this module
+-- keeps working in a bare test VM too.
+local function IsTradeGood(entry)
+    local classID = tonumber(entry and entry.classID)
+    if not classID then return false end
+    local prof = ns.Professions
+    return classID == ((prof and prof.TRADE_GOODS) or 7)
+end
+
 local scan, scanKey, scanTime, scanHouse
 
 -- QM-041: the fallback source. Auctionator numbers live in a per-realm table it
@@ -327,24 +343,32 @@ function Prices.Money(copper)
 end
 
 --- Worth the AH rather than the vendor?
---- returns worth(bool), netCopper, vendorCopper, unitCopper, source, ageDays
+--- returns worth(bool), netCopper, vendorCopper, unitCopper, source, ageDays, why
 --- (unit = the cheapest AH buyout for ONE item, nil when NO source has one;
 --- the verdict text shows it so a manual price check reads the same number).
 --- QM-041: `source` is "CJ" | "Auctionator" and rides through to the row, so the
 --- verdict never has to guess where its number came from.
+--- QM-053: the 7th value is the WHY-CODE -- "ok" when it is worth the AH,
+--- otherwise "no_quote" | "under_floor" | "thin_margin" -- so the row can name
+--- the gate that refused instead of blaming a missing price it plainly has.
+--- D2: a trade good skips the vendor-ratio gate (Judge never vendors a
+--- material, so "2x vendor" is not a comparison that can apply); MIN_NET holds.
 function Prices:Compare(entry)
     local count = tonumber(entry.count) or 1
     local unitVendor = tonumber(entry.sellPrice) or 0
     local vendor = unitVendor * count
+    local tradeGood = IsTradeGood(entry)
 
     local quote = Prices.Quote(entry.itemID)
-    if not quote then return false, nil, vendor, nil end
+    if not quote then return false, nil, vendor, nil, nil, nil, "no_quote" end
     local unit, source, ageDays = quote.unit, quote.source, quote.ageDays
 
     local net = math.floor(unit * count * AH_CUT)
-    if net < MIN_NET then return false, net, vendor, unit, source, ageDays end
-    if vendor > 0 and net < vendor * VENDOR_RATIO then return false, net, vendor, unit, source, ageDays end
-    return true, net, vendor, unit, source, ageDays
+    if net < MIN_NET then return false, net, vendor, unit, source, ageDays, "under_floor" end
+    if not tradeGood and vendor > 0 and net < vendor * VENDOR_RATIO then
+        return false, net, vendor, unit, source, ageDays, "thin_margin"
+    end
+    return true, net, vendor, unit, source, ageDays, "ok"
 end
 
 --- "3h" / "2d": how old the scan is, for the verdict text. nil when unknown.

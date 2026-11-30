@@ -304,9 +304,24 @@ local function StubItemInfoInstant(id)
     return id, "x", "x", it.equip or "", "icon", it.classID, it.sub
 end
 
+-- QM-054: the client answers WEARABILITY per item, and the argument is a plain
+-- itemID -- Blizzard's own shipped code calls C_Item.IsUsableItem(itemID) and
+-- C_Item.IsEquippableItem(itemID) (Blizzard_UIPanels_Game/Camelot/
+-- PaperDollFrame.lua:1820,1845), not an ItemInfo table. A fixture opts out with
+-- `usable = false` / `equippable = false`; everything else answers yes so the
+-- worlds that predate this card keep their verdicts. A stub that answered true
+-- for every item would certify the very bug QM-054 fixes.
+local function StubWearable(id, field)
+    local it = ITEMS[tonumber(id)]
+    if not it then return true end
+    return it[field] ~= false
+end
+
 _G.C_Item = {
     GetItemInfo = StubItemInfo,
     GetItemInfoInstant = StubItemInfoInstant,
+    IsUsableItem = function(id) return StubWearable(id, "usable"), false end,
+    IsEquippableItem = function(id) return StubWearable(id, "equippable") end,
 }
 
 local SLOTS = { HeadSlot = 1, NeckSlot = 2, ShoulderSlot = 3, BackSlot = 15, ChestSlot = 5,
