@@ -61,8 +61,26 @@ local function run(files)
     local function fire(box, script, ...) return box.__scripts[script](box, ...) end
 
     check("window builds", win ~= nil)
-    local box = _G["QuartermasterRole_leatherworking"]
-    check("role box exists", box ~= nil)
+    -- QM-031: the page asks one question -- who is the bank alt. The six
+    -- profession boxes are gone (their keys are refused by Alts:Set), so this
+    -- suite drives the one box that is left, by its real frame name.
+    local box = _G["QuartermasterRole_bank"]
+    check("the bank-alt role box exists", box ~= nil)
+    local roleBoxes = {}
+    for _, kid in ipairs(rawget(win, "__children") or {}) do
+        local n = rawget(kid, "__name")
+        if rawget(kid, "__kind") == "EditBox" and type(n) == "string"
+            and n:find("^QuartermasterRole_") then
+            roleBoxes[#roleBoxes + 1] = n
+        end
+    end
+    check("QM-031: exactly one role box on the page (the bank alt)",
+        #roleBoxes == 1 and roleBoxes[1] == "QuartermasterRole_bank",
+        table.concat(roleBoxes, ","))
+    check("QM-031: no profession box exists",
+        _G["QuartermasterRole_tailoring"] == nil and _G["QuartermasterRole_blacksmithing"] == nil
+        and _G["QuartermasterRole_alchemy"] == nil and _G["QuartermasterRole_enchanting"] == nil
+        and _G["QuartermasterRole_leatherworking"] == nil and _G["QuartermasterRole_cooking"] == nil)
     if not box then return end
 
     -- 1. Click the box with an empty box: panel opens and lists what it knows.
@@ -88,12 +106,14 @@ local function run(files)
     -- 3. Click it: box fills, role is saved, panel closes.
     if firstRow then firstRow.__scripts.OnMouseDown(firstRow) end
     check("clicking a row fills the box", box:GetText() == "Nocturne Shadowglide", box:GetText())
-    check("clicking a row saves the role", ns.Alts:Toon("leatherworking") == "Nocturne Shadowglide",
-        tostring(ns.Alts:Toon("leatherworking")))
+    -- QM-031 re-pin: the only role left is the bank alt, so this is the role the
+    -- pick now saves. (It used to pin the leatherworking box.)
+    check("clicking a row saves the bank alt role", ns.Alts:Toon("bank") == "Nocturne Shadowglide",
+        tostring(ns.Alts:Toon("bank")))
     check("panel closes after the pick", panel:IsShown() == false)
 
     -- 4. Tab accepts the first match for what has been typed.
-    local box2 = _G["QuartermasterRole_alchemy"]
+    local box2 = box
     fire(box2, "OnEditFocusGained")
     box2:SetText("mara")
     fire(box2, "OnTextChanged", true)
@@ -104,7 +124,7 @@ local function run(files)
         box2:GetText())
 
     -- 5. Down cycles the matches without losing the box.
-    local box3 = _G["QuartermasterRole_bank"]
+    local box3 = box
     fire(box3, "OnEditFocusGained")
     box3:SetText("")
     fire(box3, "OnTextChanged", true)
@@ -131,7 +151,20 @@ local function run(files)
     box:SetText("Nobody Atall")
     fire(box, "OnEnterPressed")
     check("a typed name outside the pool still saves",
-        ns.Alts:Toon("leatherworking") == "Nobody Atall", tostring(ns.Alts:Toon("leatherworking")))
+        ns.Alts:Toon("bank") == "Nobody Atall", tostring(ns.Alts:Toon("bank")))
+
+    -- 8. QM-031: the bank-alt box is the whole who-is-who -- Enter saves it and
+    -- an empty box clears it, the same handlers a player uses.
+    box:SetText("Amelia Bankerson")
+    fire(box, "OnEnterPressed")
+    check("QM-031: the bank alt box saves on Enter",
+        ns.Alts:Toon("bank") == "Amelia Bankerson" and ns.db.roles.bank == "Amelia Bankerson",
+        tostring(ns.Alts:Toon("bank")))
+    box:SetText("")
+    fire(box, "OnEnterPressed")
+    check("QM-031: an empty box clears the bank alt",
+        ns.Alts:Toon("bank") == nil and ns.db.roles.bank == nil,
+        tostring(ns.db.roles.bank))
 
     print(("\n%d failure(s)"):format(fails))
 
@@ -389,7 +422,7 @@ local function run(files)
     check("debug report has lines", type(report) == "table" and #report >= 4, #report)
     local joined = table.concat(report, " | ")
     check("debug report names the pool", joined:find("pool:") ~= nil)
-    local opened = ns.Settings:DebugOpen("leatherworking")
+    local opened = ns.Settings:DebugOpen("bank")
     check("debug opens the list for real", type(opened) == "table" and #opened >= 2, #opened)
 
     -- --------------------------------------------------- minimap + gold UI

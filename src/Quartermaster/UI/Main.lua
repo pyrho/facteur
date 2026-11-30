@@ -591,12 +591,10 @@ local function MailboxOpen()
     return ok and shown and true or false
 end
 
---- Who a chip click mails an item to: the bank alt, else any other configured
---- toon. Never the toon you are on. nil = no toon is configured, so MAIL
---- cannot be offered. QM-023: a trade good has NO profession destination any
---- more -- the tool no longer reads Professions.SUBCLASS_TO_ROLE to pick a
---- recipient; a material the player mails by hand goes where every other
---- item's MAIL click goes.
+--- Who a chip click mails an item to: the bank alt. QM-031 removed the
+--- profession roles, so the bank alt is the only configured destination; a
+--- stale profession entry left in ns.db.roles is never read. Never the toon
+--- you are on. nil = no toon is configured, so MAIL cannot be offered.
 local function MailTargetFor(entry)
     local me = ns.PlayerName and ns.PlayerName() or ""
     local function usable(name)
@@ -637,8 +635,9 @@ function Main.NextVerdict(entry, current, backwards)
     return nil
 end
 
---- Mail targets configured in Who is who (ns.db.roles), bank alt first,
---- never the character you are on.
+--- QM-031: the "Mail to..." candidate list is the bank alt plus the names the
+--- player has actually used (ns.db.known -- typed once, /qm who, a mail sender).
+--- The profession role entries an older save still carries are NOT read.
 local function MailCandidates()
     local out, seen = {}, {}
     local me = ns.PlayerName and ns.PlayerName() or ""
@@ -656,11 +655,13 @@ local function MailCandidates()
     if Alts and Alts.Assigned then
         for _, role in ipairs(Alts:Assigned()) do add(role.name) end
     end
-    if type(ns.db) == "table" and type(ns.db.roles) == "table" then
-        local keys = {}
-        for k in pairs(ns.db.roles) do keys[#keys + 1] = tostring(k) end
-        table.sort(keys)
-        for _, k in ipairs(keys) do add(ns.db.roles[k]) end
+    if type(ns.db) == "table" and type(ns.db.known) == "table" then
+        local names = {}
+        for name in pairs(ns.db.known) do
+            if type(name) == "string" then names[#names + 1] = name end
+        end
+        table.sort(names)
+        for _, name in ipairs(names) do add(name) end
     end
     return out
 end
@@ -725,13 +726,35 @@ local function Quiet(fn, ...)
     return pcall(fn, ...)
 end
 
+--- QM-029: the destination a row is actually mailed to -- a mail row, or an
+--- auction row the bank-alt rule routed (Judge owns that rule; this is only a
+--- safe read of it, since Main might load over an older Judge during a hotfix
+--- copy).
+local function DeliveryTo(r)
+    local Judge = ns.Judge
+    if Judge and Judge.DeliveryTo then
+        local to = Judge.DeliveryTo(r)
+        if to then return to end
+        -- A mail row with no usable target still files under "?" (unchanged).
+        if type(r) == "table" and VerdictOf(r) == "mail" then return "?" end
+        return nil
+    end
+    if type(r) == "table" and VerdictOf(r) == "mail" then
+        local to = r.to
+        if type(to) == "string" and to ~= "" then return to end
+        return "?"
+    end
+end
+
 --- Mail targets of a verdict list, biggest pile first (ties: name), and the
 --- row count per target. A mail row with no target files under "?".
 local function MailTargets(rows)
     local targets, counts, rank = {}, {}, {}
     for _, r in ipairs(rows) do
-        if VerdictOf(r) == "mail" then
-            local to = (type(r.to) == "string" and r.to ~= "") and r.to or "?"
+        -- QM-029: an auction row the bank-alt rule routed rides the same Fill,
+        -- so it counts exactly like a mail row (and names the bank alt).
+        local to = DeliveryTo(r)
+        if to then
             if not counts[to] then
                 counts[to] = 0
                 targets[#targets + 1] = to
@@ -849,6 +872,12 @@ local function Analyze(rows)
     end
     d.value = PileValue(all)
     d.targets, d.targetCount = MailTargets(counted)
+    -- QM-029: the summary's "mail N" is what Fill will send, so the auction
+    -- rows the bank-alt rule routed count there beside the mail ones -- the
+    -- number and the target list next to it can never disagree.
+    for _, r in ipairs(counted) do
+        if VerdictOf(r) == "auction" and DeliveryTo(r) then d.counts.mail = d.counts.mail + 1 end
+    end
     return d
 end
 
@@ -1235,22 +1264,17 @@ OpenMenu = function(row)
     add("Keep N here...", function() OpenKeepPrompt(row) end)
     add("Everyone needs at least...", function() Main.OpenMinPrompt(row) end)
 
+    -- QM-031: the "Mail to..." choices are the same candidate list the bulk
+    -- menu offers -- the bank alt plus the names the player has used. With the
+    -- profession boxes gone the bank alt is usually the only one.
     local bank = Alts:Bank()
-    if bank then
-        add("Mail to " .. bank .. " (bank)", function()
+    for _, name in ipairs(MailCandidates()) do
+        local isBank = bank and ns.SameToon(name, bank)
+        add("Mail to " .. name .. (isBank and " (bank)" or ""), function()
             if InCombat() then return end
             HideMenu()
-            ns.ApplyVerdict({ entry.itemID }, "mail", bank, single)
+            ns.ApplyVerdict({ entry.itemID }, "mail", name, single)
         end)
-    end
-    for _, role in ipairs(Alts:Assigned()) do
-        if role.name ~= bank then
-            add("Mail to " .. role.name, function()
-                if InCombat() then return end
-                HideMenu()
-                ns.ApplyVerdict({ entry.itemID }, "mail", role.name, single)
-            end)
-        end
     end
     add("Leave it", function()
         if InCombat() then return end
@@ -2230,7 +2254,8 @@ function Main.FillMail()
     if not to or to == "?" then ns.Print("Nothing to mail right now.") return end
     local pile = {}
     for _, row in ipairs(rows) do
-        if VerdictOf(row) == "mail" and row.to == to then pile[#pile + 1] = row end
+        -- QM-029: the bank-alt rule's auction rows are on this Fill too.
+        if DeliveryTo(row) == to then pile[#pile + 1] = row end
     end
     local _, items = Judge:FirstDeliveryFrom(pile)
     -- QM-019b: gold rides even when the item pile is EMPTY. In that case the

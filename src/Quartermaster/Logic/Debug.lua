@@ -161,10 +161,11 @@ end
 -- Each builder gets ctx and returns a list of lines (the first sits after the
 -- label) and, optionally, the single line chat should show for the section.
 
+-- QM-031: the who-is-who is the bank alt alone (the profession roles and their
+-- skillLine ids are gone with the profession affinity), so the dump's roles
+-- line has one cell and no (professions=...) column.
 local ROLE_ORDER = {
-    { "blacksmithing", "blacksmith" }, { "leatherworking", "leatherworker" },
-    { "tailoring", "tailor" }, { "cooking", "cook" },
-    { "alchemy", "alchemist" }, { "enchanting", "enchanter" }, { "bank", "bank" },
+    { "bank", "bank" },
 }
 
 local function Client()
@@ -200,34 +201,11 @@ local function Roles()
         if type(who) ~= "string" or who == "" then who = nil end
         cells[#cells + 1] = ("%s=%s"):format(r[2], T(who))
     end
-
-    -- The skillLine ids the client reports for THIS character, marked "?" when
-    -- Quartermaster has no role for that id.
-    local found = {}
-    local fn = Resolve("GetProfessions")
-    if fn then
-        local ok, p1, p2, p3, p4, p5 = pcall(fn)
-        if ok then
-            for _, index in ipairs({ p1 or false, p2 or false, p3 or false, p4 or false, p5 or false }) do
-                if index then
-                    -- 7th return is skillLine (6th is spellOffset): the dump used
-                    -- to print the spellbook offset and a "?" for every profession.
-                    local _, _, _, _, _, _, skillLine = Try("GetProfessionInfo", index)
-                    if skillLine then
-                        local mapped = type(ns.SKILLLINE_ROLE) == "table" and ns.SKILLLINE_ROLE[skillLine]
-                        found[#found + 1] = tostring(skillLine) .. (mapped and "" or "?")
-                    end
-                end
-            end
-        end
-    end
-    local profs = #found > 0 and table.concat(found, ",") or "none"
-
-    local lines = {
-        table.concat(cells, " ", 1, 4),
-        table.concat(cells, " ", 5, 7) .. ("  (professions=%s)"):format(profs),
-    }
-    return lines, table.concat(cells, " ") .. ("  (professions=%s)"):format(profs)
+    -- QM-031: the skillLine ids of this character's professions used to be
+    -- listed here (professions=165,185). They are not read at all any more:
+    -- the roles they filled no longer exist.
+    local line = table.concat(cells, " ")
+    return { line }, line
 end
 
 local function Keep()
@@ -909,12 +887,9 @@ local function BuildWindow()
         insets = { left = 11, right = 12, top = 12, bottom = 11 },
     })
 
-    local close = CreateFrame("Button", nil, f, "UIMenuButtonStretchTemplate")
-    close:SetSize(24, 24)
-    close:SetPoint("TOPRIGHT", -4, -4)
-    close:SetText("X")
+    -- QM-030: one control, one glyph (see Skin.CloseButton).
+    local close = (ns.Skin and ns.Skin.CloseButton or ns.CloseButton)(f, 24, -4, -4)
     close:SetScript("OnClick", function() f:Hide() end)
-    Skin("CloseButton", close)
 
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
     title:SetPoint("TOP", 0, -14)

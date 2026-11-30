@@ -273,7 +273,7 @@ local function run(files)
         end
         return n
     end
-    local ROLES = { leatherworking = "Zephyrine", blacksmithing = "Brigid", bank = "Coppergate" }
+    local ROLES = { bank = "Coppergate" }
 
     -- ============================================================= 1 grouping
     do
@@ -299,12 +299,12 @@ local function run(files)
             and has(text(headerFor("mail:Brigid").chip.label), "|cffffd200MAIL|r")
             and has(text(headerFor("auction").chip.label), "|cff6bd999AH|r")
             and has(text(headerFor("vendor").chip.label), "|cffa2a5a9VEND|r"))
-        -- QM-017: the caret is Hairline's open chevron drawn from two hairlines
-        -- (angles +45/-45, turned by the fold), plus its dart -- not a glyph.
+        -- QM-030: the caret is exactly two hairlines -- the small turned square
+        -- "dart" that used to sit in the apex is gone (it read as a third mark).
         local caret = headerFor("keep").caret
-        check("[1] the header draws an open chevron caret (two turned arms + dart)",
+        check("[1] the header draws an open chevron caret (two turned arms, no third mark)",
             type(caret) == "table" and caret.open == true and #caret.arms == 2
-            and caret.dart ~= nil
+            and caret.dart == nil
             and math.abs(math.abs(caret.arms[1].__rot) - math.pi / 4) < 0.01
             and math.abs(math.abs(caret.arms[2].__rot) - math.pi / 4) < 0.01,
             type(caret) == "table" and tostring(caret.open) or type(caret))
@@ -318,14 +318,17 @@ local function run(files)
         local summary = text(summaryFS)
         check("[1] the summary bar is a FontString on the window", summaryFS ~= nil)
         -- QM-017: the summary counts DRAWN rows too (7: 8 stacks, Linen pairs).
+        -- QM-029 re-pin: the AH row is mailed to the bank alt (Coppergate) in
+        -- this world, so it counts in "mail" (4 = 3 mail rows + the AH one) and
+        -- the target list names the bank alt.
         check("[1] summary says 7 rows", has(summary, "7 items"), summary)
         check("[1] summary carries each verdict count",
-            has(summary, "keep 2") and has(summary, "mail 3") and has(summary, "AH 1")
+            has(summary, "keep 2") and has(summary, "mail 4") and has(summary, "AH 1")
             and has(summary, "vendor 1") and has(summary, "look 0"), summary)
         check("[1] summary names each mail target with its count",
-            has(summary, "(Brigid 2, Zephyrine 1)"), summary)
+            has(summary, "(Brigid 2, Coppergate 1, Zephyrine 1)"), summary)
         check("[1] summary joins the parts with the middle dot",
-            has(summary, "7 items " .. DOT .. " keep 2 " .. DOT .. " mail 3"), summary)
+            has(summary, "7 items " .. DOT .. " keep 2 " .. DOT .. " mail 4"), summary)
         -- The coin is summed over every BAG STACK, grouped or not: two Linen
         -- stacks of 6 at 5g net 28g 50s each, the rag 40c. Grouping must not
         -- lose the second stack's money.
@@ -507,12 +510,13 @@ local function run(files)
         -- MAIL click goes where every other item's does.
         check("[3] a trade good's MAIL target is the bank alt too", v2 == "mail" and t2 == "Coppergate",
             tostring(t2))
-        -- Never the toon you are on.
-        ns.Alts:Set("blacksmithing", "Nocturne")
+        -- Never the toon you are on. QM-031: the bank alt is the only configured
+        -- destination, so a remembered name of this toon must not become one.
+        ns.db.known = ns.db.known or {}
+        ns.db.known["Nocturne"] = true
         local v3, t3 = ns.Main.NextVerdict(ore, "keep", false)
         check("[3] ...but never the toon you are on (falls back to the bank alt)",
             v3 == "mail" and t3 == "Coppergate", tostring(t3))
-        ns.Alts:Set("blacksmithing", "Brigid")
         local full = {}
         local at = "keep"
         for _ = 1, 5 do
@@ -715,6 +719,10 @@ local function run(files)
     -- =========================================================== 6 frame facts
     do
         local ns = openWindow(files, EIGHT, ROLES, true)
+        -- QM-031: the row menu's "Mail to..." choices are the bank alt plus the
+        -- names the player has used (the profession role boxes are gone).
+        ns.db.known = ns.db.known or {}
+        ns.db.known["Zephyrine"] = true
         local win = _G.QuartermasterFrame
         -- Open the row menu and the keep prompt too: they are created lazily.
         local row = rowFor("Light Leather")
@@ -983,11 +991,13 @@ local function run(files)
         check("[10] 4 sections: Keep, AH, Vendor, Look (materials are not routed anywhere)",
             sectionKeys(ns) == "keep=12 auction=4 vendor=6 look=36", sectionKeys(ns))
         -- 4 Fine Silk at 100000c each, minus the 5% cut = 95000c each; 6 rags at 40c each.
+        -- QM-029 re-pin: those 4 AH stacks are mailed to the bank alt now, so
+        -- "mail 4 (Coppergate 4)" beside "AH 4" -- the same rows, two facts.
         check("[10] the summary is the card's line, with the total",
-            info.summary == "58 items " .. DOT .. " keep 12 " .. DOT .. " mail 0 " .. DOT
+            info.summary == "58 items " .. DOT .. " keep 12 " .. DOT .. " mail 4 (Coppergate 4) " .. DOT
             .. " AH 4 " .. DOT .. " vendor 6 " .. DOT .. " look 36 " .. DOT .. " ~38g 2s", info.summary)
-        check("[10] nothing is due mail, so Fill mail has no name to show",
-            info.mailButton == "Fill mail", tostring(info.mailButton))
+        check("[10] the AH piles ride the Fill: the button names the bank alt",
+            info.mailButton == "Fill mail: Coppergate (4)", tostring(info.mailButton))
         check("[10] all 58 rows are drawn", #shownRows() == 58, #shownRows())
         -- Fold everything: no row left, headers stay, and nothing errors.
         for _, h in ipairs(shownHeaders()) do h.__scripts.OnClick(h) end

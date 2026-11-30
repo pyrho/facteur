@@ -209,8 +209,11 @@ local function run(files)
         _G.__tocVersion = ns.version
         check("[1] client line reads interface 16001", has(text, "interface 16001"),
             text:match("client     : ([^\n]*)"))
-        check("[1] no roles prints dashes", has(text, "blacksmith=- leatherworker=- tailor=- cook=-")
-            and has(text, "alchemist=- enchanter=- bank=-"))
+        -- QM-031: one cell -- the bank alt -- and no (professions=...) column.
+        check("[1] no roles prints one dash for the bank alt", has(text, "roles      : bank=-"),
+            text:match("roles      : (%S+)"))
+        check("[1] QM-031: no professions column in the dump", not has(text, "professions="),
+            text:match("professions=(%S*)"))
         check("[1] never scanned says so instead of guessing",
             has(text, "scan       : bags=? slots=?/? items=? unclassified=? unknownItemInfo=?")
             and has(text, "no scan yet"), text:match("scan       : ([^\n]*)"))
@@ -284,7 +287,7 @@ local function run(files)
     do
         local ns = loadFresh(files)
         nsBag = ns
-        ns.Alts:Set("blacksmithing", "Brigid")
+        ns.Alts:Set("bank", "Brigid")
         -- QM-023: ore has no automatic profession route any more, so the mail
         -- row this block exercises is the PLAYER's own classification (a real
         -- path: right-click a row -> Mail <toon>). Without it the dump would
@@ -317,7 +320,8 @@ local function run(files)
         check("[3] warm price cache: entry count and the scan's age",
             has(text, "prices     : source=CraftersJournal entries=1 cache=1.5d"),
             text:match("prices     : ([^\n]*)"))
-        check("[3] roles line names the blacksmith", has(text, "blacksmith=Brigid"))
+        check("[3] roles line names the bank alt (QM-031: the only role left)",
+            has(text, "roles      : bank=Brigid"), text:match("roles      : (%S+)"))
         check("[3] READ-ONLY: the dump read no bag, link or item info",
             reads.slots == 0 and reads.info == 0 and reads.link == 0 and reads.itemInfo == 0
             and reads.instant == 0 and reads.pickup == 0,
@@ -605,9 +609,12 @@ local function run(files)
         -- page and this dump together). It closes on its own X button instead.
         check("[7] the copy window is NOT in UISpecialFrames (ESC closes the window alone)",
             seen["QuartermasterDebug"] == nil)
+        -- QM-030: the close button is a plain button whose single X is a
+        -- FontString child, tagged __qmClose by Core's ns.CloseButton -- matched
+        -- by that tag, not by GetText() on the button.
         local xBtn
         for _, kid in ipairs(rawget(win, "__children")) do
-            if kid.__kind == "Button" and kid:GetText() == "X" then xBtn = kid end
+            if rawget(kid, "__qmClose") then xBtn = kid end
         end
         check("[7] ...positive control: it has its own Close button", xBtn ~= nil)
         if xBtn then

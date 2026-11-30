@@ -251,20 +251,45 @@ local function check(name, cond, detail)
 end
 
 local function run(files)
+    -- QM-031: keep every frame the addon creates at load so PLAYER_LOGIN can be
+    -- delivered the way the client delivers it (the strict stub has no event
+    -- registry). The old profession filler listened for that event; this suite
+    -- proves nothing listens for it any more.
+    local bootFrames = {}
+    local realCreateFrame = CreateFrame
+    CreateFrame = function(...)
+        local f = realCreateFrame(...)
+        if f then bootFrames[#bootFrames + 1] = f end
+        return f
+    end
     loadAll(files)
+    CreateFrame = realCreateFrame
 
     -- Wiring.
     check("core loaded", type(ns.Call) == "function")
     check("modules wired", type(ns.Scan) == "table" and type(ns.Judge) == "table"
         and type(ns.Mail) == "table" and type(ns.Alts) == "table")
 
-    -- Roles.
-    ns.Alts:Set("leatherworking", "Zephyrine")
-    ns.Alts:Set("blacksmithing", "Brigid")
-    ns.Alts:Set("alchemy", "Mara")
+    -- Roles. QM-031: the bank alt is the only role the page offers, and a
+    -- profession key must be REFUSED (Alts:Set gates on Professions.ROLES), not
+    -- quietly stored for some future reader.
     ns.Alts:Set("bank", "Coppergate")
-    check("roles saved", ns.db.roles and ns.db.roles.blacksmithing == "Brigid",
-        ns.db.roles and ns.db.roles.blacksmithing)
+    check("the bank alt saves", ns.db.roles and ns.db.roles.bank == "Coppergate",
+        ns.db.roles and ns.db.roles.bank)
+    check("QM-031: Alts:Set('tailor') is refused", ns.Alts:Set("tailor", "X") == false,
+        tostring(ns.Alts:Toon("tailor")))
+    check("QM-031: ...and the refused key wrote nothing",
+        ns.db.roles.tailor == nil and ns.db.roles.tailoring == nil)
+    local assigned = ns.Alts:Assigned()
+    check("QM-031: Assigned carries the bank alt alone",
+        #assigned == 1 and assigned[1].key == "bank", #assigned)
+    local roleList = ns.Professions.ROLES
+    ns.Professions.ROLES = {}
+    local okEmpty, emptyList = pcall(ns.Alts.Assigned, ns.Alts)
+    ns.Professions.ROLES = roleList
+    check("QM-031: Assigned survives an empty role list",
+        okEmpty and type(emptyList) == "table" and #emptyList == 0,
+        tostring(okEmpty) .. "/" .. tostring(emptyList))
 
     -- Scan.
     local slots = ns.Scan:All()
@@ -381,8 +406,10 @@ local function run(files)
     check("first delivery has a target + items", type(to) == "string" and #items >= 1,
         tostring(to) .. "/" .. tostring(items and #items))
 
-    -- Other-toon safety.
-    ns.Alts:Set("blacksmithing", "Nocturne")
+    -- Other-toon safety. QM-031: the only mail target is the bank alt, so
+    -- pointing it at this toon is how "never mail yourself" is proved -- the
+    -- bank alt is read everywhere a destination is picked.
+    ns.Alts:Set("bank", "Nocturne")
     local seen = {}
     for _, row in ipairs(ns.Judge:Verdicts()) do seen[row.entry.name] = row end
     -- QM-023: there is no profession destination to redirect, so the rule that
@@ -391,6 +418,7 @@ local function run(files)
     check("never routes the toon you are on (materials are not mailed)",
         seen["Copper Ore"].verdict == "look" and seen["Copper Ore"].to == nil,
         tostring(seen["Copper Ore"].verdict) .. "/" .. tostring(seen["Copper Ore"].to))
+    ns.Alts:Set("bank", "Coppergate")
 
     -- Windows build (this is what the strict stub is for).
     local okMain, errMain = pcall(function() ns.Main:Build() end)
@@ -406,31 +434,31 @@ local function run(files)
 
     -- Icons + name autocomplete. The pool must be Quartermaster's own memory:
     -- _G.LedgerGoblinDB is planted in this stub and must NOT leak into it.
+    -- QM-031: the pool is the bank alt plus names the player has used; the
+    -- profession roles that used to feed it are gone.
     check("item icons resolved", type(slots) == "table" and slots[1] and slots[1].icon ~= nil,
         slots[1] and tostring(slots[1].icon))
-    ns.Alts:Set("blacksmithing", "")           -- drop the bare "Nocturne" set above
-    local cands = ns.Settings:Candidates(true)
+    ns.db.known = ns.db.known or {}
+    ns.db.known["Mara"] = true
+    ns.db.known["Nocturne Shadowglide"] = true
+    local cands = ns.Settings:Candidates()
     local leaked = false
     for _, n in ipairs(cands) do
         if n == "Amelia Bankerson" then leaked = true end
     end
     check("ignores other addons' saved variables", not leaked, table.concat(cands, ", "))
-    check(("autocomplete offers your role names (%d)"):format(#cands), #cands >= 3,
-        table.concat(cands, ", "))
-    -- A character recorded at login is remembered and offered.
-    ns.db.known = ns.db.known or {}
-    ns.db.known["Nocturne Shadowglide"] = true
+    check(("autocomplete offers the bank alt and your known names (%d)"):format(#cands),
+        #cands >= 3 and cands[1] ~= nil, table.concat(cands, ", "))
     local m1 = ns.Settings:Matches("shadow")
     check("typing 'shadow' finds Nocturne Shadowglide", m1[1] == "Nocturne Shadowglide",
         m1[1] and tostring(m1[1]))
     local m2 = ns.Settings:Matches("mara")
-    check("typing 'mara' finds your alchemist", m2[1] == "Mara", m2[1] and tostring(m2[1]))
+    check("typing 'mara' finds a known name", m2[1] == "Mara", m2[1] and tostring(m2[1]))
     local m3 = ns.Settings:Matches("")
     check(("an empty box lists your toons (%d)"):format(#m3), #m3 >= 3, #m3)
 
     -- Crafter's Journal is the price source now: the packed scan string below
     -- is in exactly the format its own History.EachPrice parses.
-    ns.Alts:Set("blacksmithing", "Brigid")   -- cleared again after the self-mail checks
     local function entryFor(id)
         for _, e in ipairs(slots) do if e.itemID == id then return e end end
     end
@@ -445,13 +473,28 @@ local function run(files)
     check("price scan is parsed", ns.Prices.Covered() >= 2, ns.Prices.Covered())
     check("unit price = buyout / count", ns.Prices.Unit(2589) == 50000,
         tostring(ns.Prices.Unit(2589)))
+    -- QM-031: a save written by an older version still carries profession
+    -- entries. They must be INERT -- written straight into the table (which is
+    -- what the old page left behind), never through Alts:Set (which refuses the
+    -- key now). The cloth is still sold on the AH, to the bank alt.
     -- QM-023 acceptance: a TAILOR IS SET and the cloth is still sold, not
     -- mailed to her (the old rule sent it to the tailoring role).
-    ns.Alts:Set("tailoring", "Zephyrine")
+    -- QM-029 re-pin: the AH category now rides the mail to the BANK ALT (the
+    -- world has one), so the destination is the bank alt, never the tailor.
+    ns.db.roles.tailoring = "Zephyrine"
     local pricedCloth, pricedClothReason, pricedClothTo = ns.Judge:Verdict(entryFor(2589))
-    check("cloth with a tailor set is sold on the AH, not mailed to the tailor",
-        pricedCloth == "auction" and pricedClothTo == nil,
+    check("a stale tailor entry routes nothing: cloth is sold on the AH (to the bank alt)",
+        pricedCloth == "auction" and pricedClothTo == ns.Alts:Bank()
+        and not ns.SameToon(pricedClothTo, "Zephyrine"),
         tostring(pricedCloth) .. "/" .. tostring(pricedClothTo) .. "/" .. tostring(pricedClothReason))
+    local mailCands = ns.Main.MailCandidates()
+    local staleOffered = false
+    for _, n in ipairs(mailCands) do
+        if ns.SameToon(n, "Zephyrine") then staleOffered = true end
+    end
+    check("a stale profession entry is not offered as a mail target", not staleOffered,
+        table.concat(mailCands, ","))
+    ns.db.roles.tailoring = nil
     local pricedOre = ns.Judge:Verdict(entryFor(2770))
     -- QM-023: the old check pinned "profession routing still beats selling";
     -- there is no profession route, so a priced material is simply sold.
@@ -463,21 +506,34 @@ local function run(files)
     _G.CraftersJournalDB = nil
     _G.Auctionator = nil
     local bareCloth, bareReason, bareTo = ns.Judge:Verdict(entryFor(2589))
-    check("cloth with a tailor set and no price -> look 'No AH price yet', never her",
+    check("cloth with no price -> look 'No AH price yet', never her",
         bareCloth == "look" and bareTo == nil and bareReason == "No AH price yet",
         tostring(bareCloth) .. "/" .. tostring(bareTo) .. "/" .. tostring(bareReason))
 
-    -- Professions come from the client itself, never from another addon.
-    local profs = ns.MyProfessions()
-    check("reads this character's professions from the client",
-        profs.leatherworking ~= nil and profs.cooking ~= nil,
-        tostring(profs.leatherworking and profs.leatherworking.rank) .. "/"
-        .. tostring(profs.cooking and profs.cooking.rank))
-    ns.Alts:Set("cooking", "")
-    local filledRoles = ns.FillRolesFromProfessions()
-    check("fills an empty role from this character's own professions",
-        ns.Alts:Toon("cooking") == "Nocturne",
-        tostring(ns.Alts:Toon("cooking")) .. " (" .. table.concat(filledRoles, ",") .. ")")
+    -- QM-031: the client-side profession fill is DELETED, not merely unused.
+    -- The stub still answers GetProfessions/GetProfessionInfo (that is the
+    -- fixture a revived filler would need), so the only way this passes is that
+    -- nothing asks.
+    check("QM-031: ns.MyProfessions is gone", ns.MyProfessions == nil)
+    check("QM-031: ns.FillRolesFromProfessions is gone", ns.FillRolesFromProfessions == nil)
+    check("QM-031: ns.SKILLLINE_ROLE is gone", ns.SKILLLINE_ROLE == nil)
+    ns.db.roles = { bank = "Coppergate" }
+    local said = {}
+    local realPrint = ns.Print
+    ns.Print = function(text) said[#said + 1] = tostring(text) end
+    for _, f in ipairs(bootFrames) do
+        local cb = f.__scripts and f.__scripts.OnEvent
+        if cb then pcall(cb, f, "PLAYER_LOGIN") end
+    end
+    ns.Print = realPrint
+    local recorded = false
+    for _, line in ipairs(said) do
+        if line:find("recorded this toon", 1, true) then recorded = true end
+    end
+    check("QM-031: the PLAYER_LOGIN filler is gone (it records no professions)",
+        not recorded, table.concat(said, " | "))
+    check("QM-031: ...and login left the bank alt alone",
+        ns.db.roles.bank == "Coppergate" and ns.db.roles.cooking == nil)
 
     -- Mail driver refuses to mail to yourself and needs a mailbox.
     local okFill, why = ns.Mail:Fill({ to = "Nocturne", items = {} })

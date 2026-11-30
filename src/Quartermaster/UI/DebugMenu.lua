@@ -259,12 +259,9 @@ local function Build()
         if ns.Eui and ns.Eui.PaintShell then ns.Eui.PaintShell(f) end
     end)
 
-    local close = CreateFrame("Button", nil, f, "UIMenuButtonStretchTemplate")
-    close:SetSize(20, 20)
-    close:SetPoint("TOPRIGHT", -4, -3)
-    close:SetText("X")
+    -- QM-030: one control, one glyph (see Skin.CloseButton).
+    local close = (ns.Skin and ns.Skin.CloseButton or ns.CloseButton)(f, 20, -4, -3)
     close:SetScript("OnClick", function() f:Hide() end)
-    if ns.Eui and ns.Eui.CloseButton then ns.Eui.CloseButton(close) end
 
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("TOPLEFT", PAD, -(HEAD_H - 8))

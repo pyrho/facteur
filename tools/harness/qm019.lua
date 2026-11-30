@@ -250,8 +250,10 @@ local function openVendor(files, opts)
     rect(_G.UIParent, 0, 0, 1920, 1080)
     local mf = fakeMerchant(opts.shown, opts.l, opts.b, opts.w, opts.h, opts.noRect)
     local ns = loadFresh(files)
+    -- QM-031: the profession roles are gone; a mail row in this fixture comes
+    -- from the player's own classification, not from a blacksmith box. (The
+    -- panel's rule -- mail rows are never listed -- is what [1] checks.)
     ns.Alts:Set("bank", "Coppergate")
-    ns.Alts:Set("blacksmithing", "Brigid")
     ns.db.showQuestItems = true
     if opts.combat then override("InCombatLockdown", function() return true end) end
     fireEvent("MERCHANT_SHOW")

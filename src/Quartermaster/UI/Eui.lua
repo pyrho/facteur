@@ -12,10 +12,13 @@ local function HasEUI()
     return EllesmereUI ~= nil and type(EllesmereUI.RegisterSkin) == "function"
 end
 
--- pcall a skin routine; a stray call must never break the host addon.
+-- pcall a skin routine; a stray call must never break the host addon. Returns
+-- whether the routine actually ran (QM-030 needs the answer before it hides a
+-- glyph as "the skin replaced it").
 local function Safe(fn, ...)
-    if not fn then return end
-    pcall(fn, ...)
+    if not fn then return false end
+    local ok = pcall(fn, ...)
+    return ok
 end
 
 -- Paint a frame with EUI's Shell or Panel. Re-run each time the window
@@ -33,7 +36,25 @@ local pendingWidgets = {}   -- { kind = "Button"/"EditBox"/"CloseButton", frame 
 
 local function SkinWidget(S, kind, frame)
     local fn = S[kind]
-    if fn then Safe(fn, frame) end
+    if not fn then return false end
+    local ok = Safe(fn, frame)
+    -- QM-030: the house close skin draws its OWN X texture (EllesmereUIBlizzardSkin
+    -- WindowEngine WSkin.CloseButton -> atlas "uitools-icon-close"), so the
+    -- fontstring on the button would be a second glyph -- the doubled X the
+    -- player reported. One control, one glyph: whichever side draws, the other
+    -- steps aside. Our X shows when no skin ever lands (no EUI, or skinning
+    -- turned off for this addon, in which case the callback never runs).
+    if kind == "CloseButton" and ok and type(frame) == "table" then
+        local glyph = rawget(frame, "__qmGlyph")
+        if type(glyph) == "table" and glyph.Hide then
+            pcall(glyph.Hide, glyph)
+            -- ...and say so: the skin owns the glyph on this button now (the
+            -- suite reads this tag; a hidden fontstring alone is unobservable
+            -- because the stub hides every child of a hidden window).
+            rawset(frame, "__qmSkinGlyph", true)
+        end
+    end
+    return true
 end
 
 local function Replay()

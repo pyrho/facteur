@@ -228,7 +228,7 @@ local function findText(w, needle)
 end
 
 local EIGHT = { [0] = { 3322, 2318, 2770, 2589, 2589, 7001 } }
-local ROLES = { leatherworking = "Zephyrine", blacksmithing = "Brigid", bank = "Coppergate" }
+local ROLES = { bank = "Coppergate" }
 
 --- "keep=1 mail:Brigid=2 ..." from a LayoutInfo record (test detail only).
 local function sectionsOf(info)
@@ -474,20 +474,23 @@ local function run(files)
         local gilt = findText(sx, "GOLD")
         check("[13] GOLD carries the accent underline",
             gilt ~= nil and gilt.__qmUnderline ~= nil)
-        -- QM-023: the page grew 20px so the one-line "profession routing is off"
-        -- note could sit above the role boxes without moving the gold column.
-        check("[13] the page is the 700x620 the QM-023 note line needs",
+        -- QM-031: the "profession routing is off" note and the six profession
+        -- boxes are gone. The size is held at 700x620 for the QM-032 tabs card,
+        -- so the gold column and the footer do not move in the meantime.
+        check("[13] the page keeps its 700x620 (held for the QM-032 tabs card)",
             rawget(sx, "__size")[1] == 700 and rawget(sx, "__size")[2] == 620,
             tostring(rawget(sx, "__size")[1]) .. "x" .. tostring(rawget(sx, "__size")[2]))
-        -- ...and the note is on the page, above the boxes (a positive control:
-        -- the role boxes themselves are still there).
-        local note = findText(sx, "Profession routing is off - materials go to the auction house.")
-        check("[13] the QM-023 note line is drawn", note ~= nil, note and text(note))
-        check("[13] ...and the role boxes are still on the page",
-            findText(sx, "Tailoring") ~= nil and findText(sx, "Bank alt") ~= nil)
+        local note = findText(sx, "Profession routing is off")
+        check("[13] QM-031: the profession-routing note is gone", note == nil, note and text(note))
+        -- Positive control: the who-is-who group did not vanish from the page.
+        check("[13] ...positive control: the Bank alt box is still drawn",
+            findText(sx, "Bank alt") ~= nil)
+        check("[13] QM-031: no profession box is on the page",
+            findText(sx, "Tailoring") == nil and findText(sx, "Enchanting") == nil
+            and findText(sx, "Leatherworking") == nil and findText(sx, "Blacksmithing") == nil)
 
         -- The autocomplete list is part of the page's look: same black glass.
-        pcall(ns.Settings.DebugOpen, ns.Settings, "leatherworking")
+        pcall(ns.Settings.DebugOpen, ns.Settings, "bank")
         local panel = _G.QuartermasterAutoComplete
         check("[13] the autocomplete list wears the popup ground",
             panel ~= nil and panel.__qmPopup ~= nil

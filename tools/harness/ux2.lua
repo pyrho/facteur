@@ -393,7 +393,7 @@ local function run(files)
         end
         return n
     end
-    local ROLES = { leatherworking = "Zephyrine", blacksmithing = "Brigid", bank = "Coppergate" }
+    local ROLES = { bank = "Coppergate" }
 
     --- Spy on the three things every path funnels through.
     local function spy(ns)
@@ -636,6 +636,13 @@ local function run(files)
     -- ============================================================ 3 bulk bar
     do
         local ns = openWindow(files, eight(), ROLES, true)
+        -- QM-031: the "Mail to..." candidates are the bank alt plus the names
+        -- the player has used; the profession role boxes that used to fill this
+        -- list are gone, so the fixture records the two names it needs the way a
+        -- player does (a name typed once is remembered).
+        ns.db.known = ns.db.known or {}
+        ns.db.known["Brigid"] = true
+        ns.db.known["Zephyrine"] = true
         local bar = ns.Main.bulkBar
         local b = ns.Main.bulkButtons
         local s = spy(ns)
@@ -684,7 +691,11 @@ local function run(files)
             selSet(ns))
 
         -- Mail to v: a dropdown of the configured toons, never the current one
-        ns.Alts:Set("alchemy", "Nocturne")            -- the toon we are playing
+        -- QM-031: "configured toons" is the bank alt plus remembered names now;
+        -- naming the toon we are playing as a remembered name proves he is
+        -- still kept out of the list.
+        ns.db.known = ns.db.known or {}
+        ns.db.known["Nocturne"] = true            -- the toon we are playing
         s.reset() capture()
         local menu0 = _G.QuartermasterBulkMailMenu
         b.mail.__scripts.OnClick(b.mail)
@@ -886,6 +897,11 @@ local function run(files)
     do
         local ns, win = dragSetup()
         local s = spy(ns)
+        -- QM-031: several mail candidates on purpose -- the bank alt plus two
+        -- remembered names -- so the Mail button has to ask instead of guessing.
+        ns.db.known = ns.db.known or {}
+        ns.db.known["Brigid"] = true
+        ns.db.known["Zephyrine"] = true
         clickRow(rowFor("Copper Ore"))
         local one = selSet(ns)
         check("[4] setup: Copper Ore alone is selected", one == "2770", one)
@@ -931,11 +947,12 @@ local function run(files)
     end
 
     do
-        -- one candidate: the Mail button is unambiguous
+        -- one candidate: the Mail button is unambiguous. QM-031: the bank alt is
+        -- the only role, and no remembered names are in play here.
         local ns, win = dragSetup()
         local s = spy(ns)
         local rows = shownRows()
-        ns.Alts:Set("leatherworking", nil) ns.Alts:Set("blacksmithing", nil)
+        ns.db.known = {}
         clickRow(shownRows()[1])
         local r = shownRows()[1]
         press(r, 300, 300)

@@ -1,8 +1,8 @@
 -- UI/Settings.lua
--- The one settings page: who is who (every profession role and the bank alt,
--- saved account wide) and the Gold column (every recorded purse, the account
--- keep-amount and this toon's own). /qms (or /qm s) opens it; /gold opens the
--- same window with the Gold column called out (QM-014).
+-- The one settings page: who is who (QM-031: the bank alt, the only role left)
+-- and the Gold column (every recorded purse, the account keep-amount and this
+-- toon's own). /qms (or /qm s) opens it; /gold opens the same window with the
+-- Gold column called out (QM-014).
 --
 -- Names in this client are "Firstname Lastname" with a space, so every box
 -- has an autocomplete list. THE LIST IS A CHILD OF THIS WINDOW, never a frame
@@ -27,11 +27,11 @@ local boxes = {}
 -- them when money changes, not only when the window is built.
 local ledgerRows, accountBox, toonBox, goldStatus, goldTotal, goldTitle = {}, nil, nil, nil, nil, nil
 
-local FRAME_W, FRAME_H = 700, 620   -- QM-023: +20 for the notes line above the role boxes
+local FRAME_W, FRAME_H = 700, 620   -- QM-031: size held for the QM-032 tabs card
 local HEAD_H = 38                    -- title band, same height as /qm's
 local FOOT_H = 96                    -- footer band behind the bottom buttons
--- QM-023: the first role box sits 16px lower than it used to, to make room for
--- the one-line "profession routing is off" note above them.
+-- QM-031: one box (the bank alt), no "profession routing is off" note. The
+-- box keeps the row it always had so the gold column beside it does not move.
 local ROW_TOP, ROW_STEP = 112, 28
 local LIST_W, LIST_ROW_H = 210, 20
 local LIST_MAX = 6
@@ -67,11 +67,11 @@ end
 
 --- Every toon name the addon can offer, sorted. Own data only, rebuilt each
 --- call (a handful of names; a cache would go stale on the next login).
+--- QM-031: the bank alt (the only role left) plus the names the player has
+--- actually used. Older profession entries in ns.db.roles are NOT read.
 function Settings:Candidates()
     local pool, seen = {}, {}
-    if type(ns.db.roles) == "table" then
-        for _, n in pairs(ns.db.roles) do AddName(pool, seen, n) end
-    end
+    if Alts and Alts.Bank then AddName(pool, seen, Alts:Bank()) end
     if type(ns.db.known) == "table" then
         for n in pairs(ns.db.known) do AddName(pool, seen, n) end
     end
@@ -696,12 +696,11 @@ function Settings:Build()
         if type(dbg) == "table" and type(dbg.Hide) == "function" then pcall(dbg.Hide) end
     end)
 
-    local close = CreateFrame("Button", nil, frame, "UIMenuButtonStretchTemplate")
-    close:SetSize(24, 24)
-    close:SetPoint("TOPRIGHT", -4, -4)
-    close:SetText("X")
+    -- QM-030: one control, one glyph -- Skin.CloseButton draws the single X
+    -- (ns.CloseButton is the plain fallback for a no-skin build). The old
+    -- UIMenuButtonStretchTemplate + SetText("X") + EUI skin stacked two/three.
+    local close = (ns.Skin and ns.Skin.CloseButton or ns.CloseButton)(frame, 24, -4, -4)
     close:SetScript("OnClick", function() frame:Hide() end)
-    ns.Eui.CloseButton(close)
 
     local title = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
     title:SetPoint("TOP", 0, -14)
@@ -729,14 +728,10 @@ function Settings:Build()
     -- headers wear (the label itself is QM-008's, untouched).
     if ns.Skin then ns.Skin.TitleRule(frame, whoTitle) end
 
-    -- QM-023: the roles are still stored and still drive the bank alt, the
-    -- floor roster and the mail candidates -- but they no longer route a
-    -- material anywhere. One line says so, above the boxes.
-    local note = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    note:SetPoint("TOPLEFT", 20, -96)
-    note:SetText("Profession routing is off - materials go to the auction house.")
-    note:SetTextColor(0.55, 0.55, 0.55)
-
+    -- QM-031: the profession roles are gone (materials sell on the AH), so the
+    -- page asks one question: who is the bank alt. The `ns.db.roles` table keeps
+    -- its bank key and any older profession entries are left in the save --
+    -- nothing reads them.
     listRows = {}
     local y = ROW_TOP
     for _, role in ipairs(Professions.ROLES) do
@@ -855,24 +850,9 @@ function Settings:Build()
     foot:SetText("Saved account wide - every toon reads the same list.")
     foot:SetTextColor(0.55, 0.55, 0.55)
 
-    -- Fill the roles this character actually has, on demand.
-    local detect = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    detect:SetSize(150, 22)
-    detect:SetPoint("BOTTOMRIGHT", -20, 40)
-    detect:SetText("Use this toon's skills")
-    detect:SetScript("OnClick", function()
-        local filled = ns.FillRolesFromProfessions and ns.FillRolesFromProfessions() or {}
-        for key, box in pairs(boxes) do
-            box:SetText(Alts:Toon(key) or "")
-        end
-        if #filled == 0 then
-            ns.Print("nothing to add: this toon's professions are already listed.")
-        else
-            ns.Print(("set: %s"):format(table.concat(filled, ", ")))
-        end
-    end)
-    ns.Eui.Button(detect)
-
+    -- QM-031: "Use this toon's skills" is gone with the profession roles: there
+    -- is nothing for the client to detect any more (the bank alt is a decision,
+    -- not a skill line).
     -- Every slash command that mattered, as a button.
     local clearBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
     clearBtn:SetSize(150, 22)
@@ -993,18 +973,18 @@ function Settings:DebugReport()
     else
         out[#out + 1] = "panel: not created yet"
     end
-    local box = boxes.leatherworking
+    local box = boxes.bank
     out[#out + 1] = ("box: exists=%s text=%q focus=%s"):format(
         tostring(box ~= nil), tostring(box and box:GetText() or ""),
         tostring(box and box.HasFocus and box:HasFocus() or false))
     return out
 end
 
---- Force-open the autocomplete on a role box and report what happened. This is
+--- Force-open the autocomplete on the bank-alt box and report what happened. This is
 --- the "does it actually draw" test: it drives the very same handler the
 --- player's click drives.
 function Settings:DebugOpen(roleKey)
-    roleKey = roleKey or "leatherworking"
+    roleKey = roleKey or "bank"
     if not frame then Settings:Build() end
     frame:Show()
     local box = boxes[roleKey]

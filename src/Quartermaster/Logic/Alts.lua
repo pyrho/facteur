@@ -1,9 +1,12 @@
 -- Logic/Alts.lua
--- Who each toon is: the player names one toon per Profession role, plus the
--- bank alt. Saved account wide. Every decision reads this once.
+-- Who each toon is. QM-031: the only role left is the bank alt -- the
+-- profession boxes (tailor / leatherworker / blacksmith / cook / alchemist /
+-- enchanter) and everything that filled them are gone, because materials sell
+-- on the AH (QM-023). Saved account wide. Every decision reads this once.
 --
 -- Saved variables (never renamed), under QuartermasterDB:
 --   roles = { [roleKey] = "Full Name" }   the toon that fills each role
+--           (older saves may still carry profession keys; nothing reads them)
 --   playerName = "Simple Name"            the current toon (always kept fresh)
 
 local _, ns = ...
@@ -55,10 +58,13 @@ function Alts:Set(roleKey, name)
     return true
 end
 
---- Every assigned role as { key, label, article, name }.
+--- Every assigned role as { key, label, article, name }. QM-031: the role list
+--- is the bank alt alone, and an empty/missing list is not an error (the page
+--- must still build and the callers still get a table).
 function Alts:Assigned()
     local list = {}
-    for _, role in ipairs(Professions.ROLES) do
+    local roles = (Professions and Professions.ROLES) or {}
+    for _, role in ipairs(roles) do
         local name = self:Toon(role.key)
         if name then
             list[#list + 1] = { key = role.key, label = role.label,

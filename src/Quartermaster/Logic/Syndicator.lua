@@ -132,7 +132,9 @@ local function KnownNames()
     end
     local db = type(ns.db) == "table" and ns.db or {}
     if type(db.known) == "table" then for n in pairs(db.known) do add(n) end end
-    if type(db.roles) == "table" then for _, n in pairs(db.roles) do add(n) end end
+    -- QM-031: only the bank alt is a role any more. Older saves still carry the
+    -- profession keys; they are dead and must not enter the shortfall roster.
+    if type(db.roles) == "table" then add(db.roles.bank) end
     if type(db.gold) == "table" then for n in pairs(db.gold) do add(n) end end
     return names
 end

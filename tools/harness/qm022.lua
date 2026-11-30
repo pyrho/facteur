@@ -164,6 +164,15 @@ local function buttonIn(parent, label)
     end
 end
 
+--- QM-030: a close button carries its glyph as ONE FontString child (Skin.CloseButton
+--- draws a plain button, no template glyph and no SetText on the button), so it is
+--- matched by the tag that helper sets instead of by GetText().
+local function closeButtonIn(parent)
+    for _, kid in ipairs(rawget(parent or {}, "__children") or {}) do
+        if rawget(kid, "__qmClose") then return kid end
+    end
+end
+
 local function diagButton()
     return buttonIn(_G.QuartermasterSettings, "Diagnostics")
 end
@@ -437,7 +446,7 @@ local function run(files)
             menu() ~= nil and menu():IsShown() == true)
 
         -- (c) the popup's own Close button still closes it.
-        local x = buttonIn(menu(), "X")
+        local x = closeButtonIn(menu())
         check("[8] the popup has its own Close button", x ~= nil)
         local okX, errX = press(x)
         check("[8] ...and pressing it closes the menu", okX and menu():IsShown() == false, errX)
@@ -452,7 +461,7 @@ local function run(files)
         if type(tick) == "function" then tick(menu(), 0.05) end
         check("[8] ...and stays put while the page is up", menu():IsShown() == true)
 
-        local pageClose = buttonIn(_G.QuartermasterSettings, "X")
+        local pageClose = closeButtonIn(_G.QuartermasterSettings)
         check("[8] (the settings page has its own Close button)", pageClose ~= nil)
         local okP, errP = press(pageClose)
         check("[8] (the settings page is hidden)", okP
@@ -513,7 +522,7 @@ local function run(files)
         check("[9] ...and leaves the debug dump up", dbgWin ~= nil and dbgWin:IsShown() == true)
 
         -- The page that opened the dump owns it: its X takes the dump with it.
-        local pageClose = buttonIn(_G.QuartermasterSettings, "X")
+        local pageClose = closeButtonIn(_G.QuartermasterSettings)
         check("[9] (the settings page has its Close button)", pageClose ~= nil)
         local okP, errP = press(pageClose)
         check("[9] closing the settings page does not error", okP, errP)
@@ -525,7 +534,7 @@ local function run(files)
         ns.Settings:Open()
         press(copyDebug)
         check("[9] (reopened from the page's button)", dbgWin ~= nil and dbgWin:IsShown() == true)
-        local dumpClose = buttonIn(dbgWin, "X")
+        local dumpClose = closeButtonIn(dbgWin)
         check("[9] the dump has its own Close button", dumpClose ~= nil)
         local okX, errX = press(dumpClose)
         check("[9] ...and pressing it closes the dump", okX and dbgWin:IsShown() == false, errX)

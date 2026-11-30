@@ -314,12 +314,9 @@ local function Build()
     S.current:SetJustifyH("LEFT")
     S.current:SetTextColor(1.0, 0.82, 0.25)
 
-    local close = CreateFrame("Button", nil, f, "UIMenuButtonStretchTemplate")
-    close:SetSize(20, 20)
-    close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -4, -5)
-    close:SetText("X")
+    -- QM-030: one control, one glyph (see Skin.CloseButton).
+    local close = (ns.Skin and ns.Skin.CloseButton or ns.CloseButton)(f, 20, -4, -5)
     close:SetScript("OnClick", function() f:Hide() end)
-    if ns.Eui and ns.Eui.CloseButton then ns.Eui.CloseButton(close) end
 
     -- range chips, right-aligned under the title band: 7d | 30d | all
     local order = ns.Gold.RANGE_ORDER

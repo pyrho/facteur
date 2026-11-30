@@ -21,6 +21,9 @@ The board of record for execution is the Hermes kanban DB (`hermes kanban list`,
 | Done | QM-026 account gold history + bar graph window (tree only, not deployed) | hard | sonnet-5.5 | t_0f0fa978 |
 | Done | QM-027 diagnostics menu out of `UISpecialFrames`; closes with its settings page (tree only) | easy | deepseek-v4.1 | t_e3ac4b51 |
 | Done | QM-028 settings page + debug dump out of `UISpecialFrames`; page hides the dump (tree only) | easy | deepseek-v4.1 | t_7973c135 |
+| Done | QM-029 AH category is mailed to the bank alt off the bank alt (tree only, not deployed) | hard | deepseek-v4.1 | t_59fa5258 |
+| Done | QM-030 one control, one glyph: close buttons and the caret (tree only, not deployed) | hard | deepseek-v4.1 | t_d237cc56 |
+| Done | QM-031 who-is-who keeps only the bank alt; professions gone from page and login (tree only) | hard | deepseek-v4.1 | t_76ebaebe |
 | Done | QM-020a floor data + Judge + who-is-short | hard | deepseek-v4.1 | t_0822c3d6 |
 | Done | QM-020b surplus routes to the short toon | hard | deepseek-v4.1 | t_083dddf6 |
 | Done | QM-020c floor UI (menu, prompt, hint, settings) | hard | sonnet-5.5 | t_ef3b7506 |
@@ -28,6 +31,12 @@ The board of record for execution is the Hermes kanban DB (`hermes kanban list`,
 | Done | QM-020e **blocker** fixed: floor/cap skip soulbound, quest, overridden rows | hard | deepseek-v4.1 | t_163ca48c |
 
 ## Shipped
+
+**0.21.0** — tag `v0.21.0` on `74c3574`, installed with 18 `.bak-0.20.0` backups, tree == install,
+**1565 checks / 0 FAIL on both**, toc 19 files, lint 0/0, upvalue max 38.
+Contents: `C_Item` item reads (021), exact floor top-up (twin), professions off (023), vendor panel
+cold-cache fix (024), vendor right-click keep (025), diagnostics buttons (DebugMenu), gold graph
+(026), only the main window on ESC (027/028). Release note: `notes/0.21.0-release.md`.
 
 **0.20.0** — per-item floor ("everyone needs at least X"): tag `v0.20.0` (annotated) on `e8617cd`,
 installed with 18 `.bak-0.19.5` backups, tree == install, 1199 checks / 0 FAIL on both,

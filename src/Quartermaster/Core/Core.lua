@@ -4,7 +4,7 @@
 
 local _, ns = ...
 
-ns.version = "0.21.0"
+ns.version = "0.22.0"
 
 -- The account-wide save. TOC declares QuartermasterDB.
 ns.db = _G.QuartermasterDB or {}
@@ -247,74 +247,34 @@ function ns.EscClose(name)
     UISpecialFrames[#UISpecialFrames + 1] = name
 end
 
---- The professions THIS character actually has, from the client itself:
---- GetProfessionInfo's skillLine id (locale-proof) -> the role key used by
---- /qms. This is what lets the role list fill itself as you log each alt;
---- no addon's data needed.
-local SKILLLINE_ROLE = {
-    [171] = "alchemy",
-    [164] = "blacksmithing",
-    [333] = "enchanting",
-    [165] = "leatherworking",
-    [197] = "tailoring",
-    [185] = "cooking",
-}
-ns.SKILLLINE_ROLE = SKILLLINE_ROLE   -- /qm debug lists the ids it finds against this
+-- QM-031: the "fill the roles from this character's professions" machinery
+-- (SKILLLINE_ROLE, MyProfessions, FillRolesFromProfessions and the PLAYER_LOGIN
+-- frame that called it) is DELETED. QM-023 removed the material->profession
+-- route and QM-031 removed the profession roles themselves, so there is nothing
+-- for it to fill: the who-is-who is the bank alt, which is not something the
+-- client can tell us. ns.db.roles keeps the bank key and any older profession
+-- entries are left in place (nothing reads them).
 
-function ns.MyProfessions()
-    local out = {}
-    local ok = pcall(function()
-        if type(GetProfessions) ~= "function" then return end
-        local profs = { GetProfessions() }
-        for _, index in ipairs(profs) do
-            if index then
-                -- GetProfessionInfo: name, texture, rank, maxRank, numSpells,
-                -- spellOffset, skillLine, ... (client proof: Blizzard_Professions/
-                -- Camelot/Blizzard_ProfessionsFrame.lua:48). Naming six locals put
-                -- spellOffset in the skillLine slot, so no role ever matched and
-                -- "Use this toon's skills" silently filled nothing (0.19.4).
-                local name, icon, rank, maxRank, _, _, skillLine =
-                    GetProfessionInfo(index)
-                local role = skillLine and SKILLLINE_ROLE[skillLine]
-                if role then
-                    out[role] = { name = name, rank = rank, maxRank = maxRank }
-                end
-            end
-        end
-    end)
-    if not ok then return {} end
-    return out
+--- QM-030: the one close-button factory -- a plain Button (no template) with a
+--- single centred "X" fontstring. `UIMenuButtonStretchTemplate` already draws a
+--- glyph texture of its own, so a `SetText("X")` on top of it gave every close
+--- button TWO X's (and EllesmereUI's house close skin draws a third art glyph
+--- over both). UI/Skin.lua restyles this button and hands it to that skin,
+--- which hides this fontstring instead of stacking: one glyph, always.
+--- Lives in Core so a page still gets a working close button when UI/Skin.lua
+--- is not loaded.
+function ns.CloseButton(parent, size, x, y)
+    if not parent then return end
+    local btn = CreateFrame("Button", nil, parent)
+    btn:SetSize(size or 20, size or 20)
+    btn:SetPoint("TOPRIGHT", parent, "TOPRIGHT", x or -4, y or -4)
+    local glyph = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    glyph:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    glyph:SetText("X")
+    btn.__qmClose = true
+    btn.__qmGlyph = glyph
+    return btn
 end
-
---- Fill any role this character is empty for with this character's name.
---- Returns the list of role keys that were filled.
-function ns.FillRolesFromProfessions()
-    local filled = {}
-    if not (ns.Alts and ns.PlayerName) then return filled end
-    local me = ns.PlayerName()
-    if me == "" then return filled end
-    local profs = ns.MyProfessions()
-    for role in pairs(profs) do
-        local current = ns.Alts:Toon(role)
-        if not current or current == "" then
-            ns.Alts:Set(role, me)
-            filled[#filled + 1] = role
-        end
-    end
-    table.sort(filled)
-    return filled
-end
-
--- At login, take the professions this character actually has and fill the
--- empty roles. You never have to tell Quartermaster the obvious.
-local filler = CreateFrame("Frame")
-filler:RegisterEvent("PLAYER_LOGIN")
-filler:SetScript("OnEvent", function()
-    local ok, filled = pcall(ns.FillRolesFromProfessions)
-    if ok and type(filled) == "table" and #filled > 0 then
-        ns.Print(("recorded this toon's professions: %s"):format(table.concat(filled, ", ")))
-    end
-end)
 
 -- Two toon names can be written "First" or "First Last"; compare the first
 -- word as well as the whole string. Without this, "never mail to yourself"

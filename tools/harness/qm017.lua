@@ -304,9 +304,10 @@ local function run(files)
             c and tostring(c.arms[1].__rot) .. "/" .. tostring(c.arms[2].__rot))
         check("[3] ...one hairline thick", c and rawget(c.arms[1], "__size")[2] == 1,
             c and tostring(rawget(c.arms[1], "__size")[2]))
-        check("[3] ...with the dart at the tip, turned 45 degrees",
-            c and c.dart ~= nil and math.abs(math.abs(c.dart.__rot) - math.pi / 4) < 0.01,
-            c and tostring(c.dart and c.dart.__rot))
+        -- QM-030: two hairlines are the WHOLE glyph -- the turned square that
+        -- used to sit in the apex read as a third mark and is gone.
+        check("[3] ...and nothing else at the tip (QM-030: no dart)", c and c.dart == nil,
+            c and tostring(c.dart))
         -- Octant colours come from the skin tokens, not a new palette.
         local dim = ns.Skin and ns.Skin.T and ns.Skin.T.textDim
         check("[3] ...in the skin's dim text token",

@@ -374,7 +374,11 @@ local function run(files)
         plantAH(TUNIC, 5000)                    -- the AH nets 4750 for one
         buildWorld({ [1] = { id = TUNIC, count = 1 } }, { worn = WORN })
         local ns = loadFresh(files)
-        ns.Alts:Set("enchanting", "Amelia Bankerson")
+        -- QM-031: the enchanting role no longer exists (Alts:Set refuses it).
+        -- A save from an older version still carries it; write it the way that
+        -- save would and prove the number stays a HINT, never a route.
+        ns.db.roles = ns.db.roles or {}
+        ns.db.roles.enchanting = "Amelia Bankerson"
 
         -- 12345 DE vs 4750 AH net vs 100 vendor -> still the AH, with the number
         ns.DE.Ingest(2, 4, 30, 12345)
@@ -391,7 +395,10 @@ local function run(files)
         ns.DE.Ingest(2, 4, 30, 2000)
         local v2, r2, _, h2 = ns.Judge:Verdict(entry)
         check("[3] DE below the AH net leaves the AH verdict", v2 == "auction", v2)
-        check("[3] ...and no DE hint claims otherwise", not has(tostring(r2), "DE ~") and h2 == nil,
+        -- QM-029: with no bank alt set the empty hint slot says so; the DE
+        -- number still never comes back when the AH nets more.
+        check("[3] ...and no DE hint claims otherwise (the bank-alt note takes the empty slot)",
+            not has(tostring(r2), "DE ~") and h2 == "no bank alt set - AH items stay here",
             tostring(r2) .. "/" .. tostring(h2))
 
         -- no AH price at all: DE above the vendor still routes nowhere -- the
@@ -448,7 +455,8 @@ local function run(files)
             [2] = { id = TUNIC, count = 1 },
         }, { worn = WORN })
         local ns = loadFresh(files)
-        ns.Alts:Set("enchanting", "Brinwen")     -- the player
+        ns.db.roles = ns.db.roles or {}
+        ns.db.roles.enchanting = "Brinwen"     -- the player (a stale save entry)
         ns.DE.Ingest(2, 4, 30, 12345)
 
         local bound = { itemID = TUNIC, classID = 4, subclassID = 2,
@@ -467,10 +475,11 @@ local function run(files)
             fv .. "/" .. tostring(fto))
         check("[5] ...with the number as a hint", fhint == "DE ~1g 23s", tostring(fhint))
 
-        -- The box says someone else: every answer is identical.
-        ns.Alts:Set("enchanting", "Amelia Bankerson")
+        -- The save says someone else: every answer is identical.
+        ns.db.roles = ns.db.roles or {}
+        ns.db.roles.enchanting = "Amelia Bankerson"
         local bv2, _, bto2, bhint2 = ns.Judge:Verdict(bound)
-        check("[5] the enchanting box changes nothing: the same vendor verdict",
+        check("[5] a configured enchanter changes nothing: the same vendor verdict",
             bv2 == "vendor" and bto2 == nil and bhint2 == "DE ~1g 23s",
             bv2 .. "/" .. tostring(bto2) .. "/" .. tostring(bhint2))
     end
@@ -483,14 +492,18 @@ local function run(files)
         buildWorld({ [1] = { id = TUNIC, count = 1 }, [2] = { id = TUNIC, count = 1, bound = true } },
             { worn = WORN })
         local ns = loadFresh(files)
-        ns.Alts:Set("enchanting", "Amelia Bankerson")
+        ns.db.roles = ns.db.roles or {}
+        ns.db.roles.enchanting = "Amelia Bankerson"   -- stale save entry (role gone)
 
         check("[6] the module reports itself off", ns.DE.Status() == "off", ns.DE.Status())
         local quiet, detail = quietRun(ns, function() return ns.Judge:Verdicts() end)
         check("[6] judging moves no ns.Call counter", quiet, detail)
         local rows = ns.Judge:Verdicts()
         local hinted = 0
-        for _, row in ipairs(rows) do if row.deHint then hinted = hinted + 1 end end
+        -- QM-029: the no-bank-alt note is not a DE hint; count only the number.
+        for _, row in ipairs(rows) do
+            if type(row.deHint) == "string" and has(row.deHint, "DE ~") then hinted = hinted + 1 end
+        end
         check("[6] no row carries a DE hint", hinted == 0, hinted)
         local unbound = rowFor(rows, TUNIC)
         check("[6] the unbound one is still the AH verdict",

@@ -347,15 +347,33 @@ function Skin.ChipActive(chip, on)
     end
 end
 
---- QM-017: the fold caret. Polestar Hairline's arrow is an OPEN CHEVRON with a
---- small dart at the tip: Polestar_Skins/Skins/Hairline/Media/dart.tga (v0.4.3.1,
---- GPL) is an open chevron with a second, smaller chevron nested in it, and
---- Hairline.lua registers it as `arrow = "halo"` (media.dart / media.dartEdge).
---- Only the FORM is copied. That glyph is 128px of thin antialiased line; shrunk
---- to a 12px caret on this install's own file it reads as grey mush, so here the
---- chevron is two 7-unit hairlines and the dart a small turned square, all from
---- Blizzard's WHITE8X8 -- the same look with or without Polestar installed, and
---- no GPL art shipped inside this addon.
+--- QM-030: one control, one glyph. The plain button comes from ns.CloseButton
+--- (Core/Core.lua), wears the skin's type colour here, and is then handed to
+--- EllesmereUI's house close skin. That skin paints its own X texture over the
+--- button (EllesmereUIBlizzardSkin_WindowEngine.lua: WSkin.CloseButton ->
+--- atlas "uitools-icon-close"), so Eui hides our fontstring the moment the skin
+--- lands: with EUI and without it the player sees exactly one glyph, never two.
+function Skin.CloseButton(parent, size, x, y)
+    local btn = ns.CloseButton(parent, size, x, y)
+    if not btn then return end
+    local glyph = btn.__qmGlyph
+    if glyph then glyph:SetTextColor(T.text[1], T.text[2], T.text[3], 0.95) end
+    local eui = ns.Eui
+    if type(eui) == "table" and type(eui.CloseButton) == "function" then
+        pcall(eui.CloseButton, btn)
+    end
+    return btn
+end
+
+--- QM-017: the fold caret -- Polestar Hairline's open-chevron FORM, drawn from
+--- Blizzard's WHITE8X8 so the look is the same with or without Polestar and no
+--- GPL art ships inside this addon. Polestar's own 128px dart.tga (an open
+--- chevron with a second, smaller chevron nested in it) reads as grey mush at
+--- 12px, so the whole glyph here is two 7-unit hairlines.
+---
+--- QM-030: the small turned square inside the apex ("the dart") is gone. At
+--- CARET_ARM = 7 it clumped at the tip and the player read the caret as a third
+--- mark next to the two arms; two hairlines alone are the glyph.
 ---
 --- Closed points right, open points down (the old ">" / "v"). Both poses use the
 --- same pair of bars, at +45 and -45: only their centres move round the apex, so
@@ -363,10 +381,9 @@ end
 local CARET_CX = 16      -- the caret box's centre, from the header's left edge
 local CARET_APEX = 2.6   -- apex, from the box centre, along the pointing axis
 local CARET_ARM = 7      -- one hairline's length
-local CARET_DART = 2.2   -- the dart sits this far inside the apex
 
---- A two-hairline open chevron with its dart, drawn on `parent` (a section
---- header). Returns a table with:SetOpen(open); safe to call on nil. The header
+--- A two-hairline open chevron drawn on `parent` (a section header). Returns a
+--- table with:SetOpen(open); safe to call on nil. The header
 --- gets one, built once and turned on every draw.
 function Skin.Caret(parent, col)
     if not parent then return end
@@ -375,7 +392,7 @@ function Skin.Caret(parent, col)
     local px = Pixel(parent)
     col = col or T.textDim
     local H = CARET_ARM / 2 / math.sqrt(2)   -- an arm's half-length per axis
-    local A, D = CARET_APEX, CARET_DART
+    local A = CARET_APEX
 
     local function bar(w, h)
         local t = Solid(parent, "ARTWORK", 1, col)
@@ -387,8 +404,6 @@ function Skin.Caret(parent, col)
     down:SetRotation(math.rad(-45))
 
     c = { arms = { up, down }, open = true }
-    c.dart = bar(px * 2, px * 2)
-    c.dart:SetRotation(math.rad(45))
 
     local function put(t, x, y)
         t:ClearAllPoints()
@@ -398,15 +413,13 @@ function Skin.Caret(parent, col)
     function c:SetOpen(open)
         self.open = open and true or false
         if self.open then
-            -- apex down: both arms rise away from it, the dart sits inside
+            -- apex down: both arms rise away from it
             put(up, H, -A + H)
             put(down, -H, -A + H)
-            put(self.dart, 0, -A + D)
         else
             -- apex right: both arms fall away to the left
             put(up, A - H, -H)
             put(down, A - H, H)
-            put(self.dart, A - D, 0)
         end
         return self
     end

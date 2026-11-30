@@ -21,6 +21,13 @@
 --  [11] QM-020f: Ctrl+A while the floor prompt is up does not select the rows
 --       (also in [7]: the hint names at most 3 characters; in [8]: '+1 more' at
 --       exactly one floor past the rows).
+--  [12] QM-030: one control, one glyph -- every close button (settings page,
+--       gold graph, diagnostics menu, debug dump) exposes ONE "X" fontstring
+--       and NO texture glyph, and its click still closes the window; the same
+--       holds when an EllesmereUI-style skin paints the button (the skin's own
+--       glyph then replaces ours, ours hides). Skin.Caret puts exactly TWO
+--       textures on a header, both turned, with no third mark, and the open and
+--       folded poses place the two arms on opposite sides of the apex.
 --
 -- Every check reads what a widget drew or what Judge stored after driving the
 -- real handler (OnEnterPressed, OnEscapePressed, OnClick, OnMouseUp).
@@ -162,6 +169,26 @@ local function instrument()
     override("CreateFrame", function(kind, name, parent, template)
         local w = base(kind, name, parent, template)
         created[#created + 1] = w
+        -- QM-030: the caret check needs where each hairline was PLACED (both
+        -- poses) and that both were turned, so points and rotations are kept
+        -- here the way ux1's own instrument() keeps them.
+        local ct = w.CreateTexture
+        w.CreateTexture = function(self, ...)
+            local t = ct(self, ...)
+            t.SetPoint = function(s, ...)
+                local pts = rawget(s, "__pts") or {}
+                pts[#pts + 1] = { ... }
+                rawset(s, "__pts", pts)
+            end
+            t.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
+            return t
+        end
+        w.SetPoint = function(s, ...)
+            local pts = rawget(s, "__pts") or {}
+            pts[#pts + 1] = { ... }
+            rawset(s, "__pts", pts)
+        end
+        w.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
         return w
     end)
 end
@@ -199,6 +226,20 @@ local function said(needle)
     return n
 end
 
+--- QM-030: a stand-in for EllesmereUI's public skin API. Registering captures
+--- the callback; the test fires it the way PLAYER_LOGIN does, with a skin whose
+--- CloseButton draws its own glyph texture (that is what the real
+--- WSkin.CloseButton does: atlas "uitools-icon-close" on the button).
+local euiSkin
+local function plantEui()
+    override("EllesmereUI", {
+        RegisterSkin = function(name, fn)
+            euiSkin = fn
+            return true
+        end,
+    })
+end
+
 local function openWindow(files, contents, opts)
     opts = opts or {}
     reset()
@@ -206,6 +247,7 @@ local function openWindow(files, contents, opts)
     override("GetCurrentKeyBoardFocus", function() return nil end)
     installBags(contents)
     if opts.synd then plantSyndicator(opts.synd.rows, opts.synd.chars) end
+    if opts.eui then plantEui() end
     local ns = loadFresh(files)
     for key, toon in pairs(opts.roles or {}) do ns.Alts:Set(key, toon) end
     ns.db.showQuestItems = true
@@ -710,6 +752,11 @@ local function run(files)
         ns.Settings:Open()
         check("[10] Settings builds without the skin and has the section", _G.QuartermasterSettings ~= nil
             and textExact("Everyone needs"), tostring(_G.QuartermasterSettings))
+        -- QM-031: one role box (the bank alt) is all the who-is-who is, with or
+        -- without the skin layer; a profession box must not come back.
+        check("[10] QM-031: the bank-alt box is there without the skin",
+            _G["QuartermasterRole_bank"] ~= nil and _G["QuartermasterRole_tailoring"] == nil,
+            tostring(_G["QuartermasterRole_bank"]))
         local names = {}
         for _, row in ipairs(settingsRows()) do
             if rawget(row, "__shown") then names[#names + 1] = text(row.name) end
@@ -717,7 +764,131 @@ local function run(files)
         check("[10] ...and lists the floor", table.concat(names, "|") == "Light Leather", table.concat(names, "|"))
     end
 
-    out(("\n%d passed, %d failure(s)"):format(passes, failures))
+    -- ================================================== 12 one glyph per control
+    -- QM-030: the player reported two X's on every close button and a third
+    -- mark in every section caret. Count REGIONS; do not look at them.
+    local function closeOf(parent)
+        local found
+        walk(parent, function(w)
+            if rawget(w, "__qmClose") then found = w end
+        end)
+        return found
+    end
+    --- The glyphs the button actually carries: how many "X" fontstrings, how
+    --- many textures, and the skin-owns-it tag Eui sets when it steps our text
+    --- aside. (A FontString's own shown flag is useless here: the stub hides
+    --- every child of a window the page hides at build time and never re-shows.)
+    local function glyphs(btn)
+        local fs, tex = 0, 0
+        if not btn then return fs, tex, nil end
+        for _, k in ipairs(kids(btn)) do
+            if rawget(k, "__kind") == "FontString" and rawget(k, "__text") == "X" then
+                fs = fs + 1
+            elseif rawget(k, "__kind") == "Texture" then
+                tex = tex + 1
+            end
+        end
+        return fs, tex, rawget(btn, "__qmSkinGlyph")
+    end
+    local function checkClose(tag, parent, window)
+        local btn = closeOf(parent)
+        check(tag .. ": a close button exists", btn ~= nil)
+        if not btn then return end
+        local fs, tex, skinned = glyphs(btn)
+        check(tag .. ": exactly one X fontstring, no texture glyph, our X owns it",
+            fs == 1 and tex == 0 and skinned == nil,
+            ("fontstrings=%d textures=%d skinned=%s"):format(fs, tex, tostring(skinned)))
+        check(tag .. ": the button itself carries no text (one glyph, not two)",
+            rawget(btn, "__text") == "", tostring(rawget(btn, "__text")))
+        local ok, err = pcall(btn.__scripts.OnClick, btn)
+        check(tag .. ": its click still closes the window", ok and window:IsShown() == false, err)
+    end
+
+    do
+        local ns = openWindow(files, BAGS, { roles = ROLES })
+
+        ns.Settings:Open()
+        local pageClose = closeOf(_G.QuartermasterSettings)
+        local fs0, tex0, skin0 = glyphs(pageClose)
+        check("[12] the settings page close button draws one X, no template glyph",
+            pageClose ~= nil and fs0 == 1 and tex0 == 0 and skin0 == nil,
+            ("fontstrings=%d textures=%d skinned=%s"):format(fs0, tex0, tostring(skin0)))
+        check("[12] ...and the button itself has no text (the old SetText X)",
+            pageClose ~= nil and rawget(pageClose, "__text") == "",
+            pageClose and tostring(rawget(pageClose, "__text")))
+        check("[12] ...and its click still closes the page", (function()
+            local ok, err = pcall(pageClose.__scripts.OnClick, pageClose)
+            return ok and _G.QuartermasterSettings:IsShown() == false, err
+        end)())
+
+        check("[12] the gold graph opens", ns.GoldGraph.Open() == true)
+        checkClose("[12] gold graph", _G.QuartermasterGoldGraph, _G.QuartermasterGoldGraph)
+
+        ns.DebugMenu.Popup(nil)
+        check("[12] the diagnostics menu opens", _G.QuartermasterDebugMenu ~= nil
+            and _G.QuartermasterDebugMenu:IsShown() == true)
+        checkClose("[12] diagnostics menu", _G.QuartermasterDebugMenu, _G.QuartermasterDebugMenu)
+
+        ns.Debug.Show("qm030 probe")
+        check("[12] the debug dump opens", _G.QuartermasterDebug ~= nil
+            and _G.QuartermasterDebug:IsShown() == true)
+        checkClose("[12] debug dump", _G.QuartermasterDebug, _G.QuartermasterDebug)
+
+        -- The caret: two hairlines and nothing else, two states that mirror.
+        local probe = CreateFrame("Frame", "QM030CaretProbe", UIParent)
+        local before = #kids(probe)
+        local c = ns.Skin.Caret(probe)
+        check("[12] Skin.Caret draws exactly two textures on the header (was three)",
+            c ~= nil and #kids(probe) - before == 2 and #c.arms == 2, #kids(probe) - before)
+        check("[12] ...both hairlines turned 45 degrees",
+            c and c.arms[1].__rot ~= nil and math.abs(math.abs(c.arms[1].__rot) - math.pi / 4) < 0.01
+            and c.arms[2].__rot ~= nil and math.abs(math.abs(c.arms[2].__rot) - math.pi / 4) < 0.01,
+            c and tostring(c.arms[1].__rot) .. "/" .. tostring(c.arms[2].__rot))
+        check("[12] ...and no third mark in the apex", c and c.dart == nil, c and tostring(c.dart))
+        local function pt(t) local p = rawget(t, "__pts") or {} return p[#p] end
+        local o1, o2 = pt(c.arms[1]), pt(c.arms[2])
+        c:SetOpen(false)
+        local f1, f2 = pt(c.arms[1]), pt(c.arms[2])
+        check("[12] open: the two arms sit level, opposite sides of the apex",
+            o1 ~= nil and o2 ~= nil and o1[5] == o2[5] and o1[4] ~= o2[4],
+            o1 and o2 and (tostring(o1[4]) .. "," .. tostring(o1[5]) .. " / "
+                .. tostring(o2[4]) .. "," .. tostring(o2[5])))
+        check("[12] folded: the two arms stack, opposite sides of the apex",
+            f1 ~= nil and f2 ~= nil and f1[4] == f2[4] and f1[5] ~= f2[5],
+            f1 and f2 and (tostring(f1[4]) .. "," .. tostring(f1[5]) .. " / "
+                .. tostring(f2[4]) .. "," .. tostring(f2[5])))
+        check("[12] folding moves the glyph (the poses really differ)",
+            o1 ~= nil and f1 ~= nil and (o1[4] ~= f1[4] or o1[5] ~= f1[5]),
+            o1 and f1 and (tostring(o1[4]) .. "," .. tostring(o1[5]) .. " -> "
+                .. tostring(f1[4]) .. "," .. tostring(f1[5])))
+    end
+
+    -- The EllesmereUI half: its house close skin draws its OWN X texture
+    -- (WSkin.CloseButton -> atlas "uitools-icon-close"), so ours must step
+    -- aside instead of stacking -- still exactly one glyph on the button.
+    do
+        local ns = openWindow(files, BAGS, { roles = ROLES, eui = true })
+        check("[12] (EUI fixture: the addon registered a skin callback)", type(euiSkin) == "function")
+        ns.Settings:Open()
+        local btn = closeOf(_G.QuartermasterSettings)
+        local fs, tex, skinned = glyphs(btn)
+        check("[12] EUI present, skin not painted yet: our X is the only glyph",
+            btn ~= nil and fs == 1 and tex == 0 and skinned == nil,
+            ("fontstrings=%d textures=%d skinned=%s"):format(fs, tex, tostring(skinned)))
+        if type(euiSkin) == "function" then
+            euiSkin({ CloseButton = function(frame) frame:CreateTexture(nil, "OVERLAY") end })
+        end
+        local fs2, tex2, skinned2 = glyphs(btn)
+        check("[12] skin painted: the house glyph replaces ours (one texture, our X stepped aside)",
+            fs2 == 1 and tex2 == 1 and skinned2 == true,
+            ("fontstrings=%d textures=%d skinned=%s"):format(fs2, tex2, tostring(skinned2)))
+        check("[12] ...and the button still closes the page", (function()
+            local ok, err = pcall(btn.__scripts.OnClick, btn)
+            return ok and _G.QuartermasterSettings:IsShown() == false, err
+        end)())
+    end
+
+    out((("\n%d passed, %d failure(s)"):format(passes, failures)))
     if failures > 0 then error("ux4 failures: " .. failures) end
 end
 

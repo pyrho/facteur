@@ -99,8 +99,15 @@ local EQUIPLOC_SLOTS = {
 }
 Judge.EQUIPLOC_SLOTS = EQUIPLOC_SLOTS
 
+--- QM-029: the current toon's name, read once per scan. DeliveryTo runs per
+--- row (MailTargets, the summary, Fill), and UnitName is not cached by the
+--- client: without this every draw made one call per row.
+local myName
 local function MyName()
-    return ns.PlayerName and ns.PlayerName() or (ns.Call({ "UnitName" }, "player") or "")
+    if myName == nil then
+        myName = ns.PlayerName and ns.PlayerName() or (ns.Call({ "UnitName" }, "player") or "")
+    end
+    return myName
 end
 
 local function InQuest(entry)
@@ -137,14 +144,58 @@ function Judge:Upgrade(entry)
     return ilvl > worst
 end
 
---- Route a Trade Good by subclass to a profession role; nil when none.
---- QM-023: DELETED. A trade good has no profession destination any more (the
---- player: "drop the professions affinity entirely -- I want to sell all my
---- mats on the AH"). Data/Professions.lua keeps its tables (the card says so,
---- and ROLES still drives the who-is-who page); nothing routes on them now.
+--- QM-023 DELETED the trade-good -> profession route; QM-031 deleted the
+--- profession roles themselves: the player ruled "drop the professions affinity
+--- entirely -- I want to sell all my mats on the AH", and the who-is-who is the
+--- bank alt alone. Data/Professions.lua keeps only TRADE_GOODS (item class ids)
+--- and the bank role; nothing routes a material anywhere.
 
 local function IsMe(name)
     return ns.SameToon(name, MyName())
+end
+
+--------------------------------------------------------------------------------
+-- QM-029: the AH category is stock for the bank alt. On every other toon an
+-- auction-verdict item is MAILED there; on the bank alt itself (and when no
+-- bank alt is set) it stays local. The verdict never changes -- the row keeps
+-- being drawn in the AH section -- only the destination and the reason change.
+--------------------------------------------------------------------------------
+
+--- The row hint when there is nowhere to send an AH item.
+local NO_BANK_HINT = "no bank alt set - AH items stay here"
+
+--- Where an auction item goes: the bank alt's name, or nil plus the hint that
+--- says why it stays. Never the toon you are on (no self-mail, ever).
+local function AuctionDestination()
+    local bank = (ns.Alts and ns.Alts.Bank) and ns.Alts:Bank() or nil
+    if type(bank) ~= "string" or bank == "" then return nil, NO_BANK_HINT end
+    if IsMe(bank) then return nil end
+    return bank
+end
+
+--- The auction verdict with the destination QM-029 asks for: the value text
+--- verbatim, then " -> bank alt" when the item rides the mail. A row that stays
+--- local carries the no-bank-alt note -- but only when nothing else claimed the
+--- one hint slot (QM-016's disenchant number keeps it; "nothing else moves").
+local function AuctionVerdict(reason, hint)
+    local bank, why = AuctionDestination()
+    if not bank then
+        if why and (type(hint) ~= "string" or hint == "") then hint = why end
+        return "auction", reason, nil, hint
+    end
+    return "auction", reason .. " -> bank alt", bank, hint
+end
+
+--- A row the Fill button carries: a mail row, or an auction row QM-029 routed
+--- to the bank alt. Dot function taking the row (Main calls it this way too).
+function Judge.DeliveryTo(row)
+    if type(row) ~= "table" then return nil end
+    local verdict = row.verdict
+    if verdict ~= "mail" and verdict ~= "auction" then return nil end
+    local to = row.to
+    if type(to) ~= "string" or to == "" then return nil end
+    if IsMe(to) then return nil end        -- defence in depth: never self-mail
+    return to
 end
 
 --------------------------------------------------------------------------------
@@ -207,6 +258,9 @@ function Judge:Verdict(entry)
             end
             return "mail", "You set this", to
         end
+        -- QM-029: an override TO the AH category follows the category's own
+        -- rule -- it is mailed to the bank alt on any other toon.
+        if ov.verdict == "auction" then return AuctionVerdict("You set this") end
         return ov.verdict, "You set this"
     end
     -- 0. Quest item.
@@ -266,8 +320,9 @@ function Judge:Verdict(entry)
             -- "AH 14s 82c (78c ea, 3h)": the net for the whole stack after the cut,
             -- then the cheapest unit buyout and the scan's age -- the numbers a
             -- manual price check on the same item has to be compared with.
-            return "auction", ("AH %s%s"):format(ns.Prices.Money(net), ns.Prices.Detail(unit)),
-                nil, hint
+            -- QM-029: on any toon but the bank alt this row is mailed there; on
+            -- the bank alt, and with no bank alt set, it stays right here.
+            return AuctionVerdict(("AH %s%s"):format(ns.Prices.Money(net), ns.Prices.Detail(unit)), hint)
         end
         -- A trade good never takes the vendor branch: its value is on the AH,
         -- and the coppers a vendor pays for a stack are not what the player
@@ -311,11 +366,13 @@ ns.Judge = Judge
 --- Every filled slot judged, in bag order: { verdict, reason, to, entry }.
 function Judge:Verdicts()
     local rows = {}
+    -- QM-029: a fresh pass re-reads the toon's name (the cache MyName keeps).
+    myName = nil
     local ok, slots = pcall(function() return ns.Scan:All() end)
     if not ok or type(slots) ~= "table" then return rows end
     for _, entry in ipairs(slots) do
         local verdict, reason, to, hint = self:Verdict(entry)
-        rows[#rows + 1] = { verdict = verdict, reason = reason, to = to, entry = entry,
+        local row = { verdict = verdict, reason = reason, to = to, entry = entry,
             -- QM-016: a disenchant number that the route could not use (no
             -- enchanter set, or the item is bound to this toon) rides the row
             -- as a hint, never as a verdict.
@@ -323,6 +380,14 @@ function Judge:Verdicts()
             -- QM-016: quest items are hidden from the window by default; the
             -- flag travels with the row so one toggle decides every view.
             questItem = (verdict == "keep" and reason == "Quest item") or nil }
+        -- QM-029: an auction row the bank-alt rule routed carries its whole
+        -- stack the way a mail row does, so Fill, MailTargets and the /qm debug
+        -- column all read the same number off the row.
+        if verdict == "auction" and to then
+            row.sendCount = tonumber(entry.count) or 1
+            row.keepCount = nil
+        end
+        rows[#rows + 1] = row
     end
     self:ApplyKeepCounts(rows)
     -- Destination awareness (QM-012): how much the target already holds, as a
@@ -800,12 +865,13 @@ end
 --- that way, the toon you are on never appears. nil when nothing is queued.
 function Judge:FillLine(rows)
     local bank = ns.Alts and ns.Alts:Bank()
-    local me = MyName()
     local names, seen = {}, {}
     for _, row in ipairs(rows) do
-        if row.verdict == "mail" and type(row.to) == "string" and row.to ~= ""
-            and not ns.SameToon(row.to, me) then
-            local label = ns.SameToon(row.to, bank) and "the bank alt" or ShortName(row.to)
+        -- QM-029: the bank-alt rule puts auction rows on the same Fill, so the
+        -- line names the bank alt for those too.
+        local to = Judge.DeliveryTo(row)
+        if to then
+            local label = ns.SameToon(to, bank) and "the bank alt" or ShortName(to)
             if not seen[label] then
                 seen[label] = true
                 names[#names + 1] = label
@@ -854,15 +920,19 @@ function Judge:FirstDeliveryFrom(rows)
         }
     end
     for _, row in ipairs(rows) do
-        if row.verdict == "mail" and row.to then
+        -- QM-029: an auction row the bank-alt rule routed is delivered exactly
+        -- like a mail row (weight `#row.parts` when a floor part, else 1 unit
+        -- per Fill row).
+        local to = Judge.DeliveryTo(row)
+        if to then
             if type(row.parts) == "table" and #row.parts > 0 then
                 -- QM-021: a floor row is ONE recipient's share of an item, which
                 -- may be drawn from several bag stacks (and part of the last).
                 for _, part in ipairs(row.parts) do
-                    if type(part.entry) == "table" then Add(row.to, part.entry, part.count) end
+                    if type(part.entry) == "table" then Add(to, part.entry, part.count) end
                 end
             else
-                Add(row.to, row.entry, row.sendCount)
+                Add(to, row.entry, row.sendCount)
             end
         end
     end
