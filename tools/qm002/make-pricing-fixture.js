@@ -1,7 +1,7 @@
 // make-pricing-fixture.js -- regenerates pricing.lua: a harness add-on whose price fixture is a REAL
 // slice of the player's Crafter's Journal scan (every listing of a handful of real items,
 // copied byte for byte from WTF/.../SavedVariables/CraftersJournal.lua), and whose expected
-// unit prices are computed here, independently of Quartermaster's Lua parser.
+// unit prices are computed here, independently of Facteur's Lua parser.
 //
 //   node make-pricing-fixture.js <CraftersJournal.lua> > pricing.lua
 //
@@ -57,7 +57,7 @@ local function run(files)
         if want[f.name] then
             local chunk, err = load(f.code, "@" .. f.name)
             if not chunk then print("SYNTAX " .. f.name .. ": " .. tostring(err)) return end
-            local ok, e = pcall(chunk, "Quartermaster", ns)
+            local ok, e = pcall(chunk, "Facteur", ns)
             if not ok then print("LOAD FAILED " .. f.name .. ": " .. tostring(e)) return end
         end
     end

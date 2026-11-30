@@ -11,22 +11,22 @@
 --   [2] the popup is the card's shape: ~260px wide, three action buttons
 --       (Dump / Mail / Self-test) plus Copy, and it is NOT in UISpecialFrames
 --       (QM-027 / the 0.19.5 rule: ESC hides every listed frame, so a listed
---       popup would close the /qm window and the settings page with it).
+--       popup would close the /fac window and the settings page with it).
 --   [3] clicking DUMP renders EXACTLY what ns.Debug.Build() produces (no
 --       second dump implementation: same text, same first line, same section
 --       labels) and hands that same text to CopyToClipboard from the click.
---   [4] clicking MAIL renders the /qm debug mail variant (the last-Fill block)
+--   [4] clicking MAIL renders the /fac debug mail variant (the last-Fill block)
 --       and copies that, while the plain dump still carries no mail block.
---   [5] clicking SELF-TEST runs the real /qm test runner through the /qm
+--   [5] clicking SELF-TEST runs the real /fac test runner through the /fac
 --       handler -- its own stage names and its PASS/FAIL lines land in the box,
 --       ns.Print is put back afterwards, and a main window the player had up
 --       is not left hidden by it.
 --   [6] READ-ONLY: no click rescans the bags and none moves the ns.Call error
 --       counters; no clipboard call happens on show (a restricted call).
 --   [7]  the popup does not move the window, the tab or any other frame of ours
---        (QM-032: the settings page is a tab of the /qm window, so the menu can no
+--        (QM-032: the settings page is a tab of the /fac window, so the menu can no
 --        longer be used with the window hidden).
---   [8]  QM-027 ESC rule: UISpecialFrames carries the /qm window and NOT the
+--   [8]  QM-027 ESC rule: UISpecialFrames carries the /fac window and NOT the
 --        diagnostics menu; the popup's own Close button still closes it; the page
 --        going away (another tab, or the whole window closing) takes the menu with
 --        it, and the button still reopens it afterwards.
@@ -88,7 +88,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local frames = {}
@@ -127,7 +127,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -148,10 +148,10 @@ local function openSettings(files)
 end
 
 -- ------------------------------------------------------------------- readers
-local function menu() return _G.QuartermasterDebugMenu end
+local function menu() return _G.FacteurDebugMenu end
 
 local function box()
-    return _G.QuartermasterDebugMenuEdit
+    return _G.FacteurDebugMenuEdit
 end
 
 local function boxText()
@@ -175,7 +175,7 @@ local function closeButtonIn(parent)
 end
 
 local function diagButton()
-    return buttonIn(_G.QuartermasterSettings, "Diagnostics")
+    return buttonIn(_G.FacteurSettings, "Diagnostics")
 end
 
 local function menuButton(label)
@@ -218,7 +218,7 @@ local function run(files)
     -- ============== 1 the settings button is the entry point
     do
         local ns = openSettings(files)
-        check("[1] the settings page finished building", _G.QuartermasterSettings ~= nil)
+        check("[1] the settings page finished building", _G.FacteurSettings ~= nil)
         local btn = diagButton()
         check("[1] the settings page has a Diagnostics button", btn ~= nil)
         check("[1] ...and it sits in the footer band, right of the left column (QM-032: one button row, bottom right)",
@@ -228,13 +228,13 @@ local function run(files)
             end)())
 
         check("[1] nothing is built before the player presses it (lazy, no load hunk)",
-            menu() == nil and escList()["QuartermasterDebugMenu"] == nil)
+            menu() == nil and escList()["FacteurDebugMenu"] == nil)
 
         rect(btn, 110, 22)      -- a laid-out button, as the client reports it
         local ok, err = press(btn)
         check("[1] pressing Diagnostics opens the menu", ok and menu() ~= nil
             and menu():IsShown() == true, err)
-        check("[1] ...and the settings page stays up", _G.QuartermasterSettings:IsShown() == true)
+        check("[1] ...and the settings page stays up", _G.FacteurSettings:IsShown() == true)
 
         -- The card: anchored ABOVE the settings button.
         local pts = rawget(menu(), "__pts") or {}
@@ -272,25 +272,25 @@ local function run(files)
         check("[2] it has a Copy button", menuButton("Copy") ~= nil)
         check("[2] the list is a read-only multiline edit box in a scroll frame",
             box() ~= nil and box().__kind == "EditBox"
-            and _G.QuartermasterDebugMenuScroll ~= nil)
+            and _G.FacteurDebugMenuScroll ~= nil)
         check("[2] it opens with instructions instead of a blank box",
             has(boxText(), "Press Dump"), boxText():sub(1, 60))
 
         local esc = escList()
-        check("[2] the popup is NOT in UISpecialFrames (one ESC must not close /qm too)",
-            esc["QuartermasterDebugMenu"] == nil)
+        check("[2] the popup is NOT in UISpecialFrames (one ESC must not close /fac too)",
+            esc["FacteurDebugMenu"] == nil)
         -- QM-028: the settings page left that list too (CloseSpecialWindows()
         -- hides every entry), so it closes on its own X like this popup does.
         check("[2] the settings page is NOT in UISpecialFrames either (QM-028)",
-            esc["QuartermasterSettings"] == nil, esc["QuartermasterSettings"])
+            esc["FacteurSettings"] == nil, esc["FacteurSettings"])
         -- The 0.19.5 rule: UISpecialFrames is not a stack -- CloseSpecialWindows()
         -- hides every entry -- so no popup of ours is registered; each one is
         -- closed by its own button and by the frame that owns it.
         check("[2] the main window's own popups are still not registered",
-            esc["QuartermasterMenu"] == nil and esc["QuartermasterKeepPrompt"] == nil)
+            esc["FacteurMenu"] == nil and esc["FacteurKeepPrompt"] == nil)
     end
 
-    -- ============== 3 Dump = the /qm debug text, verbatim
+    -- ============== 3 Dump = the /fac debug text, verbatim
     do
         local ns = openSettings(files)
         press(diagButton())
@@ -306,11 +306,11 @@ local function run(files)
         check("[3] pressing Dump does not error", ok, err)
 
         local text = boxText()
-        check("[3] the box holds EXACTLY the /qm debug text (no second dump format)",
+        check("[3] the box holds EXACTLY the /fac debug text (no second dump format)",
             text == expected, ("popup %d chars vs dump %d"):format(#text, #expected or -1))
         check("[3] ...same first line", firstLine(text) == firstLine(expected)
-            and has(firstLine(text), "=== Quartermaster "))
-        check("[3] ...and the section labels /qm debug prints",
+            and has(firstLine(text), "=== Facteur "))
+        check("[3] ...and the section labels /fac debug prints",
             has(text, "prices     :") and has(text, "verdicts   :") and has(text, "errors     :"))
         check("[3] ...with real verdict rows in it (not an empty shell)",
             has(text, "judged="), text:sub(1, 200))
@@ -322,7 +322,7 @@ local function run(files)
             not has(text, "--- mail: last Fill() attempt ---"))
     end
 
-    -- ============== 4 Mail = the /qm debug mail variant
+    -- ============== 4 Mail = the /fac debug mail variant
     do
         local ns = openSettings(files)
         press(diagButton())
@@ -339,7 +339,7 @@ local function run(files)
         check("[4] ...and that text was copied", copied == expected)
     end
 
-    -- ============== 5 Self-test = the real /qm test runner
+    -- ============== 5 Self-test = the real /fac test runner
     do
         local ns = openSettings(files)
         press(diagButton())
@@ -366,10 +366,10 @@ local function run(files)
 
         -- A main window the player already had up must not be left hidden.
         -- (QM-032: Settings:Open put it up already -- the page lives inside it.)
-        check("[5] (the /qm window is up before the self-test)", _G.QuartermasterFrame:IsShown() == true)
+        check("[5] (the /fac window is up before the self-test)", _G.FacteurFrame:IsShown() == true)
         press(menuButton("Self-test"))
-        check("[5] ...and Self-test leaves it up, not hidden by /qm test's own Hide",
-            _G.QuartermasterFrame:IsShown() == true)
+        check("[5] ...and Self-test leaves it up, not hidden by /fac test's own Hide",
+            _G.FacteurFrame:IsShown() == true)
 
         local copied
         override("CopyToClipboard", function(t) copied = t; return #t end)
@@ -406,44 +406,44 @@ local function run(files)
     end
 
     -- ============== 7 a click on the menu changes nothing else
-    -- QM-032: the settings page is a tab of the /qm window, so the menu can no
+    -- QM-032: the settings page is a tab of the /fac window, so the menu can no
     -- longer be used with the window hidden; what stays pinned is that neither
     -- the menu nor Dump moves the window, the tab or any other frame of ours.
     do
         local ns = openSettings(files)
-        check("[7] (the /qm window is up on the SETTINGS tab)",
-            _G.QuartermasterFrame:IsShown() == true and ns.Tabs.Current() == "settings")
+        check("[7] (the /fac window is up on the SETTINGS tab)",
+            _G.FacteurFrame:IsShown() == true and ns.Tabs.Current() == "settings")
         local ok, err = press(diagButton())
         check("[7] the menu opens from the page", ok and menu():IsShown() == true, err)
         local okD = press(menuButton("Dump"))
-        check("[7] ...and Dump still renders", okD and has(boxText(), "=== Quartermaster "))
+        check("[7] ...and Dump still renders", okD and has(boxText(), "=== Facteur "))
         check("[7] ...and it moved neither the window nor the tab",
-            _G.QuartermasterFrame:IsShown() == true and ns.Tabs.Current() == "settings")
-        check("[7] the settings page keeps its own place", _G.QuartermasterSettings:IsShown() == true)
+            _G.FacteurFrame:IsShown() == true and ns.Tabs.Current() == "settings")
+        check("[7] the settings page keeps its own place", _G.FacteurSettings:IsShown() == true)
 
         -- Nothing else of ours may be opened or hidden by it. (This world has
         -- no merchant, so the panel must stay unbuilt -- a diagnostics popup
         -- that built one would be a write.)
-        local vp = _G.QuartermasterVendorPanel
+        local vp = _G.FacteurVendorPanel
         press(diagButton())
         press(diagButton())
         check("[7] no vendor panel is built or hidden by it",
-            _G.QuartermasterVendorPanel == vp)
+            _G.FacteurVendorPanel == vp)
         check("[7] reopening the menu leaves the settings page up",
-            menu():IsShown() == true and _G.QuartermasterSettings:IsShown() == true)
+            menu():IsShown() == true and _G.FacteurSettings:IsShown() == true)
     end
 
     -- ============== 8 QM-027: the ESC rule and the popup's own close paths
     do
         local ns = openSettings(files)
-        check("[8] (the /qm window is built and up)", _G.QuartermasterFrame ~= nil
-            and _G.QuartermasterFrame:IsShown() == true)
+        check("[8] (the /fac window is built and up)", _G.FacteurFrame ~= nil
+            and _G.FacteurFrame:IsShown() == true)
 
         press(diagButton())
         local esc = escList()
-        check("[8] UISpecialFrames carries the /qm window", esc["QuartermasterFrame"] == true)
-        check("[8] ...and NOT QuartermasterDebugMenu (one ESC must not close both)",
-            esc["QuartermasterDebugMenu"] == nil, esc["QuartermasterDebugMenu"])
+        check("[8] UISpecialFrames carries the /fac window", esc["FacteurFrame"] == true)
+        check("[8] ...and NOT FacteurDebugMenu (one ESC must not close both)",
+            esc["FacteurDebugMenu"] == nil, esc["FacteurDebugMenu"])
         check("[8] (the menu is up before the close paths run)",
             menu() ~= nil and menu():IsShown() == true)
 
@@ -465,7 +465,7 @@ local function run(files)
         check("[8] ...and stays put while the page is up", menu():IsShown() == true)
 
         check("[8] (the settings page is a tab: switching to ITEMS hides it)",
-            ns.Tabs.Select("items") and _G.QuartermasterSettings:IsShown() == false)
+            ns.Tabs.Select("items") and _G.FacteurSettings:IsShown() == false)
         if type(tick) == "function" then tick(menu(), 0.05) end   -- one client frame
         check("[8] hiding the settings page hides the diagnostics menu with it",
             menu():IsShown() == false, "menu still up after the page closed")
@@ -477,35 +477,35 @@ local function run(files)
             menu():IsShown() == true)
 
         -- the same watch when the WHOLE window goes (ESC / its X)
-        _G.QuartermasterFrame:Hide()
+        _G.FacteurFrame:Hide()
         if type(tick) == "function" then tick(menu(), 0.05) end
         check("[8] closing the window hides the diagnostics menu too (the page went with it)",
-            menu():IsShown() == false and _G.QuartermasterSettings:IsShown() == false)
+            menu():IsShown() == false and _G.FacteurSettings:IsShown() == false)
     end
 
-    -- ============== 9 QM-028: one ESC closes the /qm window ALONE
+    -- ============== 9 QM-028: one ESC closes the /fac window ALONE
     do
         local ns = openSettings(files)
-        check("[9] (the /qm window is built and up)", _G.QuartermasterFrame ~= nil
-            and _G.QuartermasterFrame:IsShown() == true)
+        check("[9] (the /fac window is built and up)", _G.FacteurFrame ~= nil
+            and _G.FacteurFrame:IsShown() == true)
 
         -- The dump the player opens from this page ("Copy debug").
         local copyDebug
-        for _, kid in ipairs(rawget(_G.QuartermasterSettings, "__children") or {}) do
+        for _, kid in ipairs(rawget(_G.FacteurSettings, "__children") or {}) do
             if rawget(kid, "__kind") == "Button" and kid:GetText() == "Copy debug" then copyDebug = kid end
         end
         check("[9] the settings page has a Copy debug button", copyDebug ~= nil)
         local okB, errB = press(copyDebug)
-        local dbgWin = _G.QuartermasterDebug
+        local dbgWin = _G.FacteurDebug
         check("[9] pressing it opens the debug copy window",
             okB and dbgWin ~= nil and dbgWin:IsShown() == true, errB)
 
         local esc = escList()
-        check("[9] UISpecialFrames carries the /qm window", esc["QuartermasterFrame"] == true)
+        check("[9] UISpecialFrames carries the /fac window", esc["FacteurFrame"] == true)
         check("[9] ...and NOT the settings page (ESC must not close both)",
-            esc["QuartermasterSettings"] == nil, esc["QuartermasterSettings"])
+            esc["FacteurSettings"] == nil, esc["FacteurSettings"])
         check("[9] ...and NOT the debug dump window (ESC must not close three)",
-            esc["QuartermasterDebug"] == nil, esc["QuartermasterDebug"])
+            esc["FacteurDebug"] == nil, esc["FacteurDebug"])
 
         -- The client's own CloseSpecialWindows(): walk the whole list and hide
         -- EVERY shown entry (no early break). A registered page or dump would be
@@ -519,11 +519,11 @@ local function run(files)
                 hiddenByEsc[#hiddenByEsc + 1] = name
             end
         end
-        check("[9] one ESC hides the /qm window",
-            #hiddenByEsc == 1 and hiddenByEsc[1] == "QuartermasterFrame",
+        check("[9] one ESC hides the /fac window",
+            #hiddenByEsc == 1 and hiddenByEsc[1] == "FacteurFrame",
             table.concat(hiddenByEsc, ","))
         check("[9] ...the settings page goes with it (it is a page of that window)",
-            _G.QuartermasterSettings:IsShown() == false and ns.Tabs.Current() == "items")
+            _G.FacteurSettings:IsShown() == false and ns.Tabs.Current() == "items")
         check("[9] ...and leaves the debug dump up (QM-028: the dump is its own window)",
             dbgWin ~= nil and dbgWin:IsShown() == true)
 
@@ -531,10 +531,10 @@ local function run(files)
         -- the page for another tab takes the dump with it.
         ns.Settings:Open()
         check("[9] (the window is back up on SETTINGS, the dump still up)",
-            _G.QuartermasterSettings:IsShown() == true and dbgWin:IsShown() == true)
+            _G.FacteurSettings:IsShown() == true and dbgWin:IsShown() == true)
         local okP = ns.Tabs.Select("items")
         check("[9] switching to another tab does not error", okP == true)
-        check("[9] the page is hidden", _G.QuartermasterSettings:IsShown() == false)
+        check("[9] the page is hidden", _G.FacteurSettings:IsShown() == false)
         check("[9] ...and the debug dump goes with it (it belongs to that page)",
             dbgWin ~= nil and dbgWin:IsShown() == false, "dump still up after the page closed")
 
@@ -546,7 +546,7 @@ local function run(files)
         check("[9] the dump has its own Close button", dumpClose ~= nil)
         local okX, errX = press(dumpClose)
         check("[9] ...and pressing it closes the dump", okX and dbgWin:IsShown() == false, errX)
-        check("[9] ...leaving the settings page up", _G.QuartermasterSettings:IsShown() == true)
+        check("[9] ...leaving the settings page up", _G.FacteurSettings:IsShown() == true)
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

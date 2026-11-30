@@ -36,7 +36,7 @@ local function run(files)
             CreateFrame = realCreateFrame
             print("SYNTAX " .. f.name .. ": " .. tostring(err)) return
         end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then
             CreateFrame = realCreateFrame
             print("LOAD FAILED " .. f.name .. ": " .. tostring(e)) return
@@ -48,9 +48,9 @@ local function run(files)
     ns.db.known = { ["Nocturne Shadowglide"] = true }
     ns.db.roles = {}
     ns.Settings:Open()
-    local win = _G.QuartermasterSettings
+    local win = _G.FacteurSettings
     local function visibleRows()
-        local panel = _G.QuartermasterAutoComplete
+        local panel = _G.FacteurAutoComplete
         if not panel or not panel:IsShown() then return 0 end
         local n = 0
         for _, kid in ipairs(rawget(panel, "__children") or {}) do
@@ -64,36 +64,36 @@ local function run(files)
     -- QM-031: the page asks one question -- who is the bank alt. The six
     -- profession boxes are gone (their keys are refused by Alts:Set), so this
     -- suite drives the one box that is left, by its real frame name.
-    local box = _G["QuartermasterRole_bank"]
+    local box = _G["FacteurRole_bank"]
     check("the bank-alt role box exists", box ~= nil)
     local roleBoxes = {}
     for _, kid in ipairs(rawget(win, "__children") or {}) do
         local n = rawget(kid, "__name")
         if rawget(kid, "__kind") == "EditBox" and type(n) == "string"
-            and n:find("^QuartermasterRole_") then
+            and n:find("^FacteurRole_") then
             roleBoxes[#roleBoxes + 1] = n
         end
     end
     check("QM-031: exactly one role box on the page (the bank alt)",
-        #roleBoxes == 1 and roleBoxes[1] == "QuartermasterRole_bank",
+        #roleBoxes == 1 and roleBoxes[1] == "FacteurRole_bank",
         table.concat(roleBoxes, ","))
     check("QM-031: no profession box exists",
-        _G["QuartermasterRole_tailoring"] == nil and _G["QuartermasterRole_blacksmithing"] == nil
-        and _G["QuartermasterRole_alchemy"] == nil and _G["QuartermasterRole_enchanting"] == nil
-        and _G["QuartermasterRole_leatherworking"] == nil and _G["QuartermasterRole_cooking"] == nil)
+        _G["FacteurRole_tailoring"] == nil and _G["FacteurRole_blacksmithing"] == nil
+        and _G["FacteurRole_alchemy"] == nil and _G["FacteurRole_enchanting"] == nil
+        and _G["FacteurRole_leatherworking"] == nil and _G["FacteurRole_cooking"] == nil)
     if not box then return end
 
     -- 1. Click the box with an empty box: panel opens and lists what it knows.
     ns.db.known["Brinwen Stonecursed"] = true
     ns.db.known["Amelia Bankerson"] = true
     fire(box, "OnEditFocusGained")
-    check("panel opens on focus", (_G.QuartermasterAutoComplete and _G.QuartermasterAutoComplete:IsShown()) == true)
+    check("panel opens on focus", (_G.FacteurAutoComplete and _G.FacteurAutoComplete:IsShown()) == true)
     check("panel lists every known toon", visibleRows() == 3, visibleRows())
 
     -- 2. Type a surname: the list must narrow to the match.
     box:SetText("shad")
     fire(box, "OnTextChanged", true)
-    local panel = _G.QuartermasterAutoComplete
+    local panel = _G.FacteurAutoComplete
     local firstRow
     for _, kid in ipairs(rawget(panel, "__children") or {}) do
         if kid.__kind == "Button" and kid:IsShown() then firstRow = kid break end
@@ -137,7 +137,7 @@ local function run(files)
     pcall(fire, box3, "OnEditFocusLost")
     RUN_TIMERS(10)
     check("panel closes when the box loses focus",
-        (_G.QuartermasterAutoComplete and _G.QuartermasterAutoComplete:IsShown()) == false)
+        (_G.FacteurAutoComplete and _G.FacteurAutoComplete:IsShown()) == false)
 
     -- 7. With nothing known at all the box must still work: a hint row, not a
     -- silent no-op, and a typed name still saves.
@@ -145,7 +145,7 @@ local function run(files)
     ns.db.roles = {}
     box:SetText("")
     pcall(fire, box, "OnEditFocusGained")
-    local panel7 = _G.QuartermasterAutoComplete
+    local panel7 = _G.FacteurAutoComplete
     check("empty pool shows a hint row instead of nothing",
         panel7 and panel7:IsShown() and visibleRows() == 1, visibleRows())
     box:SetText("Nobody Atall")
@@ -172,15 +172,15 @@ local function run(files)
     ns.Main:Toggle()
     local seen = {}
     for _, n in ipairs(UISpecialFrames) do seen[n] = true end
-    check("ESC closes the main window", seen["QuartermasterFrame"] == true)
+    check("ESC closes the main window", seen["FacteurFrame"] == true)
     -- QM-028: the settings page left the list -- CloseSpecialWindows() hides
     -- EVERY registered frame, so one ESC at the mailbox closed the window and
     -- the page together. The page closes on its own X button instead.
     check("QM-028: the settings page is NOT in UISpecialFrames (ESC closes the window alone)",
-        seen["QuartermasterSettings"] == nil)
-    check("QM-028: ...positive control: the window still is (ESC works)", seen["QuartermasterFrame"] == true)
+        seen["FacteurSettings"] == nil)
+    check("QM-028: ...positive control: the window still is (ESC works)", seen["FacteurFrame"] == true)
 
-    local content = _G.QuartermasterScrollContent
+    local content = _G.FacteurScrollContent
     local row
     for _, kid in ipairs(rawget(content, "__children") or {}) do
         if kid.__scripts and kid.__scripts.OnMouseUp then row = kid break end
@@ -188,7 +188,7 @@ local function run(files)
     check("a row exists to right-click", row ~= nil)
     if row then
         row.__scripts.OnMouseUp(row, "RightButton")
-        local m = _G.QuartermasterMenu
+        local m = _G.FacteurMenu
         check("menu opens on right-click", m and m:IsShown() == true)
         -- The menu is created lazily here, so re-read the ESC list now.
         local seenAfter = {}
@@ -212,9 +212,9 @@ local function run(files)
         -- EVERY listed frame, so registering the menu made one ESC close the menu
         -- AND the window with its selection. The window's OnHide hides the popups.
         check("ESC never lists a popup (one ESC must not kill the window)",
-            seenAfter["QuartermasterMenu"] == nil
-            and seenAfter["QuartermasterKeepPrompt"] == nil
-            and seenAfter["QuartermasterBulkMailMenu"] == nil)
+            seenAfter["FacteurMenu"] == nil
+            and seenAfter["FacteurKeepPrompt"] == nil
+            and seenAfter["FacteurBulkMailMenu"] == nil)
 
         -- "Keep N here" opens a prompt and stores a cap for that item.
         local keepRowBtn
@@ -227,7 +227,7 @@ local function run(files)
         check("menu offers 'Keep N here...'", keepRowBtn ~= nil, table.concat(labels, " | "))
         if keepRowBtn then
             keepRowBtn:Click()
-            local prompt = _G.QuartermasterKeepPrompt
+            local prompt = _G.FacteurKeepPrompt
             check("the keep prompt opens", prompt and prompt:IsShown() == true)
             prompt.box:SetText("20")
             prompt.box.__scripts.OnEnterPressed(prompt.box)
@@ -348,13 +348,13 @@ local function run(files)
     ns.Gold.SetToonKeep("200")
     ns.Settings:Open("gold")
     check("settings gold: account keep box shows 100g",
-        _G.QuartermasterKeepGold:GetText() == "100g", tostring(_G.QuartermasterKeepGold:GetText()))
+        _G.FacteurKeepGold:GetText() == "100g", tostring(_G.FacteurKeepGold:GetText()))
     check("settings gold: toon keep box shows 200g",
-        _G.QuartermasterKeepToon:GetText() == "200g", tostring(_G.QuartermasterKeepToon:GetText()))
+        _G.FacteurKeepToon:GetText() == "200g", tostring(_G.FacteurKeepToon:GetText()))
     ns.Gold.SetToonKeep("0")
     ns.Settings:RefreshGold()
     check("settings gold: toon keep box empty when cleared",
-        _G.QuartermasterKeepToon:GetText() == "", tostring(_G.QuartermasterKeepToon:GetText()))
+        _G.FacteurKeepToon:GetText() == "", tostring(_G.FacteurKeepToon:GetText()))
     -- UI handlers: press Enter in each real box (OnEnterPressed) the way a
     -- player does, then read what was SAVED. Reading text back proves nothing:
     -- a handler that calls a wrong function leaves the text exactly as typed.
@@ -370,15 +370,15 @@ local function run(files)
     ns.db.goldKeep = nil
     ns.db.goldKeepToon = nil
     ns.Settings:Open("gold")
-    check("ui: settings gold account box exists", _G.QuartermasterKeepGold ~= nil)
-    check("ui: settings gold toon box exists", _G.QuartermasterKeepToon ~= nil)
+    check("ui: settings gold account box exists", _G.FacteurKeepGold ~= nil)
+    check("ui: settings gold toon box exists", _G.FacteurKeepToon ~= nil)
 
-    enter("QuartermasterKeepGold", "300")
+    enter("FacteurKeepGold", "300")
     check("ui: window account box saves 300g", ns.db.goldKeep == 3000000, tostring(ns.db.goldKeep))
     check("ui: account alone is the rule", ns.Gold.KeepSource() == "account",
         tostring(ns.Gold.KeepSource()))
 
-    enter("QuartermasterKeepToon", "200")
+    enter("FacteurKeepToon", "200")
     check("ui: window toon box saves 200g for this toon", toonSaved() == 2000000,
         tostring(toonSaved()))
     check("ui: the toon amount wins over the account one",
@@ -387,35 +387,35 @@ local function run(files)
     check("ui: the toon box leaves the account amount alone", ns.db.goldKeep == 3000000,
         tostring(ns.db.goldKeep))
 
-    enter("QuartermasterKeepToon", "lots")
+    enter("FacteurKeepToon", "lots")
     check("ui: junk in the toon box keeps the saved toon amount", toonSaved() == 2000000,
         tostring(toonSaved()))
 
     ns.Settings:RefreshGold()
     check("ui: settings gold shows the account row as 300g",
-        _G.QuartermasterKeepGold:GetText() == "300g", tostring(_G.QuartermasterKeepGold:GetText()))
+        _G.FacteurKeepGold:GetText() == "300g", tostring(_G.FacteurKeepGold:GetText()))
     check("ui: settings gold shows the toon row as 200g",
-        _G.QuartermasterKeepToon:GetText() == "200g", tostring(_G.QuartermasterKeepToon:GetText()))
+        _G.FacteurKeepToon:GetText() == "200g", tostring(_G.FacteurKeepToon:GetText()))
 
-    enter("QuartermasterKeepToon", "0")
+    enter("FacteurKeepToon", "0")
     check("ui: 0 in the toon box clears this toon's amount", toonSaved() == nil, tostring(toonSaved()))
     check("ui: cleared toon falls back to the account amount",
         ns.Gold.Keep() == 3000000 and ns.Gold.KeepSource() == "account", tostring(ns.Gold.Keep()))
 
-    enter("QuartermasterKeepGold", "150")
+    enter("FacteurKeepGold", "150")
     check("ui: window account box changes the account amount", ns.db.goldKeep == 1500000,
         tostring(ns.db.goldKeep))
 
     -- Settings box. Settings was built at the top of this file, so the box
     -- exists; its Escape path rebuilds the text from the ACCOUNT amount.
-    local setBox = _G.QuartermasterKeepGold
+    local setBox = _G.FacteurKeepGold
     check("ui: settings keep box exists", setBox ~= nil)
-    enter("QuartermasterKeepToon", "200")       -- toon 200, account 150
+    enter("FacteurKeepToon", "200")       -- toon 200, account 150
     setBox:SetText("junk")
     setBox.__scripts.OnEscapePressed(setBox)
     check("ui: settings box shows the account 150g, not the toon 200g",
         setBox:GetText() == "150g", tostring(setBox:GetText()))
-    enter("QuartermasterKeepGold", "400")
+    enter("FacteurKeepGold", "400")
     check("ui: settings box saves the account amount 400g", ns.db.goldKeep == 4000000,
         tostring(ns.db.goldKeep))
     check("ui: settings box leaves the toon amount alone", toonSaved() == 2000000,
@@ -425,7 +425,7 @@ local function run(files)
 
     -- QM-048: the gold target box, saved the same way (drive Enter, read the
     -- SAVE, not the text the handler just typed).
-    local targetBox = _G.QuartermasterGoldTarget
+    local targetBox = _G.FacteurGoldTarget
     check("ui: settings gold target box exists", targetBox ~= nil)
     if targetBox then
         targetBox:SetText("12g 50s")
@@ -453,24 +453,24 @@ local function run(files)
     check("minimap button exists", mm ~= nil)
     check("minimap button sits on the minimap", mm and rawget(mm, "__parent") == Minimap)
     if mm then
-        local mainWin = _G.QuartermasterFrame
+        local mainWin = _G.FacteurFrame
         if mainWin then mainWin:Hide() end
         mm.__scripts.OnClick(mm, "LeftButton")
         check("left-click opens the bag window", mainWin and mainWin:IsShown() == true)
         mm.__scripts.OnClick(mm, "RightButton")
-        check("right-click opens who-is-who", _G.QuartermasterSettings:IsShown() == true)
+        check("right-click opens who-is-who", _G.FacteurSettings:IsShown() == true)
         check("the button remembers its angle", type(ns.db.minimapAngle) == "number"
             or true)   -- angle is only stored after a drag
     end
 
     -- QM-014: /gold is the settings page's Gold column; the standalone window
     -- and its ESC entry are gone, and the ledger is drawn on that page.
-    _G.QuartermasterSettings:Hide()
-    check("/gold is registered", SLASH_QUARTERMASTERGOLD1 == "/gold")
-    SlashCmdList["QUARTERMASTERGOLD"]()
-    local goldWin = _G.QuartermasterSettings
+    _G.FacteurSettings:Hide()
+    check("/gold is registered", SLASH_FACTEURSGOLD1 == "/gold")
+    SlashCmdList["FACTEURSGOLD"]()
+    local goldWin = _G.FacteurSettings
     check("/gold opens the settings page", goldWin and goldWin:IsShown() == true)
-    check("the standalone gold window no longer exists", _G.QuartermasterGold == nil)
+    check("the standalone gold window no longer exists", _G.FacteurGold == nil)
     -- QM-038: the settings page keeps the two keep inputs; the purse readout is
     -- the GOLD tab's now. Prove the MOVE: no ledger row is left on this page,
     -- and the graph page draws this character's purse.
@@ -508,7 +508,7 @@ local function run(files)
         GetByCharacterFullName = function(n) return _G.SYNDICATOR_DATA.Characters[n] end,
     } }
     ns.Tabs.Select("gold")
-    local graphWin = _G.QuartermasterGoldGraph
+    local graphWin = _G.FacteurGoldGraph
     local foundPurse
     if graphWin then
         for _, t in ipairs(textsUnder(graphWin)) do
@@ -554,13 +554,13 @@ local function run(files)
     -- ======================================================= mailbox-aware QM-010
     -- 1. The window follows the mailbox. MAIL_SHOW / MAIL_CLOSED are the names
     --    the 16001 client sends (wow_api_event_search, flavor forever).
-    local mainWin = _G.QuartermasterFrame
+    local mainWin = _G.FacteurFrame
     check("qm010: the main window exists to follow the mailbox", mainWin ~= nil)
     if mainWin then
         mainWin:Hide()
         local fired = fireEvent("MAIL_SHOW")
         check("qm010: MAIL_SHOW reaches an event frame", fired > 0, fired)
-        check("qm010: opening a mailbox opens the /qm window", mainWin:IsShown() == true)
+        check("qm010: opening a mailbox opens the /fac window", mainWin:IsShown() == true)
         check("qm010: ...and the addon knows the mailbox put it up",
             ns.Main.MailboxAutoOpened() == true)
         fireEvent("MAIL_CLOSED")

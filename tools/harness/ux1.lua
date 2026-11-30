@@ -66,7 +66,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -74,7 +74,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -219,7 +219,7 @@ local function yOf(w)
 end
 local function shown(pred)
     local list = {}
-    for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+    for _, k in ipairs(kids(_G.FacteurScrollContent)) do
         if rawget(k, "__shown") and pred(k) then list[#list + 1] = k end
     end
     table.sort(list, function(a, b) return (yOf(a) or 0) < (yOf(b) or 0) end)
@@ -300,7 +300,7 @@ local function run(files)
     -- ============================================================= 1 grouping
     do
         local ns = openWindow(files, EIGHT, ROLES, true)
-        local win = _G.QuartermasterFrame
+        local win = _G.FacteurFrame
         check("[1] Main builds and shows with 8 items over 4 verdicts", win ~= nil and win:IsShown() == true)
         local info = ns.Main.LayoutInfo()
         -- QM-017: rows are grouped by itemID per destination, so the two Linen
@@ -334,8 +334,8 @@ local function run(files)
             #shownRows() == 7, #shownRows())
 
         local summaryFS
-        for _, k in ipairs(kids(_G.QuartermasterFrame)) do
-            if rawget(k, "__name") == "QuartermasterSummary" then summaryFS = k end
+        for _, k in ipairs(kids(_G.FacteurFrame)) do
+            if rawget(k, "__name") == "FacteurSummary" then summaryFS = k end
         end
         local summary = text(summaryFS)
         check("[1] the summary bar is a FontString on the window", summaryFS ~= nil)
@@ -369,7 +369,7 @@ local function run(files)
         -- between sections, a 28px header, 4px under its rule, then 30px rows
         -- 2px apart (no trailing gap after the last row of a section).
         local ordered = {}
-        for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+        for _, k in ipairs(kids(_G.FacteurScrollContent)) do
             if rawget(k, "__shown") and (rawget(k, "__entry") or rawget(k, "__key")) then ordered[#ordered + 1] = k end
         end
         table.sort(ordered, function(a, b) return yOf(a) < yOf(b) end)
@@ -399,9 +399,9 @@ local function run(files)
         check("[1] headers (28px) and rows (30px + 2px gaps) stack with 8px between sections",
             tidy and #ordered == 12, #ordered .. " lines at " .. table.concat(actual, ","))
         check("[1] the scroll content is tall enough for every drawn line (" .. at .. "px)",
-            (rawget(_G.QuartermasterScrollContent, "__h") or 0) >= at, tostring(rawget(_G.QuartermasterScrollContent, "__h")))
+            (rawget(_G.FacteurScrollContent, "__h") or 0) >= at, tostring(rawget(_G.FacteurScrollContent, "__h")))
         check("[1] the scroll content is 592 wide (620 less the 28px gutter), as the scroll maths expects",
-            rawget(_G.QuartermasterScrollContent, "__size")[1] == 592)
+            rawget(_G.FacteurScrollContent, "__size")[1] == 592)
 
         -- Row anatomy.
         local rag = rowFor("Tattered Rag")
@@ -519,7 +519,7 @@ local function run(files)
                 local n = #calls
                 local r = rowFor("Light Leather")
                 clickChip(r, "RightButton")
-                return #calls == n and _G.QuartermasterMenu and _G.QuartermasterMenu:IsShown() == true
+                return #calls == n and _G.FacteurMenu and _G.FacteurMenu:IsShown() == true
             end)())
 
         -- Trade goods go to their own profession toon; anything else to the bank alt.
@@ -601,7 +601,7 @@ local function run(files)
     do
         local ns, reads = openWindow(files, EIGHT, ROLES, true)
         capture()
-        local box = _G.QuartermasterFilterBox
+        local box = _G.FacteurFilterBox
         check("[4] the filter box exists, 180px wide", box ~= nil and rawget(box, "__size")[1] == 180)
         local verdictCalls = 0
         local realV = ns.Judge.Verdicts
@@ -688,7 +688,7 @@ local function run(files)
     do
         -- Empty bags, no mailbox.
         local ns = openWindow(files, { [0] = {} }, ROLES, false)
-        local win = _G.QuartermasterFrame
+        local win = _G.FacteurFrame
         check("[5] empty bags + no mailbox: the window still builds and shows", win and win:IsShown() == true)
         local info = ns.Main.LayoutInfo()
         check("[5] 'Bags are empty' is reachable (QM-014: no Rescan button to point at)",
@@ -696,8 +696,8 @@ local function run(files)
         check("[5] 'No mailbox open (Fill mail needs one)' is reachable",
             has(info.empty, "No mailbox open (Fill mail needs one)"), tostring(info.empty))
         local emptyFS
-        for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
-            if rawget(k, "__name") == "QuartermasterEmpty" then emptyFS = k end
+        for _, k in ipairs(kids(_G.FacteurScrollContent)) do
+            if rawget(k, "__name") == "FacteurEmpty" then emptyFS = k end
         end
         check("[5] the text is on screen in the content area",
             emptyFS ~= nil and rawget(emptyFS, "__shown") == true and has(text(emptyFS), "Bags are empty"))
@@ -705,7 +705,7 @@ local function run(files)
         check("[5] the summary reads 0 items", has(ns.Main.LayoutInfo().summary, "0 items"), info.summary)
         -- QM-037: nothing to mail means the CTA says so and stops offering
         -- itself (disabled, no accent) -- the reason is still one click away for
-        -- a /qm mail that comes from a macro.
+        -- a /fac mail that comes from a macro.
         check("[5] with nothing to mail the CTA says FILL MAIL, disabled, no accent",
             ns.Main.LayoutInfo().mailButton == "FILL MAIL"
             and ns.Main.LayoutInfo().mailEnabled == false,
@@ -750,11 +750,11 @@ local function run(files)
         -- names the player has used (the profession role boxes are gone).
         ns.db.known = ns.db.known or {}
         ns.db.known["Zephyrine"] = true
-        local win = _G.QuartermasterFrame
+        local win = _G.FacteurFrame
         -- Open the row menu and the keep prompt too: they are created lazily.
         local row = rowFor("Light Leather")
         row.__scripts.OnMouseUp(row, "RightButton")
-        local m = _G.QuartermasterMenu
+        local m = _G.FacteurMenu
         local labels = {}
         local keepBtn
         for _, kid in ipairs(kids(m)) do
@@ -769,8 +769,8 @@ local function run(files)
             and has(joined, "Mail to Zephyrine") and has(joined, "Sell on the AH") and has(joined, "Vendor it")
             and has(joined, "Leave it"), joined)
         if keepBtn then keepBtn:Click() end
-        check("[6] 'Keep N here...' still opens its prompt", _G.QuartermasterKeepPrompt
-            and _G.QuartermasterKeepPrompt:IsShown() == true)
+        check("[6] 'Keep N here...' still opens its prompt", _G.FacteurKeepPrompt
+            and _G.FacteurKeepPrompt:IsShown() == true)
         local stray = {}
         for _, w in ipairs(created) do
             if w ~= win then
@@ -787,17 +787,17 @@ local function run(files)
             #stray == 0 and #created > 30, #created .. " created; stray: " .. table.concat(stray, ","))
         local esc = {}
         for _, n in ipairs(UISpecialFrames) do esc[n] = true end
-        check("[6] ESC still closes the window", esc["QuartermasterFrame"] == true)
+        check("[6] ESC still closes the window", esc["FacteurFrame"] == true)
         -- 0.19.5: UISpecialFrames is not a stack -- CloseSpecialWindows() hides
         -- EVERY listed frame, so one ESC used to close the menu AND the window
         -- (with its selection). Popups are hidden by the window's OnHide instead.
         check("[6] ESC closes the window only (no popup in UISpecialFrames)", (function()
-            return esc["QuartermasterMenu"] == nil
-                and esc["QuartermasterKeepPrompt"] == nil
-                and esc["QuartermasterBulkMailMenu"] == nil
+            return esc["FacteurMenu"] == nil
+                and esc["FacteurKeepPrompt"] == nil
+                and esc["FacteurBulkMailMenu"] == nil
         end)())
         check("[6] the scroll frame keeps its name",
-            _G.QuartermasterScrollFrame ~= nil and _G.QuartermasterScrollContent ~= nil)
+            _G.FacteurScrollFrame ~= nil and _G.FacteurScrollContent ~= nil)
         row = rowFor("Light Leather")
         row.__scripts.OnMouseUp(row, "RightButton")
         check("[6] the menu is open before the window closes", m:IsShown() == true)
@@ -946,11 +946,11 @@ local function run(files)
         end
         check("[7] ...with only that toon's stacks attached", only)
         delivery = nil
-        SlashCmdList.QUARTERMASTER("mail")
-        check("[7] /qm mail goes through the same path", delivery and delivery.to == "Brigid")
+        SlashCmdList.FACTEUR("mail")
+        check("[7] /fac mail goes through the same path", delivery and delivery.to == "Brigid")
 
         -- A bag with nothing to mail: the CTA turns itself off (QM-037) and the
-        -- refusal is still in words for a /qm mail from a macro.
+        -- refusal is still in words for a /fac mail from a macro.
         local ns2 = openWindow(files, { [0] = { 1234 } }, ROLES, false)
         capture()
         local called = false
@@ -970,8 +970,8 @@ local function run(files)
             ink2 ~= nil and math.abs(ink2[4] - ACT.offInk) < 1e-3, ink2 and ink2[4])
         if cta2 then cta2:Click() end
         check("[7] ...a click on the disabled CTA fills nothing", not called, tostring(called))
-        SlashCmdList.QUARTERMASTER("mail")
-        check("[7] ...while /qm mail still says why in chat", said("Nothing to mail right now.") >= 1,
+        SlashCmdList.FACTEUR("mail")
+        check("[7] ...while /fac mail still says why in chat", said("Nothing to mail right now.") >= 1,
             table.concat(chat, " / "))
 
         -- Tooltip: the mailbox note.
@@ -1001,10 +1001,10 @@ local function run(files)
         clickChip(mac)
         check("[8] the click continues from the override (VEND -> LOOK)", ns.db.overrides[1234].verdict == "look",
             ns.db.overrides[1234].verdict)
-        check("[8] the override is stored per item in QuartermasterDB", _G.QuartermasterDB.overrides[1234] ~= nil)
+        check("[8] the override is stored per item in FacteurDB", _G.FacteurDB.overrides[1234] ~= nil)
     end
 
-    -- ================================================== 9 /qm debug reports it
+    -- ================================================== 9 /fac debug reports it
     do
         -- Never opened: says so, and does not draw anything itself.
         reset()
@@ -1013,7 +1013,7 @@ local function run(files)
         local ns0 = loadFresh(files)
         for key, toon in pairs(ROLES) do ns0.Alts:Set(key, toon) end
         local text0 = ns0.Debug.Build()
-        check("[9] /qm debug has a 'sections' line, between verdicts and prices",
+        check("[9] /fac debug has a 'sections' line, between verdicts and prices",
             (function()
                 local a = text0:find("\nverdicts   :", 1, true)
                 local b = text0:find("\nsections   :", 1, true)
@@ -1021,8 +1021,8 @@ local function run(files)
                 return a and b and c and a < b and b < c
             end)(), text0)
         check("[9] before the window is ever drawn it says so",
-            has(text0, "sections   : (window not drawn yet - open /qm)"), text0:match("sections   : ([^\n]*)"))
-        check("[9] building the dump did not create the window", _G.QuartermasterFrame == nil)
+            has(text0, "sections   : (window not drawn yet - open /fac)"), text0:match("sections   : ([^\n]*)"))
+        check("[9] building the dump did not create the window", _G.FacteurFrame == nil)
 
         local ns = openWindow(files, EIGHT, ROLES, true)
         local text = ns.Debug.Build()
@@ -1035,7 +1035,7 @@ local function run(files)
 
         headerFor("keep").__scripts.OnClick(headerFor("keep"))
         ns.Main.filterChips.vendor.__scripts.OnClick(ns.Main.filterChips.vendor, "LeftButton")
-        local box = _G.QuartermasterFilterBox
+        local box = _G.FacteurFilterBox
         box:SetText("o")
         box.__scripts.OnTextChanged(box, true)
         local t2 = ns.Debug.Build()
@@ -1054,7 +1054,7 @@ local function run(files)
         -- Chat gets the section line too.
         capture()
         ns.Debug.Run()
-        check("[9] /qm debug in chat carries the section counts", said("sections   : keep 2") >= 1
+        check("[9] /fac debug in chat carries the section counts", said("sections   : keep 2") >= 1
             or said("sections") >= 1, table.concat(chat, " / "))
 
         -- A window that throws while being read cannot take the dump down.
@@ -1128,13 +1128,13 @@ local function run(files)
         for _, h in ipairs(shownHeaders()) do h.__scripts.OnClick(h) end
         check("[10] unfolding brings all 58 back", #shownRows() == 58, #shownRows())
         -- Filter down and back: the pool shrinks and regrows without a stray row.
-        local box = _G.QuartermasterFilterBox
+        local box = _G.FacteurFilterBox
         box:SetText("ore")
         box.__scripts.OnTextChanged(box, true)
         check("[10] 'ore' leaves only the 13 ore rows (Spare Cloth, Fine Silk... do not match)",
             #shownRows() == 13 and sectionKeys(ns) == "look=13", #shownRows() .. " " .. sectionKeys(ns))
         local visible = 0
-        for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+        for _, k in ipairs(kids(_G.FacteurScrollContent)) do
             if rawget(k, "__entry") and rawget(k, "__shown") then visible = visible + 1 end
         end
         check("[10] pooled rows beyond the match are hidden, not left on screen", visible == 13, visible)

@@ -50,7 +50,7 @@ local function Info(itemID)
     local name, link, quality, iLvl, reqLevel, class, subclass, maxStack,
         equipLoc, texture, sellPrice, classID, subclassID, bindType =
         ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, itemID)
-    -- GetItemInfo answers nil until the client has the item cached; /qm debug
+    -- GetItemInfo answers nil until the client has the item cached; /fac debug
     -- counts those as unknownItemInfo.
     info.cached = false
     if type(name) == "string" and name ~= "" then
@@ -169,7 +169,7 @@ function Scan:Entry(itemID, link, count)
 end
 
 --- Every filled bag slot on this toon, in bag/slot order. Also leaves the
---- bag layout and a timestamp in Scan.last, which /qm debug reads instead of
+--- bag layout and a timestamp in Scan.last, which /fac debug reads instead of
 --- touching the bags itself.
 function Scan:All()
     local list = {}

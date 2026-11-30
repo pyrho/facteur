@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """mutate-qm029.py -- prove tools/harness/qm029.lua is not vacuous.
 
-Each mutant copies src/Quartermaster into scratch/qm-mut/qm029-<n>, changes
+Each mutant copies src/Facteur into scratch/qm-mut/qm029-<n>, changes
 ONE line, and runs the qm029 suite against that copy. A mutant counts as CAUGHT
 only when the suite prints a real ``FAIL`` line for it; ``0 PASS / 0 FAIL`` is
 reported as SUITE-DID-NOT-RUN, never as caught (the suite must have run).
@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 REPO = r"C:\Users\black\wow-addons\quartermaster"
-SRC = os.path.join(REPO, "src", "Quartermaster")
+SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"

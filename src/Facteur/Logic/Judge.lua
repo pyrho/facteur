@@ -376,7 +376,7 @@ end
 ns.Judge = Judge
 
 --------------------------------------------------------------------------------
--- Aggregation used by the window and the /qm mail command
+-- Aggregation used by the window and the /fac mail command
 --------------------------------------------------------------------------------
 
 --- Every filled slot judged, in bag order: { verdict, reason, to, entry }.
@@ -384,7 +384,7 @@ function Judge:Verdicts()
     local rows = {}
     -- QM-029: a fresh pass re-reads the toon's name (the cache MyName keeps).
     myName = nil
-    -- QM-041: a fresh pass is a fresh per-source count for /qm debug.
+    -- QM-041: a fresh pass is a fresh per-source count for /fac debug.
     if ns.Prices and ns.Prices.ResetTally then ns.Prices.ResetTally() end
     local ok, slots = pcall(function() return ns.Scan:All() end)
     if not ok or type(slots) ~= "table" then return rows end
@@ -405,7 +405,7 @@ function Judge:Verdicts()
             if okSource then row.priceSource = source end
         end
         -- QM-029: an auction row the bank-alt rule routed carries its whole
-        -- stack the way a mail row does, so Fill, MailTargets and the /qm debug
+        -- stack the way a mail row does, so Fill, MailTargets and the /fac debug
         -- column all read the same number off the row.
         if verdict == "auction" and to then
             row.sendCount = tonumber(entry.count) or 1
@@ -418,7 +418,7 @@ function Judge:Verdicts()
     -- display hint only. Syndicator absent = no hint at all; the verdicts
     -- themselves are never touched (ns.Synd.Annotate only sets row.stockHint).
     if ns.Synd and ns.Synd.Annotate then ns.Synd:Annotate(rows) end
-    -- Remember what was just judged: /qm debug reads this instead of
+    -- Remember what was just judged: /fac debug reads this instead of
     -- rescanning (the dump must not touch the bags itself).
     Judge.last = { rows = rows, at = ns.Now(), layout = ns.Scan and ns.Scan.last }
     return rows
@@ -581,7 +581,7 @@ end
 --- QM-020e: rows the floor/cap pass must leave alone. A soulbound item can
 --- never be mailed, a quest item has to stay, and an explicit player
 --- classification must not be overruled by an automatic rule. Counted per pass
---- (same table, zeroed each time) so /qm debug can say how many it kept its
+--- (same table, zeroed each time) so /fac debug can say how many it kept its
 --- hands off; the kinds are kept apart for the next reader, not for display.
 local skipped = { total = 0, bound = 0, quest = 0, override = 0 }
 Judge.skipped = skipped
@@ -914,7 +914,7 @@ function Judge:FirstDelivery()
     return self:FirstDeliveryFrom(self:Verdicts())
 end
 
---- Same, from verdict rows that are already in hand (no rescan). /qm debug
+--- Same, from verdict rows that are already in hand (no rescan). /fac debug
 --- uses this on the last scan's rows.
 function Judge:FirstDeliveryFrom(rows)
     local byToon, order = {}, {}

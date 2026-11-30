@@ -4,7 +4,7 @@
 QM-030: one control, one glyph -- close buttons carry ONE "X" (no template
 glyph, no SetText on the button, and the EllesmereUI skin's own glyph replaces
 ours instead of stacking) and the fold caret is two hairlines with no third
-mark. Each mutant copies src/Quartermaster into scratch/qm-mut/qm030-<n>,
+mark. Each mutant copies src/Facteur into scratch/qm-mut/qm030-<n>,
 changes ONE thing, and runs ux4 against that copy. A mutant counts as CAUGHT
 only when a real ``FAIL`` line naming the expected check appears; ``0 PASS /
 0 FAIL`` is SUITE-DID-NOT-RUN, never "caught" (the suite must have run).
@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 REPO = r"C:\Users\black\wow-addons\quartermaster"
-SRC = os.path.join(REPO, "src", "Quartermaster")
+SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"

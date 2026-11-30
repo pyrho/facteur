@@ -174,7 +174,7 @@ end
 function Gold.MailExcess()
     local bank = ns.Alts and ns.Alts:Bank()
     if not bank or bank == "" then
-        return false, "set a bank alt first (/qms)"
+        return false, "set a bank alt first (/fs)"
     end
     -- The bank alt keeps everything: it is the one place money is allowed to
     -- pile up, so nothing is ever "over the keep" on it (QM-010).
@@ -183,7 +183,7 @@ function Gold.MailExcess()
     end
     local excess, carried, keep = Gold.Excess()
     if keep <= 0 then
-        return false, "set a keep amount first (/qms)"
+        return false, "set a keep amount first (/fs)"
     end
     if excess <= 0 then
         return false, ("nothing over the keep amount (%s carried, %s kept) - lower the keep below what you carry")
@@ -222,7 +222,7 @@ function Gold.FillMailMoney(to, second)
     end
     local bank = ns.Alts and ns.Alts:Bank()
     if not bank or bank == "" then
-        return nil, ("surplus %s on you - set a bank alt in /qms to send it")
+        return nil, ("surplus %s on you - set a bank alt in /fs to send it")
             :format(Gold.BoxMoney(excess))
     end
     if ns.SameToon(to, bank) then return excess end
@@ -261,7 +261,7 @@ Gold.HISTORY_MAX = 720             -- rows kept (720 h = 30 d)
 Gold.RANGES = { ["7d"] = 7 * 86400, ["30d"] = 30 * 86400, all = false }
 Gold.RANGE_ORDER = { "7d", "30d", "all" }
 
--- What Sample did lately, read-only for /qm debug.
+-- What Sample did lately, read-only for /fac debug.
 Gold.sampleInfo = { taken = 0, rolled = 0, limited = 0, combat = 0, empty = 0, last = "none yet" }
 
 local function InCombat()
@@ -281,10 +281,10 @@ end
 -- ---------------------------------------------------------------------------
 
 --- The Syndicator API table gold needs, or nil when it is not on this client
---- (or has not loaded yet -- Quartermaster loads first, alphabetically).
+--- (or has not loaded yet -- Facteur loads first, alphabetically).
 --- Read through rawget and never through ns.Call: a rawget walk costs nothing,
 --- so an absent Syndicator does not leave a "missing API" mark in the counters
---- /qm debug reports.
+--- /fac debug reports.
 local function MoneyAPI()
     local synd = rawget(_G, "Syndicator")
     local api = type(synd) == "table" and synd.API or nil
@@ -308,7 +308,7 @@ local function RecordMoney(api, fullName)
 end
 
 --- QM-046: the account's gold, read fresh from Syndicator every call. One read
---- path for the chart, the detail rows, /qm gold and /qm debug, so no two
+--- path for the chart, the detail rows, /fac gold and /fac debug, so no two
 --- surfaces can disagree.
 ---
 --- Returns a table (never nil, never throws):

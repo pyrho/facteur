@@ -65,14 +65,14 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 local function loadFresh(files)
     local ns = {}
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -282,9 +282,9 @@ local function run(files)
         check("[1] no ns.Call errors", ns.CallStats().errors == errs, ns.CallStats().errors)
         check("[1] the chat line says ready", chatHas("ready for Brigid - check it and press Send"))
         local text = ns.Debug.Build("mail")
-        check("[1] /qm debug mail: method=inputframe", has(text, "method=inputframe copper=12345 to=Brigid"),
+        check("[1] /fac debug mail: method=inputframe", has(text, "method=inputframe copper=12345 to=Brigid"),
             text:match("money      : ([^\n]*)"))
-        check("[1] /qm debug mail: which path, the radio, the read-back",
+        check("[1] /fac debug mail: which path, the radio, the read-back",
             has(moneyLine(text), "via=MoneyInputFrame_SetCopper radio=ticked readback=12345"), moneyLine(text))
         check("[1] full dump: money section says method=inputframe and what Send will use",
             has(ns.Debug.Build(), "prepared=12345 method=inputframe") and has(ns.Debug.Build(), "inputCopper=12345"),
@@ -303,7 +303,7 @@ local function run(files)
             tostring(sent.money))
         check("[2] 1 copper: boxes are -/-/1", w.input.gold:GetText() == "" and w.input.silver:GetText() == ""
             and w.input.copper:GetText() == "1")
-        check("[2] 1 copper: /qm debug mail shows method=inputframe",
+        check("[2] 1 copper: /fac debug mail shows method=inputframe",
             has(ns.Debug.Build("mail"), "method=inputframe copper=1 "))
         out("      sample, as the harness prints it: money      : " .. moneyLine(ns.Debug.Build("mail")))
     end
@@ -351,7 +351,7 @@ local function run(files)
             ok == true and w.pressSend().money == 500, why)
         check("[4] ...the throw is recorded", has(tostring(ns.Mail.lastMoney.inputErr), "SetCopper exploded"),
             tostring(ns.Mail.lastMoney.inputErr))
-        check("[4] ...and shown in /qm debug mail", has(moneyLine(ns.Debug.Build("mail")), "SetCopper exploded"),
+        check("[4] ...and shown in /fac debug mail", has(moneyLine(ns.Debug.Build("mail")), "SetCopper exploded"),
             moneyLine(ns.Debug.Build("mail")))
     end
 
@@ -484,7 +484,7 @@ local function run(files)
         check("[11] ...the radio is ticked and the input frame holds it",
             w.radio:GetChecked() == true and w.pressSend().money == 4200,
             tostring(w.pressSend().money))
-        check("[11] ...read-back matches (the record /qm debug mail prints)",
+        check("[11] ...read-back matches (the record /fac debug mail prints)",
             ns.Mail.lastMoney.readback == 4200 and ns.Mail.lastMoney.prepared == 4200
             and ns.Mail.lastMoney.method == "inputframe",
             tostring(ns.Mail.lastMoney.readback))

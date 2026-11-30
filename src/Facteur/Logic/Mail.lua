@@ -48,7 +48,7 @@ end
 --- frames are the fallback when the global is absent on this client.
 --- Returns whether an entry point was invoked, and a one-line account of what
 --- it returned (the send-mail clicks return nothing; the cursor is the proof),
---- which /qm debug mail prints.
+--- which /fac debug mail prints.
 local function AttachInto(i)
     local fn = rawget(_G, "ClickSendMailItemButton")
     if type(fn) == "function" then
@@ -138,7 +138,7 @@ local function WantItemID(item)
     return tonumber(item.itemID) or ItemIDFromLink(item.link)
 end
 
--- Why a slot was refused, in the words /qm debug mail prints.
+-- Why a slot was refused, in the words /fac debug mail prints.
 local WHY = {
     empty = "it is empty now",
     other = "it holds a different item now",
@@ -332,7 +332,7 @@ function Mail:FillSummary(steps)
 end
 
 --- Would a fill be allowed right now for a mail to `to`? Read-only: same
---- checks, same order, same wording as the top of Fill, so /qm debug can say
+--- checks, same order, same wording as the top of Fill, so /fac debug can say
 --- "canFill=false reason=..." without touching the mail page.
 function Mail:CanFill(to)
     if self.filling then return false, "already filling a mail" end
@@ -367,7 +367,7 @@ end
 
 --- Fill the Send Mail page for one delivery: { to, items = { {link,...} } }.
 --- Every attempt leaves a record in Mail.lastFill (the slots it tried, what
---- each click left on the cursor, how it ended) for /qm debug mail.
+--- each click left on the cursor, how it ended) for /fac debug mail.
 function Mail:Fill(delivery)
     local name = delivery.to or delivery.name
     local canFill, why = self:CanFill(name)
@@ -396,7 +396,7 @@ function Mail:Fill(delivery)
     ns.Call(nameBox.SetText, nameBox, name)
     local subject = _G.SendMailSubjectEditBox
     if subject then
-        ns.Call(subject.SetText, subject, delivery.subject or "From Quartermaster")
+        ns.Call(subject.SetText, subject, delivery.subject or "From Facteur")
     end
 
     -- QM-010: the caller may put this toon's surplus on the SAME mail (Fill mail
@@ -438,7 +438,7 @@ function Mail:Fill(delivery)
         return true
     end
     -- One mail holds ATTACHMENTS_MAX_SEND stacks; the rest wait for the next
-    -- /qm mail. Subtract any slots already holding attachments so we never
+    -- /fac mail. Subtract any slots already holding attachments so we never
     -- overwrite them.
     local wanted = #items
     local alreadyAttached = Mail:Attached()
@@ -449,7 +449,7 @@ function Mail:Fill(delivery)
         attempt.result = "done: 0 attached (mail full)"
         attempt.attached = 0
         attempt.slotsFilledAfter = alreadyAttached
-        ns.Print(("Send Mail already holds %d/%d attachment(s) - press Send, then /qm mail again.")
+        ns.Print(("Send Mail already holds %d/%d attachment(s) - press Send, then /fac mail again.")
             :format(alreadyAttached, Mail.ATTACHMENTS))
         ApplyMoney()
         return true
@@ -460,7 +460,7 @@ function Mail:Fill(delivery)
     local index, reserved, usedMailSlots = 0, {}, {}
 
     -- Close the record and release the driver. `result` is the outcome line
-    -- /qm debug mail prints.
+    -- /fac debug mail prints.
     local function Finish(result)
         attempt.result = result
         attempt.attached = attached
@@ -488,7 +488,7 @@ function Mail:Fill(delivery)
             if splitBlocked then
                 ns.Print("Free a bag slot to split the remaining stack(s), then press Fill mail again.")
             elseif wanted > #items then
-                ns.Print(("%d more stack(s) did not fit one mail - press Send, then /qm mail again.")
+                ns.Print(("%d more stack(s) did not fit one mail - press Send, then /fac mail again.")
                     :format(wanted - #items))
             end
         end
@@ -744,7 +744,7 @@ end
 --- radio, write the money input frame, read it back. Nothing is sent and no
 --- recipient is set here -- Mail:FillMoney calls it for a money-only mail, and
 --- Mail:Fill calls it so the surplus rides the same Send as the items (QM-010).
---- `rec` is the record /qm debug mail prints (a fresh one when not given);
+--- `rec` is the record /fac debug mail prints (a fresh one when not given);
 --- method = "inputframe" | "setter" | "none". Returns true, or false and why.
 function Mail:MoneyOnMail(copper, rec)
     rec = type(rec) == "table" and rec or { at = ns.Now() }
@@ -803,9 +803,9 @@ end
 --- Fill the Send Mail page with money only: recipient set, amount in the money
 --- input frame, the Send Money radio ticked, nothing sent. The player presses Send.
 --- Mail.lastMoney records the branch taken: method = "inputframe" | "setter" |
---- "none" (/qm debug mail prints it).
+--- "none" (/fac debug mail prints it).
 function Mail:FillMoney(to, copper)
-    -- The record /qm debug prints: what was asked, which path took it.
+    -- The record /fac debug prints: what was asked, which path took it.
     local rec = { at = ns.Now(), to = to, copper = tonumber(copper), method = "none" }
     Mail.lastMoney = rec
     local function refuse(why)
@@ -840,7 +840,7 @@ function Mail:FillMoney(to, copper)
     ns.Call(nameBox.SetText, nameBox, to)
     local subject = _G.SendMailSubjectEditBox
     if subject then
-        ns.Call(subject.SetText, subject, ("Bank float from %s"):format(me or "Quartermaster"))
+        ns.Call(subject.SetText, subject, ("Bank float from %s"):format(me or "Facteur"))
     end
 
     ns.Call("GetSendMailPrice")   -- let the client price the mail before we write it

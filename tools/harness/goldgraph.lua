@@ -11,12 +11,12 @@
 --       colon-call shape survives, no source = no sample.
 --   [2] Gold.History window arithmetic + min/max/avg, Gold.Bucket, Gold.Coin.
 --   [3] GoldGraph.Heights: monotonic, never negative, flat series, no NaN.
---   [4] the player paths: /qm gold graph (and /qm gold still works), the
+--   [4] the player paths: /fac gold graph (and /fac gold still works), the
 --       settings Graph button, the empty state, bars drawn from the rows,
 --       the tooltip, the footer, range chips redraw, nothing in UISpecialFrames,
 --       works without ns.Skin.
 --   [5] events: PLAYER_LOGIN / PLAYER_MONEY / REGEN_ENABLED sample (writing
---       nothing), a finished Fill samples, /qm debug prints the gold and
+--       nothing), a finished Fill samples, /fac debug prints the gold and
 --       goldgraph lines.
 --   [6] QM-046 data: `per` read from the source at sample time, the live row,
 --       total == sum(per) exactly, characters and nothing else in the map, the
@@ -102,7 +102,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
     local tip = _G.GameTooltip
     if tip then
         rawset(tip, "AddLine", nil); rawset(tip, "SetOwner", nil)
@@ -167,7 +167,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -179,7 +179,7 @@ local clock = T0
 local purse = 7777777
 local chat = {}
 
---- QM-046: a fake Syndicator, planted before the addon loads. Quartermaster
+--- QM-046: a fake Syndicator, planted before the addon loads. Facteur
 --- reads it at CALL time (rawget + the API table), so the shape here is the
 --- whole contract: Characters[fullName].money and the two accessors. QM-050: a
 --- retired account-bank purse is planted by `world` on purpose -- see there.
@@ -358,7 +358,7 @@ local function drawnBars()
     return list
 end
 
-local function win() return _G.QuartermasterGoldGraph end
+local function win() return _G.FacteurGoldGraph end
 
 -- ---------------------------------------------------------------------- RUN
 local function run(files)
@@ -550,14 +550,14 @@ local function run(files)
         ns.Settings:Open()
         check("[4] the graph is a PAGE of the one window: built with it, hidden until its tab is picked (QM-032)",
             win() ~= nil and win():IsShown() == false and ns.Tabs.Current() == "settings"
-            and rawget(win(), "__parent") == _G.QuartermasterFrame,
+            and rawget(win(), "__parent") == _G.FacteurFrame,
             tostring(ns.Tabs.Current()) .. "/" .. tostring(win() and rawget(win(), "__parent")))
-        local mainWin = _G.QuartermasterFrame
+        local mainWin = _G.FacteurFrame
 
         -- slash, player path
-        local slash = _G.SlashCmdList.QUARTERMASTER
+        local slash = _G.SlashCmdList.FACTEUR
         local okS = pcall(slash, "gold graph")
-        check("[4] /qm gold graph opens the window on the GOLD tab",
+        check("[4] /fac gold graph opens the window on the GOLD tab",
             okS and win() ~= nil and win():IsShown() == true and mainWin:IsShown() == true
             and ns.Tabs.Current() == "gold", tostring(ns.Tabs.Current()))
         pcall(slash, "gold graph")
@@ -567,20 +567,20 @@ local function run(files)
         check("[4] ...case does not matter", win():IsShown() == true and ns.Tabs.Current() == "gold")
         mainWin:Hide()
 
-        -- the passthrough keeps /qm gold alive (positive control for the hook)
+        -- the passthrough keeps /fac gold alive (positive control for the hook)
         for i in pairs(chat) do chat[i] = nil end
         pcall(slash, "gold")
         local ledger = table.concat(chat, "\n")
-        check("[4] plain /qm gold still reaches the source handler and does not open the graph",
+        check("[4] plain /fac gold still reaches the source handler and does not open the graph",
             has(ledger, "gold across 2 toon(s)") and win():IsShown() == false, ledger)
 
         -- settings button, player path
         ns.Settings:Open()
-        local btn = buttonIn(_G.QuartermasterSettings, "Graph")
+        local btn = buttonIn(_G.FacteurSettings, "Graph")
         check("[4] the settings page carries a Graph button", btn ~= nil)
         local okB = press(btn)
         check("[4] ...and pressing it switches to the GOLD tab", okB and win():IsShown() == true
-            and _G.QuartermasterSettings:IsShown() == false and ns.Tabs.Current() == "gold")
+            and _G.FacteurSettings:IsShown() == false and ns.Tabs.Current() == "gold")
         press(btn)
         check("[4] ...pressing it again keeps GOLD up (a switch, not a toggle; the window closes on its own X)",
             win():IsShown() == true and mainWin:IsShown() == true)
@@ -692,7 +692,7 @@ local function run(files)
         for _, b in ipairs(fb) do if not b.h or b.h ~= b.h or b.h <= 0 or b.h ~= fb[1].h then flatOk = false end end
         check("[4] a flat series draws equal positive bars (no divide by zero)", flatOk, #fb)
 
-        -- ESC: only the /qm window may be registered. QM-028: the settings page
+        -- ESC: only the /fac window may be registered. QM-028: the settings page
         -- and the debug dump left the list (CloseSpecialWindows() hides every
         -- entry, so ESC there used to close them all), and the graph never
         -- joins it -- so the control that the list is real is the main window.
@@ -709,19 +709,19 @@ local function run(files)
         end
         check("[4] the graph window is NOT in UISpecialFrames (one ESC must not close it)",
             not graphInEsc and #esc >= 1, table.concat(esc, ","))
-        check("[4] ...positive control: the /qm window IS registered there", (function()
-            for _, n in ipairs(esc) do if n == "QuartermasterFrame" then return true end end
+        check("[4] ...positive control: the /fac window IS registered there", (function()
+            for _, n in ipairs(esc) do if n == "FacteurFrame" then return true end end
         end)() == true, table.concat(esc, ","))
         check("[4] ...and the settings page is NOT (QM-028: ESC closes the window alone)", (function()
-            for _, n in ipairs(esc) do if n == "QuartermasterSettings" then return false end end
+            for _, n in ipairs(esc) do if n == "FacteurSettings" then return false end end
             return true
         end)(), table.concat(esc, ","))
         local nameless = true
         for _, f in ipairs(frames) do
             local nm = rawget(f, "__name")
-            if nm and nm:find("^QuartermasterGoldGraph") and nm ~= "QuartermasterGoldGraph" then nameless = false end
+            if nm and nm:find("^FacteurGoldGraph") and nm ~= "FacteurGoldGraph" then nameless = false end
         end
-        check("[4] the graph owns exactly one named frame, QuartermasterGoldGraph", nameless)
+        check("[4] the graph owns exactly one named frame, FacteurGoldGraph", nameless)
         win():Hide()
     end
 
@@ -771,9 +771,9 @@ local function run(files)
         check("[5] a gold-only Fill samples the account total (hook in Mail.lua)", okF and taken == 1, taken)
         ns.GoldGraph.Take = realTake
 
-        -- /qm debug
+        -- /fac debug
         local text = ns.Debug.Build()
-        check("[5] /qm debug prints a goldgraph line: samples, oldest age, counters",
+        check("[5] /fac debug prints a goldgraph line: samples, oldest age, counters",
             has(text, "goldgraph  : samples=2/720 oldest=") and has(text, "taken=") and has(text, "window built=false"),
             tostring(text:match("goldgraph  : ([^\n]*)")))
         -- QM-046: the gold section says where the amounts come from. QM-050: the
@@ -985,7 +985,7 @@ local function run(files)
         check("[8] a redraw keeps every toon on the same shade", sameOrder)
 
         -- ---------------------------------------------------------- [9] details
-        local det = _G.QuartermasterGoldDetail
+        local det = _G.FacteurGoldDetail
         check("[9] the gold page has a details section of its own", det ~= nil)
         local function detTexts()
             local acc = {}
@@ -1112,7 +1112,7 @@ local function run(files)
         check("[10] ...and still writes nothing at all", ns.db.gold == nil)
         boot.__scripts.OnEvent(boot, "PLAYER_LOGIN")
         local text = ns.Debug.Build()
-        check("[10] /qm debug prints the character count and the newest breakdown",
+        check("[10] /fac debug prints the character count and the newest breakdown",
             has(text, "total=sum(per) toons=2 per=") and has(text, "Nocturne=")
             and has(text, "Brigid="), tostring(text:match("goldgraph  : ([^\n]*)")))
         check("[10] ...saying the sample total is the sum of per",
@@ -1447,7 +1447,7 @@ local function run(files)
             tostring(GG.Info().ceiling) .. " vs " .. tostring(hiNoHole))
 
         -- the legend says what the mark means, and the layout did not grow
-        local det = _G.QuartermasterGoldDetail
+        local det = _G.FacteurGoldDetail
         local noteFS, noteText = findText(det, "no sample")
         check("[13] the footnote names the gap mark", noteFS ~= nil and noteText == GG.FULL_NOTE,
             tostring(noteText))
@@ -1609,7 +1609,7 @@ local function run(files)
             tostring(topName) .. " / accent " .. tostring(accentName))
 
         -- ---- the per-bar tooltip, its chips, and the details swatches
-        local det = _G.QuartermasterGoldDetail
+        local det = _G.FacteurGoldDetail
         --- name -> the colour its details row swatch wears (a texture immediately
         --- followed by that row's name fontstring, the order BuildPage made them).
         local function detailSwatches()
@@ -1767,7 +1767,7 @@ local function run(files)
             #bars == 2 and chartPer["Amelia"] == 4000000 and chartPer["Brinwen"] == 1000000
             and chartPer["Nocturne"] == 250000, tostring(chartPer["Amelia"]) .. "/" .. #bars)
         check("[15] the title band is their sum", findText(win(), ns.Gold.Coin(5250000)) ~= nil)
-        local det = _G.QuartermasterGoldDetail
+        local det = _G.FacteurGoldDetail
         local function detShown()
             local acc = {}
             for _, t in ipairs(texts(det)) do
@@ -1833,7 +1833,7 @@ local function run(files)
             findText(win(), "9,999g") == nil and ns.Gold.Snapshot().total == 0,
             tostring(ns.Gold.Snapshot().total))
         check("[16] ...and draws no bar and no axis figure", #drawnBars() == 0, #drawnBars())
-        local det = _G.QuartermasterGoldDetail
+        local det = _G.FacteurGoldDetail
         local shown = 0
         for _, t in ipairs(texts(det)) do
             if type(t.text) == "string" and t.text ~= "" and rawget(t.fs, "__shown") ~= false then
@@ -1849,10 +1849,10 @@ local function run(files)
         check("[16] sampling refuses, naming the missing source",
             okS == nil and whyS == "no syndicator", tostring(whyS))
         for i in pairs(chat) do chat[i] = nil end
-        pcall(_G.SlashCmdList.QUARTERMASTER, "gold")
-        check("[16] /qm gold says the same thing instead of a made-up total",
+        pcall(_G.SlashCmdList.FACTEUR, "gold")
+        check("[16] /fac gold says the same thing instead of a made-up total",
             has(table.concat(chat, "\n"), "needs Syndicator"), table.concat(chat, " | "))
-        check("[16] /qm debug says source=off with no characters",
+        check("[16] /fac debug says source=off with no characters",
             has(ns.Debug.Build(), "gold       : source=off toons=0")
             and not has(ns.Debug.Build():lower(), BAND:lower()),
             tostring(ns.Debug.Build():match("gold       : ([^\n]*)")))
@@ -2209,8 +2209,8 @@ local function run(files)
         -- ---- H: the SETTING -- the row, its words, its colour, its save path
         local ns2 = world(files)
         ns2.Settings:Open("gold")
-        local settingsPage = _G.QuartermasterSettings
-        local box = _G.QuartermasterGoldTarget
+        local settingsPage = _G.FacteurSettings
+        local box = _G.FacteurGoldTarget
         check("[19] settings: the GOLD column carries a 'Gold target' box", box ~= nil
             and rawget(box, "__parent") == settingsPage)
         local labelFS, labelText = findText(settingsPage, "Gold target")
@@ -2265,12 +2265,12 @@ local function run(files)
         enter("12g 50s")
         saved = ns2.db.goldTarget
         local ns3 = world(files)
-        ns3.db.goldTarget = saved                     -- QuartermasterDB after the reload
+        ns3.db.goldTarget = saved                     -- FacteurDB after the reload
         ns3.db.goldHistory = series(150000, 190000, 10)
         ns3.Settings:Open("gold")
         check("[19] after a reload: the box rebuilds as '12g 50s' and the reader still answers 125000",
-            _G.QuartermasterGoldTarget:GetText() == "12g 50s" and ns3.Gold.Target() == 125000,
-            tostring(_G.QuartermasterGoldTarget:GetText()) .. "/" .. tostring(ns3.Gold.Target()))
+            _G.FacteurGoldTarget:GetText() == "12g 50s" and ns3.Gold.Target() == 125000,
+            tostring(_G.FacteurGoldTarget:GetText()) .. "/" .. tostring(ns3.Gold.Target()))
         ns3.Tabs.Select("gold")
         check("[19] ...and the chart comes up with the line already drawn",
             #shownDashes(win()) == 108 and shownLabel(win()) ~= nil, #shownDashes(win()))

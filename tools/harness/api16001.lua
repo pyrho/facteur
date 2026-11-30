@@ -64,7 +64,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -72,7 +72,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -173,7 +173,7 @@ end
 local BAGS = { [0] = { 9001, 9002, 9003, 9005 } }
 
 --- Any missingNames key that names an item-info call (that is the counter the
---- player's /qm debug printed as `missing: GetItemInfo(100x)`).
+--- player's /fac debug printed as `missing: GetItemInfo(100x)`).
 local function itemInfoMisses(ns)
     local stats = ns.CallStats()
     local hits = {}
@@ -254,10 +254,10 @@ local function run(files)
             tostring(vest.verdict) .. "/" .. tostring(vest.reason))
 
         -- ================================================================= 9
-        -- /qm debug reads the same state: the scan line counts nothing unknown
+        -- /fac debug reads the same state: the scan line counts nothing unknown
         -- but the one item C_Item.GetItemInfo does not have yet.
         local ok, text, chat = pcall(ns.Debug.Build)
-        check("[9] /qm debug builds over the scanned rows", ok, text)
+        check("[9] /fac debug builds over the scanned rows", ok, text)
         text = ok and text or ""
         check("[9] its scan line says unclassified=0 unknownItemInfo=1",
             has(text, "unclassified=0 unknownItemInfo=1"),
@@ -277,7 +277,7 @@ local function run(files)
     -- ================================================================= 11
     -- Positive control: with no item API at all, the SAME scan records the miss
     -- and leaves every row unclassified. This is the state the player's 0.20.0
-    -- /qm debug printed, and check [5] above is only meaningful next to it.
+    -- /fac debug printed, and check [5] above is only meaningful next to it.
     reset()
     do
         override("C_Item", {})          -- namespaced gone; no bare global either
@@ -293,7 +293,7 @@ local function run(files)
         check("[10] ...and every bag item reads unclassified", unclassified == #BAGS[0],
             unclassified .. "/" .. #BAGS[0])
         local _, debugText = pcall(ns.Debug.Build)
-        check("[10] ...and /qm debug's missing: line shows it",
+        check("[10] ...and /fac debug's missing: line shows it",
             type(debugText) == "string" and has(debugText, "GetItemInfo"),
             tostring(debugText))
     end
@@ -314,7 +314,7 @@ local function run(files)
         check("[11] ...with no item-info miss", #itemInfoMisses(ns) == 0,
             table.concat(itemInfoMisses(ns), ", "))
         -- The card's scan-line requirement: a world where every item resolves
-        -- has nothing unknown, so /qm debug reports zero in both columns.
+        -- has nothing unknown, so /fac debug reports zero in both columns.
         ns.Judge:Verdicts()
         local okD, textD = pcall(ns.Debug.Build)
         check("[11] its scan line says unclassified=0 unknownItemInfo=0 in a fully cached world",

@@ -7,27 +7,27 @@
 #                          poll, the SyncDropTargets calls
 #   * UI/Skin.lua       -- Skin.DropTarget (the accent outline + wash)
 #   * Logic/Debug.lua   -- the curs= field on the sections line
-#   * Quartermaster.toc -- ## Version 0.19.1
+#   * Facteur.toc -- ## Version 0.19.1
 #   * Core/Core.lua     -- ns.version 0.19.1
 # Every overwritten file gets a .bak-0191. Proven by diff (0 differ / 0 missing),
 # the read-back versions, and the full evidence run against the INSTALL dir.
 set -u
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
 export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
-SRC="C:/Users/black/wow-addons/quartermaster/src/Quartermaster"
-DST="C:/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Quartermaster"
+SRC="C:/Users/black/wow-addons/quartermaster/src/Facteur"
+DST="C:/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Facteur"
 BAK="bak-0191"
 HARN="C:/Users/black/wow-addons/quartermaster/tools/harness"
 
 echo "== versions in the tree =="
-grep -h "^## Version" "$SRC/Quartermaster.toc"
+grep -h "^## Version" "$SRC/Facteur.toc"
 grep -h "^ns.version" "$SRC/Core/Core.lua"
 echo "== versions in the install (before) =="
-grep -h "^## Version" "$DST/Quartermaster.toc"
+grep -h "^## Version" "$DST/Facteur.toc"
 grep -h "^ns.version" "$DST/Core/Core.lua"
 
 echo "== back up every file this deploy overwrites =="
-for f in Quartermaster.toc Core/Core.lua Logic/Debug.lua UI/Main.lua UI/Skin.lua; do
+for f in Facteur.toc Core/Core.lua Logic/Debug.lua UI/Main.lua UI/Skin.lua; do
     if [ -f "$DST/$f" ] && ! cmp -s "$SRC/$f" "$DST/$f"; then
         cp "$DST/$f" "$DST/$f.$BAK"
         echo "  backed up $f -> $f.$BAK"
@@ -35,7 +35,7 @@ for f in Quartermaster.toc Core/Core.lua Logic/Debug.lua UI/Main.lua UI/Skin.lua
 done
 
 echo "== copy QM-018's own files =="
-for f in UI/Main.lua UI/Skin.lua Logic/Debug.lua Quartermaster.toc Core/Core.lua; do
+for f in UI/Main.lua UI/Skin.lua Logic/Debug.lua Facteur.toc Core/Core.lua; do
     cp "$SRC/$f" "$DST/$f" && echo "  $f"
 done
 
@@ -46,7 +46,7 @@ echo "  differ=$differ missing=$only"
 grep '^Only in' /tmp/qm018-diff.txt | sed 's/^/    /'
 
 echo "== read the installed version back =="
-grep -h "^## Version" "$DST/Quartermaster.toc"
+grep -h "^## Version" "$DST/Facteur.toc"
 grep -h "^ns.version" "$DST/Core/Core.lua"
 echo "== the installed files carry the feature =="
 grep -c "SyncDropTargets" "$DST/UI/Main.lua" | sed 's/^/  Main.lua SyncDropTargets refs: /'

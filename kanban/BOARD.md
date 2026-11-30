@@ -1,4 +1,8 @@
-# Quartermaster - Kanban
+# Facteur - Kanban
+
+> **0.26.0 renamed the addon** (was Quartermaster). The card ids `QM-NNN` stay as the board's
+> historical record — they are not the addon's name any more. Paths in old cards point at
+> `src/Quartermaster`; the tree is `src/Facteur` since QM-047.
 
 Lanes: **Backlog -> Ready -> Doing -> Review -> Done**. One card per file in
 `kanban/cards/`, named `QM-NNN-slug.md`. Update the lane line inside the card
@@ -34,6 +38,13 @@ The board of record for execution is the Hermes kanban DB (`hermes kanban list`,
 | Done | QM-020e **blocker** fixed: floor/cap skip soulbound, quest, overridden rows | hard | deepseek-v4.1 | t_163ca48c |
 
 ## Shipped
+
+**0.26.0** — rename to **Facteur** (QM-047). Tag `v0.26.0`; installed as
+`Interface/AddOns/Facteur` (the old `AddOns/Quartermaster` folder was moved to
+`backups/QM-047/install-Quartermaster-0.25.5`, not deleted; `SavedVariables/Quartermaster.lua`
+left in place, unread). tree == install, **2346 checks / 0 FAIL on both**, toc 21 files,
+real Lua 5.1 ok=21, lint 0/0, upvalue max 38. No migration: fresh `FacteurDB`; `/fac` and
+`/facteur` only (`/fs`, `/gold`); the old `/qm` is gone.
 
 **0.21.0** — tag `v0.21.0` on `74c3574`, installed with 18 `.bak-0.20.0` backups, tree == install,
 **1565 checks / 0 FAIL on both**, toc 19 files, lint 0/0, upvalue max 38.

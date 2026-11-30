@@ -4,16 +4,16 @@
 
 local _, ns = ...
 
-ns.version = "0.25.5"
+ns.version = "0.26.0"
 
 --- QM-049: what the addon calls itself where the toc ## Title is not read --
 --- the item tooltip's block header. ONE constant: the rename card changes this
 --- line and no other file has to know the name.
 ns.DisplayName = "Facteur"
 
--- The account-wide save. TOC declares QuartermasterDB.
-ns.db = _G.QuartermasterDB or {}
-if not _G.QuartermasterDB then _G.QuartermasterDB = ns.db end
+-- The account-wide save. TOC declares FacteurDB.
+ns.db = _G.FacteurDB or {}
+if not _G.FacteurDB then _G.FacteurDB = ns.db end
 
 -- If the client restores saved variables AFTER this file runs (it does on some
 -- builds), the table above is an orphan: writes land in it, the real database
@@ -21,7 +21,7 @@ if not _G.QuartermasterDB then _G.QuartermasterDB = ns.db end
 -- That silently empties roles/known/overrides every session. ADDON_LOADED is
 -- the guaranteed point, so re-point ns.db there and migrate what we wrote.
 function ns.BindDB()
-    local saved = _G.QuartermasterDB
+    local saved = _G.FacteurDB
     if type(saved) ~= "table" then return false end
     if saved == ns.db then return true end
     local orphan = ns.db
@@ -37,10 +37,10 @@ end
 local binder = CreateFrame("Frame")
 binder:RegisterEvent("ADDON_LOADED")
 binder:SetScript("OnEvent", function(_, _, addon)
-    if addon == "Quartermaster" then ns.BindDB() end
+    if addon == "Facteur" then ns.BindDB() end
 end)
 
-_G.Quartermaster = ns
+_G.Facteur = ns
 
 -- Call a (possibly guarded) WoW global. Accepts a function, a global name as
 -- a string (dotted paths like "C_Container.GetContainerItemInfo" resolve
@@ -56,7 +56,7 @@ local function Resolve(name)
     return type(obj) == "function" and obj or nil
 end
 
--- What ns.Call swallowed, so a silent nil can be found afterwards (/qm debug).
+-- What ns.Call swallowed, so a silent nil can be found afterwards (/fac debug).
 -- `errors` counts calls that threw, `missing` counts calls whose API does not
 -- exist on this client; `ring` keeps the last CALL_RING distinct failures and
 -- `missingNames` how often each absent API was asked for. Bounded on purpose:
@@ -91,7 +91,7 @@ local function CallerOf()
     if type(text) ~= "string" then return nil end
     for line in text:gmatch("[^\r\n]+") do
         if not line:find("Core[\\/]Core%.lua") and not line:find("^%[C%]") then
-            line = line:gsub("Interface[\\/]AddOns[\\/]Quartermaster[\\/]", "")
+            line = line:gsub("Interface[\\/]AddOns[\\/]Facteur[\\/]", "")
             return line:sub(1, 120)
         end
     end
@@ -130,7 +130,7 @@ end
 --- { errors, missing, ring = {{path,msg,n,where}...oldest first}, missingNames }
 function ns.CallStats() return stats end
 
--- Run fn(...) in a pcall without counting its ns.Call failures. /qm debug
+-- Run fn(...) in a pcall without counting its ns.Call failures. /fac debug
 -- reads the addon's own state through this so that looking at the counters
 -- never moves them. Returns pcall's results.
 local function Unmute(ok, ...)
@@ -198,7 +198,7 @@ function ns.PCall(path, ...)
 end
 
 -- Seconds on the client's clock (GetTime), 0 when it is not there. Used to
--- stamp scans and mail attempts so /qm debug can say how old they are.
+-- stamp scans and mail attempts so /fac debug can say how old they are.
 function ns.Now()
     local fn = rawget(_G, "GetTime")
     if type(fn) ~= "function" then return 0 end
@@ -209,7 +209,7 @@ end
 -- Chat line with the QM: prefix so the message throttle never collides.
 function ns.Print(text)
     Call({ "C_ChatInfo.Print", "print" },
-        ("|cff4f8bbdQuartermaster|r %s"):format(type(text) == "string" and text or tostring(text)))
+        ("|cff4f8bbdFacteur|r %s"):format(type(text) == "string" and text or tostring(text)))
 end
 
 -- Plain color helper: "color" is "rrggbbaa".
@@ -260,7 +260,7 @@ end
 -- client can tell us. ns.db.roles keeps the bank key and any older profession
 -- entries are left in place (nothing reads them).
 
---- QM-033: the one way Quartermaster creates a fontstring. Live string font
+--- QM-033: the one way Facteur creates a fontstring. Live string font
 --- handling is UI/Skin.lua's (Skin.Font / Skin.RefreshFonts): the face comes
 --- from EllesmereUI when it is installed and nothing is touched when it is
 --- not. The factory lives HERE, next to ns.CloseButton and for the same

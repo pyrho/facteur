@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """mutate-goldgraph.py -- prove tools/harness/goldgraph.lua is not vacuous (QM-026).
 
-Each mutant copies src/Quartermaster into scratch/qm-mut/goldgraph-<n>, changes
+Each mutant copies src/Facteur into scratch/qm-mut/goldgraph-<n>, changes
 ONE spot (applied with str.replace, bail when the pattern is gone), and runs the
 suite against that copy. CAUGHT means the suite printed a real ``FAIL`` line;
 ``0 PASS / 0 FAIL`` or a LOAD FAILED / SYNTAX error is SUITE-DID-NOT-RUN, never
@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 REPO = r"C:\Users\black\wow-addons\quartermaster"
-SRC = os.path.join(REPO, "src", "Quartermaster")
+SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
@@ -91,12 +91,12 @@ MUTANTS = [
      "richer bars are drawn shorter"),
     ("M15 esc-registered", U,
      "    S.frame = f\n    f:SetSize(W, H)\n",
-     "    S.frame = f\n    ns.EscClose(\"QuartermasterGoldGraph\")   -- MUTANT: one ESC closes the graph\n    f:SetSize(W, H)\n",
+     "    S.frame = f\n    ns.EscClose(\"FacteurGoldGraph\")   -- MUTANT: one ESC closes the graph\n    f:SetSize(W, H)\n",
      "one ESC closes the graph (and the 0.19.5 bug class comes back)"),
     ("M16 slash-not-hooked", U,
      "GoldGraph.HookSlash = HookSlash\nHookSlash()",
      "GoldGraph.HookSlash = HookSlash",
-     "/qm gold graph does nothing"),
+     "/fac gold graph does nothing"),
     ("M17 range-click-no-redraw", U,
      "    S.range = range\n    if S.frame and S.frame:IsShown() then GoldGraph.Draw() end\n",
      "    S.range = range\n",
@@ -116,7 +116,7 @@ MUTANTS = [
     ("M21 debug-line-missing", r"Logic\Debug.lua",
      '{ "gold", GoldSource }, { "goldgraph", GoldGraphLine },',
      '{ "gold", GoldSource },',
-     "/qm debug has no goldgraph line"),
+     "/fac debug has no goldgraph line"),
     ("M22 tooltip-never-hides", U,
      "        TipHide()\n        GameTooltip:Hide()\n    end)",
      "        TipHide()\n    end)",

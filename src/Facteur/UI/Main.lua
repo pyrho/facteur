@@ -1,8 +1,8 @@
 -- UI/Main.lua
--- The Quartermaster window: scans the current toon's bags and lists one
+-- The Facteur window: scans the current toon's bags and lists one
 -- verdict per item (icon, Keep / Mail to <toon> / AH / Vendor / Look, plus the
 -- reason). "Fill mail" pre-fills the game's Send-Mail page for the items that
--- go to one toon. /qm opens it; /qm mail fills the first toon's mail at a
+-- go to one toon. /fac opens it; /fac mail fills the first toon's mail at a
 -- mailbox.
 --
 -- Rows are frames, not bare font strings: each has its own item icon, a
@@ -145,9 +145,9 @@ local dragActive = false            -- true once the drag ghost is up
 local dragRow                       -- the row the active drag started on
 local suppressClick = false         -- a drag already settled this press: its mouse-up is not a click
 local DRAG_PX = 4                   -- a press that moves less than this many px is a click, not a drag
-local lastDrop = "none"             -- what the last drop did (or why it did nothing); /qm debug reads it
+local lastDrop = "none"             -- what the last drop did (or why it did nothing); /fac debug reads it
 local data                          -- the last Analyze() result (what Render draws)
-local layout                        -- what the last Render() drew (tests + /qm debug)
+local layout                        -- what the last Render() drew (tests + /fac debug)
 local warnedNoMail = false          -- the "no mail target" notice is said once
 local mailAutoOpened = false        -- the mailbox put the window up (QM-010): MAIL_CLOSED takes it down
 
@@ -199,7 +199,7 @@ local function Shadow(fs)
 end
 
 local function SetTitle(text)
-    if titleFS then titleFS:SetText(text or "Quartermaster") end
+    if titleFS then titleFS:SetText(text or "Facteur") end
 end
 
 local function Name_of(entry)
@@ -638,7 +638,7 @@ function Main.NextVerdict(entry, current, backwards)
             if to then return "mail", to end
             if not warnedNoMail then
                 warnedNoMail = true
-                ns.Print("no mail target is set, so the chip skips MAIL. Name a toon in Who is who (/qms) to turn it on.")
+                ns.Print("no mail target is set, so the chip skips MAIL. Name a toon in Who is who (/fs) to turn it on.")
             end
         else
             return v
@@ -648,7 +648,7 @@ function Main.NextVerdict(entry, current, backwards)
 end
 
 --- QM-031: the "Mail to..." candidate list is the bank alt plus the names the
---- player has actually used (ns.db.known -- typed once, /qm who, a mail sender).
+--- player has actually used (ns.db.known -- typed once, /fac who, a mail sender).
 --- The profession role entries an older save still carries are NOT read.
 local function MailCandidates()
     local out, seen = {}, {}
@@ -732,7 +732,7 @@ end
 
 -- ------------------------------------------------------------ the numbers
 
---- Run a function without its ns.Call misses moving the /qm debug counters.
+--- Run a function without its ns.Call misses moving the /fac debug counters.
 local function Quiet(fn, ...)
     if type(ns.Silent) == "function" then return ns.Silent(fn, ...) end
     return pcall(fn, ...)
@@ -809,8 +809,8 @@ end
 --- QM-034: quest items are never in any count (the player: "they should never
 --- be shown in QM"), so the filter is unconditional -- there is no setting to
 --- read, and a stale quest-items key in an old save cannot bring them back.
---- The window draws, the summary bar, the mail piles and /qm mail (FillMail)
---- all read this one list, so they cannot disagree; /qm debug walks Judge.last
+--- The window draws, the summary bar, the mail piles and /fac mail (FillMail)
+--- all read this one list, so they cannot disagree; /fac debug walks Judge.last
 --- instead and still shows every row (state truth).
 local function ShownRows(rows)
     if type(rows) ~= "table" then return rows end
@@ -824,7 +824,7 @@ end
 --- QM-017: one display row per itemID per destination. The stacks are summed
 --- (group.total) and counted (group.stacks); the row keeps the first stack's
 --- entry, so its icon, link, name and quality are that item's, once.
---- DISPLAY ONLY. Judge still emits one row per stack, /qm debug still walks every
+--- DISPLAY ONLY. Judge still emits one row per stack, /fac debug still walks every
 --- stack, and Fill re-scans the bags and mails stack by stack -- nothing here
 --- mails, moves, destroys or rescans. Keyed on itemID + verdict + to, so a group
 --- only merges rows that were already going to the same section; muted sections
@@ -1013,7 +1013,7 @@ end
 
 local function EnsureMenu()
     if menu then return menu end
-    menu = CreateFrame("Frame", "QuartermasterMenu", frame, "BackdropTemplate")
+    menu = CreateFrame("Frame", "FacteurMenu", frame, "BackdropTemplate")
     menu:SetSize(210, 10)
     menu:SetFrameLevel((frame:GetFrameLevel() or 1) + 30)
     menu:EnableMouse(true)
@@ -1059,7 +1059,7 @@ OpenKeepPrompt = function(row)
     local entry = row.__entry
     if not entry or not entry.itemID then return end
     if not keepPrompt then
-        keepPrompt = CreateFrame("Frame", "QuartermasterKeepPrompt", frame, "BackdropTemplate")
+        keepPrompt = CreateFrame("Frame", "FacteurKeepPrompt", frame, "BackdropTemplate")
         keepPrompt:SetSize(236, 104)
         keepPrompt:SetFrameLevel((frame:GetFrameLevel() or 1) + 40)
         keepPrompt:EnableMouse(true)
@@ -1080,7 +1080,7 @@ OpenKeepPrompt = function(row)
         hint:SetText("the rest goes to the bank alt")
         ns.PaintText(hint, C.textMuted)
 
-        local box = CreateFrame("EditBox", "QuartermasterKeepCountBox", keepPrompt, "InputBoxTemplate")
+        local box = CreateFrame("EditBox", "FacteurKeepCountBox", keepPrompt, "InputBoxTemplate")
         box:SetSize(70, 20)
         box:SetPoint("TOPLEFT", 10, -46)
         box:SetAutoFocus(false)
@@ -1193,7 +1193,7 @@ function Main.ApplyMinPrompt()
 end
 
 function Main.BuildMinPrompt()
-    local p = CreateFrame("Frame", "QuartermasterMinPrompt", frame, "BackdropTemplate")
+    local p = CreateFrame("Frame", "FacteurMinPrompt", frame, "BackdropTemplate")
     p:SetSize(236, 104)
     p:SetFrameLevel((frame:GetFrameLevel() or 1) + 40)
     p:EnableMouse(true)
@@ -1214,7 +1214,7 @@ function Main.BuildMinPrompt()
     hint:SetText("every character should hold this many")
     ns.PaintText(hint, C.textMuted)
 
-    local box = CreateFrame("EditBox", "QuartermasterMinCountBox", p, "InputBoxTemplate")
+    local box = CreateFrame("EditBox", "FacteurMinCountBox", p, "InputBoxTemplate")
     box:SetSize(70, 20)
     box:SetPoint("TOPLEFT", 10, -46)
     box:SetAutoFocus(false)
@@ -1447,7 +1447,7 @@ local function SyncBulkButtons()
             if inCombat then
                 b.__disabledReason = "Disabled in combat"
             elseif not hasMailTarget then
-                b.__disabledReason = "No mail target configured in Who is who (/qms)"
+                b.__disabledReason = "No mail target configured in Who is who (/fs)"
             else
                 b.__disabledReason = nil
             end
@@ -1596,7 +1596,7 @@ local function OpenBulkMailMenu()
     if #cands == 0 then return end
     if menu then menu:Hide() end
     if not bulkMailMenu then
-        bulkMailMenu = CreateFrame("Frame", "QuartermasterBulkMailMenu", frame, "BackdropTemplate")
+        bulkMailMenu = CreateFrame("Frame", "FacteurBulkMailMenu", frame, "BackdropTemplate")
         bulkMailMenu:SetSize(180, 10)
         bulkMailMenu:SetFrameLevel((frame:GetFrameLevel() or 1) + 35)
         bulkMailMenu:EnableMouse(true)
@@ -1799,7 +1799,7 @@ FinishDrag = function()
         local cands = MailCandidates()
         if #cands == 0 then
             lastDrop = "no target: no mail toon configured"
-            ns.Print("No mail toon is set - name one in Who is who (/qms).")
+            ns.Print("No mail toon is set - name one in Who is who (/fs).")
             return
         end
         if #cands > 1 then
@@ -1814,7 +1814,7 @@ FinishDrag = function()
         local me = ns.PlayerName and ns.PlayerName() or ""
         if type(to) ~= "string" or to == "" or to == "?" or ns.SameToon(to, me) then
             lastDrop = "refused: no valid mail toon (" .. tostring(to) .. ")"
-            ns.Print("That group has no toon to mail to - name one in Who is who (/qms).")
+            ns.Print("That group has no toon to mail to - name one in Who is who (/fs).")
             return
         end
     end
@@ -2008,7 +2008,7 @@ end
 --- The cursor poll frame (the suite drives its OnUpdate by hand).
 Main.DropWatch = function() return cursorWatch end
 
---- What /qm debug prints as curs=…: the drop is invisible in game unless the
+--- What /fac debug prints as curs=…: the drop is invisible in game unless the
 --- debug line says whether the client saw an item on the cursor at all.
 function Main.CursorInfo()
     local id, kind = Main.CursorItemID()
@@ -2317,7 +2317,7 @@ Render = function()
     PaintMailButton(d)
     info.mailButton = mailButton and mailButton.label:GetText() or nil
     -- QM-037: the footer note names the recipient; the button re-states its own
-    -- count. Both are display state (never a verdict), so /qm debug can quote
+    -- count. Both are display state (never a verdict), so /fac debug can quote
     -- exactly what the footer says.
     info.footNote = mailButton and rawget(mailButton, "note") and mailButton.note:GetText() or nil
     info.mailEnabled = mailButton and mailButton:IsEnabled() and true or false
@@ -2352,11 +2352,11 @@ Main.Refresh = Refresh
 --- What the last Render drew: { sections = { {key, verdict, label, to, count,
 --- collapsed} }, rowsShown, matched, filter, muted, summary, empty,
 --- mailButton, footNote, mailEnabled }. nil until the window has drawn once.
---- Read-only, for /qm debug.
+--- Read-only, for /fac debug.
 function Main.LayoutInfo() return layout end
 
 --- True while the mailbox is what put the window up (QM-010). Read-only, for
---- /qm debug; MAIL_CLOSED clears it when it takes the window back down.
+--- /fac debug; MAIL_CLOSED clears it when it takes the window back down.
 function Main.MailboxAutoOpened() return mailAutoOpened and true or false end
 
 --- Fill the Send Mail page for the biggest mail pile (the first Mail section).
@@ -2367,7 +2367,7 @@ function Main.FillMail()
     local rows = {}
     local ok, r = pcall(Judge.Verdicts, Judge)
     if ok and type(r) == "table" then rows = r end
-    -- QM-034: the same filter the window draws with, so /qm mail can never send
+    -- QM-034: the same filter the window draws with, so /fac mail can never send
     -- a quest item the list does not show.
     rows = ShownRows(rows)
     local to = MailTargets(rows)[1]
@@ -2537,7 +2537,7 @@ end
 -- The build. Frames are created once and reused.
 function Main:Build()
     if frame then return frame end
-    frame = CreateFrame("Frame", "QuartermasterFrame", UIParent, "BackdropTemplate")
+    frame = CreateFrame("Frame", "FacteurFrame", UIParent, "BackdropTemplate")
     frame:SetSize(WIN_W, WIN_H)
     frame:SetPoint("CENTER")
     frame:SetMovable(true)
@@ -2615,7 +2615,7 @@ function Main:Build()
     ns.Tabs.Install(frame, HEAD_H)
 
     frame:Hide()
-    ns.EscClose("QuartermasterFrame")
+    ns.EscClose("FacteurFrame")
     return frame
 end
 
@@ -2696,14 +2696,14 @@ function Main.BuildHeader()
     end)
     close:SetScript("OnClick", function() frame:Hide() end)
 
-    titleFS = ns.FontString(frame, "QuartermasterTitle", "OVERLAY", "GameFontHighlightLarge")
+    titleFS = ns.FontString(frame, "FacteurTitle", "OVERLAY", "GameFontHighlightLarge")
     titleFS:SetPoint("LEFT", frame, "TOPLEFT", 16, -HEAD_H / 2)
     titleFS:SetPoint("RIGHT", close, "LEFT", -8, 0)
     titleFS:SetJustifyH("LEFT")
     titleFS:SetWordWrap(false)
     ns.PaintText(titleFS, C.text)
     Shadow(titleFS)
-    titleFS:SetText("Quartermaster")
+    titleFS:SetText("Facteur")
 
     -- QM-013: the version chip sits on the title band, left of the close
     -- button; it never takes a click, so a drag on the band still moves the
@@ -2720,7 +2720,7 @@ function Main.BuildHeader()
     Shadow(hintFS)
 
     -- Summary bar: one live line under the title (written by Render).
-    summaryFS = ns.FontString(frame, "QuartermasterSummary", "OVERLAY", "GameFontNormalSmall")
+    summaryFS = ns.FontString(frame, "FacteurSummary", "OVERLAY", "GameFontNormalSmall")
     summaryFS:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -(HEAD_H + ns.Tabs.H + 7))
     summaryFS:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16, -(HEAD_H + ns.Tabs.H + 7))
     summaryFS:SetHeight(SUM_H - 8)
@@ -2738,7 +2738,7 @@ function Main.BuildFilterRow(px)
     -- Filter row: one name box (live, no Enter needed) + five chips that mute a
     -- group. Muting dims a verdict and files it under "Muted"; it never hides.
     local filterTop = -(HEAD_H + ns.Tabs.H + SUM_H + 4)
-    filterBox = CreateFrame("EditBox", "QuartermasterFilterBox", frame)
+    filterBox = CreateFrame("EditBox", "FacteurFilterBox", frame)
     filterBox:SetSize(180, 22)
     filterBox:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, filterTop)
     filterBox:SetAutoFocus(false)
@@ -2814,7 +2814,7 @@ end
 
 -- Part 4/6: the scrolling list and its empty-state text.
 function Main.BuildList()
-    scroll = CreateFrame("ScrollFrame", "QuartermasterScrollFrame", frame, "UIPanelScrollFrameTemplate")
+    scroll = CreateFrame("ScrollFrame", "FacteurScrollFrame", frame, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -LIST_TOP)
     scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, FOOT_H + 26)
     scroll:EnableMouseWheel(true)
@@ -2827,13 +2827,13 @@ function Main.BuildList()
         self:SetVerticalScroll(target)
     end)
 
-    content = CreateFrame("Frame", "QuartermasterScrollContent", scroll)
+    content = CreateFrame("Frame", "FacteurScrollContent", scroll)
     content:SetSize(CONTENT_W, 100)
     scroll:SetScrollChild(content)
     pcall(StyleScrollBar, scroll)
 
     -- Empty states live in the content area (Render writes them).
-    emptyFS = ns.FontString(content, "QuartermasterEmpty", "OVERLAY", "GameFontNormal")
+    emptyFS = ns.FontString(content, "FacteurEmpty", "OVERLAY", "GameFontNormal")
     emptyFS:SetPoint("TOP", content, "TOP", 0, -36)
     emptyFS:SetWidth(CONTENT_W - 60)
     emptyFS:SetJustifyH("CENTER")
@@ -2847,7 +2847,7 @@ end
 -- Part 5/6: the bulk action bar (QM-009).
 function Main.BuildBulkBar(px)
     -- Bulk action bar: appears above the footer buttons when >= 1 item is selected.
-    bulkBar = CreateFrame("Frame", "QuartermasterBulkBar", frame)
+    bulkBar = CreateFrame("Frame", "FacteurBulkBar", frame)
     bulkBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", px, FOOT_H)
     bulkBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -px, FOOT_H)
     bulkBar:SetHeight(BULK_H)
@@ -3146,7 +3146,7 @@ function Main.BuildFooter(px)
 
     -- The mail summary, right aligned. Pinned between the ghost's right edge and
     -- the footer's right edge, so no count on the CTA can ever push into it.
-    local note = ns.FontString(footer, "QuartermasterFooterNote", "OVERLAY", "GameFontNormalSmall")
+    local note = ns.FontString(footer, "FacteurFooterNote", "OVERLAY", "GameFontNormalSmall")
     note:SetPoint("LEFT", refreshButton, "RIGHT", 12, 0)
     note:SetPoint("RIGHT", footer, "RIGHT", -16, 0)
     note:SetJustifyH("RIGHT")
@@ -3156,7 +3156,7 @@ function Main.BuildFooter(px)
     rawset(mailButton, "note", note)
 end
 
--- /qm test : run the addon against the live game and report PASS/FAIL to
+-- /fac test : run the addon against the live game and report PASS/FAIL to
 -- chat, plus one diagnostics line per suspect API. Everything is guarded so
 -- one bad call can't stop the rest.
 local function RunTest()
@@ -3278,9 +3278,9 @@ local function RunTest()
 end
 
 -- Slash commands.
-SLASH_QUARTERMASTER1, SLASH_QUARTERMASTER2 = "/qm", "/quartermaster"
-SlashCmdList.QUARTERMASTER = function(msg)
-    local raw = msg or ""        -- keeps the case of a typed name (/qm who Bob)
+SLASH_FACTEUR1, SLASH_FACTEUR2 = "/fac", "/facteur"
+SlashCmdList.FACTEUR = function(msg)
+    local raw = msg or ""        -- keeps the case of a typed name (/fac who Bob)
     msg = raw:lower()
     if msg:match("^mail") then
         Main.FillMail()
@@ -3291,7 +3291,7 @@ SlashCmdList.QUARTERMASTER = function(msg)
         if not ok then ns.Print("test crashed: " .. tostring(err)) end
         return
     end
-    -- /qm rescan -- a forced pass over the bags (QM-014: the footer button is
+    -- /fac rescan -- a forced pass over the bags (QM-014: the footer button is
     -- gone; the window already scans when it opens, this is for a window that is
     -- already up).
     if msg:match("^rescan") then
@@ -3300,19 +3300,19 @@ SlashCmdList.QUARTERMASTER = function(msg)
         ns.Print(("rescanned: %d stack(s) in the bags"):format(data and data.total or 0))
         return
     end
-    -- /qm gold       -- the ledger of every character's purse
-    -- /qm gold send  -- fill the mail with this toon's excess for the bank alt
+    -- /fac gold       -- the ledger of every character's purse
+    -- /fac gold send  -- fill the mail with this toon's excess for the bank alt
     if msg:match("^gold") then
         if msg:match("send") then
             local ok, why = ns.Gold:MailExcess()
             if not ok then ns.Print(why or "couldn't fill the mail") end
             return
         end
-        -- QM-046: the amounts come from Syndicator; Quartermaster keeps none of
+        -- QM-046: the amounts come from Syndicator; Facteur keeps none of
         -- its own, so there is nothing to fall back to when it is absent.
         local snap = ns.Gold.Snapshot()
         if not snap.ok then
-            ns.Print("gold across toons needs Syndicator - Quartermaster keeps no amount of its own")
+            ns.Print("gold across toons needs Syndicator - Facteur keeps no amount of its own")
             return
         end
         ns.Print((("gold across %d toon(s): %s total (Syndicator)"):format(
@@ -3334,7 +3334,7 @@ SlashCmdList.QUARTERMASTER = function(msg)
         if ns.Settings and ns.Settings.Open then ns.Settings:Open() end
         return
     end
-    -- /qm who <Name>  -- teach the settings autocomplete a toon it has not seen.
+    -- /fac who <Name>  -- teach the settings autocomplete a toon it has not seen.
     -- Matched against the RAW text: the whole message is lower-cased for the
     -- command words, and storing "bob" for "Bob" leaked into the autocomplete and
     -- the mail-target list (0.19.5).
@@ -3361,10 +3361,10 @@ SlashCmdList.QUARTERMASTER = function(msg)
         ns.Print(#names .. " toon(s): " .. table.concat(names, ", "))
         return
     end
-    -- /qm debug          -- the full state dump (chat + copy window)
-    -- /qm debug mail     -- the dump plus the last Fill() attempt
-    -- /qm debug settings -- what the settings window and autocomplete really got
-    -- /qm debug open     -- same, forcing the autocomplete open
+    -- /fac debug          -- the full state dump (chat + copy window)
+    -- /fac debug mail     -- the dump plus the last Fill() attempt
+    -- /fac debug settings -- what the settings window and autocomplete really got
+    -- /fac debug open     -- same, forcing the autocomplete open
     if msg:match("^debug") then
         if ns.Debug and ns.Debug.Slash then
             ns.Debug.Slash(msg:match("^debug%s*(.-)%s*$"))
@@ -3373,7 +3373,7 @@ SlashCmdList.QUARTERMASTER = function(msg)
         end
         return
     end
-    -- /qm clear -- drop every manual classification
+    -- /fac clear -- drop every manual classification
     if msg:match("^clear") then
         -- Both manual layers: the per-item verdicts AND the "Keep N here" caps.
         -- Clearing only the first let the caps keep mailing the surplus away after

@@ -3,12 +3,12 @@ set -u
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
 export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
 H=/c/Users/black/wow-addons/quartermaster/tools/harness
-R="${1:-C:/Users/black/wow-addons/quartermaster/src/Quartermaster}"
+R="${1:-C:/Users/black/wow-addons/quartermaster/src/Facteur}"
 OUT="${2:-/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/gate.txt}"
 : > "$OUT"
 cd "$H" || exit 2
 total_p=0; total_f=0
-for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 qm020a qm020b ux4 api16001 qm021 qm022 qm029 prices goldgraph tabs font euitheme ctafit tooltip; do
+for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 qm020a qm020b ux4 api16001 qm021 qm022 qm029 prices goldgraph tabs font euitheme ctafit tooltip identity; do
   node run.js "$R" harness.lua "$s.lua" > "$OUT.$s" 2>&1
   p=$(grep -c '^PASS' "$OUT.$s"); f=$(grep -c '^FAIL' "$OUT.$s")
   printf '%s ok=%s fail=%s\n' "$s" "$p" "$f" >> "$OUT"

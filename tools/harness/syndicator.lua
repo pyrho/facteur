@@ -8,7 +8,7 @@
 --       stocked]", the verdict/reason/to are unchanged, the row widget draws the
 --       hint, and no ns.Call error or miss was recorded.
 --   [2] Syndicator absent -> no hint at all, Status() == "off" AND the ns.Call
---       counters stay at zero (a hint must never move /qm debug's numbers).
+--       counters stay at zero (a hint must never move /fac debug's numbers).
 --   [3] Syndicator's API throws -> silent degrade: no hint, no throw, counters
 --       still zero, Status() still reports the API as present.
 --   [4] The 2x rule is the boundary: held = 2x send hints, held = 2x send - 1
@@ -70,7 +70,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local made = {}
@@ -86,7 +86,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -301,11 +301,11 @@ local function run(files)
             and clothRowWidget.reason:GetText() == "You set this",
             clothRowWidget and clothRowWidget.reason:GetText())
 
-        -- The /qm debug paste carries it too.
+        -- The /fac debug paste carries it too.
         local dbg = ns.Debug.Build()
-        check("[1] /qm debug rows prints the hint after the reason",
+        check("[1] /fac debug rows prints the hint after the reason",
             has(dbg, "You set this Coppergate has 40 [already stocked]"), "no hint in the verdicts section")
-        check("[1] /qm debug mail says synd=on", has(dbg, "synd=on"), "no synd= line")
+        check("[1] /fac debug mail says synd=on", has(dbg, "synd=on"), "no synd= line")
     end
 
     -- ================================================================== 2
@@ -338,7 +338,7 @@ local function run(files)
             ns.Synd.Held("Coppergate", 2589) == nil
             and ns.CallStats().missingNames["Syndicator.API.GetInventoryInfoByItemID"] == nil,
             ns.CallStats().missing)
-        check("[2] /qm debug mail says synd=off", has(ns.Debug.Build(), "synd=off"), "no synd= line")
+        check("[2] /fac debug mail says synd=off", has(ns.Debug.Build(), "synd=off"), "no synd= line")
     end
 
     -- ================================================================== 3

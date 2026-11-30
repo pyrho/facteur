@@ -12,7 +12,7 @@
 import os, shutil, subprocess, sys
 
 REPO = "C:/Users/black/wow-addons/quartermaster"
-SRC = REPO + "/src/Quartermaster"
+SRC = REPO + "/src/Facteur"
 AFTER = REPO + "/tools/harness"
 SCR = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch"
 OUT = SCR + "/qm020f/mut"

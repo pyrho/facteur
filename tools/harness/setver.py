@@ -8,7 +8,7 @@ import re
 import sys
 
 root, version = sys.argv[1], sys.argv[2]
-toc = root + "/Quartermaster.toc"
+toc = root + "/Facteur.toc"
 core = root + "/Core/Core.lua"
 
 toc_text = open(toc, encoding="utf-8").read()

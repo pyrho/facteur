@@ -1,13 +1,13 @@
-# tools/harness -- Quartermaster test runner
+# tools/harness -- Facteur test runner
 
 Copied (2026-11-29) from the QM-006 scratch harness so the evidence commands on the cards
 run from the repo. Nothing here touches the game install.
 
     cd tools/harness
     export NODE_PATH=<dir containing node_modules with fengari + luaparse>
-    node check.js  <repo>/src/Quartermaster                       # parse, Lua 5.1 (luaparse) + compile-limit counter
-    node run.js    <repo>/src/Quartermaster harness.lua autocomplete.lua   # behaviour (fengari = Lua 5.3)
-    bash runall.sh [<repo>/src/Quartermaster]                     # everything below, with PASS/FAIL counts
+    node check.js  <repo>/src/Facteur                       # parse, Lua 5.1 (luaparse) + compile-limit counter
+    node run.js    <repo>/src/Facteur harness.lua autocomplete.lua   # behaviour (fengari = Lua 5.3)
+    bash runall.sh [<repo>/src/Facteur]                     # everything below, with PASS/FAIL counts
 
 - **Lua 5.1 compile limits (QM-009 round 2 / QM-011).** fengari is Lua 5.3 and never enforces the limits the
   WoW client does (60 upvalues per function, 200 active locals), so 148/0 green once shipped a `UI/Main.lua`
@@ -26,28 +26,28 @@ run from the repo. Nothing here touches the game install.
 
 - `harness.lua`: strict WoW API stub + module wiring/routing checks.
 - `autocomplete.lua`: the behaviour suite (replaces RUN; includes the gold / per-toon keep checks).
-- `debug.lua`: the `/qm debug` suite (QM-006; replaces RUN, so run it on its own):
-  `node run.js <repo>/src/Quartermaster harness.lua debug.lua`
+- `debug.lua`: the `/fac debug` suite (QM-006; replaces RUN, so run it on its own):
+  `node run.js <repo>/src/Facteur harness.lua debug.lua`
 - `mailmoney.lua`: the mail money path (QM-007; replaces RUN, run it on its own):
-  `node run.js <repo>/src/Quartermaster harness.lua mailmoney.lua`. It models the Send Mail page from
+  `node run.js <repo>/src/Facteur harness.lua mailmoney.lua`. It models the Send Mail page from
   Forever's Blizzard source (`MoneyInputFrame_*`, the Send Money / C.O.D. radios, and `pressSend()`, a
   transliteration of `SendMailButtonMixin:OnClick`), so it reports what Send would mail, not what the
   addon believes it set.
 - `ux1.lua`: the grouped window (QM-008; replaces RUN, run it on its own):
-  `node run.js <repo>/src/Quartermaster harness.lua ux1.lua`. Every scenario loads the addon into a fresh
+  `node run.js <repo>/src/Facteur harness.lua ux1.lua`. Every scenario loads the addon into a fresh
   namespace over a fake bag world, then wraps `CreateFrame` so the strict stub's blind spots can be read:
   vertex colours, alpha, size, anchor points and who created which frame. It drives the real handlers
   (`OnClick` on a chip / header, `OnTextChanged` on the filter box) and reads what was drawn, the way
   `debug.lua` does. Only the pure cycle-order checks call `Main.NextVerdict` directly.
 - `splitstack.lua`: keep-cap stack splitting (QM-004; replaces RUN, run it on its own):
-  `node run.js <repo>/src/Quartermaster harness.lua splitstack.lua`. Models Forever's container, split,
+  `node run.js <repo>/src/Facteur harness.lua splitstack.lua`. Models Forever's container, split,
   cursor, bag-family, and `GetSendMailItem` / `ClickSendMailItemButton` mechanics (including delayed split
   settling, no-free-slot abort, oversized attachment pullback, and combat/close-mailbox guards), plus the
   "1x Silk Cloth skipped" reproduction (an item that lives only in the reagent bag, bag 5; the old finder
   looked in bags 0-4) and the skip reasons (locked stack, absent stack, slot now holds another item).
   `mutate-split.sh <fresh-tag>` breaks one line of `Judge.lua` / `Mail.lua` per copy (19 mutants, all caught).
 - `ux2.lua`: multi-select, the bulk bar, `ns.ApplyVerdict` and drag-and-drop (QM-009; replaces RUN, run it
-  on its own): `node run.js <repo>/src/Quartermaster harness.lua ux2.lua`. Drives the real handlers
+  on its own): `node run.js <repo>/src/Facteur harness.lua ux2.lua`. Drives the real handlers
   (`OnMouseDown`/`OnMouseUp` on a row, `OnClick` on a bulk button, `OnDragStart`/`OnDragStop`, `OnKeyDown` on
   the window) with the cursor (`GetCursorPosition`), modifier keys, `InCombatLockdown` and "what is under
   the mouse" (`GetMouseFoci`, or the legacy `GetMouseFocus`) stubbed, and spies on `Judge:SetOverride`,

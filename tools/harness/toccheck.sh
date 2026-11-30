@@ -1,22 +1,36 @@
 #!/bin/bash
-# toccheck.sh -- Quartermaster.toc and the tree must agree, both ways.
+# toccheck.sh -- Facteur.toc and the tree must agree, both ways.
 #
 #   1. every file the toc loads exists on disk  -> a toc line naming a missing
 #      file stops the WHOLE addon from loading in the client (not just that file);
 #   2. every .lua in the tree is loaded by the toc -> an unlisted file is dead
-#      code that ships and never runs.
+#      code that ships and never runs;
+#   3. the toc's IDENTITY matches the folder (QM-047): <Folder>/<Folder>.toc,
+#      ## Title: <Folder>, ## SavedVariables: <Folder>DB. WoW names the saved
+#      file after the folder and the global after the toc line, so a mismatch
+#      silently orphans the database.
 #
 # Usage:  bash tools/harness/toccheck.sh [src dir]
-#         (default: the repo's src/Quartermaster)
+#         (default: the repo's src/Facteur)
 # Exit:   0 = agree, 1 = at least one mismatch, 2 = no toc found.
 # Cheap and offline: reads two sets of names, no game files, no node.
 set -u
 
-DIR="${1:-$(cd "$(dirname "$0")/../../src/Quartermaster" && pwd)}"
-TOC="$DIR/Quartermaster.toc"
+DIR="${1:-$(cd "$(dirname "$0")/../../src/Facteur" && pwd)}"
+DIR="${DIR%/}"
+BASE="$(basename "$DIR")"
+TOC="$DIR/$BASE.toc"
 [ -f "$TOC" ] || { echo "FAIL  no toc at $TOC"; exit 2; }
 
 bad=0
+
+# 0. identity: folder name, toc file name, title and saved-variables global
+TITLE="$(sed -n 's/^## Title:[[:space:]]*//p' "$TOC" | head -1 | tr -d '\r')"
+SAVED="$(sed -n 's/^## SavedVariables:[[:space:]]*//p' "$TOC" | head -1 | tr -d '\r')"
+[ "$TITLE" = "$BASE" ] \
+    || { echo "FAIL  ## Title: '$TITLE' does not match the folder '$BASE'"; bad=1; }
+[ "$SAVED" = "${BASE}DB" ] \
+    || { echo "FAIL  ## SavedVariables: '$SAVED' is not '${BASE}DB' (folder-derived)"; bad=1; }
 
 # 1. listed -> present on disk
 while IFS= read -r line; do
@@ -36,6 +50,6 @@ while IFS= read -r f; do
 done < <(find "$DIR" -name '*.lua' | sort)
 
 if [ "$bad" = 0 ]; then
-    echo "OK    toc: $(grep -c '\.lua$' "$TOC") files listed, every one on disk, every .lua listed"
+    echo "OK    toc: $BASE.toc, Title/SavedVariables identity, $(grep -c '\.lua$' "$TOC") files listed, every one on disk, every .lua listed"
 fi
 exit "$bad"

@@ -62,14 +62,14 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 local function loadFresh(files)
     local ns = {}
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -382,7 +382,7 @@ local function run(files)
         check("[1] chat prints 1 attached for Coppergate", w.chatHas("1 attached for Coppergate"))
 
         local dbg = ns.Debug.Build("mail")
-        check("[1] /qm debug mail reports split 27 -> bag 0 slot 2 and done: 1 attached",
+        check("[1] /fac debug mail reports split 27 -> bag 0 slot 2 and done: 1 attached",
             has(dbg, "split 27 -> bag 0 slot 2") and has(dbg, "result     : done: 1 attached"), dbg)
 
         -- After player presses Send, bags contain strictly 20 kept.
@@ -546,7 +546,7 @@ local function run(files)
             ns.Mail.filling == false and ns.CallStats().errors == 0)
         check("[6] user told to free a bag slot",
             w.chatHas("Need a free bag slot to split a stack"))
-        check("[6] /qm debug mail explains why",
+        check("[6] /fac debug mail explains why",
             has(ns.Debug.Build("mail"), "no free bag slot to split stack"))
     end
 
@@ -718,7 +718,7 @@ local function run(files)
         check("[9c] locked stack: skipped, and the reason says locked at bag 0 slot 1",
             w.attached[1] == nil and has(st.result, "bag 0 slot 1") and has(st.result, "locked")
             and has(st.result, "skipped"), st.result)
-        check("[9c] chat says why it skipped; /qm debug mail prints the same reason",
+        check("[9c] chat says why it skipped; /fac debug mail prints the same reason",
             w.chatHas("Skipped") and w.chatHas("locked") and has(ns.Debug.Build("mail"), "locked"))
         -- Same item, but absent altogether: the reason lists the bags searched.
         w.bags[0].slots[1] = nil

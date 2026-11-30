@@ -3,7 +3,7 @@
 
 QM-033: QM's text is re-fonted into EllesmereUI's face (Skin.Font), the
 per-module key wins, and the EUI skin replay re-applies it. Each mutant copies
-src/Quartermaster into scratch/qm-mut/qm033-<n>, changes ONE thing, and runs
+src/Facteur into scratch/qm-mut/qm033-<n>, changes ONE thing, and runs
 font.lua (the suite that owns the promise) against that copy. A mutant counts
 as CAUGHT only when a real ``FAIL`` line naming the expected check appears;
 ``0 PASS / 0 FAIL`` is SUITE-DID-NOT-RUN and a pattern that no longer exists is
@@ -21,7 +21,7 @@ import subprocess
 import sys
 
 REPO = r"C:\Users\black\wow-addons\quartermaster"
-SRC = os.path.join(REPO, "src", "Quartermaster")
+SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"

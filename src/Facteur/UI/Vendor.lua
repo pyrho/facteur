@@ -1,7 +1,7 @@
 -- UI/Vendor.lua
--- QM-019: the vendor side panel. While a merchant is open, Quartermaster
+-- QM-019: the vendor side panel. While a merchant is open, Facteur
 -- opens a small panel beside the vendor's own window and lists ONLY what the
--- scan classifies as `vendor`: one row per item (stacks grouped, like /qm),
+-- scan classifies as `vendor`: one row per item (stacks grouped, like /fac),
 -- what the whole pile is worth to the vendor, and the reason it was judged.
 --
 -- Clicking a row sells ONE stack to the vendor.
@@ -33,7 +33,7 @@
 --     open"; the second open drew a warm cache. ITEM_DATA_LOAD_RESULT (payload
 --     itemID, success -- wow_api_event_search, flavor forever) is the client
 --     saying an item just landed; the boot frame below coalesces those into ONE
---     rescan + redraw, for this panel and for /qm.
+--     rescan + redraw, for this panel and for /fac.
 --   * MERCHANT_SHOW can arrive before the client has laid the merchant window
 --     out, so its rectangle is nil or 0x0 for a frame or two. The panel parks at
 --     the screen edge then and a bounded OnUpdate retry re-places it the moment
@@ -63,7 +63,7 @@ if ns.Skin and type(ns.Skin.T) == "table" then
 end
 
 local PANEL_W = 300
-local ROW_H = 30               -- name line + the subtext line (same as /qm)
+local ROW_H = 30               -- name line + the subtext line (same as /fac)
 local ROW_GAP = 2
 local HEAD_H = 30
 local FOOT_H = 22
@@ -71,7 +71,7 @@ local LIST_MAX = 380           -- the list scrolls past this height
 local PAD = 10                 -- inset of a row from the panel edge
 local GAP = 8                  -- between the vendor's window and this panel
 local QUEUE_DELAY = 0.25       -- BAG_UPDATE bursts collapse into one redraw
-local COUNT_HEX = "|cffa2a5a9" -- the dim tone /qm uses after a name
+local COUNT_HEX = "|cffa2a5a9" -- the dim tone /fac uses after a name
 
 local frame, scroll, content, titleFS, subFS, hintFS, emptyFS
 local pool = {}                -- row buttons, reused
@@ -80,7 +80,7 @@ local refreshQueued = false
 local RETRY_TICKS = 60         -- QM-024: ~1s of frames to wait for the merchant's real rect
 
 -- What the panel last drew, and what the last sale did. Read-only, for
--- /qm debug: a paste has to say what the panel thinks it is doing.
+-- /fac debug: a paste has to say what the panel thinks it is doing.
 local state = { rows = {}, shown = false, side = nil, lastSale = nil, sold = 0,
     lastKeep = nil, kept = 0 }
 
@@ -165,7 +165,7 @@ end
 -- ------------------------------------------------------------------ the list
 
 --- Everything the scan classifies `vendor`, one row per itemID with its stacks
---- summed -- the same rows /qm draws in its Vendor section. A keep, quest or
+--- summed -- the same rows /fac draws in its Vendor section. A keep, quest or
 --- soulbound-upgrade row is not here: the verdict decides, never this file.
 function Vendor.Collect()
     local out, byID = {}, {}
@@ -205,7 +205,7 @@ end
 
 local function Build()
     if frame then return frame end
-    frame = CreateFrame("Frame", "QuartermasterVendorPanel", UIParent)
+    frame = CreateFrame("Frame", "FacteurVendorPanel", UIParent)
     frame:SetSize(PANEL_W, panelH)
     frame:SetFrameStrata("DIALOG")
     frame:SetToplevel(true)
@@ -260,7 +260,7 @@ local function Build()
     subFS:SetNonSpaceWrap(false)
     ns.PaintText(subFS, C.textMuted)
 
-    scroll = CreateFrame("ScrollFrame", "QuartermasterVendorScroll", frame)
+    scroll = CreateFrame("ScrollFrame", "FacteurVendorScroll", frame)
     scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -(HEAD_H + 1))
     scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, FOOT_H + 1)
     scroll:EnableMouseWheel(true)
@@ -276,7 +276,7 @@ local function Build()
         self:SetVerticalScroll(at)
     end)
 
-    content = CreateFrame("Frame", "QuartermasterVendorContent", scroll)
+    content = CreateFrame("Frame", "FacteurVendorContent", scroll)
     content:SetSize(PANEL_W - 2 * PAD, 1)
     scroll:SetScrollChild(content)
 
@@ -374,7 +374,7 @@ local function RowAt(i)
     -- The only place the addon ever sells: the player's click, on this row.
     row:SetScript("OnMouseDown", function()
         -- Diagnostic: fires before any game logic, so a dead click is visible
-        -- in /qm debug even if OnClick itself never runs. Both buttons count.
+        -- in /fac debug even if OnClick itself never runs. Both buttons count.
         state.clicks = (state.clicks or 0) + 1
     end)
     -- QM-025: the button decides. Right = keep (a player override, SavedVariables
@@ -402,7 +402,7 @@ end
 
 --- Where the panel goes, right now: beside the vendor's own window -- right if
 --- there is room on screen, else left -- clamped to the screen, and moved to the
---- other side when the chosen one would sit on top of the /qm window. It never
+--- other side when the chosen one would sit on top of the /fac window. It never
 --- overlaps the vendor's item list, because it is anchored outside its frame.
 --- Idempotent and cheap: Draw() calls it, and so does the retry tick.
 local function PlaceNow()
@@ -443,8 +443,8 @@ local function PlaceNow()
     local side = fits("RIGHT") and "RIGHT" or (fits("LEFT") and "LEFT" or "RIGHT")
     local other = (side == "RIGHT") and "LEFT" or "RIGHT"
 
-    -- Never cover /qm when it is open: take the other side if it is free.
-    local mainFrame = rawget(_G, "QuartermasterFrame")
+    -- Never cover /fac when it is open: take the other side if it is free.
+    local mainFrame = rawget(_G, "FacteurFrame")
     local main = nil
     if mainFrame and (type(mainFrame.IsShown) ~= "function" or mainFrame:IsShown()) then
         main = Rect(mainFrame)
@@ -592,7 +592,7 @@ local function CacheRun()
     if frame and frame:IsShown() then Vendor.Draw() end
     local Main = ns.Main
     -- Main.Refresh re-scans and redraws only when its own window is up, so a
-    -- cold cache settles in /qm without a second open and without a cost when
+    -- cold cache settles in /fac without a second open and without a cost when
     -- the window is closed.
     if type(Main) == "table" and type(Main.Refresh) == "function" then Main.Refresh() end
 end
@@ -695,7 +695,7 @@ end
 --- row has to leave the panel NOW, because a client-side override fires no
 --- BAG_UPDATE and nothing else would redraw. No client call at all -- it only
 --- writes SavedVariables, so it is safe in combat (the tooltip says so).
---- Undo: /qm -> the row's menu -> "Automatic again".
+--- Undo: /fac -> the row's menu -> "Automatic again".
 function Vendor:KeepRow(row)
     local itemID = type(row) == "table" and rawget(row, "__itemID") or nil
     if not itemID then
@@ -756,7 +756,7 @@ function Vendor:Close()
     return true
 end
 
---- Read-only, for /qm debug.
+--- Read-only, for /fac debug.
 function Vendor.Info()
     return {
         shown = (frame and frame:IsShown()) and true or false,

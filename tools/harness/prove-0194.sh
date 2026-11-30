@@ -5,7 +5,7 @@
 set -u
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
 export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
-SRC="/c/Users/black/wow-addons/quartermaster/src/Quartermaster"
+SRC="/c/Users/black/wow-addons/quartermaster/src/Facteur"
 H="/c/Users/black/wow-addons/quartermaster/tools/harness"
 MUT="/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm-mut"
 mkdir -p "$MUT"
@@ -33,14 +33,14 @@ PY
 mkcopy() {
     rm -rf "$MUT/$1"
     mkdir -p "$MUT/$1"
-    cp -r "$SRC" "$MUT/$1/Quartermaster"
+    cp -r "$SRC" "$MUT/$1/Facteur"
 }
 
 echo "== A: vendor header anchored to the panel bottom (the old line) =="
 mkcopy a
-python "$(cygpath -m "$MUT/a.py")" "$(cygpath -m "$MUT/a/Quartermaster")"
+python "$(cygpath -m "$MUT/a.py")" "$(cygpath -m "$MUT/a/Facteur")"
 cd "$H" || exit 2
-if node run.js "$(cygpath -m "$MUT/a/Quartermaster")" harness.lua qm019.lua 2>&1 \
+if node run.js "$(cygpath -m "$MUT/a/Facteur")" harness.lua qm019.lua 2>&1 \
     | grep '^FAIL' | grep -q 'header hit-area'; then
     echo "   CAUGHT   qm019 [1] header hit-area"
 else
@@ -49,8 +49,8 @@ fi
 
 echo "== B: GetProfessionInfo unpacked with six names (the old line) =="
 mkcopy b
-python "$(cygpath -m "$MUT/b.py")" "$(cygpath -m "$MUT/b/Quartermaster")"
-if node run.js "$(cygpath -m "$MUT/b/Quartermaster")" harness.lua 2>&1 \
+python "$(cygpath -m "$MUT/b.py")" "$(cygpath -m "$MUT/b/Facteur")"
+if node run.js "$(cygpath -m "$MUT/b/Facteur")" harness.lua 2>&1 \
     | grep '^FAIL' | grep -q 'professions from the client'; then
     echo "   CAUGHT   harness 'reads this character's professions from the client'"
 else

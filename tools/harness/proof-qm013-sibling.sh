@@ -7,8 +7,8 @@ export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scra
 S=/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm013-proof3
 rm -rf "$S" 2>/dev/null
 mkdir -p "$S"
-cp -r /c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm013-proof2/Quartermaster "$S/Quartermaster"
-python3 - "$S/Quartermaster/Logic/Gold.lua" <<'PY'
+cp -r /c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm013-proof2/Facteur "$S/Facteur"
+python3 - "$S/Facteur/Logic/Gold.lua" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
@@ -20,7 +20,7 @@ open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
 print("reverted QM-014's hint string in the copy only")
 PY
 cd /c/Users/black/wow-addons/quartermaster/tools/harness || exit 2
-P="$(cygpath -m "$S/Quartermaster")"
+P="$(cygpath -m "$S/Facteur")"
 out="$(node run.js "$P" harness.lua autocomplete.lua 2>&1)"
 echo "== autocomplete.lua :: PASS=$(printf '%s\n' "$out" | grep -c '^PASS') FAIL=$(printf '%s\n' "$out" | grep -c '^FAIL')"
 out="$(node run.js "$P" harness.lua ux3.lua 2>&1)"

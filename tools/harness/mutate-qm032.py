@@ -2,7 +2,7 @@
 """mutate-qm032.py -- prove the QM-032 checks are not vacuous.
 
 QM-032: one window, three tabs (UI/Tabs.lua). The settings page and the gold graph
-are pages of QuartermasterFrame. Each mutant copies src/Quartermaster into
+are pages of FacteurFrame. Each mutant copies src/Facteur into
 scratch/qm-mut/qm032-<n>, changes ONE thing, and runs tabs.lua (the suite that owns
 the promise) against that copy. A mutant counts as CAUGHT only when a real ``FAIL``
 line naming the expected check appears; ``0 PASS / 0 FAIL`` is SUITE-DID-NOT-RUN and
@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 REPO = r"C:\Users\black\wow-addons\quartermaster"
-SRC = os.path.join(REPO, "src", "Quartermaster")
+SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
@@ -43,13 +43,13 @@ MUTANTS = [
     ("ii-a qms-lands-on-gold", SETTINGS,
      'if not tabs.Show("settings") then return false end',
      'if not tabs.Show("gold") then return false end   -- MUTANT',
-     "[4] /qms lands on SETTINGS",
-     "/qms, /qm s, the minimap right-click and /gold land on the wrong tab"),
+     "[4] /fs lands on SETTINGS",
+     "/fs, /fac s, the minimap right-click and /gold land on the wrong tab"),
     ("ii-b graph-slash-lands-on-settings", GRAPH,
      'return tabs.Toggle("gold")',
      'return tabs.Toggle("settings")   -- MUTANT',
-     "[4] /qm gold graph lands on GOLD",
-     "/qm gold graph opens the wrong tab"),
+     "[4] /fac gold graph lands on GOLD",
+     "/fac gold graph opens the wrong tab"),
     ("ii-c graph-open-lands-on-settings", GRAPH,
      'local ok = tabs.Show("gold")',
      'local ok = tabs.Show("settings")   -- MUTANT',
@@ -68,7 +68,7 @@ MUTANTS = [
     ("v reopen-remembers-tab", TABS,
      'if oldHide then oldHide(self, ...) end\n        Apply("items")',
      'if oldHide then oldHide(self, ...) end\n        Apply(S.current)   -- MUTANT',
-     "the next /qm after Escape from",
+     "the next /fac after Escape from",
      "the window reopens on the tab it was closed on"),
     ("vi page-under-the-rows", TABS,
      "Tabs.PAGE_LEVEL = 60",
@@ -81,14 +81,14 @@ MUTANTS = [
      "[7] the graph page and everything on it has no OnUpdate",
      "a per-frame loop on the graph page"),
     ("viii settings-is-top-level", SETTINGS,
-     'frame = CreateFrame("Frame", "QuartermasterSettings", parent)',
-     'frame = CreateFrame("Frame", "QuartermasterSettings", UIParent)   -- MUTANT',
-     "[3] QuartermasterSettings is a child of QuartermasterFrame",
+     'frame = CreateFrame("Frame", "FacteurSettings", parent)',
+     'frame = CreateFrame("Frame", "FacteurSettings", UIParent)   -- MUTANT',
+     "[3] FacteurSettings is a child of FacteurFrame",
      "the settings page is a second top-level frame again"),
     ("ix debug-tab-token", DEBUG,
      'and ns.Tabs.Current() or "-"',
      'and "-" or "-"   -- MUTANT',
-     "[9] /qm debug names the tab on the frames line",
+     "[9] /fac debug names the tab on the frames line",
      "the frames line stops naming the tab"),
 ]
 

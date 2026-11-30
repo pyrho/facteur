@@ -11,7 +11,7 @@ account total and the surplus sentence left for the GOLD tab, so:
   * switching to SETTINGS still refills the boxes from saved state, and the
     readout is where it moved to (the GOLD tab's details section).
 
-Each mutant copies src/Quartermaster into scratch/qm-mut/qm038-<n>, changes ONE
+Each mutant copies src/Facteur into scratch/qm-mut/qm038-<n>, changes ONE
 thing, and runs the suite that owns the promise (tabs.lua for the page, qm014.lua
 for the gold path, autocomplete.lua for the box refill). A mutant counts as
 CAUGHT only when a real ``FAIL`` line naming the expected check appears; 0
@@ -26,7 +26,7 @@ import subprocess
 import sys
 
 REPO = r"C:\Users\black\wow-addons\quartermaster"
-SRC = os.path.join(REPO, "src", "Quartermaster")
+SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
@@ -39,7 +39,7 @@ GRAPH = os.path.join("UI", "GoldGraph.lua")
 HINT = '    accountHint:SetText("blank clears it")'
 TOON_HINT = ('    toonHint:SetText("blank = the account amount")\n'
              '    ns.PaintText(toonHint, ns.Ink("textMuted"))\n')
-TOON_BOX = '    toonBox = CreateFrame("EditBox", "QuartermasterKeepToon", frame, "InputBoxTemplate")'
+TOON_BOX = '    toonBox = CreateFrame("EditBox", "FacteurKeepToon", frame, "InputBoxTemplate")'
 REFRESH_HEAD = ("local function RefreshGold()\n"
                 "    if not frame or not ns.Gold then return end\n")
 ACCOUNT_FILL = '        accountBox:SetText(account > 0 and ns.Gold.BoxMoney(account) or "")'
@@ -70,7 +70,7 @@ MUTANTS = [
 
     ("iii toon-input-deleted", SETTINGS,
      TOON_BOX,
-     '    toonBox = CreateFrame("EditBox", "QuartermasterKeepToonGone", frame, "InputBoxTemplate")'
+     '    toonBox = CreateFrame("EditBox", "FacteurKeepToonGone", frame, "InputBoxTemplate")'
      '   -- MUTANT: the second input is gone',
      "[8] the gold keep box and the per-toon keep box are on the page", "tabs.lua",
      "the card's own bad fix: an INPUT deleted instead of the display"),

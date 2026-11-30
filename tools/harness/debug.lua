@@ -1,4 +1,4 @@
--- debug.lua -- QM-006 evidence: /qm debug. Run AFTER harness.lua (it uses that
+-- debug.lua -- QM-006 evidence: /fac debug. Run AFTER harness.lua (it uses that
 -- strict widget/API stub):
 --
 --   node run.js <addonDir> harness.lua debug.lua
@@ -62,7 +62,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -70,7 +70,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -150,7 +150,7 @@ local SECTION_HEADERS = {
 
 --- Every header present, in the card's order, between the opening and closing line.
 local function inOrder(text)
-    local pos = text:find("=== Quartermaster ", 1, true)
+    local pos = text:find("=== Facteur ", 1, true)
     if not pos then return false, "no opening line" end
     for _, h in ipairs(SECTION_HEADERS) do
         local at = text:find("\n" .. h, pos, true)
@@ -185,7 +185,7 @@ local function run(files)
     override("InCombatLockdown", function() return inCombat end)
     override("C_AddOns", { GetAddOnMetadata = function(addon, field)
         -- what the client reads out of the .toc: the same version the code carries
-        if addon == "Quartermaster" and field == "Version" then return _G.__tocVersion end
+        if addon == "Facteur" and field == "Version" then return _G.__tocVersion end
     end })
     do
         local ns = loadFresh(files)
@@ -201,11 +201,11 @@ local function run(files)
         check("[1] version is 0.12.0 or later (QM-006 bumped it from 0.11.0)",
             tonumber(major) == 0 and tonumber(minor) >= 12, ns.version)
         check("[1] opens with the version header",
-            text:sub(1, #("=== Quartermaster " .. ns.version .. " debug ===")) == "=== Quartermaster " .. ns.version .. " debug ===",
+            text:sub(1, #("=== Facteur " .. ns.version .. " debug ===")) == "=== Facteur " .. ns.version .. " debug ===",
             text:match("^[^\n]*"))
         _G.__tocVersion = "9.9.9"
         check("[1] a .toc/code version mismatch is visible in the header",
-            has(ns.Debug.Build(), "=== Quartermaster 9.9.9 (core " .. ns.version .. ") debug ==="),
+            has(ns.Debug.Build(), "=== Facteur 9.9.9 (core " .. ns.version .. ") debug ==="),
             ns.Debug.Build():match("^[^\n]*"))
         _G.__tocVersion = ns.version
         check("[1] client line reads interface 16001", has(text, "interface 16001"),
@@ -422,9 +422,9 @@ local function run(files)
         -- Who called: the first stack line that is not Core.lua (debugstack's text
         -- is undocumented on 16001, so this only trims).
         override("debugstack", function()
-            return "Interface\\AddOns\\Quartermaster\\Core\\Core.lua:140: in function <Interface\\AddOns\\Quartermaster\\Core\\Core.lua:130>\n"
+            return "Interface\\AddOns\\Facteur\\Core\\Core.lua:140: in function <Interface\\AddOns\\Facteur\\Core\\Core.lua:130>\n"
                 .. "[C]: in function `pcall'\n"
-                .. "Interface\\AddOns\\Quartermaster\\Logic\\Mail.lua:245: in function <Interface\\AddOns\\Quartermaster\\Logic\\Mail.lua:200>\n"
+                .. "Interface\\AddOns\\Facteur\\Logic\\Mail.lua:245: in function <Interface\\AddOns\\Facteur\\Logic\\Mail.lua:200>\n"
         end)
         ns.Call(function() error("traced", 0) end)
         check("[4] the caller is named, past Core.lua and [C]",
@@ -568,7 +568,7 @@ local function run(files)
     _G.print = realPrint6
 
     -- ================================================================== 7
-    -- Wiring: the /qms button, the copy window, the slash command.
+    -- Wiring: the /fs button, the copy window, the slash command.
     reset()
     override("GetTime", function() return clock end)
     override("InCombatLockdown", function() return false end)
@@ -588,12 +588,12 @@ local function run(files)
         ns.Judge:SetOverride(2770, "mail", "Brigid")
         ns.Judge:Verdicts()
         ns.Settings:Open()
-        local settings = _G.QuartermasterSettings
+        local settings = _G.FacteurSettings
         local btn
         for _, kid in ipairs(rawget(settings, "__children")) do
             if kid.__kind == "Button" and kid:GetText() == "Copy debug" then btn = kid end
         end
-        check("[7] /qms has a 'Copy debug' button", btn ~= nil)
+        check("[7] /fs has a 'Copy debug' button", btn ~= nil)
         local dupes = 0
         for _, kid in ipairs(rawget(settings, "__children")) do
             if kid.__kind == "Button" and kid:GetText() == "Debug" then dupes = dupes + 1 end
@@ -603,18 +603,18 @@ local function run(files)
         for i in pairs(chat) do chat[i] = nil end
         local okClick, errClick = pcall(function() btn.__scripts.OnClick(btn) end)
         check("[7] clicking it does not error", okClick, errClick)
-        local win = _G.QuartermasterDebug
-        local edit = _G.QuartermasterDebugEdit
+        local win = _G.FacteurDebug
+        local edit = _G.FacteurDebugEdit
         check("[7] the copy window opens", win ~= nil and win:IsShown() == true)
         local text = edit and edit:GetText() or ""
         check("[7] the box holds the whole dump", inOrder(text) and has(text, "mail 1x 2770 Copper Ore -> Brigid"))
         local seen = {}
         for _, n in ipairs(UISpecialFrames) do seen[n] = true end
         -- QM-028: the copy window is NOT in UISpecialFrames (CloseSpecialWindows()
-        -- hides every entry: one ESC used to close the /qm window, the settings
+        -- hides every entry: one ESC used to close the /fac window, the settings
         -- page and this dump together). It closes on its own X button instead.
         check("[7] the copy window is NOT in UISpecialFrames (ESC closes the window alone)",
-            seen["QuartermasterDebug"] == nil)
+            seen["FacteurDebug"] == nil)
         -- QM-030: the close button is a plain button whose single X is a
         -- FontString child, tagged __qmClose by Core's ns.CloseButton -- matched
         -- by that tag, not by GetText() on the button.
@@ -675,26 +675,26 @@ local function run(files)
         check("[7] Refresh button exists and works", refreshBtn ~= nil and pcall(refreshBtn.__scripts.OnClick, refreshBtn))
 
         -- Slash.
-        local slash = SlashCmdList["QUARTERMASTER"]
+        local slash = SlashCmdList["FACTEUR"]
         win:Hide()
         slash("debug")
-        check("[7] /qm debug opens the window", _G.QuartermasterDebug:IsShown() == true)
-        check("[7] /qm debug has no mail block", not has(_G.QuartermasterDebugEdit:GetText(), "--- mail:"))
+        check("[7] /fac debug opens the window", _G.FacteurDebug:IsShown() == true)
+        check("[7] /fac debug has no mail block", not has(_G.FacteurDebugEdit:GetText(), "--- mail:"))
         slash("debug mail")
-        check("[7] /qm debug mail appends the mail block", has(_G.QuartermasterDebugEdit:GetText(), "--- mail: last Fill() attempt ---"))
-        check("[7] ...and the window reads the closed mailbox", has(_G.QuartermasterDebugEdit:GetText(), "canFill=false"))
+        check("[7] /fac debug mail appends the mail block", has(_G.FacteurDebugEdit:GetText(), "--- mail: last Fill() attempt ---"))
+        check("[7] ...and the window reads the closed mailbox", has(_G.FacteurDebugEdit:GetText(), "canFill=false"))
         for i in pairs(chat) do chat[i] = nil end
         slash("debug open")
         local openText = table.concat(chat, "\n")
-        check("[7] /qm debug open still runs the autocomplete report", has(openText, "pool:") and has(openText, "handler ran="), openText:sub(1, 200))
+        check("[7] /fac debug open still runs the autocomplete report", has(openText, "pool:") and has(openText, "handler ran="), openText:sub(1, 200))
         for i in pairs(chat) do chat[i] = nil end
         slash("debug settings")
-        check("[7] /qm debug settings prints the report without forcing it open",
+        check("[7] /fac debug settings prints the report without forcing it open",
             has(table.concat(chat, "\n"), "pool:") and not has(table.concat(chat, "\n"), "handler ran="))
         for i in pairs(chat) do chat[i] = nil end
         slash("debug wat")
-        check("[7] an unknown argument prints usage", has(table.concat(chat, "\n"), "/qm debug [mail | settings | open]"))
-        check("[7] /qm (no args) still toggles the main window", pcall(slash, ""))
+        check("[7] an unknown argument prints usage", has(table.concat(chat, "\n"), "/fac debug [mail | settings | open]"))
+        check("[7] /fac (no args) still toggles the main window", pcall(slash, ""))
     end
 
     _G.print = out

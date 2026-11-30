@@ -2,10 +2,10 @@
 """mutate-qm034.py -- prove the QM-034 checks are not vacuous.
 
 QM-034: quest items are never drawn. The Settings switch is gone, ShownRows
-filters unconditionally (so a stale saved key cannot bring them back), /qm mail
-reads the same list, and /qm debug keeps printing the flag (Judge untouched).
+filters unconditionally (so a stale saved key cannot bring them back), /fac mail
+reads the same list, and /fac debug keeps printing the flag (Judge untouched).
 
-Each mutant copies src/Quartermaster into scratch/qm-mut/qm034-<n>, changes ONE
+Each mutant copies src/Facteur into scratch/qm-mut/qm034-<n>, changes ONE
 thing, and runs qm016.lua (the suite that owns the promise -- it holds the only
 quest-item fixture). A mutant counts as CAUGHT only when a real ``FAIL`` line
 naming the expected check appears; ``0 PASS / 0 FAIL`` is SUITE-DID-NOT-RUN and
@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 REPO = r"C:\Users\black\wow-addons\quartermaster"
-SRC = os.path.join(REPO, "src", "Quartermaster")
+SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
@@ -47,7 +47,7 @@ MUTANTS = [
      '                lines[#lines + 1] = ("%s %dx %s %s -> %s [%s]"):format(',
      '                if row.questItem then reason = nil end   -- MUTANT: the dump drops the flag\n'
      '                lines[#lines + 1] = ("%s %dx %s %s -> %s [%s]"):format(',
-     "[2] /qm debug still prints the quest item",
+     "[2] /fac debug still prints the quest item",
      "the state dump stops naming the quest row while the window hides it"),
     ("iv settings-mentions-quests", SETTINGS,
      '    foot:SetText("Saved account wide - every toon reads the same list.")',

@@ -1,4 +1,4 @@
--- euitheme.lua -- QM-035 evidence: Quartermaster subscribes to EllesmereUI's skin
+-- euitheme.lua -- QM-035 evidence: Facteur subscribes to EllesmereUI's skin
 -- contract and follows the user's accent / panel / font LIVE. Run AFTER
 -- harness.lua (it replaces RUN):
 --
@@ -81,7 +81,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -89,7 +89,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -269,7 +269,7 @@ end
 
 local function openWindow(W)
     local ok, err = pcall(W.ns.Main.Toggle, W.ns.Main)
-    return ok, err, _G.QuartermasterFrame
+    return ok, err, _G.FacteurFrame
 end
 
 -- ------------------------------------------------------------------ readers
@@ -333,7 +333,7 @@ end
 
 local function shownRows()
     local list = {}
-    local content = _G.QuartermasterScrollContent
+    local content = _G.FacteurScrollContent
     for _, k in ipairs(content and kids(content) or {}) do
         if rawget(k, "__shown") and rawget(k, "__entry") ~= nil then list[#list + 1] = k end
     end
@@ -342,7 +342,7 @@ end
 
 local function shownHeaders()
     local list = {}
-    local content = _G.QuartermasterScrollContent
+    local content = _G.FacteurScrollContent
     for _, k in ipairs(content and kids(content) or {}) do
         if rawget(k, "__shown") and rawget(k, "__key") ~= nil and rawget(k, "__isSectionHeader") then
             list[#list + 1] = k
@@ -400,7 +400,7 @@ local function buttonName(b)
     if rawget(b, "__qmClose") then return "close" end
     -- Main's window close is its own plain Button with an "X" label (not Core's
     -- factory): same control, so the audit names it the same.
-    if lab == "X" and rawget(b, "__parent") == _G.QuartermasterFrame then return "close" end
+    if lab == "X" and rawget(b, "__parent") == _G.FacteurFrame then return "close" end
     if rawget(b, "__isSectionHeader") then return "section header " .. tostring(lab) end
     if rawget(b, "__key") then return "tab " .. tostring(rawget(b, "__key")) end
     if rawget(b, "__isBulkButton") then return "bulk " .. tostring(lab) end
@@ -452,7 +452,7 @@ local function run(files)
         local W = world(files, true)
         local ns = W.ns
         check("[1] EllesmereUI is asked for a skin under this addon's name",
-            W.reg ~= nil and W.reg.name == "Quartermaster", W.reg and W.reg.name)
+            W.reg ~= nil and W.reg.name == "Facteur", W.reg and W.reg.name)
         check("[1] before the callback fires there is no facade (control)",
             ns.Eui.S == nil)
         check("[1] ...and the skin is on QM's own fallback accent (control)",
@@ -616,7 +616,7 @@ local function run(files)
                     -- QM-049: the Item tooltip switch paints its ON square in the
                     -- accent -- a fourth accent job (an on-state control), so the
                     -- audit names it instead of calling it stray.
-                    elseif rawget(f, "__name") == "QuartermasterTooltipToggleBox" then
+                    elseif rawget(f, "__name") == "FacteurTooltipToggleBox" then
                         owner = "tooltip switch on-state" end
                     if owner == "?" then
                         stray[#stray + 1] = (rawget(f, "__name") or rawget(f, "__kind") or "?") .. "@"
@@ -632,7 +632,7 @@ local function run(files)
         check("[2] ...and the audit saw them (positive control: tab, Fill, chip, rows)",
             allowed >= 12, allowed)
         -- QM-049: the switch's filled square is a deliberate accent on-state.
-        local swBox = _G.QuartermasterTooltipToggleBox
+        local swBox = _G.FacteurTooltipToggleBox
         local swFill
         if swBox then
             for _, k in ipairs(kids(swBox)) do
@@ -707,13 +707,13 @@ local function run(files)
             fillBg ~= nil and sameRGB(rawget(fillBg, "__vc"), { 0, 1, 0 }),
             fillBg and fmt(rawget(fillBg, "__vc")))
         -- re-apply, do not rebuild
-        local sameFrames = (#frames == frameCount) and (_G.QuartermasterFrame == win)
+        local sameFrames = (#frames == frameCount) and (_G.FacteurFrame == win)
         for i, f in ipairs(frameSnap) do if frames[i] ~= f then sameFrames = false end end
         check("[3] no frame was created or replaced (same count, same tables)", sameFrames,
             #frames .. " vs " .. frameCount)
         check("[3] the window is the same table with the same name",
-            _G.QuartermasterFrame == win and rawget(win, "__name") == nameBefore
-            and nameBefore == "QuartermasterFrame", tostring(nameBefore))
+            _G.FacteurFrame == win and rawget(win, "__name") == nameBefore
+            and nameBefore == "FacteurFrame", tostring(nameBefore))
         check("[3] and it is still shown", win:IsShown() == true)
         local rows = shownRows()
         check("[3] the list rows survived (same row tables, still drawn)",
@@ -815,7 +815,7 @@ local function run(files)
             out(("INFO  0.24.0 %-9s %s -> %s"):format(name, fmt(hex(h)), fmt(T[name])))
         end
         local okW, errW = openWindow(W)
-        check("[5] the window builds and shows with no EUI", okW and _G.QuartermasterFrame:IsShown(), errW)
+        check("[5] the window builds and shows with no EUI", okW and _G.FacteurFrame:IsShown(), errW)
         local total, wrong = fontAudit(_G.STUB_TEMPLATE_FONT)
         check("[5] ...in the Blizzard template face (no font change without EUI)",
             total >= 20 and wrong == 0, ("%d of %d wrong"):format(wrong, total))

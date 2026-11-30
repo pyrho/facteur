@@ -1,4 +1,4 @@
--- font.lua -- QM-033 evidence: Quartermaster's text is drawn in the face the
+-- font.lua -- QM-033 evidence: Facteur's text is drawn in the face the
 -- player's UI already uses. Run AFTER harness.lua (it replaces RUN):
 --
 --   node run.js <addonDir> harness.lua font.lua
@@ -73,7 +73,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local frames = {}
@@ -94,7 +94,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -237,7 +237,7 @@ local function audit(expected, list)
 end
 
 local EUI  = "Interface\\AddOns\\EllesmereUI\\Media\\fonts\\EUI Highway.ttf"
-local QMF  = "Interface\\AddOns\\Quartermaster\\Media\\fonts\\Quartermaster.ttf"
+local QMF  = "Interface\\AddOns\\Facteur\\Media\\fonts\\Facteur.ttf"
 local OLD  = "Interface\\AddOns\\EllesmereUI\\Media\\fonts\\EUI Highway Old.ttf"
 local NEW  = "Interface\\AddOns\\EllesmereUI\\Media\\fonts\\EUI Highway New.ttf"
 
@@ -251,7 +251,7 @@ local function run(files)
         ACTION_SIZE = tonumber(ns.Skin and ns.Skin.ACTION and ns.Skin.ACTION.size) or ACTION_SIZE
         local ok, err = pcall(ns.Main.Toggle, ns.Main)
         local total, wrongPath, wrongSize, spread, unreadable = audit(EUI)
-        check("[1] the window builds with EllesmereUI present", ok and _G.QuartermasterFrame ~= nil, err)
+        check("[1] the window builds with EllesmereUI present", ok and _G.FacteurFrame ~= nil, err)
         check("[1] it draws fontstrings to begin with (control)", total >= 20, total)
         check("[1] every fontstring carries EllesmereUI's EXPRESSWAY face", wrongPath == 0,
             ("%d of %d wrong; %s"):format(wrongPath, total, spread))
@@ -336,7 +336,7 @@ local function run(files)
         check("[4] the window first draws in the face EUI had at load",
             before >= 20 and select(2, audit(OLD)) == 0)
         check("[4] EUI's skin is registered under this addon's name",
-            type(saved) == "table" and saved.name == "Quartermaster",
+            type(saved) == "table" and saved.name == "Facteur",
             saved and tostring(saved.name))
         -- The player changes the UI font, EUI re-themes and fires its callback.
         _G.EllesmereUI.EXPRESSWAY = NEW
@@ -382,14 +382,14 @@ local function run(files)
         end)
         pcall(ns.Main.Toggle, ns.Main)
         local okS = pcall(ns.Tabs.Select, "settings")
-        local pageStrings = under(_G.QuartermasterSettings)
+        local pageStrings = under(_G.FacteurSettings)
         local sTotal, sWrong, sSizes, sSpread = audit(EUI, pageStrings)
         check("[6] the SETTINGS page builds", okS == true and sTotal >= 5,
             tostring(okS) .. "/" .. sTotal)
         check("[6] ...its text is in EUI's face too", sWrong == 0 and sSizes == 0,
             ("%d wrong face, %d wrong size of %d; %s"):format(sWrong, sSizes, sTotal, sSpread))
         local okG = pcall(ns.Tabs.Select, "gold")
-        local graphStrings = under(_G.QuartermasterGoldGraph)
+        local graphStrings = under(_G.FacteurGoldGraph)
         local gTotal, gWrong, gSizes, gSpread = audit(EUI, graphStrings)
         check("[6] the GOLD page builds", okG == true and gTotal >= 5,
             tostring(okG) .. "/" .. gTotal)

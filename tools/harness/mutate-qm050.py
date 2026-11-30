@@ -7,9 +7,9 @@ and nothing else. The promises this script breaks on purpose, one at a time:
   (i)   a sentinel purse reappears as its own key in `per` (and rides the total)
   (ii)  the total adds a constant instead of being the sum of the characters
   (iii) the details section grows a non-character row again
-  (iv)  /qm debug prints the retired account-bank token again
+  (iv)  /fac debug prints the retired account-bank token again
 
-Each mutant copies src/Quartermaster into scratch/qm-mut/qm050-<n>, changes ONE
+Each mutant copies src/Facteur into scratch/qm-mut/qm050-<n>, changes ONE
 spot with str.replace (bail when the pattern is gone), and runs goldgraph.lua --
 the suite that owns the promise. A mutant counts as CAUGHT only when a real
 ``FAIL`` line naming the expected check appears; ``0 PASS / 0 FAIL`` is
@@ -24,7 +24,7 @@ import subprocess
 import sys
 
 REPO = r"C:\Users\black\wow-addons\quartermaster"
-SRC = os.path.join(REPO, "src", "Quartermaster")
+SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
@@ -83,7 +83,7 @@ MUTANTS = [
      "the details section lists a non-character row again"),
     ("iv debug-token-back", DEBUG, DEBUG_LINE, DEBUG_TOKEN,
      "[5] ...and a gold line: the source and the characters",
-     "/qm debug prints the retired account-bank token again"),
+     "/fac debug prints the retired account-bank token again"),
     # The source scan itself: a plain mention of the word in a COMMENT is still
     # the word (a card that must not name a feature cannot keep a comment about
     # it). The needle is assembled so this script stays grep-clean.

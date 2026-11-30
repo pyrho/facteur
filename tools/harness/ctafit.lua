@@ -77,7 +77,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -85,7 +85,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -300,7 +300,7 @@ local function run(files)
     local euiInk = {}
     for i, case in ipairs(WIDTHS) do
         local ns = world(files, case.n, true)
-        local win = _G.QuartermasterFrame
+        local win = _G.FacteurFrame
         local btn = findButton(win, function(t) return t:find("^FILL") ~= nil end)
         check(("[EUI %d] the footer CTA is the primary control and it is live"):format(i),
             btn ~= nil and rawget(btn, "__primary") == true and btn:IsEnabled() == true)
@@ -333,7 +333,7 @@ local function run(files)
     -- disabled: nothing to mail -> FILL MAIL, grey, still fitted
     do
         local ns = world(files, 0, true)
-        local win = _G.QuartermasterFrame
+        local win = _G.FacteurFrame
         local btn = findButton(win, function(t) return t:find("^FILL") ~= nil end)
         check("[EUI disabled] the CTA is disabled with nothing to mail",
             btn ~= nil and btn:IsEnabled() == false)
@@ -348,7 +348,7 @@ local function run(files)
     -- ================================================ fallback face (no EUI)
     for i, case in ipairs(WIDTHS) do
         local ns = world(files, case.n, false)
-        local win = _G.QuartermasterFrame
+        local win = _G.FacteurFrame
         local btn = findButton(win, function(t) return t:find("^FILL") ~= nil end)
         check(("[plain %d] the footer CTA is the primary control and it is live"):format(i),
             btn ~= nil and rawget(btn, "__primary") == true and btn:IsEnabled() == true)
@@ -373,14 +373,14 @@ local function run(files)
     end
     do
         local ns = world(files, 0, false)
-        local btn = findButton(_G.QuartermasterFrame, function(t) return t:find("^FILL") ~= nil end)
+        local btn = findButton(_G.FacteurFrame, function(t) return t:find("^FILL") ~= nil end)
         if btn then measureCase("plain FILL MAIL", btn, "FILL MAIL") end
     end
 
     -- ======================================= the fit is measured, not assumed
     do
         local ns = world(files, 8, true)
-        local btn = findButton(_G.QuartermasterFrame, function(t) return t:find("^FILL") ~= nil end)
+        local btn = findButton(_G.FacteurFrame, function(t) return t:find("^FILL") ~= nil end)
         check("[fit] the CTA exists for the fit probe", btn ~= nil)
         if btn then
             local fs = btn.label
@@ -413,7 +413,7 @@ local function run(files)
     -- ==================================================== the rest of the audit
     do
         local ns = world(files, 26, true)
-        local win = _G.QuartermasterFrame
+        local win = _G.FacteurFrame
         local seen, bad, example = 0, 0, nil
         walk(win, function(w)
             local fs = rawget(w, "label")

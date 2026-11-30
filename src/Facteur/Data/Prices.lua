@@ -34,7 +34,7 @@
 -- nothing does Auctionator's per-item last-seen minimum answer. The two numbers
 -- are never blended or averaged: one item, one source. The source travels with
 -- the price record as `source` ("CJ" | "Auctionator") and lands on the row as
--- `priceSource`, so a window row and /qm debug can both say which answered.
+-- `priceSource`, so a window row and /fac debug can both say which answered.
 -- With Auctionator absent every call here degrades to nil and nothing changes.
 
 local _, ns = ...
@@ -50,7 +50,7 @@ local scan, scanKey, scanTime, scanHouse
 -- QM-041: the fallback source. Auctionator numbers live in a per-realm table it
 -- deserializes at load (AUCTIONATOR_PRICE_DATABASE, CBOR-packed), so it can only
 -- be read in game -- never from disk.
-local AUC_CALLER = "Quartermaster"   -- v357's InternalVerifyID only rejects a nil
+local AUC_CALLER = "Facteur"        -- v357's InternalVerifyID only rejects a nil
                                      -- or empty string (Source/API/Internal.lua:9):
                                      -- there is NO registration step to perform.
 local AUC_STALE_DAYS = 7             -- older than a week, the row says its age
@@ -186,7 +186,7 @@ function Prices.Source()
         ageDays = Prices.AgeDays() }
 end
 
---- What /qm debug prints, WITHOUT parsing anything: the packed scan is
+--- What /fac debug prints, WITHOUT parsing anything: the packed scan is
 --- megabytes and Prices.Available()/Covered() would build the cache as a side
 --- effect. { source = "CraftersJournal"|"none", parsed = bool, entries = n|nil,
 --- scanAgeDays = n|nil, auctionator = bool, cj/auc/none = counts over the last
@@ -230,14 +230,14 @@ function Prices.Stats(itemID)
 end
 
 -- QM-041: how many items the CURRENT pass priced from each source. Reset by
--- Judge:Verdicts so /qm debug counts the bags as they were just judged.
+-- Judge:Verdicts so /fac debug counts the bags as they were just judged.
 local tally = {}
 
 function Prices.ResetTally()
     tally = {}
 end
 
---- The counts behind the "cj=n auc=m none=k" part of the /qm debug line.
+--- The counts behind the "cj=n auc=m none=k" part of the /fac debug line.
 function Prices.Tally()
     local cj, auc, none = 0, 0, 0
     for _, source in pairs(tally) do

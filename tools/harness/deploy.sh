@@ -1,11 +1,11 @@
 #!/bin/bash
-# deploy.sh <from-version-suffix> -- copy src/Quartermaster over the game install,
+# deploy.sh <from-version-suffix> -- copy src/Facteur over the game install,
 # backing up every overwritten file as <name>.bak-<from-version-suffix>.
 # Refuses to clobber an existing backup with the same suffix.
 set -u
 SUFFIX="${1:?usage: deploy.sh <from-version-suffix>   e.g. 0.19.3}"
-SRC="/c/Users/black/wow-addons/quartermaster/src/Quartermaster"
-DST="/c/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Quartermaster"
+SRC="/c/Users/black/wow-addons/quartermaster/src/Facteur"
+DST="/c/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Facteur"
 
 [ -d "$SRC" ] || { echo "FAIL no src at $SRC"; exit 2; }
 [ -d "$DST" ] || { echo "FAIL no install at $DST"; exit 2; }
@@ -34,5 +34,5 @@ diff -rq -x '*.bak*' "$SRC" "$DST"
 echo "   diff exit=$?"
 
 echo "== installed version =="
-grep -E '^## Version' "$DST/Quartermaster.toc"
+grep -E '^## Version' "$DST/Facteur.toc"
 grep -n 'ns.version =' "$DST/Core/Core.lua"

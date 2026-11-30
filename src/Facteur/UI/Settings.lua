@@ -3,21 +3,21 @@
 -- and the Gold column -- the account keep-amount and this toon's own. QM-038:
 -- the purse readout (the per-character ledger, the account total and the surplus
 -- sentence) lives on the GOLD tab now, so this page keeps the two keep boxes and
--- nothing else that only displays gold. QM-032: it is a PAGE of the one /qm
+-- nothing else that only displays gold. QM-032: it is a PAGE of the one /fac
 -- window now (the SETTINGS tab),
 -- built by Settings.BuildPage(parent) from UI/Tabs.lua -- no window of its own, no
--- close button, no Escape handling. /qms (or /qm s) and the minimap right-click
+-- close button, no Escape handling. /fs (or /fac s) and the minimap right-click
 -- land on the tab; /gold lands on it with the Gold column called out (QM-014).
 --
 -- Names in this client are "Firstname Lastname" with a space, so every box
 -- has an autocomplete list. THE LIST IS A CHILD OF THIS WINDOW, never a frame
 -- parented to UIParent: a top-level panel survives its owner and stayed on
 -- screen as a stray black box after the window closed. Parented here, it is
--- hidden by the window itself, it cannot outlive /qms, and it cannot draw over
+-- hidden by the window itself, it cannot outlive /fs, and it cannot draw over
 -- the game outside these edges. It also flips above the box when there is no
 -- room underneath.
 --
--- The candidate pool is Quartermaster's OWN memory: names assigned to a role
+-- The candidate pool is Facteur's OWN memory: names assigned to a role
 -- plus every character recorded at PLAYER_LOGIN. No other addon is read.
 --
 -- CreateFrame is a global, not a frame method.
@@ -116,7 +116,7 @@ end
 
 local function EnsureList()
     if list then return list end
-    list = CreateFrame("Frame", "QuartermasterAutoComplete", frame, "BackdropTemplate")
+    list = CreateFrame("Frame", "FacteurAutoComplete", frame, "BackdropTemplate")
     list:SetSize(LIST_W, LIST_ROW_H + 6)
     list:SetFrameLevel((frame:GetFrameLevel() or 1) + 20)
     list:EnableMouse(true)
@@ -172,7 +172,7 @@ local function ShowList(box, role, label, rowY)
     local hint
     if #matches == 0 then
         if Trim(box:GetText()) ~= "" then return HideList() end
-        hint = "no toons known - type a name, or /qm who <Name>"
+        hint = "no toons known - type a name, or /fac who <Name>"
     end
     local l = EnsureList()
     activeBox, activeRole, activeLabel = box, role, label
@@ -233,7 +233,7 @@ local function RoleBox(role, label, rowY)
     title:SetWidth(96)
     title:SetText(label)
 
-    local box = CreateFrame("EditBox", "QuartermasterRole_" .. role.key, frame, "InputBoxTemplate")
+    local box = CreateFrame("EditBox", "FacteurRole_" .. role.key, frame, "InputBoxTemplate")
     box:SetSize(170, 22)
     box:SetPoint("TOPLEFT", 122, -rowY)
     box:SetAutoFocus(false)
@@ -358,7 +358,7 @@ local function BuildGold()
     accountLabel:SetText("keep on each toon")
     ns.PaintText(accountLabel, ns.Ink("text"))
 
-    accountBox = CreateFrame("EditBox", "QuartermasterKeepGold", frame, "InputBoxTemplate")
+    accountBox = CreateFrame("EditBox", "FacteurKeepGold", frame, "InputBoxTemplate")
     accountBox:SetSize(100, 22)
     accountBox:SetPoint("TOPLEFT", COL_G, -(accountY + 16))
     accountBox:SetAutoFocus(false)
@@ -395,7 +395,7 @@ local function BuildGold()
     toonLabel:SetText("keep on this toon")
     ns.PaintText(toonLabel, ns.Ink("text"))
 
-    toonBox = CreateFrame("EditBox", "QuartermasterKeepToon", frame, "InputBoxTemplate")
+    toonBox = CreateFrame("EditBox", "FacteurKeepToon", frame, "InputBoxTemplate")
     toonBox:SetSize(100, 22)
     toonBox:SetPoint("TOPLEFT", COL_G, -(toonY + 16))
     toonBox:SetAutoFocus(false)
@@ -429,7 +429,7 @@ local function BuildGold()
     targetLabel:SetText("Gold target")
     ns.PaintText(targetLabel, ns.Ink("text"))
 
-    goldTargetBox = CreateFrame("EditBox", "QuartermasterGoldTarget", frame, "InputBoxTemplate")
+    goldTargetBox = CreateFrame("EditBox", "FacteurGoldTarget", frame, "InputBoxTemplate")
     goldTargetBox:SetSize(100, 22)
     goldTargetBox:SetPoint("TOPLEFT", COL_G, -(targetY + 16))
     goldTargetBox:SetAutoFocus(false)
@@ -482,7 +482,7 @@ end
 
 -- ------------------------------------------------- QM-020c: Everyone needs
 -- The per-item floors (Judge:SetMinimum), listed with a Clear button each. The
--- right-click prompt in the /qm window writes them; this is where they are
+-- right-click prompt in the /fac window writes them; this is where they are
 -- read back, one by one or all at once. Display + clear only.
 
 local FLOOR_ROWS = 3                 -- drawn before "+N more"
@@ -610,7 +610,7 @@ local function BuildFloors(top)
     empty:SetPoint("TOPLEFT", 20, -(top + 24))
     empty:SetWidth(280)
     empty:SetJustifyH("LEFT")
-    empty:SetText("none set - right-click an item in /qm: Everyone needs at least...")
+    empty:SetText("none set - right-click an item in /fac: Everyone needs at least...")
     ns.PaintText(empty, ns.Ink("textMuted"))
     floorUI.empty = empty
 
@@ -677,11 +677,11 @@ local function BuildTooltipSwitch(top)
     local border = (skinT and skinT.borderControl) or { 1.000, 1.000, 1.000, 0.30 }
     local hover = (skinT and skinT.hover) or { 1.000, 1.000, 1.000, 0.07 }
 
-    local sw = CreateFrame("Button", "QuartermasterTooltipToggle", frame)
+    local sw = CreateFrame("Button", "FacteurTooltipToggle", frame)
     sw:SetSize(280, 20)
     sw:SetPoint("TOPLEFT", 20, -top)
 
-    local box = CreateFrame("Frame", "QuartermasterTooltipToggleBox", sw)
+    local box = CreateFrame("Frame", "FacteurTooltipToggleBox", sw)
     box:SetSize(16, 16)
     box:SetPoint("TOPLEFT", 0, -2)
     local bg = box:CreateTexture(nil, "BACKGROUND", nil, -4)
@@ -771,14 +771,14 @@ function Settings:Build()
     return frame
 end
 
---- Build the SETTINGS page into `parent` (the /qm window) and return it. Called
+--- Build the SETTINGS page into `parent` (the /fac window) and return it. Called
 --- once by Tabs.Install. The page is an opaque, mouse-enabled frame: it hides the
 --- bag list under it and eats the clicks aimed at it. No close button, no drag
 --- handlers, no Escape handling -- the window owns all three.
 function Settings.BuildPage(parent, _, _, pageLevel)
     if frame then return frame end
     local window = parent
-    frame = CreateFrame("Frame", "QuartermasterSettings", parent)
+    frame = CreateFrame("Frame", "FacteurSettings", parent)
     if pageLevel then frame:SetFrameLevel(pageLevel) end   -- before the children exist
     frame:SetSize(FRAME_W, FRAME_H)
     frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 1, -62)
@@ -805,10 +805,10 @@ function Settings.BuildPage(parent, _, _, pageLevel)
         for _, box in pairs(boxes) do box:ClearFocus() end
         -- QM-028: the debug copy window is opened from this page's "Copy debug"
         -- button and is NOT in UISpecialFrames (one ESC used to close the page,
-        -- the dump and the /qm window together), so the page owns it WHILE THE
+        -- the dump and the /fac window together), so the page owns it WHILE THE
         -- WINDOW STAYS: leaving the page for another tab takes the dump with it.
         -- When the whole window closes (its X, Escape) the dump is left alone, as
-        -- QM-028 pinned: one ESC closes the /qm window alone, and the dump has its
+        -- QM-028 pinned: one ESC closes the /fac window alone, and the dump has its
         -- own Close button. (The window's IsShown is already false by the time the
         -- page's OnHide runs for that case.) Looked up at hide time -- Logic/Debug.lua
         -- is loaded before this file but builds the window lazily, so a nil module at
@@ -834,7 +834,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     whoTitle:SetPoint("TOPLEFT", 20, -48)
     whoTitle:SetText("WHO IS WHO")
     ns.PaintText(whoTitle, ns.Ink("text"))
-    -- QM-013: a one-pixel accent underline, the same treatment the /qm section
+    -- QM-013: a one-pixel accent underline, the same treatment the /fac section
     -- headers wear (the label itself is QM-008's, untouched).
     if ns.Skin then ns.Skin.TitleRule(frame, whoTitle) end
 
@@ -934,7 +934,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
         end
         for i = shownCount + 1, #chipButtons do chipButtons[i]:Hide() end
         if shownCount == 0 then
-            chipsTitle:SetText("Your toons - none known yet: type a name above, or /qm who <Name>")
+            chipsTitle:SetText("Your toons - none known yet: type a name above, or /fac who <Name>")
         else
             chipsTitle:SetText("Your toons - click one to fill the role box you last clicked")
         end
@@ -975,15 +975,15 @@ function Settings.BuildPage(parent, _, _, pageLevel)
 
     -- QM-034: the "Quest items: shown/hidden" switch is gone. Quest items are
     -- never drawn (UI/Main.lua ShownRows filters them unconditionally); the
-    -- flag stays on the row and in /qm debug as state truth.
+    -- flag stays on the row and in /fac debug as state truth.
 
     -- The full state dump: chat summary + a read-only copy window. The old
-    -- autocomplete diagnostics moved to /qm debug settings and /qm debug open.
+    -- autocomplete diagnostics moved to /fac debug settings and /fac debug open.
     -- QM-037: this is the ONE Copy debug. The ITEMS tab carried a second copy of
     -- this button in its footer; that one is deleted (not hidden), so the dump
     -- has a single home, on the page the Diagnostics menu already lives on.
     -- Behaviour and payload are unchanged: ns.Debug.Run(), the same dump
-    -- /qm debug prints and the Diagnostics popup lists.
+    -- /fac debug prints and the Diagnostics popup lists.
     local debugBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
     debugBtn:SetSize(100, 22)
     debugBtn:SetPoint("BOTTOMRIGHT", -20, 30)
@@ -1014,21 +1014,21 @@ function Settings.BuildPage(parent, _, _, pageLevel)
 
     -- QM-028 / the 0.19.5 rule: NOT in UISpecialFrames. CloseSpecialWindows()
     -- hides EVERY listed shown frame in one pass. QM-032: the page is part of the
-    -- /qm window, which is the one registered frame; an edit box's ESC reverts
+    -- /fac window, which is the one registered frame; an edit box's ESC reverts
     -- that box only.
     return frame
 end
 
--- The slash key must match the SlashCmdList entry: SLASH_QUARTERMASTER3
--- registered /qms on the MAIN handler, so /qms opened the bag window.
-SLASH_QUARTERMASTERSETTINGS1 = "/qms"
-SlashCmdList["QUARTERMASTERSETTINGS"] = function() Settings:Open() end
+-- The slash key must match the SlashCmdList entry: SLASH_FACTEURS1
+-- registered /fs; it used to sit on the MAIN handler, so /fs opened the bag window.
+SLASH_FACTEURS1 = "/fs"
+SlashCmdList["FACTEURS"] = function() Settings:Open() end
 
 -- /gold lands on the same page with the Gold column called out (QM-014: the
 -- standalone gold window and its "Mail the extra" button are gone; the ledger
 -- and both keep boxes live here now).
-SLASH_QUARTERMASTERGOLD1 = "/gold"
-SlashCmdList["QUARTERMASTERGOLD"] = function() Settings:Open("gold") end
+SLASH_FACTEURSGOLD1 = "/gold"
+SlashCmdList["FACTEURSGOLD"] = function() Settings:Open("gold") end
 
 --------------------------------------------------------------------------------
 -- Diagnostics: report what the settings window and its autocomplete actually
@@ -1038,7 +1038,7 @@ SlashCmdList["QUARTERMASTERGOLD"] = function() Settings:Open("gold") end
 
 function Settings:DebugReport()
     local out = {}
-    local saved = _G.QuartermasterDB
+    local saved = _G.FacteurDB
     local function count(t)
         local n = 0
         if type(t) == "table" then for _ in pairs(t) do n = n + 1 end end
@@ -1064,7 +1064,7 @@ function Settings:DebugReport()
     else
         out[#out + 1] = "last list: never opened"
     end
-    local panel = _G.QuartermasterAutoComplete
+    local panel = _G.FacteurAutoComplete
     if panel then
         local parent = panel.GetParent and panel:GetParent()
         out[#out + 1] = ("panel: shown=%s parent=%s"):format(
@@ -1097,7 +1097,7 @@ function Settings:DebugOpen(roleKey)
     box:SetText("")
     local ok, err = pcall(handler, box)
     box:SetText(before or "")
-    local panel = _G.QuartermasterAutoComplete
+    local panel = _G.FacteurAutoComplete
     local out = {
         ("handler ran=%s%s"):format(tostring(ok), ok and "" or (" :: " .. tostring(err))),
         ("panel: created=%s shown=%s"):format(

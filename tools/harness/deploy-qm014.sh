@@ -3,8 +3,8 @@
 # every file it overwrites with a .bak-<version> suffix (never clobbering an
 # older deploy's backups). Prints one line per file and the version it shipped.
 set -eu
-SRC="/c/Users/black/wow-addons/quartermaster/src/Quartermaster"
-DST="/c/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Quartermaster"
+SRC="/c/Users/black/wow-addons/quartermaster/src/Facteur"
+DST="/c/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Facteur"
 VER="$1"
 [ -n "$VER" ] || { echo "usage: deploy-qm014.sh <version>"; exit 2; }
 
@@ -28,5 +28,5 @@ for f in $files; do
     n=$((n + 1))
 done
 echo "copied $n file(s), $backed backup(s) taken"
-echo "installed version: $(grep '^## Version' "$DST/Quartermaster.toc")"
+echo "installed version: $(grep '^## Version' "$DST/Facteur.toc")"
 echo "installed ns.version: $(grep '^ns.version' "$DST/Core/Core.lua")"

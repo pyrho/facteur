@@ -2,7 +2,7 @@
 //   1. parse as Lua 5.1 (luaparse);
 //   2. count Lua 5.1 compile limits with upvalues.js: <= 60 upvalues per function, <= 200 active locals.
 // fengari (the suite VM) is Lua 5.3 and never trips either limit, so a green suite proves neither:
-// a 62-upvalue Main:Build once passed every suite and killed /qm in the client (QM-009 / QM-011).
+// a 62-upvalue Main:Build once passed every suite and killed /fac in the client (QM-009 / QM-011).
 // The counter proves itself first: upvalues-synth.lua (60 ok, 61 over, pass-through, shadowing, globals)
 // must give its known answers or this script fails before it looks at a single addon file.
 const fs = require('fs');

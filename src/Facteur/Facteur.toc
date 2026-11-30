@@ -1,9 +1,9 @@
 ## Interface: 16001
-## Title: Quartermaster
-## Notes: Tells you what to do with every item in your bags: keep it or mail it to the toon who needs it (leather to the leatherworker, metal to the blacksmith, upgrades for the character you're on).
+## Title: Facteur
+## Notes: Tells you what to do with every item in your bags: keep it, vendor it, sell it on the auction house or mail it to the toon who needs it - and where each alt's purse stands.
 ## Author: pyrho
-## Version: 0.25.5
-## SavedVariables: QuartermasterDB
+## Version: 0.26.0
+## SavedVariables: FacteurDB
 ## OptionalDeps: EllesmereUI, Syndicator
 ## IconTexture: Interface\Icons\INV_Misc_Bag_08
 

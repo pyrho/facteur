@@ -3,7 +3,7 @@
 set -u
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
 export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
-SRC="/c/Users/black/wow-addons/quartermaster/src/Quartermaster"
+SRC="/c/Users/black/wow-addons/quartermaster/src/Facteur"
 H="/c/Users/black/wow-addons/quartermaster/tools/harness"
 MUT="/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm-mut"
 mkdir -p "$MUT"
@@ -29,18 +29,18 @@ import sys, io
 p = sys.argv[1] + "/UI/Main.lua"
 s = io.open(p, encoding="utf-8").read()
 old = "    -- window's own OnHide hides all of them (0.19.5).\n    return menu"
-new = "    -- window's own OnHide hides all of them (0.19.5).\n    ns.EscClose(\"QuartermasterMenu\")\n    return menu"
+new = "    -- window's own OnHide hides all of them (0.19.5).\n    ns.EscClose(\"FacteurMenu\")\n    return menu"
 assert old in s, "menu tail not found"
 io.open(p, "w", encoding="utf-8", newline="").write(s.replace(old, new, 1))
 PY
 
-mkcopy() { rm -rf "$MUT/$1"; mkdir -p "$MUT/$1"; cp -r "$SRC" "$MUT/$1/Quartermaster"; }
+mkcopy() { rm -rf "$MUT/$1"; mkdir -p "$MUT/$1"; cp -r "$SRC" "$MUT/$1/Facteur"; }
 
 echo "== A: a muted verdict counted under its own verdict (old Analyze) =="
 mkcopy p1
-python "$(cygpath -m "$MUT/p1.py")" "$(cygpath -m "$MUT/p1/Quartermaster")"
+python "$(cygpath -m "$MUT/p1.py")" "$(cygpath -m "$MUT/p1/Facteur")"
 cd "$H" || exit 2
-if node run.js "$(cygpath -m "$MUT/p1/Quartermaster")" harness.lua ux1.lua 2>&1 \
+if node run.js "$(cygpath -m "$MUT/p1/Facteur")" harness.lua ux1.lua 2>&1 \
     | grep '^FAIL' | grep -q 'files a muted verdict under muted'; then
     echo "   CAUGHT   ux1 [4] summary files a muted verdict under muted"
 else
@@ -49,8 +49,8 @@ fi
 
 echo "== B: the row menu registered in UISpecialFrames again (old ESC) =="
 mkcopy p2
-python "$(cygpath -m "$MUT/p2.py")" "$(cygpath -m "$MUT/p2/Quartermaster")"
-if node run.js "$(cygpath -m "$MUT/p2/Quartermaster")" harness.lua autocomplete.lua 2>&1 \
+python "$(cygpath -m "$MUT/p2.py")" "$(cygpath -m "$MUT/p2/Facteur")"
+if node run.js "$(cygpath -m "$MUT/p2/Facteur")" harness.lua autocomplete.lua 2>&1 \
     | grep '^FAIL' | grep -q 'ESC never lists a popup'; then
     echo "   CAUGHT   autocomplete 'ESC never lists a popup'"
 else

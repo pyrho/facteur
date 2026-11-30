@@ -1,6 +1,6 @@
 -- qm016.lua -- QM-016 evidence: a soulbound non-upgrade is vendor trash,
 -- quest items are never in the window (QM-034: the Settings switch is gone;
--- the row stays in /qm debug as state truth), and the
+-- the row stays in /fac debug as state truth), and the
 -- disenchant number is a HINT on the row -- QM-023 removed the old
 -- mail-to-the-enchanter route, so a DE value never picks a destination.
 --
@@ -13,7 +13,7 @@
 --       compared); a bound non-equippable keeps the old Soulbound verdict.
 --   [2] Quest items are never in the window: no section, no count, no summary
 --       number, no drawn row, and a stale saved key does not bring them back.
---       /qm debug still prints them. [2b] the mail piles and /qm mail exclude
+--       /fac debug still prints them. [2b] the mail piles and /fac mail exclude
 --       them too, and [2c] a stale saved override cannot resurrect the row.
 --   [3] Disenchant above both the vendor and the AH net -> the ordinary sell
 --       verdict, with "DE ~X" as the row hint (QM-023: never a mail).
@@ -78,7 +78,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local made = {}
@@ -94,7 +94,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -303,7 +303,7 @@ local function run(files)
     -- ================================================================== 2
     -- QM-034: quest items are never in the window, in no count and in no mail
     -- pile -- the Settings switch is gone and a stale saved key changes
-    -- nothing. /qm debug keeps them (Judge is untouched).
+    -- nothing. /fac debug keeps them (Judge is untouched).
     reset()
     do
         plantDisenchantBuddy()
@@ -352,14 +352,14 @@ local function run(files)
                 walkRows(kid, depth + 1)
             end
         end
-        walkRows(_G.QuartermasterScrollContent, 0)
+        walkRows(_G.FacteurScrollContent, 0)
         check("[2] the window draws the two real rows (positive control)",
             realDrawn and drawn == 2, drawn)
         check("[2] ...and the quest row is not drawn at all", questDrawn == false,
             "a widget carries the quest entry")
 
         local dump = ns.Debug.Build()
-        check("[2] /qm debug still prints the quest item",
+        check("[2] /fac debug still prints the quest item",
             has(dump, "Grime-Encrusted Ring") and has(dump, "[Quest item]"),
             "no quest row in the dump")
 
@@ -401,7 +401,7 @@ local function run(files)
     end
 
     -- ================================================================ 2b
-    -- The mail piles and /qm mail read the same filtered list: the quest item
+    -- The mail piles and /fac mail read the same filtered list: the quest item
     -- adds no pile entry and no Fill line.
     reset()
     do
@@ -426,7 +426,7 @@ local function run(files)
         ns.Mail.Fill = function(self, delivery) captured = delivery; called = called + 1; return true end
         ns.Gold.FillMailMoney = function() return nil, nil end
         local okFill, errFill = pcall(ns.Main.FillMail)
-        check("[2b] /qm mail fills one delivery, without throwing", okFill and called == 1,
+        check("[2b] /fac mail fills one delivery, without throwing", okFill and called == 1,
             okFill and called or errFill)
         check("[2b] ...to the one target, with the real item only",
             captured and captured.to == "Coppergate" and captured.items and #captured.items == 1
@@ -471,7 +471,7 @@ local function run(files)
         ns.Mail.Fill = function(self, delivery) captured = delivery; called = called + 1; return true end
         ns.Gold.FillMailMoney = function() return nil, nil end
         local okFill, errFill = pcall(ns.Main.FillMail)
-        check("[2c] /qm mail sends the real item only",
+        check("[2c] /fac mail sends the real item only",
             okFill and called == 1 and captured and captured.items and #captured.items == 1
             and captured.items[1].itemID == TRINKET,
             okFill and (captured and #(captured.items or {}) or errFill))
@@ -549,7 +549,7 @@ local function run(files)
         check("[4] the verdict itself is untouched", rows[1] and rows[1].verdict == "auction",
             rows[1] and rows[1].verdict)
         local dump = ns.Debug.Build()
-        check("[4] /qm debug prints the hint after the reason",
+        check("[4] /fac debug prints the hint after the reason",
             has(dump, "DE ~1g 23s"), "no hint in the dump")
     end
 
@@ -619,7 +619,7 @@ local function run(files)
         local unbound = rowFor(rows, TUNIC)
         check("[6] the unbound one is still the AH verdict",
             unbound and unbound.verdict == "auction", unbound and unbound.verdict)
-        check("[6] /qm debug mail says de=off", has(ns.Debug.Build(), "de=off"), "no de= line")
+        check("[6] /fac debug mail says de=off", has(ns.Debug.Build(), "de=off"), "no de= line")
     end
 
     -- ================================================================== 7

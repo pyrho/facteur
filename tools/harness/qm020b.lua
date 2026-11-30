@@ -86,7 +86,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -94,7 +94,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -578,7 +578,7 @@ local function run(files)
         check("[11] ...and the mail override is not counted as skipped",
             ns.Judge.SkipCount() == 0, ns.Judge.SkipCount())
         local dump = ns.Debug.Build()
-        check("[11] /qm debug shows no 'mail 26x' / 'mail 20x' row",
+        check("[11] /fac debug shows no 'mail 26x' / 'mail 20x' row",
             not has(dump, "mail 26x") and not has(dump, "mail 20x"))
         check("[11] ...and shows the 'mail 6x' to Nocturne plus the 20 that stay",
             has(dump, "mail 6x") and has(dump, "-> Nocturne Shadowglide")

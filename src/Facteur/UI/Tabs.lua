@@ -1,8 +1,8 @@
 -- UI/Tabs.lua
--- QM-032: ONE window, three tabs -- ITEMS (the bag-verdicts view the /qm window
+-- QM-032: ONE window, three tabs -- ITEMS (the bag-verdicts view the /fac window
 -- always was), SETTINGS and GOLD (the graph). The settings page and the graph used
 -- to be two more top-level windows with their own close buttons; they are page
--- frames inside QuartermasterFrame now and the window's own X / Escape owns
+-- frames inside FacteurFrame now and the window's own X / Escape owns
 -- navigation.
 --
 --   Tabs.Install(frame, headH)  once, at the end of Main:Build(): the tab bar under
@@ -10,8 +10,8 @@
 --   Tabs.Select(key)            "items" | "settings" | "gold": exactly one page shown,
 --                               the page it reveals is repainted
 --   Tabs.Show(key)              build + show the WINDOW, then Select(key): what every
---                               entry point (/qms, the minimap right-click,
---                               /qm gold graph, the Settings button) calls
+--                               entry point (/fs, the minimap right-click,
+--                               /fac gold graph, the Settings button) calls
 --   Tabs.Current()              the key on screen ("items" when nothing is installed)
 --
 -- How the pages stack. The ITEMS view is the window's own content (rows, headers,
@@ -169,7 +169,7 @@ function Tabs.Show(key)
     return Tabs.Select(key)
 end
 
---- /qm-style toggle for one tab: closes the window when it is up on `key`,
+--- /fac-style toggle for one tab: closes the window when it is up on `key`,
 --- otherwise opens (or switches) to it.
 function Tabs.Toggle(key)
     local f = S.frame
@@ -180,7 +180,7 @@ function Tabs.Toggle(key)
     return Tabs.Show(key)
 end
 
---- Read-only state for /qm debug and the suite. Never builds, selects or draws.
+--- Read-only state for /fac debug and the suite. Never builds, selects or draws.
 function Tabs.Info()
     local shown = {}
     for _, k in ipairs(Tabs.KEYS) do

@@ -10,7 +10,7 @@
 import os, shutil, subprocess, sys
 
 REPO = "C:/Users/black/wow-addons/quartermaster"
-SRC = REPO + "/src/Quartermaster"
+SRC = REPO + "/src/Facteur"
 HARNESS = REPO + "/tools/harness"
 SCR = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch"
 OUT = SCR + "/qm021/mut"
@@ -58,7 +58,7 @@ M = [
   "        if ra ~= rb then return ra < rb end\n", "", ["qm021"]),
  ("B3", "the window groups by the whole stack, not the share", "UI/Main.lua",
   "total = tonumber(r.units) or tonumber(e.count) or 1 }", "total = tonumber(e.count) or 1 }", ["qm021"]),
- ("C1", "/qm debug prints the whole stack, not the share", "Logic/Debug.lua",
+ ("C1", "/fac debug prints the whole stack, not the share", "Logic/Debug.lua",
   "Floor(row.units or e.count)", "Floor(e.count)", ["qm021"]),
 ]
 

@@ -1,6 +1,6 @@
 -- qm020a.lua -- QM-020a evidence: the per-item FLOOR ("every character should
 -- hold at least X of this item") -- storage, application in the Judge, the
--- read-only "who is short" query, and one /qm debug line.
+-- read-only "who is short" query, and one /fac debug line.
 -- Run AFTER harness.lua (it uses that strict widget/API stub); it replaces RUN:
 --
 --   node run.js <addonDir> harness.lua qm020a.lua
@@ -24,7 +24,7 @@
 --       shortfall arithmetic, the sort (biggest shortfall first, then name),
 --       names from Syndicator.API.GetAllCharacters (realm stripped, deduped).
 --   [9] ...and the fallback character list when GetAllCharacters is absent.
---  [10] /qm debug carries the minimums line with the numbers in it.
+--  [10] /fac debug carries the minimums line with the numbers in it.
 --  [11] QM-020e: a floor never routes a soulbound row, a quest row or a row the
 --       player classified -- and still routes the ordinary row beside them.
 --  [12] QM-020e: the same guard holds for the keep cap, which had the same hole.
@@ -91,7 +91,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -99,7 +99,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -484,7 +484,7 @@ local function run(files)
     end
 
     -- ================================================================== 9
-    -- No GetAllCharacters: the names Quartermaster already knows answer.
+    -- No GetAllCharacters: the names Facteur already knows answer.
     reset()
     do
         local chat = {}
@@ -508,7 +508,7 @@ local function run(files)
     end
 
     -- ================================================================== 10
-    -- /qm debug: one minimums line, with the floor and the shortfall in it.
+    -- /fac debug: one minimums line, with the floor and the shortfall in it.
     reset()
     do
         local chat = {}
@@ -611,7 +611,7 @@ local function run(files)
                 tostring(ns.Judge.skipped.bound), tostring(ns.Judge.skipped.quest),
                 tostring(ns.Judge.skipped.override)))
         local dbg = ns.Debug.Build()
-        check("[11] /qm debug says skipped=3 on the one minimums line",
+        check("[11] /fac debug says skipped=3 on the one minimums line",
             has(dbg, "minimums   : 4 set") and has(dbg, "skipped=3"),
             (dbg:match("minimums   : ([^\n]*)") or "?"))
     end

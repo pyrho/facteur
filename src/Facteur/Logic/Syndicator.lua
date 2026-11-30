@@ -9,12 +9,12 @@
 --
 -- Everything here degrades to nothing:
 --   * Syndicator absent (or loaded on demand later): the probe is a rawget walk
---     that costs nothing, so the hint code never runs and /qm debug's counters
+--     that costs nothing, so the hint code never runs and /fac debug's counters
 --     do not move -- not one ns.Call error, not one ns.Call miss.
 --   * Syndicator's API throws: the call is pcall'd AND run under ns.Silent, so
 --     a broken API is a missing hint, not an error frame and not a counter.
 --
--- Quartermaster can load BEFORE Syndicator (alphabetical load order), so the
+-- Facteur can load BEFORE Syndicator (alphabetical load order), so the
 -- availability answer is cached but thrown away when Syndicator finishes
 -- loading (ADDON_LOADED below).
 
@@ -61,7 +61,7 @@ function Synd.Available()
     return Probe() ~= nil
 end
 
---- One short word for /qm debug: "off", "on", "on, data warming up".
+--- One short word for /fac debug: "off", "on", "on, data warming up".
 function Synd.Status()
     if not Probe() then return "off" end
     local ready = api.ready
@@ -97,14 +97,14 @@ function Synd.Held(toon, itemID)
     if not Probe() or not itemID or type(toon) ~= "string" or toon == "" then return nil end
     -- ns.PCall gives the pcall guard and says whether the call ran at all;
     -- ns.Silent keeps a broken or absent API out of the ns.Call counters that
-    -- /qm debug prints (a hint is never worth an error count).
+    -- /fac debug prints (a hint is never worth an error count).
     local ok, called, info = ns.Silent(ns.PCall,
         "Syndicator.API.GetInventoryInfoByItemID", itemID, false, false)
     if not ok or not called or type(info) ~= "table" then return nil end
     return HeldFrom(info, toon)
 end
 
---- The characters Quartermaster knows about, as plain names. Syndicator's own
+--- The characters Facteur knows about, as plain names. Syndicator's own
 --- character list first (GetAllCharacters() returns "Name-NormalizedRealm"
 --- strings -- client proof: Syndicator's API/Main.lua:51), then the names the
 --- addon already stores: remembered toons, role targets and the gold ledger.
@@ -201,7 +201,7 @@ end
 
 ns.Synd = Synd
 
--- Quartermaster loads before Syndicator, so the answer given at load time is
+-- Facteur loads before Syndicator, so the answer given at load time is
 -- usually "off". Ask again when Syndicator's own files are in.
 local watcher = CreateFrame("Frame")
 watcher:RegisterEvent("ADDON_LOADED")

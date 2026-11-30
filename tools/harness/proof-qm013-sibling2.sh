@@ -6,11 +6,11 @@ export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$P
 export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
 S=/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm013-proof3
 mkdir -p "$S"
-cp -r /c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm013-proof2/Quartermaster "$S/Quartermaster"
-sed -i 's/it rides a Fill mail to %s, not this one/press Mail the extra to %s, not this one/' "$S/Quartermaster/Logic/Gold.lua"
-grep -c "press Mail the extra" "$S/Quartermaster/Logic/Gold.lua"
+cp -r /c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm013-proof2/Facteur "$S/Facteur"
+sed -i 's/it rides a Fill mail to %s, not this one/press Mail the extra to %s, not this one/' "$S/Facteur/Logic/Gold.lua"
+grep -c "press Mail the extra" "$S/Facteur/Logic/Gold.lua"
 cd /c/Users/black/wow-addons/quartermaster/tools/harness || exit 2
-P="$(cygpath -m "$S/Quartermaster")"
+P="$(cygpath -m "$S/Facteur")"
 out="$(node run.js "$P" harness.lua autocomplete.lua 2>&1)"
 echo "== autocomplete.lua :: PASS=$(printf '%s\n' "$out" | grep -c '^PASS') FAIL=$(printf '%s\n' "$out" | grep -c '^FAIL')"
 out="$(node run.js "$P" harness.lua ux3.lua 2>&1)"

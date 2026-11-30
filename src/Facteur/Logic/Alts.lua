@@ -4,7 +4,7 @@
 -- enchanter) and everything that filled them are gone, because materials sell
 -- on the AH (QM-023). Saved account wide. Every decision reads this once.
 --
--- Saved variables (never renamed), under QuartermasterDB:
+-- Saved variables (never renamed), under FacteurDB:
 --   roles = { [roleKey] = "Full Name" }   the toon that fills each role
 --           (older saves may still carry profession keys; nothing reads them)
 --   playerName = "Simple Name"            the current toon (always kept fresh)

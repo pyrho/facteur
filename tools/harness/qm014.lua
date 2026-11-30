@@ -43,7 +43,7 @@ local function run(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then print("SYNTAX " .. f.name .. ": " .. tostring(err)) return end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then print("LOAD FAILED " .. f.name .. ": " .. tostring(e)) return end
     end
     check("addon loads", type(ns.Gold) == "table" and type(ns.Settings) == "table",
@@ -142,7 +142,7 @@ local function run(files)
     } }
     ns.db.goldKeep, ns.db.goldKeepToon = 1000000, nil
     ns.Settings:Open("gold")
-    local win = _G.QuartermasterSettings
+    local win = _G.FacteurSettings
     check("qm014 [5]: the settings window builds", win ~= nil)
     local body = table.concat(texts(win), " | ")
     -- FontStrings only: the keep boxes' own text is an EditBox value (and the
@@ -176,13 +176,13 @@ local function run(files)
         body:find("keep on each toon", 1, true) ~= nil
         and body:find("keep on this toon", 1, true) ~= nil, body)
     check("qm014 [5]: the account keep box shows the saved amount",
-        _G.QuartermasterKeepGold and _G.QuartermasterKeepGold:GetText() == "100g",
-        _G.QuartermasterKeepGold and _G.QuartermasterKeepGold:GetText())
+        _G.FacteurKeepGold and _G.FacteurKeepGold:GetText() == "100g",
+        _G.FacteurKeepGold and _G.FacteurKeepGold:GetText())
     check("qm014 [5]: the per-toon keep box exists",
-        _G.QuartermasterKeepToon ~= nil)
+        _G.FacteurKeepToon ~= nil)
     -- The readout's new home: the GOLD tab's details section.
     ns.Tabs.Select("gold")
-    local gpage = _G.QuartermasterGoldGraph
+    local gpage = _G.FacteurGoldGraph
     check("qm014 [5]: QM-038: the GOLD tab is where the purses are drawn",
         gpage ~= nil and hasText(gpage, "Nocturne") ~= nil
         and hasText(gpage, "178g 70s") ~= nil,
@@ -192,8 +192,8 @@ local function run(files)
     -- 6. No dead buttons anywhere: no "Mail the extra", no "Rescan".
     check("qm014 [6]: no Mail the extra button on the settings page",
         hasText(win, "Mail the extra") == nil, tostring(hasText(win, "Mail the extra")))
-    local mainWin = _G.QuartermasterFrame
-    if not mainWin then ns.Main:Toggle(); mainWin = _G.QuartermasterFrame end
+    local mainWin = _G.FacteurFrame
+    if not mainWin then ns.Main:Toggle(); mainWin = _G.FacteurFrame end
     check("qm014 [6]: the main window builds", mainWin ~= nil)
     -- Control: the footer really is readable, so the two "no ..." checks below
     -- cannot pass by walking nothing.
@@ -240,19 +240,19 @@ local function run(files)
     ns.Main:Toggle()
     ns.Scan.All = realAll
     check("qm014 [7]: opening the window rescans the bags by itself", scans >= 1, scans)
-    check("qm014 [7]: /qm rescan is still a command that rescans",
-        type(SlashCmdList["QUARTERMASTER"]) == "function" and SLASH_QUARTERMASTER1 == "/qm")
+    check("qm014 [7]: /fac rescan is still a command that rescans",
+        type(SlashCmdList["FACTEUR"]) == "function" and SLASH_FACTEUR1 == "/fac")
     scans = 0
     ns.Scan.All = function(self) scans = scans + 1; return realAll(self) end
-    SlashCmdList["QUARTERMASTER"]("rescan")
+    SlashCmdList["FACTEUR"]("rescan")
     ns.Scan.All = realAll
-    check("qm014 [7]: /qm rescan rescans the bags", scans >= 1, scans)
+    check("qm014 [7]: /fac rescan rescans the bags", scans >= 1, scans)
 
     -- 8. /gold opens the settings window.
     if win then win:Hide() end
-    check("qm014 [8]: /gold is registered", SLASH_QUARTERMASTERGOLD1 == "/gold")
-    if type(SlashCmdList["QUARTERMASTERGOLD"]) == "function" then
-        SlashCmdList["QUARTERMASTERGOLD"]()
+    check("qm014 [8]: /gold is registered", SLASH_FACTEURSGOLD1 == "/gold")
+    if type(SlashCmdList["FACTEURSGOLD"]) == "function" then
+        SlashCmdList["FACTEURSGOLD"]()
         check("qm014 [8]: /gold opens the settings window",
             win ~= nil and win:IsShown() == true)
         local seen = {}
@@ -260,9 +260,9 @@ local function run(files)
         -- QM-028: the page left the list (CloseSpecialWindows() hides every
         -- entry); it closes on its own X. The window is the only ESC entry.
         check("qm014 [8]: the page is NOT in UISpecialFrames (ESC closes the window alone)",
-            seen["QuartermasterSettings"] == nil)
-        check("qm014 [8]: ...positive control: the /qm window is still there",
-            seen["QuartermasterFrame"] == true)
+            seen["FacteurSettings"] == nil)
+        check("qm014 [8]: ...positive control: the /fac window is still there",
+            seen["FacteurFrame"] == true)
     else
         check("qm014 [8]: /gold opens the settings window", false, "no handler")
     end

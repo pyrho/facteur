@@ -1,19 +1,19 @@
 # wow_lua_lint, flavor=forever, WOW_ADDON_PATH=C:\Users\black\wow-addons\quartermaster\src
 # files: 21
 
-===== Quartermaster/Core/Core.lua =====
+===== Facteur/Core/Core.lua =====
 Core.lua: no issues found (WoW Forever (Camelot), 361 lines, 124 calls checked).
 
-===== Quartermaster/Data/Prices.lua =====
+===== Facteur/Data/Prices.lua =====
 Prices.lua: no issues found (WoW Forever (Camelot), 384 lines, 125 calls checked).
 
-===== Quartermaster/Data/Professions.lua =====
+===== Facteur/Data/Professions.lua =====
 Professions.lua: no issues found (WoW Forever (Camelot), 34 lines, 1 calls checked).
 
-===== Quartermaster/Logic/Alts.lua =====
+===== Facteur/Logic/Alts.lua =====
 Alts.lua: no issues found (WoW Forever (Camelot), 83 lines, 23 calls checked).
 
-===== Quartermaster/Logic/Debug.lua =====
+===== Facteur/Logic/Debug.lua =====
 Debug.lua  [WoW Forever (Camelot)]
 
   930:15  info    global-frame-name
@@ -25,25 +25,25 @@ Debug.lua  [WoW Forever (Camelot)]
 
 0 error(s), 0 warning(s), 3 note(s) across 1088 lines.
 
-===== Quartermaster/Logic/Disenchant.lua =====
+===== Facteur/Logic/Disenchant.lua =====
 Disenchant.lua: no issues found (WoW Forever (Camelot), 301 lines, 113 calls checked).
 
-===== Quartermaster/Logic/Gold.lua =====
+===== Facteur/Logic/Gold.lua =====
 Gold.lua: no issues found (WoW Forever (Camelot), 560 lines, 160 calls checked).
 
-===== Quartermaster/Logic/Judge.lua =====
+===== Facteur/Logic/Judge.lua =====
 Judge.lua: no issues found (WoW Forever (Camelot), 1012 lines, 246 calls checked).
 
-===== Quartermaster/Logic/Mail.lua =====
+===== Facteur/Logic/Mail.lua =====
 Mail.lua: no issues found (WoW Forever (Camelot), 869 lines, 362 calls checked).
 
-===== Quartermaster/Logic/Scan.lua =====
+===== Facteur/Logic/Scan.lua =====
 Scan.lua: no issues found (WoW Forever (Camelot), 206 lines, 56 calls checked).
 
-===== Quartermaster/Logic/Syndicator.lua =====
+===== Facteur/Logic/Syndicator.lua =====
 Syndicator.lua: no issues found (WoW Forever (Camelot), 211 lines, 76 calls checked).
 
-===== Quartermaster/UI/DebugMenu.lua =====
+===== Facteur/UI/DebugMenu.lua =====
 DebugMenu.lua  [WoW Forever (Camelot)]
 
   226:15  info    global-frame-name
@@ -57,10 +57,10 @@ DebugMenu.lua  [WoW Forever (Camelot)]
 
 0 error(s), 0 warning(s), 4 note(s) across 393 lines.
 
-===== Quartermaster/UI/Eui.lua =====
+===== Facteur/UI/Eui.lua =====
 Eui.lua: no issues found (WoW Forever (Camelot), 154 lines, 51 calls checked).
 
-===== Quartermaster/UI/GoldGraph.lua =====
+===== Facteur/UI/GoldGraph.lua =====
 GoldGraph.lua  [WoW Forever (Camelot)]
 
   1040:15  info    global-frame-name
@@ -70,7 +70,7 @@ GoldGraph.lua  [WoW Forever (Camelot)]
 
 0 error(s), 0 warning(s), 2 note(s) across 1318 lines.
 
-===== Quartermaster/UI/Main.lua =====
+===== Facteur/UI/Main.lua =====
 Main.lua  [WoW Forever (Camelot)]
 
   1016:12  info    global-frame-name
@@ -108,7 +108,7 @@ Main.lua  [WoW Forever (Camelot)]
 
 0 error(s), 0 warning(s), 16 note(s) across 3488 lines.
 
-===== Quartermaster/UI/Minimap.lua =====
+===== Facteur/UI/Minimap.lua =====
 Minimap.lua  [WoW Forever (Camelot)]
 
   44:14  info    global-frame-name
@@ -120,7 +120,7 @@ Minimap.lua  [WoW Forever (Camelot)]
 
 0 error(s), 0 warning(s), 3 note(s) across 120 lines.
 
-===== Quartermaster/UI/Settings.lua =====
+===== Facteur/UI/Settings.lua =====
 Settings.lua  [WoW Forever (Camelot)]
 
   119:12  info    global-frame-name
@@ -142,16 +142,16 @@ Settings.lua  [WoW Forever (Camelot)]
 
 0 error(s), 0 warning(s), 8 note(s) across 1114 lines.
 
-===== Quartermaster/UI/Skin.lua =====
+===== Facteur/UI/Skin.lua =====
 Skin.lua: no issues found (WoW Forever (Camelot), 830 lines, 309 calls checked).
 
-===== Quartermaster/UI/Tabs.lua =====
+===== Facteur/UI/Tabs.lua =====
 Tabs.lua: no issues found (WoW Forever (Camelot), 295 lines, 107 calls checked).
 
-===== Quartermaster/UI/Tooltip.lua =====
-Tooltip.lua: no issues found (WoW Forever (Camelot), 318 lines, 132 calls checked).
+===== Facteur/UI/Tooltip.lua =====
+Tooltip.lua: no issues found (WoW Forever (Camelot), 329 lines, 134 calls checked).
 
-===== Quartermaster/UI/Vendor.lua =====
+===== Facteur/UI/Vendor.lua =====
 Vendor.lua  [WoW Forever (Camelot)]
 
   208:13  info    global-frame-name

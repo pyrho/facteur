@@ -1,10 +1,10 @@
-// cj-verdicts.js -- QM-002: Quartermaster's AH-vs-vendor verdicts on the player's REAL
+// cj-verdicts.js -- QM-002: Facteur's AH-vs-vendor verdicts on the player's REAL
 // Crafter's Journal save (WTF/.../SavedVariables/CraftersJournal.lua, ~3 MB).
 //
 //   node cj-verdicts.js <AddonDir> <CraftersJournal.lua> <AddOnsDir> [itemID:count[:classID] ...]   (classID default 7 = Trade Good, which never gets a vendor verdict; 15 = plain loot)
 //
 // 1. Independent parse (cj-save.js: a plain-JS Lua-table reader, field order irrelevant) of the last scan -> cheapest unit
-//    buyout per item. Quartermaster's own Prices.lua (Lua VM, the real file) must agree on
+//    buyout per item. Facteur's own Prices.lua (Lua VM, the real file) must agree on
 //    EVERY item, or the run exits 1.
 // 2. For the listed items (default: a spread of real ones) prints Judge:Verdict on a
 //    synthetic bag entry: CJ min unit, net after the 5% cut, vendor value, verdict.
@@ -102,7 +102,7 @@ for (const rel of ['Core/Core.lua', 'Data/Professions.lua', 'Data/Prices.lua', '
     console.error('load ' + rel + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
     process.exit(1);
   }
-  lua.lua_pushstring(L, to_luastring('Quartermaster'));
+  lua.lua_pushstring(L, to_luastring('Facteur'));
   lua.lua_getglobal(L, to_luastring('ns'));
   if (lua.lua_pcall(L, 2, 0, 0) !== lua.LUA_OK) {
     console.error('run ' + rel + ': ' + to_jsstring(lua.lua_tostring(L, -1)));
@@ -114,7 +114,7 @@ for (const rel of ['Core/Core.lua', 'Data/Professions.lua', 'Data/Prices.lua', '
 let mismatches = 0;
 const ids = [...jsMin.keys()];
 dostring(`__ids = { ${ids.join(',')} }; __out = {}
-local P = Quartermaster.Prices
+local P = Facteur.Prices
 for i, id in ipairs(__ids) do __out[i] = tostring(P.Unit(id)) end
 __joined = table.concat(__out, ',')`, 'unit-all');
 lua.lua_getglobal(L, to_luastring('__joined'));
@@ -127,7 +127,7 @@ ids.forEach((id, i) => {
     mismatches++;
   }
 });
-dostring(`__covered = Quartermaster.Prices.Covered()`, 'covered');
+dostring(`__covered = Facteur.Prices.Covered()`, 'covered');
 lua.lua_getglobal(L, to_luastring('__covered'));
 const covered = lua.lua_tonumber(L, -1);
 lua.lua_pop(L, 1);
@@ -149,7 +149,7 @@ function expectedVerdict(id, count, classID) {
 {
   const both = ids.filter((id) => sell.has(id));
   dostring(`
-local ns = Quartermaster
+local ns = Facteur
 ns.db.roles = {}; ns.db.overrides = {}
 local out, n = {}, 0
 local sell = { ${both.map((id) => `[${id}]=${sell.get(id)}`).join(',')} }
@@ -193,7 +193,7 @@ const rows = [];
 for (const w of wanted) {
   const entry = `{ itemID = ${w.id}, count = ${w.count}, sellPrice = ${sell.get(w.id) || 0}, classID = ${w.cls}, subclassID = 99, bound = false, noValue = false }`;
   dostring(`
-local ns = Quartermaster
+local ns = Facteur
 ns.db.roles = {}
 ns.db.overrides = {}
 local entry = ${entry}

@@ -54,7 +54,7 @@ function Tooltip.Set(on)
     return true
 end
 
---- /qm debug: the state, the hook and its counters. READ-ONLY.
+--- /fac debug: the state, the hook and its counters. READ-ONLY.
 function Tooltip.State()
     return ("%s hook=%s fires=%d blocks=%d"):format(
         Tooltip.Enabled() and "on" or "off", hookState, fires, drawn)

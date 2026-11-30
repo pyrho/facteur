@@ -6,7 +6,7 @@
 # printed as BROKEN and is NOT a catch, and a 0 PASS / 0 FAIL run is SUITE-DID-NOT-RUN.
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
 export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
-SRC=/c/Users/black/wow-addons/quartermaster/src/Quartermaster
+SRC=/c/Users/black/wow-addons/quartermaster/src/Facteur
 HARN=/c/Users/black/wow-addons/quartermaster/tools/harness
 MUT=/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm-mut
 TAG=${1:-ux4m}
@@ -54,7 +54,7 @@ run_mut "Enter does not apply"               's/box:SetScript("OnEnterPressed", 
 run_mut "Esc applies the box"                's/box:SetScript("OnEscapePressed", function() p:Hide() end)/box:SetScript("OnEscapePressed", function() Main.ApplyMinPrompt() end)/'
 run_mut "bad value is accepted as a number"  's/elseif text:match("^%d+$") then/elseif true then/'
 run_mut "prompt never prefills"              's/p.box:SetText(current and tostring(current) or "")/p.box:SetText("")/'
-run_mut "prompt registered for ESC"          's/^    p:SetBackdropColor(0, 0, 0, 0.96)$/    p:SetBackdropColor(0, 0, 0, 0.96) table.insert(UISpecialFrames, "QuartermasterMinPrompt")/'
+run_mut "prompt registered for ESC"          's/^    p:SetBackdropColor(0, 0, 0, 0.96)$/    p:SetBackdropColor(0, 0, 0, 0.96) table.insert(UISpecialFrames, "FacteurMinPrompt")/'
 run_mut "window close leaves the prompt up"  's/^        if Main.minPrompt then Main.minPrompt:Hide() end$/        -- prompt survives/'
 run_mut "floor hint dropped from the row"    's/^        or Main.FloorHint(e.itemID) or hint$/        or hint/'
 run_mut "floor hint overwrites the reason"   's/^        or Main.FloorHint(e.itemID) or hint$/        or Main.FloorHint(e.itemID) or hint if Main.FloorHint(e.itemID) then widget.reason:SetText(hint) end/'

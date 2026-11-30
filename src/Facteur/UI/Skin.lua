@@ -295,7 +295,7 @@ function Skin.Unbind(w)
     boundText[w] = nil
 end
 
---- How many widgets RefreshTheme repaints (tests, /qm debug).
+--- How many widgets RefreshTheme repaints (tests, /fac debug).
 function Skin.BoundCount()
     local n = 0
     for _ in pairs(boundTex) do n = n + 1 end
@@ -685,7 +685,7 @@ function Skin.TitleRule(frame, fs, width, px)
 end
 
 --- The window ground: a full-frame wash plus the one-pixel light outline --
---- the same pair UI/Main.lua draws for /qm, reused by the settings page so the
+--- the same pair UI/Main.lua draws for /fac, reused by the settings page so the
 --- two windows read as one addon. `col` defaults to the window ground token.
 function Skin.Ground(frame, px, col)
     if not frame then return end

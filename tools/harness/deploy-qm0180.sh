@@ -6,18 +6,18 @@
 set -u
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
 export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
-SRC="C:/Users/black/wow-addons/quartermaster/src/Quartermaster"
-DST="C:/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Quartermaster"
+SRC="C:/Users/black/wow-addons/quartermaster/src/Facteur"
+DST="C:/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Facteur"
 BAK="bak-0180"
 HARN="C:/Users/black/wow-addons/quartermaster/tools/harness"
 
 echo "== versions before =="
-grep -h "^## Version" "$SRC/Quartermaster.toc"
+grep -h "^## Version" "$SRC/Facteur.toc"
 grep -h "^ns.version" "$SRC/Core/Core.lua"
 
 echo "== bump to 0.18.0 =="
 python3 "$HARN/setver.py" "$SRC" 0.18.0 || exit 2
-grep -h "^## Version" "$SRC/Quartermaster.toc"
+grep -h "^## Version" "$SRC/Facteur.toc"
 grep -h "^ns.version" "$SRC/Core/Core.lua"
 
 echo "== back up every file this deploy overwrites =="
@@ -36,7 +36,7 @@ echo "== diff (backups excluded) =="
 diff -rq -x "*.bak*" "$SRC" "$DST" && echo "  0 differ, 0 missing"
 
 echo "== versions installed =="
-grep -h "^## Version" "$DST/Quartermaster.toc"
+grep -h "^## Version" "$DST/Facteur.toc"
 grep -h "^ns.version" "$DST/Core/Core.lua"
 
 echo "== evidence against the INSTALL dir =="

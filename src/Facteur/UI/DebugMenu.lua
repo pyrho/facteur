@@ -9,11 +9,11 @@
 -- upvalue count anywhere.
 --
 -- Nothing here re-implements the diagnostics:
---   * Dump and Mail call ns.Debug.Build(), the same function /qm debug uses,
---     so the list in this popup, the /qm debug copy window and the slash line
+--   * Dump and Mail call ns.Debug.Build(), the same function /fac debug uses,
+--     so the list in this popup, the /fac debug copy window and the slash line
 --     can never drift apart. No section is formatted twice.
---   * Self-test drives the REAL /qm test runner through the /qm handler
---     (SlashCmdList.QUARTERMASTER "test"), which pcall's every stage. The
+--   * Self-test drives the REAL /fac test runner through the /fac handler
+--     (SlashCmdList.FACTEUR "test"), which pcall's every stage. The
 --     runner is not forked: this module only swaps ns.Print for the duration
 --     to keep the lines it prints.
 --
@@ -53,7 +53,7 @@ local function Quiet(fn, ...)
     return pcall(fn, ...)
 end
 
---- Chat colour escapes off a line: |cAARRGGBB ... |r. /qm test paints PASS
+--- Chat colour escapes off a line: |cAARRGGBB ... |r. /fac test paints PASS
 --- green and FAIL red; an edit box would show the codes as literal text.
 local function Plain(s)
     s = tostring(s or "")
@@ -115,7 +115,7 @@ end
 
 -- -------------------------------------------------------------------- dumps
 
---- The dump exactly as /qm debug prints it. ns.Debug.Build owns every section;
+--- The dump exactly as /fac debug prints it. ns.Debug.Build owns every section;
 --- this module never formats one of its own. Returns the text, or nil when the
 --- debug module is not loaded.
 local function Dump(arg)
@@ -126,26 +126,26 @@ local function Dump(arg)
     end
     local ok, text = Quiet(dbg.Build, arg)
     if not ok or type(text) ~= "string" or text == "" then
-        text = "=== Quartermaster debug ===\n(the dump failed: "
+        text = "=== Facteur debug ===\n(the dump failed: "
             .. tostring(text) .. ")\n=== end ==="
     end
     Render(Lines(text), arg)
     return text
 end
 
---- Run the real /qm test stage runner and keep everything it prints. The
+--- Run the real /fac test stage runner and keep everything it prints. The
 --- previous ns.Print goes back even when the run throws. READ ONLY in the sense
 --- that matters here: no verdict, bag, mail or saved variable is written, and
 --- the whole run sits under ns.Silent so it cannot move the error counters.
 local function SelfTest()
     local out, saved = {}, ns.Print
     ns.Print = function(line) out[#out + 1] = Plain(line) end
-    local handler = type(_G.SlashCmdList) == "table" and _G.SlashCmdList.QUARTERMASTER
+    local handler = type(_G.SlashCmdList) == "table" and _G.SlashCmdList.FACTEUR
     local ok, err
     if type(handler) == "function" then
         ok, err = Quiet(handler, "test")
     else
-        ok, err = false, "the /qm handler is not loaded (UI/Main.lua missing)"
+        ok, err = false, "the /fac handler is not loaded (UI/Main.lua missing)"
     end
     ns.Print = saved
     if not ok then
@@ -158,7 +158,7 @@ local function SelfTest()
         elseif line:find("^FAIL") then fail = fail + 1 end
     end
     if #out == 0 then
-        out[1] = "FAIL  the /qm test runner printed nothing"
+        out[1] = "FAIL  the /fac test runner printed nothing"
         fail = 1
     end
     out[#out + 1] = ("--- %d passed, %d failed ---"):format(pass, fail)
@@ -185,10 +185,10 @@ local function ActMail()
 end
 
 local function ActTest()
-    -- /qm test shows the main window and hides it again; put a window the
+    -- /fac test shows the main window and hides it again; put a window the
     -- player already had up back the way it was (Show only paints -- Main's
     -- OnShow never rescans).
-    local main = _G.QuartermasterFrame
+    local main = _G.FacteurFrame
     local wasShown = false
     if type(main) == "table" and type(main.IsShown) == "function" then
         local ok, shown = pcall(main.IsShown, main)
@@ -223,7 +223,7 @@ end
 --- Build once: the popup frame, its title band, the three action buttons, the
 --- scrollable read-only list and the Copy footer.
 local function Build()
-    local f = CreateFrame("Frame", "QuartermasterDebugMenu", UIParent, "BackdropTemplate")
+    local f = CreateFrame("Frame", "FacteurDebugMenu", UIParent, "BackdropTemplate")
     f:SetSize(W, H)
     f:SetPoint("CENTER")
     f:SetMovable(true)
@@ -274,12 +274,12 @@ local function Build()
 
     -- The list: a multi-line, read-only EditBox inside a scroll frame -- the
     -- same pair Logic/Debug.lua's copy window uses, proven on this client.
-    local scroll = CreateFrame("ScrollFrame", "QuartermasterDebugMenuScroll", f,
+    local scroll = CreateFrame("ScrollFrame", "FacteurDebugMenuScroll", f,
         "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", PAD, -(HEAD_H + 32))
     scroll:SetPoint("BOTTOMRIGHT", -PAD - 12, FOOT_H + 6)
 
-    local edit = CreateFrame("EditBox", "QuartermasterDebugMenuEdit", scroll)
+    local edit = CreateFrame("EditBox", "FacteurDebugMenuEdit", scroll)
     edit:SetMultiLine(true)
     edit:SetAutoFocus(false)
     edit:SetMaxLetters(65535)
@@ -315,9 +315,9 @@ local function Build()
     f:Hide()
     -- QM-027 / the 0.19.5 rule: NOT in UISpecialFrames. CloseSpecialWindows()
     -- walks the whole list and hides EVERY shown entry -- no early break -- so a
-    -- registered popup made one ESC close the /qm window and this together. It
+    -- registered popup made one ESC close the /fac window and this together. It
     -- is closed by its own Close button, and while it is up it watches the page
-    -- it was opened from: the page going away (another tab, or the /qm window
+    -- it was opened from: the page going away (another tab, or the /fac window
     -- closing -- QM-032) takes the menu with it, so the popup can never outlive the
     -- page that owns it.
     -- An OnUpdate only ticks while the frame is shown, so a closed menu costs
@@ -330,7 +330,7 @@ local function Build()
     end)
 
     Render({ "Press Dump for the state dump, Mail for the last Fill() block, or",
-        "Self-test for the /qm test stages. Read-only: nothing is scanned,",
+        "Self-test for the /fac test stages. Read-only: nothing is scanned,",
         "mailed or sold. Copy puts this list on the clipboard." }, nil)
     if state.status then state.status:SetText("press a button") end
     return f
@@ -361,7 +361,7 @@ function DebugMenu.Popup(anchor)
     if not state.frame then Build() end
     -- The page that owns the popup: it is the frame the button hangs on. The
     -- OnUpdate watch hides the menu the moment that page goes away (QM-027).
-    state.page = rawget(_G, "QuartermasterSettings")
+    state.page = rawget(_G, "FacteurSettings")
     Place(anchor)
     state.frame:Show()
     return state.frame
@@ -377,7 +377,7 @@ function DebugMenu:Toggle(anchor)
     return DebugMenu.Popup(anchor)
 end
 
---- What the menu is showing right now (the settings page and /qm debug read
+--- What the menu is showing right now (the settings page and /fac debug read
 --- this; display state only, never a verdict).
 function DebugMenu.Info()
     return {

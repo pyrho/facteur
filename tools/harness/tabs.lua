@@ -9,21 +9,21 @@
 --   [2]  Select shows EXACTLY one page: IsShown() on all three, for every key and
 --        for a click sequence; an unknown key changes nothing.
 --   [3]  the pages are pages: no second top-level frame is created for settings or
---        the graph, both are children of QuartermasterFrame, raised above everything
+--        the graph, both are children of FacteurFrame, raised above everything
 --        the list draws and mouse-enabled (frame occlusion: a page that is not on top
 --        would let clicks fall through to the rows under it).
---   [4]  every entry point lands on its tab: /qm, /qms, /qm s, /gold, /qm gold graph,
+--   [4]  every entry point lands on its tab: /fac, /fs, /fac s, /gold, /fac gold graph,
 --        the minimap's left and right click, the footer Settings button; and the
---        data commands (/qm rescan, /qm clear, /qm who, /qm mail) leave the tab alone.
+--        data commands (/fac rescan, /fac clear, /fac who, /fac mail) leave the tab alone.
 --   [5]  switching repaints: SETTINGS re-reads the ledger, GOLD redraws -- from state
 --        that changed while the page was hidden.
 --   [6]  Escape / the window's close hide the whole window from any tab, only
---        QuartermasterFrame is in UISpecialFrames, and the next open lands on ITEMS.
+--        FacteurFrame is in UISpecialFrames, and the next open lands on ITEMS.
 --   [7]  the graph page has no OnUpdate anywhere, and no second window of its own.
 --   [8]  the settings page keeps its controls: the bank alt saves, no quest
 --        switch any more (QM-034), the keep boxes, Copy debug / Diagnostics /
 --        Clear classifications.
---   [9]  /qm debug names the tab; the window stays 620x560.
+--   [9]  /fac debug names the tab; the window stays 620x560.
 --   [10] no skin layer: the window still builds, the pages still switch.
 --   [11] one page failing to build does not take the window (or the other page) down.
 
@@ -80,7 +80,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local frames = {}
@@ -118,7 +118,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -161,9 +161,9 @@ local function walk(w, fn)
     for _, k in ipairs(kids(w)) do walk(k, fn) end
 end
 
-local function win() return _G.QuartermasterFrame end
-local function settings() return _G.QuartermasterSettings end
-local function graph() return _G.QuartermasterGoldGraph end
+local function win() return _G.FacteurFrame end
+local function settings() return _G.FacteurSettings end
+local function graph() return _G.FacteurGoldGraph end
 
 --- The three pages' IsShown() as one string: "items=true settings=false gold=false".
 local function shownLine(ns)
@@ -351,10 +351,10 @@ local function run(files)
         for name in pairs(after) do if not before[name] then added[#added + 1] = name end end
         table.sort(added)
         check("[3] opening settings and the graph creates exactly one top-level frame: the window",
-            #added == 1 and added[1] == "QuartermasterFrame", table.concat(added, ","))
-        check("[3] QuartermasterSettings is a child of QuartermasterFrame, not of UIParent",
+            #added == 1 and added[1] == "FacteurFrame", table.concat(added, ","))
+        check("[3] FacteurSettings is a child of FacteurFrame, not of UIParent",
             settings() ~= nil and rawget(settings(), "__parent") == win())
-        check("[3] QuartermasterGoldGraph is a child of QuartermasterFrame, not of UIParent",
+        check("[3] FacteurGoldGraph is a child of FacteurFrame, not of UIParent",
             graph() ~= nil and rawget(graph(), "__parent") == win())
 
         -- frame occlusion: a page must sit above everything the list draws, and
@@ -387,29 +387,29 @@ local function run(files)
     -- ============================================== [4] entry points
     do
         local ns = world(files)
-        local slash = _G.SlashCmdList.QUARTERMASTER
-        local qms = _G.SlashCmdList.QUARTERMASTERSETTINGS
-        local gold = _G.SlashCmdList.QUARTERMASTERGOLD
+        local slash = _G.SlashCmdList.FACTEUR
+        local qms = _G.SlashCmdList.FACTEURS
+        local gold = _G.SlashCmdList.FACTEURSGOLD
 
         slash("")
-        check("[4] /qm lands on ITEMS (window up)", win():IsShown() == true and ns.Tabs.Current() == "items",
+        check("[4] /fac lands on ITEMS (window up)", win():IsShown() == true and ns.Tabs.Current() == "items",
             ns.Tabs.Current())
         slash("")
-        check("[4] ...and a second /qm closes the window", win():IsShown() == false)
+        check("[4] ...and a second /fac closes the window", win():IsShown() == false)
 
         qms()
-        check("[4] /qms lands on SETTINGS", win():IsShown() == true and ns.Tabs.Current() == "settings"
+        check("[4] /fs lands on SETTINGS", win():IsShown() == true and ns.Tabs.Current() == "settings"
             and settings():IsShown() == true, ns.Tabs.Current())
         check("[4] ...with exactly one page shown", shownCount(ns) == 1, shownLine(ns))
         win():Hide()
 
         slash("s")
-        check("[4] /qm s lands on SETTINGS", win():IsShown() == true and ns.Tabs.Current() == "settings",
+        check("[4] /fac s lands on SETTINGS", win():IsShown() == true and ns.Tabs.Current() == "settings",
             ns.Tabs.Current())
         win():Hide()
 
         slash("gold graph")
-        check("[4] /qm gold graph lands on GOLD", win():IsShown() == true and ns.Tabs.Current() == "gold"
+        check("[4] /fac gold graph lands on GOLD", win():IsShown() == true and ns.Tabs.Current() == "gold"
             and graph():IsShown() == true, ns.Tabs.Current())
         win():Hide()
 
@@ -455,22 +455,22 @@ local function run(files)
         -- an entry point while the window is already up on ANOTHER tab switches it
         ns.Tabs.Select("gold")
         qms()
-        check("[4] /qms while the window is up on GOLD switches to SETTINGS (no toggle-off)",
+        check("[4] /fs while the window is up on GOLD switches to SETTINGS (no toggle-off)",
             win():IsShown() == true and ns.Tabs.Current() == "settings")
         slash("gold graph")
-        check("[4] /qm gold graph while up on SETTINGS switches to GOLD", ns.Tabs.Current() == "gold"
+        check("[4] /fac gold graph while up on SETTINGS switches to GOLD", ns.Tabs.Current() == "gold"
             and win():IsShown() == true)
 
         -- data commands act on the data and leave the tab where it is
         ns.Tabs.Select("gold")
         for _, line in ipairs({ "rescan", "clear", "who Bob", "who", "mail", "gold" }) do
             say(slash, line)
-            check(("[4] /qm %s leaves the tab on GOLD"):format(line),
+            check(("[4] /fac %s leaves the tab on GOLD"):format(line),
                 ns.Tabs.Current() == "gold" and win():IsShown() == true, ns.Tabs.Current())
         end
         ns.Tabs.Select("settings")
         say(slash, "rescan")
-        check("[4] /qm rescan while SETTINGS is up does not switch tabs", ns.Tabs.Current() == "settings")
+        check("[4] /fac rescan while SETTINGS is up does not switch tabs", ns.Tabs.Current() == "settings")
     end
 
     -- ============================================== [5] switching repaints
@@ -480,8 +480,8 @@ local function run(files)
         -- QM-038: the purse readout left this page for the GOLD tab, so what a
         -- tab switch has to repaint here is the keep amount, not a ledger.
         check("[5] (SETTINGS up, the keep box is empty: nothing saved yet)",
-            _G.QuartermasterKeepGold ~= nil and _G.QuartermasterKeepGold:GetText() == "",
-            _G.QuartermasterKeepGold and _G.QuartermasterKeepGold:GetText())
+            _G.FacteurKeepGold ~= nil and _G.FacteurKeepGold:GetText() == "",
+            _G.FacteurKeepGold and _G.FacteurKeepGold:GetText())
         check("[5] ...and no recorded purse is on this page any more (QM-038)",
             findText(settings(), "(you)") == nil, tostring(findText(settings(), "(you)") or "-"))
 
@@ -490,8 +490,8 @@ local function run(files)
         local r0 = ns.Tabs.Info().settingsRefreshes
         ns.Tabs.Select("settings")
         check("[5] switching to SETTINGS repaints the page: a keep amount saved while it was hidden is there",
-            _G.QuartermasterKeepGold:GetText() == "777g",
-            _G.QuartermasterKeepGold and _G.QuartermasterKeepGold:GetText())
+            _G.FacteurKeepGold:GetText() == "777g",
+            _G.FacteurKeepGold and _G.FacteurKeepGold:GetText())
         check("[5] ...and the refresh counter moved by one", ns.Tabs.Info().settingsRefreshes == r0 + 1,
             ns.Tabs.Info().settingsRefreshes)
 
@@ -527,12 +527,12 @@ local function run(files)
     -- ============================================== [6] escape and close
     do
         local ns = world(files)
-        local slash = _G.SlashCmdList.QUARTERMASTER
+        local slash = _G.SlashCmdList.FACTEUR
         slash("")
         local reg = {}
         for _, n in ipairs(_G.UISpecialFrames) do reg[#reg + 1] = n end
-        check("[6] only QuartermasterFrame is in UISpecialFrames",
-            #reg == 1 and reg[1] == "QuartermasterFrame", table.concat(reg, ","))
+        check("[6] only FacteurFrame is in UISpecialFrames",
+            #reg == 1 and reg[1] == "FacteurFrame", table.concat(reg, ","))
 
         for _, key in ipairs({ "items", "settings", "gold" }) do
             ns.Tabs.Show(key)
@@ -540,12 +540,12 @@ local function run(files)
                 win():IsShown() == true and ns.Tabs.Current() == key)
             local hidden = escape()
             check(("[6] Escape from %s hides the window alone"):format(key),
-                #hidden == 1 and hidden[1] == "QuartermasterFrame" and win():IsShown() == false,
+                #hidden == 1 and hidden[1] == "FacteurFrame" and win():IsShown() == false,
                 table.concat(hidden, ","))
             check(("[6] ...none of the three pages is left showing (from %s)"):format(key),
                 shownCount(ns) == 0 or (shownCount(ns) == 1 and ns.Tabs.Info().shown.items),
                 shownLine(ns))
-            check(("[6] ...and the next /qm after Escape from %s lands on ITEMS"):format(key),
+            check(("[6] ...and the next /fac after Escape from %s lands on ITEMS"):format(key),
                 (function()
                     slash("")
                     return win():IsShown() == true and ns.Tabs.Current() == "items"
@@ -582,7 +582,7 @@ local function run(files)
         local anyOnUpdate = 0
         for _, f in ipairs(frames) do
             local n = rawget(f, "__name")
-            if n and n:find("^QuartermasterGoldGraph") and f.__scripts.OnUpdate then
+            if n and n:find("^FacteurGoldGraph") and f.__scripts.OnUpdate then
                 anyOnUpdate = anyOnUpdate + 1
             end
         end
@@ -602,7 +602,7 @@ local function run(files)
     do
         local ns = world(files)
         ns.Settings:Open()
-        local box = _G.QuartermasterRole_bank
+        local box = _G.FacteurRole_bank
         check("[8] the bank alt box is on the page", box ~= nil and rawget(box, "__parent") == settings())
         if box then
             box:SetText("Brigid")
@@ -610,8 +610,8 @@ local function run(files)
             check("[8] ...and Enter saves the bank alt", ns.Alts:Bank() == "Brigid", tostring(ns.Alts:Bank()))
         end
         check("[8] the gold keep box and the per-toon keep box are on the page",
-            _G.QuartermasterKeepGold ~= nil and _G.QuartermasterKeepToon ~= nil
-            and rawget(_G.QuartermasterKeepGold, "__parent") == settings())
+            _G.FacteurKeepGold ~= nil and _G.FacteurKeepToon ~= nil
+            and rawget(_G.FacteurKeepGold, "__parent") == settings())
         -- QM-038: the GOLD column keeps ONLY its two inputs. The per-character
         -- ledger, the account total and the surplus sentence moved to the GOLD
         -- tab, so this page must name no purse, print no total and render no
@@ -655,7 +655,7 @@ local function run(files)
             local pts = rawget(w, "__pts") or {}
             return type(pts[1]) == "table" and type(pts[1][3]) == "number" and pts[1][3] or nil
         end
-        local ay, ty = yOffset(_G.QuartermasterKeepGold), yOffset(_G.QuartermasterKeepToon)
+        local ay, ty = yOffset(_G.FacteurKeepGold), yOffset(_G.FacteurKeepToon)
         check("[8] QM-038: the keep rows sit just under the GOLD header (no ledger-sized gap)",
             ay ~= nil and ty ~= nil and ay >= -120 and ay <= -60 and ty < ay,
             tostring(ay) .. " / " .. tostring(ty))
@@ -686,7 +686,7 @@ local function run(files)
         local ns = world(files)
         ns.Settings:Open()
         local text = ns.Debug.Build()
-        check("[9] /qm debug names the tab on the frames line (tab=settings)",
+        check("[9] /fac debug names the tab on the frames line (tab=settings)",
             has(text, "tab=settings"), tostring(text:match("frames[^\n]*")))
         ns.Tabs.Select("gold")
         check("[9] ...and follows the tab (tab=gold)", has(ns.Debug.Build(), "tab=gold"))
@@ -705,8 +705,8 @@ local function run(files)
         check("[10] without ns.Skin the window builds and opens on SETTINGS",
             ok and win() ~= nil and ns.Tabs.Current() == "settings" and settings():IsShown() == true, err)
         check("[10] ...the bank box and the keep boxes are all there (no quest switch)",
-            _G.QuartermasterRole_bank ~= nil and buttonByText(settings(), "Quest items:") == nil
-            and _G.QuartermasterKeepGold ~= nil and _G.QuartermasterKeepToon ~= nil)
+            _G.FacteurRole_bank ~= nil and buttonByText(settings(), "Quest items:") == nil
+            and _G.FacteurKeepGold ~= nil and _G.FacteurKeepToon ~= nil)
         ns.Tabs.Select("gold")
         check("[10] ...and the graph tab still switches", graph():IsShown() == true and shownCount(ns) == 1,
             shownLine(ns))
@@ -720,7 +720,7 @@ local function run(files)
         local ok = pcall(ns.Main.Toggle, ns.Main)
         check("[11] a page that fails to build does not stop the window from opening",
             ok and win() ~= nil and win():IsShown() == true)
-        check("[11] ...the failure is recorded for /qm debug (errors.gold)",
+        check("[11] ...the failure is recorded for /fac debug (errors.gold)",
             ns.Tabs.Info().errors.gold ~= nil and has(ns.Tabs.Info().errors.gold, "boom"),
             tostring(ns.Tabs.Info().errors.gold))
         check("[11] ...its tab answers false and changes nothing", ns.Tabs.Select("gold") == false

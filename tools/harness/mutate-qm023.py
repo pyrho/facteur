@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # mutate-qm023.py -- QM-023: professions affinity off. Each mutant is ONE literal
-# replacement in a copy of src/Quartermaster; the suite that owns the behaviour
+# replacement in a copy of src/Facteur; the suite that owns the behaviour
 # must print a real "FAIL <check name>" line. A copy that does not parse is
 # BROKEN (not counted), a 0 PASS / 0 FAIL run is NOT-RUN.
 #
@@ -10,7 +10,7 @@
 import os, shutil, subprocess, sys
 
 REPO = "C:/Users/black/wow-addons/quartermaster"
-SRC = REPO + "/src/Quartermaster"
+SRC = REPO + "/src/Facteur"
 HARNESS = REPO + "/tools/harness"
 SCR = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch"
 OUT = SCR + "/qm023/mut"

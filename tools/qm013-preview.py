@@ -1,5 +1,5 @@
-"""qm013-preview.py -- draw a preview of the Quartermaster windows from the
-skin tokens in src/Quartermaster/UI/Skin.lua.
+"""qm013-preview.py -- draw a preview of the Facteur windows from the
+skin tokens in src/Facteur/UI/Skin.lua.
 
 THIS IS NOT AN IN-GAME SCREENSHOT. It is a mock rendered from the token table,
 so the palette and the structure can be reviewed before a /reload; the client
@@ -16,7 +16,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
-SKIN = ROOT / "src" / "Quartermaster" / "UI" / "Skin.lua"
+SKIN = ROOT / "src" / "Facteur" / "UI" / "Skin.lua"
 
 # ---------------------------------------------------------------- tokens
 TEXT = SKIN.read_text(encoding="utf-8")
@@ -26,7 +26,7 @@ for m in re.finditer(r"^\s{4}(\w+)\s*=\s*hex\(\"#([0-9a-fA-F]{6,8})\"\)", TEXT, 
     a = int(h[6:8], 16) / 255 if len(h) == 8 else 1.0
     TOK[name] = (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a)
 assert len(TOK) >= 20, TOK
-VERSION = re.search(r'ns\.version = "([^"]+)"', (ROOT / "src/Quartermaster/Core/Core.lua").read_text(encoding="utf-8")).group(1)
+VERSION = re.search(r'ns\.version = "([^"]+)"', (ROOT / "src/Facteur/Core/Core.lua").read_text(encoding="utf-8")).group(1)
 
 S = 2  # supersample
 
@@ -103,7 +103,7 @@ def game_backdrop(w, h):
     return img
 
 
-# ------------------------------------------------------------ the /qm window
+# ------------------------------------------------------------ the /fac window
 def main_window():
     W, H = 620, 560
     frame = Image.new("RGBA", (px(W), px(H)), (0, 0, 0, 0))
@@ -116,7 +116,7 @@ def main_window():
     accent_rule(frame, (1, 38), W - 2, TOK["accentRule"])
 
     d = ImageDraw.Draw(frame)
-    text(d, (16, 19), "Quartermaster", 15, TOK["text"], bold=True, anchor="lm")
+    text(d, (16, 19), "Facteur", 15, TOK["text"], bold=True, anchor="lm")
     # version chip
     cw, ch = 58, 16
     cx = W - 34 - cw
@@ -213,7 +213,7 @@ def settings_window():
     accent_rule(frame, (1, 38), W - 2, TOK["accentRule"])
 
     d = ImageDraw.Draw(frame)
-    text(d, (W / 2, 19), "Quartermaster - Settings", 15, TOK["text"], bold=True, anchor="mm")
+    text(d, (W / 2, 19), "Facteur - Settings", 15, TOK["text"], bold=True, anchor="mm")
     cw, ch = 58, 16
     cx = W - 34 - cw
     box(frame, (cx, 11), (cw, ch), TOK["panelAlt"], 0.9)
@@ -304,10 +304,10 @@ def main():
     paste(img, mw, (pad, top + 20))
     paste(img, sw, (pad + 620 + pad, top))
     d = ImageDraw.Draw(img)
-    text(d, (pad, 22), "Quartermaster 0.15.6 - Polestar Hairline tokens (mock rendered from UI/Skin.lua; not a client capture)",
+    text(d, (pad, 22), "Facteur 0.15.6 - Polestar Hairline tokens (mock rendered from UI/Skin.lua; not a client capture)",
          12, (235, 238, 242), bold=True)
-    text(d, (pad, H - 26), "/qm 620x560 with a mailbox behind it", 10, (190, 195, 200))
-    text(d, (pad + 660, H - 26), "/qms and /gold 700x600 - one settings page", 10, (190, 195, 200))
+    text(d, (pad, H - 26), "/fac 620x560 with a mailbox behind it", 10, (190, 195, 200))
+    text(d, (pad + 660, H - 26), "/fs and /gold 700x600 - one settings page", 10, (190, 195, 200))
     img = img.resize((W, H), Image.LANCZOS)
     out.parent.mkdir(parents=True, exist_ok=True)
     img.save(out)

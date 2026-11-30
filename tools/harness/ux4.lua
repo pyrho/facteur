@@ -5,7 +5,7 @@
 --
 -- One block each:
 --   [1] the row menu offers "Everyone needs at least..." right after "Keep N here..."
---       and it opens QuartermasterMinPrompt for THAT row's item
+--       and it opens FacteurMinPrompt for THAT row's item
 --   [2] the prompt prefills with the current floor (empty when there is none)
 --   [3] Enter stores (Judge:Minimum reads it back), chats, closes
 --   [4] blank / 0 clears the floor and chats
@@ -88,7 +88,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -96,7 +96,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -198,7 +198,7 @@ local function text(fs) return fs and fs.GetText and fs:GetText() or nil end
 
 local function shownRows()
     local list = {}
-    for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+    for _, k in ipairs(kids(_G.FacteurScrollContent)) do
         if rawget(k, "__shown") and rawget(k, "__entry") ~= nil then list[#list + 1] = k end
     end
     return list
@@ -268,7 +268,7 @@ end
 local function menuButton(row, label)
     row.__scripts.OnMouseUp(row, "RightButton")
     local labels, found = {}, nil
-    for _, kid in ipairs(kids(_G.QuartermasterMenu)) do
+    for _, kid in ipairs(kids(_G.FacteurMenu)) do
         if kid.__kind == "Button" and rawget(kid, "__shown") and kid.label then
             labels[#labels + 1] = kid.label:GetText()
             if kid.label:GetText() == label then found = kid end
@@ -301,14 +301,14 @@ end
 
 local function settingsRows()
     local rows = {}
-    walk(_G.QuartermasterSettings, function(w)
+    walk(_G.FacteurSettings, function(w)
         if rawget(w, "clear") and rawget(w, "count") then rows[#rows + 1] = w end
     end)
     return rows
 end
 local function settingsText()
     local t = {}
-    walk(_G.QuartermasterSettings, function(w)
+    walk(_G.FacteurSettings, function(w)
         if rawget(w, "__kind") == "FontString" then t[#t + 1] = { fs = w, text = w:GetText() } end
     end)
     return t
@@ -330,7 +330,7 @@ local function textExact(want)
 end
 local function buttonShown(label)
     local found
-    walk(_G.QuartermasterSettings, function(w)
+    walk(_G.FacteurSettings, function(w)
         if rawget(w, "__kind") == "Button" and btnText(w) == label and rawget(w, "__shown") then
             found = w
         end
@@ -356,10 +356,10 @@ local function run(files)
         end
         check("[1] ...right after 'Keep N here...'", keepAt and minAt == keepAt + 1,
             tostring(keepAt) .. "/" .. tostring(minAt))
-        check("[1] no prompt exists before the click", _G.QuartermasterMinPrompt == nil)
+        check("[1] no prompt exists before the click", _G.FacteurMinPrompt == nil)
         btn:Click()
-        local p = _G.QuartermasterMinPrompt
-        check("[1] clicking it opens QuartermasterMinPrompt", p ~= nil and p:IsShown() == true)
+        local p = _G.FacteurMinPrompt
+        check("[1] clicking it opens FacteurMinPrompt", p ~= nil and p:IsShown() == true)
         check("[1] ...for that row's item (Light Leather 2318)", p and p.__entry and p.__entry.itemID == 2318,
             p and p.__entry and tostring(p.__entry.itemID))
         local ore = rowFor("Copper Ore")
@@ -367,9 +367,9 @@ local function run(files)
         btn2:Click()
         check("[1] another row retargets it (Copper Ore 2770)", p.__entry.itemID == 2770, tostring(p.__entry.itemID))
         check("[1] the keep prompt is not open at the same time",
-            _G.QuartermasterKeepPrompt == nil or _G.QuartermasterKeepPrompt:IsShown() == false)
-        check("[1] the prompt has its own edit box", _G.QuartermasterMinCountBox ~= nil
-            and _G.QuartermasterMinCountBox == p.box)
+            _G.FacteurKeepPrompt == nil or _G.FacteurKeepPrompt:IsShown() == false)
+        check("[1] the prompt has its own edit box", _G.FacteurMinCountBox ~= nil
+            and _G.FacteurMinCountBox == p.box)
     end
 
     -- ================================================== 2 prefill
@@ -377,7 +377,7 @@ local function run(files)
         local ns = openWindow(files, BAGS, { roles = ROLES })
         local leather = rowFor("Light Leather")
         menuButton(leather, "Everyone needs at least..."):Click()
-        local p = _G.QuartermasterMinPrompt
+        local p = _G.FacteurMinPrompt
         check("[2] no floor yet: the box is empty", p.box:GetText() == "", tostring(p.box:GetText()))
         p:Hide()
         ns.Judge:SetMinimum(2318, 20)
@@ -394,7 +394,7 @@ local function run(files)
         local ns = openWindow(files, BAGS, { roles = ROLES })
         local leather = rowFor("Light Leather")
         menuButton(leather, "Everyone needs at least..."):Click()
-        local p = _G.QuartermasterMinPrompt
+        local p = _G.FacteurMinPrompt
         capture()
         p.box:SetText("15")
         press(p.box, "OnEnterPressed")
@@ -426,7 +426,7 @@ local function run(files)
         ns.Judge:SetMinimum(2318, 15)
         ns.Judge:SetMinimum(2770, 4)
         menuButton(rowFor("Light Leather"), "Everyone needs at least..."):Click()
-        local p = _G.QuartermasterMinPrompt
+        local p = _G.FacteurMinPrompt
         capture()
         p.box:SetText("")
         press(p.box, "OnEnterPressed")
@@ -448,7 +448,7 @@ local function run(files)
         local ns = openWindow(files, BAGS, { roles = ROLES })
         ns.Judge:SetMinimum(2318, 20)
         menuButton(rowFor("Light Leather"), "Everyone needs at least..."):Click()
-        local p = _G.QuartermasterMinPrompt
+        local p = _G.FacteurMinPrompt
         for _, bad in ipairs({ "abc", "1.5", "-3", "2x" }) do
             capture()
             p.box:SetText(bad)
@@ -471,7 +471,7 @@ local function run(files)
         local ns = openWindow(files, BAGS, { roles = ROLES })
         ns.Judge:SetMinimum(2318, 20)
         menuButton(rowFor("Light Leather"), "Everyone needs at least..."):Click()
-        local p = _G.QuartermasterMinPrompt
+        local p = _G.FacteurMinPrompt
         capture()
         p.box:SetText("99")
         press(p.box, "OnEscapePressed")
@@ -635,7 +635,7 @@ local function run(files)
         end
         check("[8] the list redrew without it", table.concat(left, "|") == "Copper Ore|item 99999",
             table.concat(left, "|"))
-        check("[8] the /qm row's hint went with it", not has((rowFor("Light Leather") or {}).__hint, "everyone needs"))
+        check("[8] the /fac row's hint went with it", not has((rowFor("Light Leather") or {}).__hint, "everyone needs"))
 
         -- Clear all.
         capture()
@@ -669,19 +669,19 @@ local function run(files)
     do
         local ns = openWindow(files, BAGS, { roles = ROLES })
         menuButton(rowFor("Light Leather"), "Everyone needs at least..."):Click()
-        local p = _G.QuartermasterMinPrompt
+        local p = _G.FacteurMinPrompt
         local esc = {}
         for _, n in ipairs(UISpecialFrames) do esc[n] = true end
-        check("[9] QuartermasterMinPrompt is NOT in UISpecialFrames", esc["QuartermasterMinPrompt"] == nil)
-        check("[9] the window still is (ESC closes it)", esc["QuartermasterFrame"] == true)
+        check("[9] FacteurMinPrompt is NOT in UISpecialFrames", esc["FacteurMinPrompt"] == nil)
+        check("[9] the window still is (ESC closes it)", esc["FacteurFrame"] == true)
         check("[9] no popup is registered at all",
-            esc["QuartermasterMenu"] == nil and esc["QuartermasterKeepPrompt"] == nil
-            and esc["QuartermasterBulkMailMenu"] == nil and esc["QuartermasterMinPrompt"] == nil)
+            esc["FacteurMenu"] == nil and esc["FacteurKeepPrompt"] == nil
+            and esc["FacteurBulkMailMenu"] == nil and esc["FacteurMinPrompt"] == nil)
         check("[9] the prompt is a descendant of the window",
             (function()
                 local q, hops = rawget(p, "__parent"), 0
                 while q and hops < 20 do
-                    if q == _G.QuartermasterFrame then return true end
+                    if q == _G.FacteurFrame then return true end
                     q, hops = rawget(q, "__parent"), hops + 1
                 end
                 return false
@@ -690,7 +690,7 @@ local function run(files)
         -- Run the window's own OnHide WITHOUT the stub's child cascade (a real
         -- client keeps a hidden parent's children flagged shown, so the prompt
         -- would reappear with the window unless OnHide hid it by hand).
-        local win = _G.QuartermasterFrame
+        local win = _G.FacteurFrame
         win.__scripts.OnHide(win)
         check("[9] the window's OnHide hides the prompt itself", p:IsShown() == false)
     end
@@ -702,7 +702,7 @@ local function run(files)
     -- being SHOWN is the only thing that tells the window to keep out.
     do
         local ns = openWindow(files, BAGS, { roles = ROLES })
-        local win = _G.QuartermasterFrame
+        local win = _G.FacteurFrame
         win.SetPropagateKeyboardInput = function(s, v) rawset(s, "__prop", v) end
         local ctrl = false
         override("IsControlKeyDown", function() return ctrl end)
@@ -719,7 +719,7 @@ local function run(files)
         ns.Main.ClearSelection()
 
         menuButton(rowFor("Light Leather"), "Everyone needs at least...") :Click()
-        local p = _G.QuartermasterMinPrompt
+        local p = _G.FacteurMinPrompt
         check("[11] the floor prompt is up", p ~= nil and p:IsShown() == true)
         ctrlA()
         check("[11] Ctrl+A with the floor prompt up selects nothing", selected() == 0, selected())
@@ -736,12 +736,12 @@ local function run(files)
         check("[10] the fixture really drops the skin file", #bare == #files - 1)
         local ns = openWindow(bare, BAGS, { roles = ROLES })
         check("[10] ns.Skin is absent", ns.Skin == nil)
-        check("[10] the window still builds and shows", _G.QuartermasterFrame
-            and _G.QuartermasterFrame:IsShown() == true and #shownRows() == 4, #shownRows())
+        check("[10] the window still builds and shows", _G.FacteurFrame
+            and _G.FacteurFrame:IsShown() == true and #shownRows() == 4, #shownRows())
         local btn = menuButton(rowFor("Light Leather"), "Everyone needs at least...")
         check("[10] the menu entry is there without the skin", btn ~= nil)
         btn:Click()
-        local p = _G.QuartermasterMinPrompt
+        local p = _G.FacteurMinPrompt
         capture()
         p.box:SetText("9")
         press(p.box, "OnEnterPressed")
@@ -749,13 +749,13 @@ local function run(files)
         check("[10] the row hint draws without the skin", rowFor("Light Leather").__hint == "everyone needs 9",
             tostring(rowFor("Light Leather").__hint))
         ns.Settings:Open()
-        check("[10] Settings builds without the skin and has the section", _G.QuartermasterSettings ~= nil
-            and textExact("Everyone needs"), tostring(_G.QuartermasterSettings))
+        check("[10] Settings builds without the skin and has the section", _G.FacteurSettings ~= nil
+            and textExact("Everyone needs"), tostring(_G.FacteurSettings))
         -- QM-031: one role box (the bank alt) is all the who-is-who is, with or
         -- without the skin layer; a profession box must not come back.
         check("[10] QM-031: the bank-alt box is there without the skin",
-            _G["QuartermasterRole_bank"] ~= nil and _G["QuartermasterRole_tailoring"] == nil,
-            tostring(_G["QuartermasterRole_bank"]))
+            _G["FacteurRole_bank"] ~= nil and _G["FacteurRole_tailoring"] == nil,
+            tostring(_G["FacteurRole_bank"]))
         local names = {}
         for _, row in ipairs(settingsRows()) do
             if rawget(row, "__shown") then names[#names + 1] = text(row.name) end
@@ -807,37 +807,37 @@ local function run(files)
         local ns = openWindow(files, BAGS, { roles = ROLES })
 
         ns.Settings:Open()
-        -- QM-032: the settings page and the gold graph are PAGES of the /qm window:
+        -- QM-032: the settings page and the gold graph are PAGES of the /fac window:
         -- neither carries a close button of its own any more (the window's X and
         -- Escape own navigation), so there is nothing on them to double.
         check("[12] the settings page has no close button of its own (QM-032: the window's X closes it)",
-            closeOf(_G.QuartermasterSettings) == nil)
+            closeOf(_G.FacteurSettings) == nil)
         check("[12] the gold graph page has no close button of its own",
-            closeOf(_G.QuartermasterGoldGraph) == nil)
+            closeOf(_G.FacteurGoldGraph) == nil)
         check("[12] ...positive control: the helper still finds a close button where one exists (the diagnostics menu)",
             (function()
                 ns.DebugMenu.Popup(nil)
-                local found = closeOf(_G.QuartermasterDebugMenu)
-                _G.QuartermasterDebugMenu:Hide()
+                local found = closeOf(_G.FacteurDebugMenu)
+                _G.FacteurDebugMenu:Hide()
                 return found ~= nil
             end)())
         check("[12] ...and closing the window takes the settings page with it",
             (function()
-                _G.QuartermasterFrame:Hide()
-                return _G.QuartermasterSettings:IsShown() == false
+                _G.FacteurFrame:Hide()
+                return _G.FacteurSettings:IsShown() == false
                     and ns.Tabs.Current() == "items"
             end)())
 
         check("[12] the gold graph opens", ns.GoldGraph.Open() == true)
         ns.DebugMenu.Popup(nil)
-        check("[12] the diagnostics menu opens", _G.QuartermasterDebugMenu ~= nil
-            and _G.QuartermasterDebugMenu:IsShown() == true)
-        checkClose("[12] diagnostics menu", _G.QuartermasterDebugMenu, _G.QuartermasterDebugMenu)
+        check("[12] the diagnostics menu opens", _G.FacteurDebugMenu ~= nil
+            and _G.FacteurDebugMenu:IsShown() == true)
+        checkClose("[12] diagnostics menu", _G.FacteurDebugMenu, _G.FacteurDebugMenu)
 
         ns.Debug.Show("qm030 probe")
-        check("[12] the debug dump opens", _G.QuartermasterDebug ~= nil
-            and _G.QuartermasterDebug:IsShown() == true)
-        checkClose("[12] debug dump", _G.QuartermasterDebug, _G.QuartermasterDebug)
+        check("[12] the debug dump opens", _G.FacteurDebug ~= nil
+            and _G.FacteurDebug:IsShown() == true)
+        checkClose("[12] debug dump", _G.FacteurDebug, _G.FacteurDebug)
 
         -- The caret: two hairlines and nothing else, two states that mirror.
         local probe = CreateFrame("Frame", "QM030CaretProbe", UIParent)
@@ -875,7 +875,7 @@ local function run(files)
         local ns = openWindow(files, BAGS, { roles = ROLES, eui = true })
         check("[12] (EUI fixture: the addon registered a skin callback)", type(euiSkin) == "function")
         ns.DebugMenu.Popup(nil)
-        local btn = closeOf(_G.QuartermasterDebugMenu)
+        local btn = closeOf(_G.FacteurDebugMenu)
         local fs, tex, skinned = glyphs(btn)
         check("[12] EUI present, skin not painted yet: our X is the only glyph (on the diagnostics menu, QM-032)",
             btn ~= nil and fs == 1 and tex == 0 and skinned == nil,
@@ -889,7 +889,7 @@ local function run(files)
             ("fontstrings=%d textures=%d skinned=%s"):format(fs2, tex2, tostring(skinned2)))
         check("[12] ...and the button still closes the menu", (function()
             local ok, err = pcall(btn.__scripts.OnClick, btn)
-            return ok and _G.QuartermasterDebugMenu:IsShown() == false, err
+            return ok and _G.FacteurDebugMenu:IsShown() == false, err
         end)())
     end
 

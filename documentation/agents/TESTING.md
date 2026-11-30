@@ -1,24 +1,24 @@
-# Testing Quartermaster — rules for AI agents
+# Testing Facteur — rules for AI agents
 
-Scope: this repo (`src/Quartermaster`), client **WoW Forever 16001** (retail-fork Lua 5.1).
+Scope: this repo (`src/Facteur`), client **WoW Forever 16001** (retail-fork Lua 5.1).
 Read this before you write code, and again before you claim a card is done.
 
 ## The decision: keep the harness, don't rebuild it on busted
 
 The standard "how to test a WoW addon" stack (luacheck + toc-check + busted + wowless) assumes an
-addon written on stock WoW. Quartermaster already has something stricter in `tools/harness/`, and it
+addon written on stock WoW. Facteur already has something stricter in `tools/harness/`, and it
 exists because stock tools missed real client kills:
 
 | Layer | Standard recipe | Here | Why this instead |
 |---|---|---|---|
-| Static / syntax | `luac -p`, luacheck | `check.js` (luaparse, Lua **5.1** dialect) + `upvalues.js` | Luacheck cannot see the client's **60-upvalue / 200-locals** compile caps; a 62-upvalue `Main:Build` passed every stock check and killed `/qm` at load. |
+| Static / syntax | `luac -p`, luacheck | `check.js` (luaparse, Lua **5.1** dialect) + `upvalues.js` | Luacheck cannot see the client's **60-upvalue / 200-locals** compile caps; a 62-upvalue `Main:Build` passed every stock check and killed `/fac` at load. |
 | Real compile | `luac -p` | `lua51compile.py` (a real Lua 5.1 via `lupa`) | fengari is 5.3 and never trips a 5.1 limit; this prints the client's own "more than 60 upvalues" message. |
 | toc integrity | toc-check (GH Action) | `toccheck.sh` (added 2026-11-30) | Offline, no Action needed; catches both directions. |
 | Unit / behaviour | busted + `setupTests.lua` | 14 fengari suites on a **strict stub** (`harness.lua`) | The stub is deliberately hostile: a widget method exists only if the 16001 client has it. Busted would need a new, weaker stub. |
 | API correctness | — | `node tools/mcp-lint.js` (hated-wow `wow_lua_lint`, flavor forever) | Nothing else knows this fork's API surface (no `SetGradientAlpha`, no `VENDOR_SHOW`, no bare `GetCursorItem`). |
 | Headless client | wowless | **not available** | wowless ships retail / classic / classic-era / anniversary products; Forever is a private fork with its own FrameXML. Pre-alpha anyway. |
 | Visual | wow-ui-sim | `ux1/ux2/ux3` + `qm013-preview.py` | Suites read back what was drawn (colours, alpha, anchors) from the real handlers. |
-| In-game smoke | separate test addon | **already shipped: `/qm test`** | Guarded PASS/FAIL stages inside the addon; no second addon to maintain, no input automation. |
+| In-game smoke | separate test addon | **already shipped: `/fac test`** | Guarded PASS/FAIL stages inside the addon; no second addon to maintain, no input automation. |
 
 Do not port this to busted, do not add luacheck/stylua (neither is installed, and a formatter pass
 would rewrite 9k lines of hand-tuned UI for no test value), do not try wowless.
@@ -36,8 +36,8 @@ node tools/mcp-lint.js                  # WoW API lint -> notes/lint-forever.txt
 After a deploy, run the first two **against the install**, not the repo:
 
 ```bash
-INST="/c/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Quartermaster"
-bash tools/harness/runall.sh "C:/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Quartermaster"
+INST="/c/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Facteur"
+bash tools/harness/runall.sh "C:/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Facteur"
 bash tools/harness/toccheck.sh "$INST"
 ```
 
@@ -100,7 +100,7 @@ Each of these is a failure this addon has already shipped once. They are not sty
    frames, taint, real combat/merchant/mailbox events and texture-sublevel behaviour are tested by a
    human typing a command (below), not by an agent driving the client.
 9. **Degrade loudly.** A guarded call that silently returns nil has cost us two whole versions of
-   gold never riding a mail. Every refusal keeps a chat line with the numbers; every `/qm debug`
+   gold never riding a mail. Every refusal keeps a chat line with the numbers; every `/fac debug`
    section ends up in `tools/harness/debug.lua`'s `SECTION_HEADERS` or the "one line per section"
    check fails.
 
@@ -115,7 +115,7 @@ Each of these is a failure this addon has already shipped once. They are not sty
 | `ux1.lua` | grouped window, chips, filter, drawing read-back |
 | `ux2.lua` | selection, bulk bar, `ApplyVerdict`, drag |
 | `ux3.lua` | settings chrome, skin tokens |
-| `debug.lua` | `/qm debug` sections |
+| `debug.lua` | `/fac debug` sections |
 | `qm014` / `qm016` / `qm017` / `qm018` / `qm019` | one card each (gold-on-Fill, DE routing, row aggregation, drag-drop, vendor panel) |
 | `syndicator.lua` | the read-only Syndicator bridge |
 | `pricing.sh` + `tools/qm002/` | CJ price parsing against real save data |
@@ -128,11 +128,11 @@ subsystem with its own event frame (as `qm019` was).
 When a window is blank, half-drawn, missing, or a click does nothing while every suite is green, ask
 for **in-game output**, never a guess:
 
-- `/qm test` — guarded PASS/FAIL per stage plus notes: the scan's slot fields, a `gear probe:` line
+- `/fac test` — guarded PASS/FAIL per stage plus notes: the scan's slot fields, a `gear probe:` line
   (class/subclass/equipLoc/ilvl/bound — what a Judge verdict needs to be reproduced), build/show
   errors. This is the smoke test; run it after every deploy.
-- `/qm debug` — state dump (`Judge.last`, `Scan.last`, call-error counters, prices/DE/Syndicator
-  status). `/qm debug mail` — the mail/money path with the method that actually took the amount.
-- `/qm rescan`, `/qm clear`, `/qm who <name> <role>`, `/qm gold` — the rest of the surface.
+- `/fac debug` — state dump (`Judge.last`, `Scan.last`, call-error counters, prices/DE/Syndicator
+  status). `/fac debug mail` — the mail/money path with the method that actually took the amount.
+- `/fac rescan`, `/fac clear`, `/fac who <name> <role>`, `/fac gold` — the rest of the surface.
 
 Paste the whole block back. Treat a PASS line as "the code ran", not as "the feature works".

@@ -15,7 +15,7 @@ The promises this script breaks on purpose, one at a time:
   (vii) the hint drops to the .41 tag grey
   (viii) the dashes lose their 5px pitch (2px on, 2px off)
 
-Each mutant copies src/Quartermaster into scratch/qm-mut/qm048-<n>, changes ONE
+Each mutant copies src/Facteur into scratch/qm-mut/qm048-<n>, changes ONE
 spot with str.replace (bail when the pattern is gone), and runs goldgraph.lua --
 the suite that owns the promise. A mutant counts as CAUGHT only when a real
 ``FAIL`` line naming the expected check appears; ``0 PASS / 0 FAIL`` is
@@ -30,7 +30,7 @@ import subprocess
 import sys
 
 REPO = r"C:\Users\black\wow-addons\quartermaster"
-SRC = os.path.join(REPO, "src", "Quartermaster")
+SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"

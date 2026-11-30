@@ -3,7 +3,7 @@
 # ux3 suite to FAIL. A suite that has never been seen failing is not evidence.
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
 export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
-SRC=/c/Users/black/wow-addons/quartermaster/src/Quartermaster
+SRC=/c/Users/black/wow-addons/quartermaster/src/Facteur
 HARN=/c/Users/black/wow-addons/quartermaster/tools/harness
 MUT="${TMPDIR:-/tmp}/qm-mut"
 TAG=${1:-q13}

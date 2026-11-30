@@ -41,7 +41,7 @@ function ns.MinimapButton()
     if button then return button end
     if not Minimap then return nil end
 
-    button = CreateFrame("Button", "QuartermasterMinimapButton", Minimap)
+    button = CreateFrame("Button", "FacteurMinimapButton", Minimap)
     button:SetSize(32, 32)
     button:SetFrameStrata("MEDIUM")
     button:SetFrameLevel((Minimap:GetFrameLevel() or 0) + 8)
@@ -96,7 +96,7 @@ function ns.MinimapButton()
     button:SetScript("OnEnter", function(self)
         if not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:AddLine("Quartermaster")
+        GameTooltip:AddLine("Facteur")
         GameTooltip:AddLine("Left-click: bag verdicts", 0.8, 0.8, 0.8)
         GameTooltip:AddLine("Right-click: settings", 0.8, 0.8, 0.8)
         GameTooltip:AddLine("Drag: move around the minimap", 0.5, 0.5, 0.5)

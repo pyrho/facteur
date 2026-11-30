@@ -18,7 +18,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = sys.argv[1] if len(sys.argv) > 1 else \
-    "C:/Users/black/wow-addons/quartermaster/src/Quartermaster"
+    "C:/Users/black/wow-addons/quartermaster/src/Facteur"
 OUTROOT = sys.argv[2] if len(sys.argv) > 2 else \
     "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm-mut/qm028"
 NODEDIR = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64"
@@ -28,12 +28,12 @@ NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/l
 MUTANTS = [
     ("esc-debug", "Logic/Debug.lua",
      "    win = { frame = f, edit = edit, scroll = scroll }\n    return win\nend",
-     "    ns.EscClose(\"QuartermasterDebug\")\n"
+     "    ns.EscClose(\"FacteurDebug\")\n"
      "    win = { frame = f, edit = edit, scroll = scroll }\n    return win\nend",
      "[9] ...and NOT the debug dump window"),
     ("esc-settings", "UI/Settings.lua",
      "    -- closes on its own X button; an edit box's ESC reverts that box only.\n    return frame",
-     "    ns.EscClose(\"QuartermasterSettings\")\n    return frame",
+     "    ns.EscClose(\"FacteurSettings\")\n    return frame",
      "[9] ...and NOT the settings page"),
     ("no-child-hide", "UI/Settings.lua",
      "if type(dbg) == \"table\" and type(dbg.Hide) == \"function\" then pcall(dbg.Hide) end",

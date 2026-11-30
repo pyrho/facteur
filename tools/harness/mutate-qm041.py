@@ -8,7 +8,7 @@ QM-041 (Auctionator as a FALLBACK price source):
   * an Auctionator price older than 7 days says its age;
   * the "no AH price" reason names the two sources QM asked.
 
-Each mutant copies src/Quartermaster into scratch/qm-mut/qm041-<n>, changes ONE
+Each mutant copies src/Facteur into scratch/qm-mut/qm041-<n>, changes ONE
 thing, and runs prices.lua (the suite that owns the promise). CAUGHT needs a
 real ``FAIL`` line naming the expected check; 0 PASS / 0 FAIL is
 SUITE-DID-NOT-RUN, a pattern that no longer exists is INVALID, and a suite that
@@ -22,7 +22,7 @@ import subprocess
 import sys
 
 REPO = r"C:\Users\black\wow-addons\quartermaster"
-SRC = os.path.join(REPO, "src", "Quartermaster")
+SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
@@ -94,7 +94,7 @@ MUTANTS = [
      "    if ns.Prices and ns.Prices.ResetTally then ns.Prices.ResetTally() end",
      "    -- MUTANT: the per-pass tally is never reset",
      "[7] a second pass counts the new bags only",
-     "the /qm debug per-source counts keep the items of the previous pass"),
+     "the /fac debug per-source counts keep the items of the previous pass"),
 ]
 
 

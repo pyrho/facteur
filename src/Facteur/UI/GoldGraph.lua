@@ -1,10 +1,10 @@
 -- UI/GoldGraph.lua
 -- QM-026: the account's total gold over time, as a bar graph. QM-032: it is the
--- GOLD tab of the one /qm window now -- GoldGraph.BuildPage(parent) is called by
+-- GOLD tab of the one /fac window now -- GoldGraph.BuildPage(parent) is called by
 -- UI/Tabs.lua and builds into the window; there is no frame of its own, no close
 -- button and no Escape handling (the window owns all three).
 --
---   /qm gold graph      open the window on the GOLD tab / close it from there
+--   /fac gold graph      open the window on the GOLD tab / close it from there
 --   Graph button        on the settings page, in the Gold column: switches the tab
 --
 -- The numbers come from Logic/Gold.lua (Gold.History / Gold.Bucket / Gold.Per):
@@ -527,7 +527,7 @@ GoldGraph.DET_MAX = DET_MAX
 -- QM-046: no source, no numbers. The one state where the page refuses to draw
 -- anything at all rather than show a QM-side guess.
 GoldGraph.NO_SYND_TEXT = "gold needs Syndicator"
-GoldGraph.NO_SYND_NOTE = "install and enable Syndicator - Quartermaster keeps no gold of its own."
+GoldGraph.NO_SYND_NOTE = "install and enable Syndicator - Facteur keeps no gold of its own."
 GoldGraph.NO_SOURCE_FOOTER = "no source"
 
 --- Everything one draw needs, from the saved history for the series and from
@@ -1032,12 +1032,12 @@ local function MakeChip(parent, key, x, onClick, idleCol)
     return chip
 end
 
---- Build the GOLD page into `parent` (the /qm window) and return it. Called once
+--- Build the GOLD page into `parent` (the /fac window) and return it. Called once
 --- by Tabs.Install. An opaque, mouse-enabled frame: it hides the bag list under it
 --- and eats the clicks aimed at it. No drag handlers, no close button.
 function GoldGraph.BuildPage(parent, _, _, pageLevel)
     if S.frame then return S.frame end
-    local f = CreateFrame("Frame", "QuartermasterGoldGraph", parent)
+    local f = CreateFrame("Frame", "FacteurGoldGraph", parent)
     if pageLevel then f:SetFrameLevel(pageLevel) end   -- before the children exist
     S.frame = f
     f:SetSize(W, H)
@@ -1142,7 +1142,7 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     -- character of the newest sample, then the account summary and the footnote.
     -- Built AFTER the footer on purpose: the footer must stay the first
     -- "N samples" string a reader (or the suite) walks into.
-    local det = CreateFrame("Frame", "QuartermasterGoldDetail", f)
+    local det = CreateFrame("Frame", "FacteurGoldDetail", f)
     det:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, FOOT_H + 6)
     det:SetSize(W, DET_H)
     S.det = det
@@ -1220,7 +1220,7 @@ function GoldGraph.Close()
     end
 end
 
---- /qm gold graph: open the window on GOLD, or close the window when it is
+--- /fac gold graph: open the window on GOLD, or close the window when it is
 --- already showing GOLD.
 function GoldGraph.Toggle()
     local tabs = ns.Tabs
@@ -1230,7 +1230,7 @@ function GoldGraph.Toggle()
     return tabs.Toggle("gold")
 end
 
---- Read-only state for /qm debug. Never builds, draws or samples.
+--- Read-only state for /fac debug. Never builds, draws or samples.
 function GoldGraph.Info()
     local snap = S.model and S.model.snapshot
     return {
@@ -1245,7 +1245,7 @@ function GoldGraph.Info()
         -- ("line" = anchored to the client's line, "no line" = text only).
         tipSwatch = S.tipSwatch,
         -- QM-048: the last draw's reference line (nil = no target) and the
-        -- pool's size, so /qm debug and a suite can see both without guessing.
+        -- pool's size, so /fac debug and a suite can see both without guessing.
         target = S.model and S.model.target,
         targetPinned = S.model and S.model.targetPinned,
         targetY = S.model and S.model.targetY,
@@ -1286,11 +1286,11 @@ boot:SetScript("OnEvent", function(_, event)
     GoldGraph.Take()
 end)
 
--- /qm gold graph. UI/Main.lua owns the /qm handler and is not touched: this
+-- /fac gold graph. UI/Main.lua owns the /fac handler and is not touched: this
 -- file loads after it and answers the one phrase it owns, passing the rest on.
 local function HookSlash()
     local list = rawget(_G, "SlashCmdList")
-    local orig = type(list) == "table" and list.QUARTERMASTER or nil
+    local orig = type(list) == "table" and list.FACTEUR or nil
     if type(orig) ~= "function" or GoldGraph.hooked == orig then return false end
     local function handler(msg, ...)
         local m = tostring(msg or ""):lower()
@@ -1300,7 +1300,7 @@ local function HookSlash()
         end
         return orig(msg, ...)
     end
-    list.QUARTERMASTER = handler
+    list.FACTEUR = handler
     GoldGraph.hooked = handler
     return true
 end

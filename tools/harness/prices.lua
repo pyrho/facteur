@@ -13,7 +13,7 @@
 --   [2] FALLBACK: CJ has nothing, Auctionator has 1234c -> verdict auction,
 --       "AH 11s 72c (12s 34c ea)", row priceSource == "Auctionator".
 --   [3] ACCESS PATH: the public v1 API is asked first with callerID
---       "Quartermaster"; the direct Database:GetPrice is the fallback when the
+--       "Facteur"; the direct Database:GetPrice is the fallback when the
 --       API is missing, returns nothing, or THROWS. Both throwing = no price,
 --       no error.
 --   [4] A price of 0, a string, or nil is NOT a price.
@@ -21,7 +21,7 @@
 --       does not; an unknown age is silent.
 --   [6] NO AUCTIONATOR: identical numbers and record shape to before, and the
 --       "look" reason names both sources.
---   [7] /qm debug counts the pass by source (cj/auc/none) and says whether
+--   [7] /fac debug counts the pass by source (cj/auc/none) and says whether
 --       Auctionator's database is readable at all.
 
 unpack = unpack or table.unpack
@@ -77,7 +77,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -85,7 +85,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -309,8 +309,8 @@ do
     local quote = quoteOf(ns, AUC_ITEM)
     check("[3] the public v1 API is the path that answers",
         type(quote) == "table" and quote.unit == 4321, quote and tostring(quote.unit))
-    check("[3] the API was called once, with callerID 'Quartermaster'",
-        auc.calls.api == 1 and auc.lastCaller == "Quartermaster",
+    check("[3] the API was called once, with callerID 'Facteur'",
+        auc.calls.api == 1 and auc.lastCaller == "Facteur",
         ("api=%d caller=%s"):format(auc.calls.api, tostring(auc.lastCaller)))
     check("[3] the direct database read was not needed",
         auc.calls.db == 0, tostring(auc.calls.db))
@@ -482,7 +482,7 @@ do
 end
 
 -- ====================================================================== 7
--- /qm debug: per-source counts over the last judged pass.
+-- /fac debug: per-source counts over the last judged pass.
 do
     reset()
     local chat = {}

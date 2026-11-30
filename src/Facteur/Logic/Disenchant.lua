@@ -144,7 +144,7 @@ end
 --- not give us one, so a headless client costs nothing.
 local function Tooltip()
     if probe or probeBroken then return probe end
-    local ok, frame = pcall(CreateFrame, "GameTooltip", "QuartermasterDEProbe", nil,
+    local ok, frame = pcall(CreateFrame, "GameTooltip", "FacteurDEProbe", nil,
         "GameTooltipTemplate")
     if not ok or type(frame) ~= "table" or type(frame.SetItemByID) ~= "function" then
         probeBroken = true
@@ -159,7 +159,7 @@ end
 --- The tooltip's lines as { left, right } text pairs.
 local function ReadLines(frame)
     local name = (type(frame.GetName) == "function" and frame:GetName())
-        or "QuartermasterDEProbe"
+        or "FacteurDEProbe"
     local count = 0
     if type(frame.NumLines) == "function" then
         local ok, lines = pcall(frame.NumLines, frame)
@@ -258,7 +258,7 @@ function DE.Value(entry)
     return math.floor(known * (tonumber(entry.count) or 1) + 0.5)
 end
 
---- One line for /qm debug: "off", "off, modifier set ...", "on, n bracket(s)".
+--- One line for /fac debug: "off", "off, modifier set ...", "on, n bracket(s)".
 function DE.Status()
     if not DE.Enabled() then return "off" end
     local modifier = DE.Modifier()
@@ -289,7 +289,7 @@ end
 
 ns.DE = DE
 
--- The addon loads after Quartermaster (alphabetical), and registers its
+-- The addon loads after Facteur (alphabetical), and registers its
 -- tooltip hook at PLAYER_ENTERING_WORLD: drop any answer taken before that.
 local watcher = CreateFrame("Frame")
 watcher:RegisterEvent("ADDON_LOADED")

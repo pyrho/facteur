@@ -82,7 +82,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -90,7 +90,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -297,15 +297,15 @@ local function run(files)
             and items[1].stackCount == 20 and items[1].split == true,
             items and #items)
 
-        -- /qm debug: the verdict lines and the (unchanged) minimums line.
+        -- /fac debug: the verdict lines and the (unchanged) minimums line.
         local dump = ns.Debug.Build()
-        check("[1] /qm debug: a 'mail 6x' row to Nocturne",
+        check("[1] /fac debug: a 'mail 6x' row to Nocturne",
             has(dump, "mail 6x " .. KIT) and has(dump, "-> " .. NOCTURNE), "")
-        check("[1] /qm debug: the 20 that stay show as keep 6x and keep 14x",
+        check("[1] /fac debug: the 20 that stay show as keep 6x and keep 14x",
             has(dump, "keep 6x " .. KIT) and has(dump, "keep 14x " .. KIT), "")
-        check("[1] /qm debug: no whole-stack 'mail 20x' / 'mail 26x' / 'mail 14x' row survives",
+        check("[1] /fac debug: no whole-stack 'mail 20x' / 'mail 26x' / 'mail 14x' row survives",
             not has(dump, "mail 20x") and not has(dump, "mail 26x") and not has(dump, "mail 14x"))
-        check("[1] /qm debug: the minimums line keeps its shape",
+        check("[1] /fac debug: the minimums line keeps its shape",
             has(dump, "Basic Campfire Kit x20: short Nocturne Shadowglide +14, Brinwen Stonecursed +5"),
             (dump:match("minimums   : ([^\n]*)") or "?"))
         ns.Judge:Verdicts()      -- a rescan of the same bags must not repeat the notice
@@ -335,7 +335,7 @@ local function run(files)
         -- What the window DRAWS must agree with Judge.last: the 6 surplus and the
         -- 20 that stay, not the 6- and 20-stacks they were cut from.
         local function drawn(verdict)
-            for _, k in ipairs(rawget(_G.QuartermasterScrollContent, "__children") or {}) do
+            for _, k in ipairs(rawget(_G.FacteurScrollContent, "__children") or {}) do
                 if rawget(k, "__shown") and rawget(k, "__entry") ~= nil
                     and rawget(k, "__verdict") == verdict and k.label
                     and has(k.label:GetText(), "Basic Campfire Kit") then
@@ -344,7 +344,7 @@ local function run(files)
             end
         end
         local noc, kept = nil, drawn("keep")
-        for _, k in ipairs(rawget(_G.QuartermasterScrollContent, "__children") or {}) do
+        for _, k in ipairs(rawget(_G.FacteurScrollContent, "__children") or {}) do
             if rawget(k, "__shown") and rawget(k, "__verdict") == "mail" and k.label then
                 if rawget(k, "__to") == NOCTURNE then noc = k.label:GetText() end
             end

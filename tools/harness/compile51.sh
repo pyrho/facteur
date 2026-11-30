@@ -3,7 +3,7 @@
 # compiler (lupa). Takes the directory as $1; passes an ARRAY so paths with
 # spaces ("Program Files (x86)") are not word-split.
 set -u
-DIR="${1:-C:/Users/black/wow-addons/quartermaster/src/Quartermaster}"
+DIR="${1:-C:/Users/black/wow-addons/quartermaster/src/Facteur}"
 LUPA="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/lupa51"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 files=()

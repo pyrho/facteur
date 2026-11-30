@@ -69,7 +69,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -77,7 +77,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -212,7 +212,7 @@ local function yOf(w)
 end
 local function shown(pred)
     local list = {}
-    for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+    for _, k in ipairs(kids(_G.FacteurScrollContent)) do
         if rawget(k, "__shown") and pred(k) then list[#list + 1] = k end
     end
     table.sort(list, function(a, b) return (yOf(a) or 0) < (yOf(b) or 0) end)
@@ -476,7 +476,7 @@ local function run(files)
     -- ============================================================ 2 selection
     do
         local ns = openWindow(files, eight(), ROLES, true)
-        local win = _G.QuartermasterFrame
+        local win = _G.FacteurFrame
         local rows = shownRows()
         -- QM-017: the two Linen stacks are one grouped row, so 7 rows for 8
         -- stacks.
@@ -564,7 +564,7 @@ local function run(files)
     -- header shift-click, Ctrl+A, filter, fold, mute, close
     do
         local ns = openWindow(files, eight(), ROLES, true)
-        local win = _G.QuartermasterFrame
+        local win = _G.FacteurFrame
         local ids = {}
         local hB = headerFor("mail:Brigid")
         clickHeader(hB, "shift")
@@ -587,7 +587,7 @@ local function run(files)
         win.__scripts.OnKeyUp(win, "B")
 
         ns.Main.ClearSelection()
-        local box = _G.QuartermasterFilterBox
+        local box = _G.FacteurFilterBox
         box:SetText("ore")
         box.__scripts.OnTextChanged(box, true)
         ctrlA(win)
@@ -656,7 +656,7 @@ local function run(files)
             end
         end
         local scrollBottom = function()
-            local pts = rawget(_G.QuartermasterScrollFrame, "__pts") or {}
+            local pts = rawget(_G.FacteurScrollFrame, "__pts") or {}
             local p = pts[#pts]
             return p and p[5]
         end
@@ -700,9 +700,9 @@ local function run(files)
         ns.db.known = ns.db.known or {}
         ns.db.known["Nocturne"] = true            -- the toon we are playing
         s.reset() capture()
-        local menu0 = _G.QuartermasterBulkMailMenu
+        local menu0 = _G.FacteurBulkMailMenu
         b.mail.__scripts.OnClick(b.mail)
-        local menu = _G.QuartermasterBulkMailMenu
+        local menu = _G.FacteurBulkMailMenu
         local labels = {}
         for _, r in ipairs(kids(menu)) do
             if rawget(r, "__kind") == "Button" and rawget(r, "__shown") then labels[#labels + 1] = text(r.label) end
@@ -748,7 +748,7 @@ local function run(files)
         s.reset()
         b.mail.__scripts.OnClick(b.mail)
         check("[3] clicking it does nothing: no menu, no override", #s.set == 0 and #s.applied == 0
-            and (_G.QuartermasterBulkMailMenu == nil or not _G.QuartermasterBulkMailMenu:IsShown()))
+            and (_G.FacteurBulkMailMenu == nil or not _G.FacteurBulkMailMenu:IsShown()))
         _G.GameTooltip.AddLine = nil
         ns.Alts:Set("bank", "Coppergate")
         ns.Main.Refresh()
@@ -757,7 +757,7 @@ local function run(files)
         -- a drop on the disabled Mail button explains itself instead of doing nothing
         ns.Alts:Set("bank", nil)
         ns.Main.Refresh()
-        local dragWin = _G.QuartermasterFrame
+        local dragWin = _G.FacteurFrame
         setBounds(dragWin, 100, 720, 100, 660)
         local r = rowFor("Copper Ore")
         clickRow(r)
@@ -774,7 +774,7 @@ local function run(files)
     -- ================================================================ 4 drag
     local function dragSetup()
         local ns = openWindow(files, eight(), ROLES, true)
-        local win = _G.QuartermasterFrame
+        local win = _G.FacteurFrame
         setBounds(win, 100, 720, 100, 660)
         return ns, win
     end
@@ -818,7 +818,7 @@ local function run(files)
         check("[4] ...one chat line", said("3 items -> vendor") == 1, table.concat(chat, " / "))
         check("[4] ...the selection is kept", selSet(ns) == sel3, selSet(ns))
         check("[4] ...nothing was picked up like a bag item", pickups == 0, pickups)
-        check("[4] ...and /qm debug's drop line says what happened", has(ns.Main.DropInfo(), "3 moved -> vendor via header vendor"),
+        check("[4] ...and /fac debug's drop line says what happened", has(ns.Main.DropInfo(), "3 moved -> vendor via header vendor"),
             ns.Main.DropInfo())
         -- the mouse-up that follows a drag is not a click
         release(rows[4])
@@ -875,7 +875,7 @@ local function run(files)
         press(rows[3], 300, 300)
         cur.x, cur.y = 360, 300
         rows[3].__scripts.OnDragStart(rows[3])
-        foci = _G.QuartermasterFilterBox
+        foci = _G.FacteurFilterBox
         rows[3].__scripts.OnDragStop(rows[3])
         check("[4] dropping on the filter box applies nothing", #s.set == 0 and selSet(ns) == sel2,
             #s.set .. " / " .. selSet(ns) .. " :: " .. ns.Main.DropInfo())
@@ -938,9 +938,9 @@ local function run(files)
         -- the Mail button needs a toon: several candidates open the menu, selection kept
         drag(ns.Main.bulkButtons.mail)
         check("[4] dropping on 'Mail to v' with 3 toons opens the menu instead of guessing",
-            #s.set == 0 and _G.QuartermasterBulkMailMenu and _G.QuartermasterBulkMailMenu:IsShown() and selSet(ns) == one,
+            #s.set == 0 and _G.FacteurBulkMailMenu and _G.FacteurBulkMailMenu:IsShown() and selSet(ns) == one,
             #s.set .. " / " .. selSet(ns) .. " :: " .. ns.Main.DropInfo())
-        if _G.QuartermasterBulkMailMenu then _G.QuartermasterBulkMailMenu:Hide() end
+        if _G.FacteurBulkMailMenu then _G.FacteurBulkMailMenu:Hide() end
 
         -- the legacy call the card names
         useLegacyFocus()
@@ -1153,7 +1153,7 @@ local function run(files)
 
             -- menu items too
             rows[3].__scripts.OnMouseUp(rows[3], "RightButton")
-            local menu = _G.QuartermasterMenu
+            local menu = _G.FacteurMenu
             for _, r in ipairs(menu and kids(menu) or {}) do
                 if rawget(r, "__kind") == "Button" and r.__scripts.OnClick then pcall(r.__scripts.OnClick, r) end
             end
@@ -1207,11 +1207,11 @@ local function run(files)
             if rawget(k, "__kind") == "FontString" then
                 local t = text(k)
                 if t == want then hint = k end
-                if has(t, "/qm mail") or has(t, "/qms") or has(t, "Click a chip") then old = t end
+                if has(t, "/fac mail") or has(t, "/fs") or has(t, "Click a chip") then old = t end
             end
         end
         check("[6] the hint under the list is the card's line", hint ~= nil)
-        check("[6] ...and the old '/qm mail - /qms' hint is gone", old == nil, old)
+        check("[6] ...and the old '/fac mail - /fs' hint is gone", old == nil, old)
         local pt = hint and hint.__pts
         check("[6] ...one line, anchored above the footer buttons (56px + 9)", hint and pt
             and pt[1][1] == "BOTTOMLEFT" and pt[1][5] == 56 + 9,
@@ -1220,7 +1220,7 @@ local function run(files)
         local rows = shownRows()
         clickRow(rows[3]) clickRow(rows[4], "shift")
         local t = ns.Debug.Build()
-        check("[6] /qm debug shows the selection count and the last drop", has(t, "selected=2 drop=none"),
+        check("[6] /fac debug shows the selection count and the last drop", has(t, "selected=2 drop=none"),
             t:match("folded=[^\n]*"))
         press(rows[3], 300, 300)
         cur.x, cur.y = 360, 300
@@ -1240,7 +1240,7 @@ local function run(files)
         -- QM-023: 60 items and 60 overrides expected -- start from the fixture's
         -- three player-classified mail rows cleared (their items are not in this bag).
         ns.db.overrides = {}
-        local win = _G.QuartermasterFrame
+        local win = _G.FacteurFrame
         local s = spy(ns)
         capture()
         ctrlA(win)

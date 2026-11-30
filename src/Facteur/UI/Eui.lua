@@ -109,7 +109,7 @@ Eui.OnSkin = OnSkin
 
 local function Register()
     if not HasEUI() then return end
-    pcall(EllesmereUI.RegisterSkin, "Quartermaster", OnSkin)
+    pcall(EllesmereUI.RegisterSkin, "Facteur", OnSkin)
 end
 Eui.Register = Register
 

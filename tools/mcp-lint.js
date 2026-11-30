@@ -1,4 +1,4 @@
-// tools/mcp-lint.js -- run hated-wow-mcp's wow_lua_lint over src/Quartermaster
+// tools/mcp-lint.js -- run hated-wow-mcp's wow_lua_lint over src/Facteur
 // against the WoW Forever (16001) index and save the raw tool output.
 //
 //   node tools/mcp-lint.js            -> notes/lint-forever.txt
@@ -28,7 +28,7 @@ function walk(dir, acc) {
   }
   return acc;
 }
-const files = walk(path.join(srcRoot, 'Quartermaster'), []).sort();
+const files = walk(path.join(srcRoot, 'Facteur'), []).sort();
 
 const child = spawn('"' + npx + '"', ['-y', 'hated-wow-mcp'], {
   shell: true,

@@ -5,7 +5,7 @@
 # (Main.lua / Skin.lua / Debug.lua carry its uninstalled hunks), so a full copy
 # would install a half-finished card. This ships only QM-019's own files:
 #   * UI/Vendor.lua             -- new, the whole feature
-#   * Quartermaster.toc         -- its toc line + ## Version 0.19.0
+#   * Facteur.toc         -- its toc line + ## Version 0.19.0
 #   * Core/Core.lua             -- ns.version 0.19.0 (version line only)
 #   * Logic/Debug.lua           -- the installed 0.18.0 copy PLUS the QM-019
 #                                  vendor section only (QM-018's own debug hunk
@@ -15,18 +15,18 @@
 set -u
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
 export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
-SRC="C:/Users/black/wow-addons/quartermaster/src/Quartermaster"
-DST="C:/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Quartermaster"
+SRC="C:/Users/black/wow-addons/quartermaster/src/Facteur"
+DST="C:/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Facteur"
 BAK="bak-0190"
 HARN="C:/Users/black/wow-addons/quartermaster/tools/harness"
 
 echo "== versions in the tree =="
-grep -h "^## Version" "$SRC/Quartermaster.toc"
+grep -h "^## Version" "$SRC/Facteur.toc"
 grep -h "^ns.version" "$SRC/Core/Core.lua"
-grep -h "^## Version" "$DST/Quartermaster.toc"
+grep -h "^## Version" "$DST/Facteur.toc"
 
 echo "== back up every file this deploy overwrites =="
-for f in Quartermaster.toc Core/Core.lua Logic/Debug.lua; do
+for f in Facteur.toc Core/Core.lua Logic/Debug.lua; do
     if [ -f "$DST/$f" ] && ! cmp -s "$SRC/$f" "$DST/$f"; then
         cp "$DST/$f" "$DST/$f.$BAK"
         echo "  backed up $f -> $f.$BAK"
@@ -35,7 +35,7 @@ done
 
 echo "== copy QM-019's own files =="
 cp "$SRC/UI/Vendor.lua" "$DST/UI/Vendor.lua" && echo "  UI/Vendor.lua (new)"
-cp "$SRC/Quartermaster.toc" "$DST/Quartermaster.toc" && echo "  Quartermaster.toc"
+cp "$SRC/Facteur.toc" "$DST/Facteur.toc" && echo "  Facteur.toc"
 cp "$SRC/Core/Core.lua" "$DST/Core/Core.lua" && echo "  Core/Core.lua"
 
 echo "== Logic/Debug.lua: the INSTALLED copy plus only the QM-019 section =="
@@ -68,9 +68,9 @@ diff -rq -x "*.bak*" "$SRC" "$DST" | sed 's/^/  /'
 echo "  (expected: the QM-018 files in the tree -- Main.lua, Skin.lua -- and nothing else)"
 
 echo "== versions installed =="
-grep -h "^## Version" "$DST/Quartermaster.toc"
+grep -h "^## Version" "$DST/Facteur.toc"
 grep -h "^ns.version" "$DST/Core/Core.lua"
-grep -h "UI..Vendor.lua" "$DST/Quartermaster.toc"
+grep -h "UI..Vendor.lua" "$DST/Facteur.toc"
 
 echo "== evidence against the INSTALL dir =="
 cd "$HARN" || exit 2

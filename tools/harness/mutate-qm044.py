@@ -12,7 +12,7 @@ segment. The promises this script breaks on purpose, one at a time:
   (iv)  a tooltip that keeps the first bar's set  (stale between bars)
   (v)   a zero-copper toon dropped from the tip   (it owns a colour, not a band)
 
-Each mutant copies src/Quartermaster into scratch/qm-mut/qm044-<n>, applies ONE
+Each mutant copies src/Facteur into scratch/qm-mut/qm044-<n>, applies ONE
 mutant (one or more literal edits), and runs goldgraph.lua (the suite that owns
 the promise). A mutant counts as CAUGHT only when a real ``FAIL`` line naming the
 expected check appears; ``0 PASS / 0 FAIL`` is SUITE-DID-NOT-RUN, a pattern that
@@ -27,7 +27,7 @@ import subprocess
 import sys
 
 REPO = r"C:\Users\black\wow-addons\quartermaster"
-SRC = os.path.join(REPO, "src", "Quartermaster")
+SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"

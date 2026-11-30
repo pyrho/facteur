@@ -17,9 +17,9 @@ Nothing here writes to the game install; the save is only read.
 ```
 export NODE_PATH=<dir with node_modules>
 W="C:/Program Files (x86)/Battle.net/World of Warcraft/_forever_"
-node tools/qm002/cj-verdicts.js src/Quartermaster "$W/WTF/Account/112735769#1/SavedVariables/CraftersJournal.lua" "$W/Interface/AddOns" \
+node tools/qm002/cj-verdicts.js src/Facteur "$W/WTF/Account/112735769#1/SavedVariables/CraftersJournal.lua" "$W/Interface/AddOns" \
      2318:20 2459:20 279981:20 8212:1:15          # id:count[:classID]; class 7 = Trade Good (default), 15 = plain loot
-cd tools/harness && node run.js ../../src/Quartermaster harness.lua ../qm002/pricing.lua
+cd tools/harness && node run.js ../../src/Facteur harness.lua ../qm002/pricing.lua
 # everything on the real save in one go (run on the live file and on its .bak; the game flips their field order between writes):
 bash tools/qm002/run-real-data.sh "$W/WTF/Account/112735769#1/SavedVariables/CraftersJournal.lua" "$W/WTF/Account/112735769#1/SavedVariables/CraftersJournal.lua.bak"
 ```

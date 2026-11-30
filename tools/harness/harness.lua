@@ -1,4 +1,4 @@
--- harness.lua -- runs the Quartermaster files in a Lua VM against a stub of
+-- harness.lua -- runs the Facteur files in a Lua VM against a stub of
 -- the WoW API. The stub is deliberately STRICT: a widget only exposes the
 -- methods the real client has, so `frame:CreateFrame(...)` (a global called
 -- as a method) fails here exactly as it does in game.
@@ -362,7 +362,7 @@ local function loadAll(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     print(("loaded %d files"):format(#files))
@@ -477,10 +477,10 @@ local function run(files)
     -- must reach the upgrade check instead of falling through to the bank alt.
     check("ring counts as an upgrade", v("Copper Band").verdict == "keep",
         tostring(v("Copper Band").verdict) .. "/" .. tostring(v("Copper Band").reason))
-    -- /qms must reach the settings handler, not the main window.
-    check("/qms is bound to the settings handler",
-        SLASH_QUARTERMASTERSETTINGS1 == "/qms"
-        and type(SlashCmdList["QUARTERMASTERSETTINGS"]) == "function")
+    -- /fs must reach the settings handler, not the main window.
+    check("/fs is bound to the settings handler",
+        SLASH_FACTEURS1 == "/fs"
+        and type(SlashCmdList["FACTEURS"]) == "function")
 
     -- Manual classification (right-click a row) must beat the automatic call.
     local oreEntry
@@ -566,7 +566,7 @@ local function run(files)
         check("main window shows + lists rows", okRef, errRef)
     end
 
-    -- Icons + name autocomplete. The pool must be Quartermaster's own memory:
+    -- Icons + name autocomplete. The pool must be Facteur's own memory:
     -- _G.LedgerGoblinDB is planted in this stub and must NOT leak into it.
     -- QM-031: the pool is the bank alt plus names the player has used; the
     -- profession roles that used to feed it are gone.

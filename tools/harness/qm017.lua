@@ -64,7 +64,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -72,7 +72,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -173,7 +173,7 @@ local function yOf(w)
 end
 local function shown(pred)
     local list = {}
-    for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+    for _, k in ipairs(kids(_G.FacteurScrollContent)) do
         if rawget(k, "__shown") and pred(k) then list[#list + 1] = k end
     end
     table.sort(list, function(a, b) return (yOf(a) or 0) < (yOf(b) or 0) end)
@@ -227,7 +227,7 @@ local function run(files)
     do
         local ns = openWindow(files, SPLIT, ROLES, false)
         local info = ns.Main.LayoutInfo()
-        check("[1] the window builds over two bags", _G.QuartermasterFrame ~= nil)
+        check("[1] the window builds over two bags", _G.FacteurFrame ~= nil)
         local judgeRows = (ns.Judge.last and ns.Judge.last.rows) or {}
         check("[1] Judge still emits one row per stack (5 stacks, display only)",
             #judgeRows == 5, #judgeRows)
@@ -335,7 +335,7 @@ local function run(files)
         local ns = openWindow(files, { [0] = { 2589, 2589, 2770 }, [1] = { 2589, 2589, 7001 } }, ROLES, false)
         local info = ns.Main.LayoutInfo()
         local ordered = {}
-        for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+        for _, k in ipairs(kids(_G.FacteurScrollContent)) do
             if rawget(k, "__shown") and (rawget(k, "__entry") or rawget(k, "__key")) then ordered[#ordered + 1] = k end
         end
         table.sort(ordered, function(a, b) return yOf(a) < yOf(b) end)
@@ -364,16 +364,16 @@ local function run(files)
         check("[4] 28px headers, a 4px gap under the rule, 30px rows 2px apart",
             same, table.concat(actual, ","))
         check("[4] the content is as tall as the last line + 4px",
-            (rawget(_G.QuartermasterScrollContent, "__h") or 0) == math.max(ey + 4, 100),
-            tostring(rawget(_G.QuartermasterScrollContent, "__h")) .. " vs " .. tostring(ey + 4))
+            (rawget(_G.FacteurScrollContent, "__h") or 0) == math.max(ey + 4, 100),
+            tostring(rawget(_G.FacteurScrollContent, "__h")) .. " vs " .. tostring(ey + 4))
         check("[4] the scroll starts below the tab bar, the filter row and room (LIST_TOP = 38+tab bar+26+32+4)",
             (function()
-                local p = rawget(_G.QuartermasterScrollFrame, "__pts") or {}
+                local p = rawget(_G.FacteurScrollFrame, "__pts") or {}
                 p = p[1]
                 -- QM-032: re-pinned from -100; the tab bar (ns.Tabs.H, read live) now
                 -- sits between the title band and the summary line
                 return p and p[1] == "TOPLEFT" and p[5] == -(100 + ns.Tabs.H)
-            end)(), tostring((rawget(_G.QuartermasterScrollFrame, "__pts") or {})[1] and (rawget(_G.QuartermasterScrollFrame, "__pts") or {})[1][5]))
+            end)(), tostring((rawget(_G.FacteurScrollFrame, "__pts") or {})[1] and (rawget(_G.FacteurScrollFrame, "__pts") or {})[1][5]))
     end
 
     -- ==================================== 5 grouping never changes a verdict

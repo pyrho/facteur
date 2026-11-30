@@ -1,4 +1,4 @@
-// upvalues.js -- Lua 5.1 compile-limit counter for the Quartermaster harness (QM-009 round 2 / QM-011).
+// upvalues.js -- Lua 5.1 compile-limit counter for the Facteur harness (QM-009 round 2 / QM-011).
 //
 // WHY: the client compiles Lua 5.1; fengari (the harness VM) is Lua 5.3 and has no such limits, so a
 // 100%-green suite once shipped a UI file that failed to compile in the game ("function at line 1824 has

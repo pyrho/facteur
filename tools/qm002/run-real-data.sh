@@ -12,7 +12,7 @@ node tools/qm002/cj-save.test.js "$@" | grep -v '^PASS  order ' || true
 [ "${PIPESTATUS[0]}" -eq 0 ] || rc=1
 for f in "$@"; do
   echo; echo "######## cj-verdicts.js on $f"
-  node tools/qm002/cj-verdicts.js src/Quartermaster "$f" "$GAME/Interface/AddOns" "${ITEMS[@]}"
+  node tools/qm002/cj-verdicts.js src/Facteur "$f" "$GAME/Interface/AddOns" "${ITEMS[@]}"
   r=$?; echo "exit=$r"; [ $r -eq 0 ] || rc=1
 done
 echo; echo "######## pricing fixture regenerated from each file must equal the committed tools/qm002/pricing.lua"

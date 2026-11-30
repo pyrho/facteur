@@ -6,7 +6,7 @@
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
 export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-REPO="${1:-C:/Users/black/wow-addons/quartermaster/src/Quartermaster}"
+REPO="${1:-C:/Users/black/wow-addons/quartermaster/src/Facteur}"
 cd "$HERE" || exit 2
 echo "== check.js (parse as Lua 5.1 + upvalue/locals counter) =="
 node check.js "$REPO" | tail -3
@@ -14,7 +14,7 @@ echo "== lua51compile.py (REAL Lua 5.1 compiler via lupa; skipped if lupa is not
 # compile51.sh passes the file list as an array: an unquoted "$REPO" word-splits
 # on "Program Files (x86)" and compiles nothing (which used to read as FAIL=2).
 bash "$HERE/compile51.sh" "$REPO"
-for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 qm020a qm020b ux4 api16001 qm021 qm022 qm029 prices goldgraph tabs font euitheme ctafit tooltip; do
+for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 qm020a qm020b ux4 api16001 qm021 qm022 qm029 prices goldgraph tabs font euitheme ctafit tooltip identity; do
   out="$(node run.js "$REPO" harness.lua "$s.lua" 2>&1)"
   p=$(printf '%s\n' "$out" | grep -c '^PASS')
   f=$(printf '%s\n' "$out" | grep -c '^FAIL')

@@ -18,7 +18,7 @@
 --   [5] OFF means zero work; ON never reads a bag slot (Judge.last rows only).
 --   [6] the settings switch: the square toggle, both directions live, the .53
 --       hint, and a direct db write repainted by RefreshPage.
---   [7] /qm debug reports the state and the hook.
+--   [7] /fac debug reports the state and the hook.
 --   [8] one name constant: the tooltip file carries no display-name literal.
 
 unpack = unpack or table.unpack
@@ -88,7 +88,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -96,7 +96,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -296,7 +296,7 @@ local function run(files)
             and type(hook.fn) == "function", hookCalls .. " calls")
     ns.Tooltip.Register()
     check("[2] Register() again does not add a second hook", hookCalls == 1, hookCalls)
-    check("[2] /qm debug says the hook is installed",
+    check("[2] /fac debug says the hook is installed",
         has(ns.Tooltip.State(), "hook=installed"), ns.Tooltip.State())
 
     reset()
@@ -471,7 +471,7 @@ local function run(files)
             and verdictsOff == 0 and alls == 0 and carried == 0 and reads.info == 0,
         ("lines=%d get=%d entry=%d verdict=%d all=%d carried=%d bagreads=%d")
             :format(#tipTexts(offTip), getItems, entries, verdictsOff, alls, carried, reads.info))
-    check("[5] ...and the counters in /qm debug stayed at zero",
+    check("[5] ...and the counters in /fac debug stayed at zero",
         has(ns.Tooltip.State(), "fires=0 blocks=0"), ns.Tooltip.State())
 
     ns.db.tooltip = nil
@@ -493,7 +493,7 @@ local function run(files)
     installWorld()
     ns.Judge:Verdicts()
     ns.Settings:Build()
-    local sw = _G.QuartermasterTooltipToggle
+    local sw = _G.FacteurTooltipToggle
     check("[6] the settings page carries the Item tooltip switch", sw ~= nil)
     if sw then
         check("[6] the switch starts on and its square is filled",
@@ -529,7 +529,7 @@ local function run(files)
         ns.db.tooltip = nil
         ns.Settings.RefreshPage()
         local hint
-        for _, kid in ipairs(rawget(_G.QuartermasterSettings, "__children") or {}) do
+        for _, kid in ipairs(rawget(_G.FacteurSettings, "__children") or {}) do
             if kid.__kind == "FontString" and kid.__text == "show the decision on item tooltips" then
                 hint = kid
             end
@@ -547,7 +547,7 @@ local function run(files)
     plantProcessor()
     ns = loadFresh(files)
     local dump = ns.Debug.Build()
-    check("[7] /qm debug has a tooltip section in the dump", has(dump, "tooltip    :"),
+    check("[7] /fac debug has a tooltip section in the dump", has(dump, "tooltip    :"),
         dump:sub(1, 120))
     check("[7] ...it reports the setting, the hook and the counters",
         has(dump, "tooltip    : on hook=installed fires=0 blocks=0"),
@@ -566,7 +566,7 @@ local function run(files)
     if code then
         check("[8] the header comes from ns.DisplayName, no name literal in the file",
             has(code, "ns.DisplayName") and not has(code, "Facteur")
-                and not has(code, "Quartermaster"))
+                and not has(code, "Facteur"))
         check("[8] the hook is registered through TooltipDataProcessor (one path)",
             has(code, "AddTooltipPostCall") and not has(code, "RegisterEvent"))
     end

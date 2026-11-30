@@ -8,7 +8,7 @@
 set -u
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
 export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
-SRC="C:/Users/black/wow-addons/quartermaster/src/Quartermaster"
+SRC="C:/Users/black/wow-addons/quartermaster/src/Facteur"
 HARN="C:/Users/black/wow-addons/quartermaster/tools/harness"
 MUT="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm-mut"
 TAG="${1:-qm019}"
@@ -97,7 +97,7 @@ mut_side() {
         '    local side = fits("RIGHT") and "RIGHT" or (fits("LEFT") and "LEFT" or "RIGHT")' \
         '    local side = "RIGHT"'
 }
-# 8. The /qm window is covered when it is open.
+# 8. The /fac window is covered when it is open.
 mut_cover() {
     swap "$D/UI/Vendor.lua" \
         '    if main and Overlaps(rect(side), main)' \
@@ -229,7 +229,7 @@ mut_keepchat() {
         '    ns.Print("Kept " .. name .. " - it will not be offered to a vendor")' \
         '    local _ = name'
 }
-# 25. The keep is not counted for /qm debug.
+# 25. The keep is not counted for /fac debug.
 mut_keepcount() {
     swap "$D/UI/Vendor.lua" \
         '    state.kept = (state.kept or 0) + 1' \

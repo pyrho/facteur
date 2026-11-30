@@ -9,7 +9,7 @@
 -- recorded + row re-sections; combat -> ignored; no cursor -> nothing happens.
 -- Plus: the highlight only lights real drop targets, the bags are never written,
 -- the poll backstop catches a drop the client did not deliver to OnReceiveDrag,
--- and /qm debug names the item the cursor holds.
+-- and /fac debug names the item the cursor holds.
 --
 -- API ground (wow_api_search flavor forever, cited in notes/QM-018-evidence.md):
 --   * NO bare GetCursorItem(): only C_Cursor.GetCursorItem() -> ItemLocation.
@@ -74,7 +74,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -82,7 +82,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -220,7 +220,7 @@ local function yOf(w)
 end
 local function shown(pred)
     local list = {}
-    for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+    for _, k in ipairs(kids(_G.FacteurScrollContent)) do
         if rawget(k, "__shown") and pred(k) then list[#list + 1] = k end
     end
     table.sort(list, function(a, b) return (yOf(a) or 0) < (yOf(b) or 0) end)
@@ -482,7 +482,7 @@ local function run(files)
             ns.db.overrides[7001] == nil and ns.Judge.OverrideCount() == 1)
         check("[7] ...and changes nothing on screen", sectionKeys(ns) == before, sectionKeys(ns))
         check("[7] ...and prints nothing", #chat == 0, #chat)
-        check("[7] /qm debug says the cursor was empty", has(ns.Debug.Build(), "curs=none"),
+        check("[7] /fac debug says the cursor was empty", has(ns.Debug.Build(), "curs=none"),
             ns.Debug.Build():match("curs=[^\n]*"))
         -- A spell on the cursor is not a bag item: it is never classified.
         override("GetCursorInfo", function() return "spell", 133 end)
@@ -508,7 +508,7 @@ local function run(files)
             type(ns.db.overrides) == "table" and ns.db.overrides[7001] ~= nil
             and ns.db.overrides[7001].verdict == "mail",
             ns.db.overrides and ns.db.overrides[7001] and ns.db.overrides[7001].verdict)
-        check("[8] ...naming the backstop in /qm debug",
+        check("[8] ...naming the backstop in /fac debug",
             has(ns.Main.DropInfo(), "(poll)"), ns.Main.DropInfo())
         check("[8] ...and the row moved", sectionKeys(ns) == "keep=1 mail:Amelia Bankerson=2", sectionKeys(ns))
 
@@ -547,7 +547,7 @@ local function run(files)
         cur.id = 9999
         release(headerFor("mail:Amelia Bankerson"))
         local dbg = ns.Debug.Build()
-        check("[9] the override shows in /qm debug's overrides block",
+        check("[9] the override shows in /fac debug's overrides block",
             has(dbg, "overrides  :") and has(dbg, "9999 -> mail [Amelia Bankerson]"),
             dbg:match("overrides[^\n]*"))
         check("[9] ...and the debug line names the drop and the cursor",

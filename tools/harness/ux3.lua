@@ -1,4 +1,4 @@
--- ux3.lua -- QM-013 evidence: the visual layer (UI/Skin.lua) on the /qm and
+-- ux3.lua -- QM-013 evidence: the visual layer (UI/Skin.lua) on the /fac and
 -- /gold windows, run AFTER harness.lua (which supplies the strict widget stub):
 --
 --   node run.js <addonDir> harness.lua ux3.lua
@@ -68,7 +68,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local function loadFresh(files)
@@ -76,7 +76,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -172,7 +172,7 @@ local function text(fs) return fs and fs:GetText() or nil end
 
 local function shownRows()
     local list = {}
-    for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+    for _, k in ipairs(kids(_G.FacteurScrollContent)) do
         if rawget(k, "__shown") and rawget(k, "__entry") ~= nil then list[#list + 1] = k end
     end
     table.sort(list, function(a, b)
@@ -184,7 +184,7 @@ end
 
 local function shownHeaders()
     local list = {}
-    for _, k in ipairs(kids(_G.QuartermasterScrollContent)) do
+    for _, k in ipairs(kids(_G.FacteurScrollContent)) do
         if rawget(k, "__shown") and rawget(k, "__key") ~= nil then list[#list + 1] = k end
     end
     return list
@@ -293,7 +293,7 @@ local function run(files)
         T.stripeOdd[4] .. "/" .. T.stripeEven[4])
 
     -- ========================================================= 2 the title band
-    local win = _G.QuartermasterFrame
+    local win = _G.FacteurFrame
     local bar = win and win.__qmHeaderBar
     check("[2] the window carries a title band", bar ~= nil)
     check("[2] the band is the panel token", bar and same(rawget(bar, "__vc"), T.panel),
@@ -428,7 +428,7 @@ local function run(files)
     -- ledger here, with the header and the boxes as the positive controls.
     ns.db.gold = { Nocturne = { copper = 50000 }, Coppergate = { copper = 1200 } }
     local openedGold = pcall(ns.Settings.Open, ns.Settings, "gold")
-    local gw = _G.QuartermasterSettings
+    local gw = _G.FacteurSettings
     check("[11] the gold page opens", openedGold and gw ~= nil and gw:IsShown() == true)
     local goldRows = {}
     for _, k in ipairs(kids(gw)) do
@@ -441,7 +441,7 @@ local function run(files)
     check("[11] QM-038: ...positive control: the GOLD header is still drawn",
         findText(gw, "GOLD") ~= nil)
     check("[11] the keep boxes are still two edit boxes",
-        _G.QuartermasterKeepGold ~= nil and _G.QuartermasterKeepToon ~= nil)
+        _G.FacteurKeepGold ~= nil and _G.FacteurKeepToon ~= nil)
     gw:Hide()
 
     -- ============================================ 12 display-only (behaviour)
@@ -462,20 +462,20 @@ local function run(files)
         and rawget(win, "__size")[2] == 560)
 
     -- ================================================ 13 the settings chrome
-    -- QM-014 moved /gold onto this page; QM-013 dresses the page like /qm so
+    -- QM-014 moved /gold onto this page; QM-013 dresses the page like /fac so
     -- the two windows read as one addon. Display only: it still builds, still
     -- opens, still shows the same ledger and boxes.
-    local sx = _G.QuartermasterSettings
+    local sx = _G.FacteurSettings
     check("[13] the settings page is built", sx ~= nil)
     if sx then
         pcall(ns.Settings.Open, ns.Settings, "gold")   -- the player's own entry
-        -- QM-032: the page is INSIDE the /qm window, so the band, the accent rule and
+        -- QM-032: the page is INSIDE the /fac window, so the band, the accent rule and
         -- the version chip are the window's own (one of each, not two). What the page
         -- carries itself is an opaque ground (it has to hide the list under it) and the
         -- footer band behind its button row.
         check("[13] the page carries an OPAQUE window-ground wash (alpha 1: the list must not show through)",
             textureIn(sx, { T.bg[1], T.bg[2], T.bg[3], 1 }) ~= nil)
-        local mainWin = _G.QuartermasterFrame
+        local mainWin = _G.FacteurFrame
         check("[13] the page draws no title band, accent rule or version chip of its own (QM-032: the window's are above it)",
             sx.__qmHeaderBar == nil and sx.__qmAccentRule == nil and sx.__qmVersionChip == nil
             and sx.__qmGround == nil)
@@ -513,7 +513,7 @@ local function run(files)
 
         -- The autocomplete list is part of the page's look: same black glass.
         pcall(ns.Settings.DebugOpen, ns.Settings, "bank")
-        local panel = _G.QuartermasterAutoComplete
+        local panel = _G.FacteurAutoComplete
         check("[13] the autocomplete list wears the popup ground",
             panel ~= nil and panel.__qmPopup ~= nil
                 and same(rawget(panel.__qmPopup, "__vc"), T.panel))

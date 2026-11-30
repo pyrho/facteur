@@ -1,12 +1,12 @@
 -- Logic/Debug.lua
--- /qm debug: one block of text that says what the client actually shows this
+-- /fac debug: one block of text that says what the client actually shows this
 -- addon, so a bug report is a paste instead of a screenshot and a guess.
 --
 --   ns.Debug.Build([arg]) -> string   the dump (arg "mail" / { mail = true }
 --                                     appends the last-Fill() block)
 --   ns.Debug.Run([arg])               chat (one line per section) + the copy window
 --   ns.Debug.Show(text)               the read-only copy window
---   ns.Debug.Slash(rest)              what /qm debug <rest> does
+--   ns.Debug.Slash(rest)              what /fac debug <rest> does
 --
 -- Rules this file keeps:
 --   * It NEVER throws. Every section is its own pcall, every game call goes
@@ -292,7 +292,7 @@ local function Scan(ctx)
     local last = ctx.last
     if not ctx.rows then
         return { "bags=? slots=?/? items=? unclassified=? unknownItemInfo=?"
-            .. "  (no scan yet: open /qm or press Rescan - the dump never scans)" }
+            .. "  (no scan yet: open /fac or press Rescan - the dump never scans)" }
     end
     local layout = type(last) == "table" and type(last.layout) == "table" and last.layout or {}
     local unclassified, unknown = 0, 0
@@ -313,7 +313,7 @@ local VERDICT_ORDER = { "keep", "mail", "auction", "vendor", "look" }
 
 local function Verdicts(ctx)
     if not ctx.rows then
-        return { "(no scan yet)" }, "no scan yet - open /qm or press Rescan"
+        return { "(no scan yet)" }, "no scan yet - open /fac or press Rescan"
     end
     local lines = { ("(first %d, one line each)  judged=%d"):format(MAX_VERDICTS, #ctx.rows) }
     local tally, extra = {}, {}
@@ -479,10 +479,10 @@ local function Frames()
     local esc = 0
     if type(UISpecialFrames) == "table" then
         for _, name in ipairs(UISpecialFrames) do
-            if type(name) == "string" and name:find("^Quartermaster") then esc = esc + 1 end
+            if type(name) == "string" and name:find("^Facteur") then esc = esc + 1 end
         end
     end
-    local mm = _G.QuartermasterMinimapButton
+    local mm = _G.FacteurMinimapButton
     local minimap = "no"
     if type(mm) == "table" then
         local ok, shown = pcall(function() return mm:IsShown() end)
@@ -491,7 +491,7 @@ local function Frames()
     local tab = (type(ns.Tabs) == "table" and type(ns.Tabs.Current) == "function")
         and ns.Tabs.Current() or "-"
     return { ("main=%s settings=%s tab=%s minimap=%s esc=%d"):format(
-        Shown("QuartermasterFrame"), Shown("QuartermasterSettings"), tostring(tab), minimap, esc) }
+        Shown("FacteurFrame"), Shown("FacteurSettings"), tostring(tab), minimap, esc) }
 end
 
 --- QM-049: the item tooltip block -- the setting, the hook and its counters, so
@@ -579,7 +579,7 @@ local function Sections()
     local main = ns.Main
     local info = type(main) == "table" and type(main.LayoutInfo) == "function" and main.LayoutInfo() or nil
     if type(info) ~= "table" then
-        return { "(window not drawn yet - open /qm)" }, "window not drawn yet - open /qm"
+        return { "(window not drawn yet - open /fac)" }, "window not drawn yet - open /fac"
     end
     local parts, folded = {}, {}
     for _, s in ipairs(type(info.sections) == "table" and info.sections or {}) do
@@ -744,7 +744,7 @@ local function MailBlock()
     local function add(label, text) lines[#lines + 1] = Label(label) .. text end
     local fill = ns.Mail and ns.Mail.lastFill
     if type(fill) ~= "table" then
-        add("attempt", "none yet this session (press Fill mail or /qm mail at a mailbox)")
+        add("attempt", "none yet this session (press Fill mail or /fac mail at a mailbox)")
     else
         local since = Since(fill.at)
         add("attempt", ("%s  to=%s  wanted=%s fit=%s/%s"):format(
@@ -815,13 +815,13 @@ local function Collect(arg)
     local ctx = { last = last, rows = last and type(last.rows) == "table" and last.rows or nil }
 
     local version = ns.version
-    local fromToc = Try("C_AddOns.GetAddOnMetadata", "Quartermaster", "Version")
+    local fromToc = Try("C_AddOns.GetAddOnMetadata", "Facteur", "Version")
     if type(fromToc) == "string" and fromToc ~= "" then
         version = fromToc
         if ns.version and ns.version ~= fromToc then version = fromToc .. " (core " .. T(ns.version) .. ")" end
     end
 
-    local out = { header = ("=== Quartermaster %s debug ==="):format(T(version)), sections = {} }
+    local out = { header = ("=== Facteur %s debug ==="):format(T(version)), sections = {} }
     for _, def in ipairs(SECTIONS) do
         local ok, lines, chat = pcall(def[2], ctx)
         if not ok or type(lines) ~= "table" then
@@ -856,7 +856,7 @@ end
 function Debug.Build(arg)
     local ok, text = pcall(function() return Join(Collect(arg)) end)
     if ok and type(text) == "string" then return text end
-    return "=== Quartermaster debug ===\n(the dump itself failed: " .. T(text, 200) .. ")\n=== end ==="
+    return "=== Facteur debug ===\n(the dump itself failed: " .. T(text, 200) .. ")\n=== end ==="
 end
 
 -- ----------------------------------------------------------------------- chat
@@ -927,7 +927,7 @@ local function SizeToText(text)
 end
 
 local function BuildWindow()
-    local f = CreateFrame("Frame", "QuartermasterDebug", UIParent, "BackdropTemplate")
+    local f = CreateFrame("Frame", "FacteurDebug", UIParent, "BackdropTemplate")
     f:SetSize(WIN_W, WIN_H)
     f:SetPoint("CENTER")
     f:SetMovable(true)
@@ -951,7 +951,7 @@ local function BuildWindow()
 
     local title = ns.FontString(f, nil, "OVERLAY", "GameFontHighlightLarge")
     title:SetPoint("TOP", 0, -14)
-    title:SetText("Quartermaster - debug")
+    title:SetText("Facteur - debug")
 
     local hint = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
     hint:SetPoint("TOPLEFT", 20, -40)
@@ -965,11 +965,11 @@ local function BuildWindow()
     backdrop:SetPoint("BOTTOMRIGHT", -18, 48)
     backdrop:SetColorTexture(0, 0, 0, 0.55)
 
-    local scroll = CreateFrame("ScrollFrame", "QuartermasterDebugScroll", f, "UIPanelScrollFrameTemplate")
+    local scroll = CreateFrame("ScrollFrame", "FacteurDebugScroll", f, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", 22, -66)
     scroll:SetPoint("BOTTOMRIGHT", -36, 52)
 
-    local edit = CreateFrame("EditBox", "QuartermasterDebugEdit", scroll)
+    local edit = CreateFrame("EditBox", "FacteurDebugEdit", scroll)
     edit:SetMultiLine(true)
     edit:SetAutoFocus(false)
     edit:SetMaxLetters(65535)
@@ -1012,7 +1012,7 @@ local function BuildWindow()
     f:Hide()
     -- QM-028 / the 0.19.5 rule: NOT in UISpecialFrames. CloseSpecialWindows()
     -- hides EVERY listed shown frame in one pass, so a registered copy window
-    -- made one ESC at a mailbox close the /qm window, the settings page and
+    -- made one ESC at a mailbox close the /fac window, the settings page and
     -- this dump together. It has its own Close (X) button and ESC in the box.
     win = { frame = f, edit = edit, scroll = scroll }
     return win
@@ -1060,8 +1060,8 @@ function Debug.Run(arg)
     if not ok then Say("debug failed: " .. T(err, 200)) end
 end
 
---- What the autocomplete diagnostics print (the old /qm debug, kept for
---- /qm debug settings and /qm debug open).
+--- What the autocomplete diagnostics print (the old /fac debug, kept for
+--- /fac debug settings and /fac debug open).
 local function SettingsReport(forceOpen)
     local settings = ns.Settings
     if not settings or not settings.DebugReport then
@@ -1074,14 +1074,14 @@ local function SettingsReport(forceOpen)
     end
 end
 
---- /qm debug [mail | settings | open]
+--- /fac debug [mail | settings | open]
 function Debug.Slash(rest)
     rest = tostring(rest or ""):lower():match("^%s*(.-)%s*$")
     if rest == "" then return Debug.Run() end
     if rest == "mail" then return Debug.Run("mail") end
     if rest == "settings" then return SettingsReport(false) end
     if rest == "open" then return SettingsReport(true) end
-    Say("/qm debug [mail | settings | open]  - no argument: the full state dump")
+    Say("/fac debug [mail | settings | open]  - no argument: the full state dump")
 end
 
 ns.Debug = Debug

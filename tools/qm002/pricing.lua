@@ -29,7 +29,7 @@ local function run(files)
         if want[f.name] then
             local chunk, err = load(f.code, "@" .. f.name)
             if not chunk then print("SYNTAX " .. f.name .. ": " .. tostring(err)) return end
-            local ok, e = pcall(chunk, "Quartermaster", ns)
+            local ok, e = pcall(chunk, "Facteur", ns)
             if not ok then print("LOAD FAILED " .. f.name .. ": " .. tostring(e)) return end
         end
     end

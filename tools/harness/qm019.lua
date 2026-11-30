@@ -6,10 +6,10 @@
 --
 -- What the card asks for, one block each:
 --   [1] MERCHANT_SHOW opens the panel beside the vendor, filled with exactly
---       the rows Judge classifies `vendor` (grouped, /qm's own rows) and
+--       the rows Judge classifies `vendor` (grouped, /fac's own rows) and
 --       nothing else -- a keep, quest or upgrade row is never in the list.
 --   [2] right side if there is room, left side when the right runs off screen.
---   [3] never on top of the /qm window when it is open.
+--   [3] never on top of the /fac window when it is open.
 --   [4] a click sells ONE stack through C_Container.UseContainerItem (this
 --       client's sale: an open merchant turns it into a sell), the row
 --       decrements, and the panel never sells more than one stack a click.
@@ -17,10 +17,10 @@
 --       something, and a stack reclassified since the row was drawn.
 --   [6] no combat-open, MERCHANT_CLOSED takes it down, BAG_UPDATE keeps it live.
 --   [7] the empty state says so instead of drawing nothing.
---   [8] /qm debug carries a read-only vendor line.
+--   [8] /fac debug carries a read-only vendor line.
 --   [9] QM-024: a COLD item cache still opens the panel; ITEM_DATA_LOAD_RESULT
 --       fills it in without a second open, and a burst costs one rescan.
---  [10] QM-024: /qm settles the same way, without being reopened.
+--  [10] QM-024: /fac settles the same way, without being reopened.
 --  [11] QM-024: MERCHANT_SHOW before the layout -> a bounded retry anchors the
 --       panel to the merchant frame once its real rectangle exists.
 --  [12] QM-024: a 0x0 merchant rect counts as "not laid out yet".
@@ -83,7 +83,7 @@ local function reset()
     end
     _G.SlashCmdList = {}
     _G.UISpecialFrames = {}
-    _G.QuartermasterDB = nil
+    _G.FacteurDB = nil
 end
 
 local frames = {}   -- every frame the addon made, in creation order
@@ -130,7 +130,7 @@ local function loadFresh(files)
     for _, f in ipairs(files) do
         local chunk, err = load(f.code, "@" .. f.name)
         if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Quartermaster", ns)
+        local ok, e = pcall(chunk, "Facteur", ns)
         if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
     end
     return ns
@@ -260,11 +260,11 @@ local function openVendor(files, opts)
 end
 
 -- ------------------------------------------------------------------- readers
-local function panel() return _G.QuartermasterVendorPanel end
+local function panel() return _G.FacteurVendorPanel end
 
 local function vendorRows()
     local list = {}
-    local content = _G.QuartermasterVendorContent
+    local content = _G.FacteurVendorContent
     for _, k in ipairs(rawget(content, "__children") or {}) do
         if rawget(k, "__shown") and rawget(k, "__itemID") then list[#list + 1] = k end
     end
@@ -397,7 +397,7 @@ local function run(files)
         check("[1] the header counts the rows and the pile's coin",
             anyText("2 items") ~= nil and anyText("6s 90c") ~= nil, table.concat(panelTexts(), " | "))
         -- The main window was NOT opened by the vendor: this panel is its own.
-        check("[1] the /qm window stays closed", _G.QuartermasterFrame == nil)
+        check("[1] the /fac window stays closed", _G.FacteurFrame == nil)
     end
 
     -- ======================================== 2 the side: right, else left
@@ -417,20 +417,20 @@ local function run(files)
             and has(anchor(), "TOPRIGHT,-4,-140"), anchor())
     end
 
-    -- ================================== 3 never on top of the /qm window
+    -- ================================== 3 never on top of the /fac window
     do
         local ns = openVendor(files, { l = 400 })
-        -- Open /qm by hand and park it over where the panel wants to be.
+        -- Open /fac by hand and park it over where the panel wants to be.
         ns.Main:Build()
         ns.Main:Toggle()
-        rect(_G.QuartermasterFrame, 700, 300, 620, 560)
+        rect(_G.FacteurFrame, 700, 300, 620, 560)
         ns.VendorPanel.Refresh()
-        check("[3] the panel moves to the vendor's left instead of covering /qm",
+        check("[3] the panel moves to the vendor's left instead of covering /fac",
             ns.VendorPanel.Info().side == "LEFT", ns.VendorPanel.Info().side)
-        -- /qm closed again: back to the right side.
-        _G.QuartermasterFrame:Hide()
+        -- /fac closed again: back to the right side.
+        _G.FacteurFrame:Hide()
         ns.VendorPanel.Refresh()
-        check("[3] with /qm closed it takes the right side again",
+        check("[3] with /fac closed it takes the right side again",
             ns.VendorPanel.Info().side == "RIGHT", ns.VendorPanel.Info().side)
     end
 
@@ -450,7 +450,7 @@ local function run(files)
             rag and has(labelOf(rag), "x10"), rag and labelOf(rag))
         check("[4] ...and says what is left", rag and has(hintOf(rag), "10 in 2 stacks"),
             rag and hintOf(rag))
-        check("[4] ...and the sale is remembered for /qm debug",
+        check("[4] ...and the sale is remembered for /fac debug",
             ns.VendorPanel.Info().lastSale and ns.VendorPanel.Info().lastSale.count == 5
             and ns.VendorPanel.Info().sold == 5, ns.VendorPanel.Info().sold)
 
@@ -544,7 +544,7 @@ local function run(files)
         check("[7] ...and it says so", ns.VendorPanel.Info().rows == 0)
     end
 
-    -- ============================================= 8 /qm debug evidence
+    -- ============================================= 8 /fac debug evidence
     do
         local ns = openVendor(files)
         clickAndRefresh(rowFor(7001))
@@ -614,7 +614,7 @@ local function run(files)
             ns.VendorPanel.Info().cacheHits == hits + 10, ns.VendorPanel.Info().cacheHits)
     end
 
-    -- ====================== 10 /qm settles without a second open (QM-024)
+    -- ====================== 10 /fac settles without a second open (QM-024)
     do
         cacheCold = true
         local ns = openVendor(files, { bags = { [0] = { 7001, 3322 } } })
@@ -626,13 +626,13 @@ local function run(files)
                 if type(s) == "table" and s.verdict == "vendor" then return s end
             end
         end
-        check("[10] a cold /qm window has no vendor section yet", vendorSection() == nil,
+        check("[10] a cold /fac window has no vendor section yet", vendorSection() == nil,
             tostring(ns.Main.LayoutInfo() and ns.Main.LayoutInfo().rowsShown))
         cacheCold = false
         fireEvent("ITEM_DATA_LOAD_RESULT", 7001, true)
         _G.RUN_TIMERS()
         local s = vendorSection()
-        check("[10] the cache filling redraws /qm by itself", s ~= nil, s and s.label)
+        check("[10] the cache filling redraws /fac by itself", s ~= nil, s and s.label)
         check("[10] ...with both vend stacks in the section", s and s.count == 2, s and s.count)
         check("[10] ...and the window was never reopened", panel() ~= nil and ns.Main.LayoutInfo() ~= nil)
     end
@@ -779,7 +779,7 @@ local function run(files)
             type(lastKeep) == "table" and lastKeep.itemID == 7001 and lastKeep.name == "Tattered Rag",
             type(lastKeep) == "table" and tostring(lastKeep.name) or "none")
         local text = ns.Debug and ns.Debug.Build and ns.Debug.Build() or ""
-        check("[14] /qm debug carries kept=N next to clicks=",
+        check("[14] /fac debug carries kept=N next to clicks=",
             has(text, "kept=1") and has(text, "clicks="), text)
         check("[14] ...and the last keep by name", has(text, "lastKeep: Tattered Rag #7001"), text)
 
