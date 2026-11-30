@@ -4,7 +4,7 @@
 
 local _, ns = ...
 
-ns.version = "0.19.3"
+ns.version = "0.19.4"
 
 -- The account-wide save. TOC declares QuartermasterDB.
 ns.db = _G.QuartermasterDB or {}
@@ -268,7 +268,12 @@ function ns.MyProfessions()
         local profs = { GetProfessions() }
         for _, index in ipairs(profs) do
             if index then
-                local name, icon, rank, maxRank, spellOffset, skillLine =
+                -- GetProfessionInfo: name, texture, rank, maxRank, numSpells,
+                -- spellOffset, skillLine, ... (client proof: Blizzard_Professions/
+                -- Camelot/Blizzard_ProfessionsFrame.lua:48). Naming six locals put
+                -- spellOffset in the skillLine slot, so no role ever matched and
+                -- "Use this toon's skills" silently filled nothing (0.19.4).
+                local name, icon, rank, maxRank, _, _, skillLine =
                     GetProfessionInfo(index)
                 local role = skillLine and SKILLLINE_ROLE[skillLine]
                 if role then

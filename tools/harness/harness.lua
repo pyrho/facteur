@@ -188,10 +188,15 @@ _G.SlashCmdList = {}
 _G.ATTACHMENTS_MAX_SEND = 12
 _G.UISpecialFrames = {}          -- the client's own ESC-close list
 -- Client-side profession read (locale-proof skillLine ids: 165 LW, 185 Cooking)
+-- GetProfessionInfo's real order on 16001 (client proof: Blizzard_Professions/
+-- Camelot/Blizzard_ProfessionsFrame.lua:48):
+--   name, texture, rank, maxRank, numSpells, spellOffset, skillLine, ...
+-- The 6th value is a spellbook offset (30), never a skill line id, so an addon
+-- that unpacks only six names reads 30 as the skillLine and matches nothing.
 _G.GetProfessions = function() return 1, 2 end
 _G.GetProfessionInfo = function(index)
-    if index == 1 then return "Leatherworking", "icon", 150, 225, 0, 165 end
-    if index == 2 then return "Cooking", "icon", 75, 150, 0, 185 end
+    if index == 1 then return "Leatherworking", "icon", 150, 225, 2, 30, 165 end
+    if index == 2 then return "Cooking", "icon", 75, 150, 1, 60, 185 end
     return nil
 end
 _G.GameTooltip = NewWidget("GameTooltip", "GameTooltip")

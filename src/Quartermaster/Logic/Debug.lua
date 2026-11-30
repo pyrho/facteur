@@ -66,8 +66,8 @@ end
 local function Try(path, ...)
     local fn = Resolve(path)
     if not fn then return nil end
-    local ok, a, b, c, d, e, f = pcall(fn, ...)
-    if ok then return a, b, c, d, e, f end
+    local ok, a, b, c, d, e, f, g, h, i, j, k = pcall(fn, ...)
+    if ok then return a, b, c, d, e, f, g, h, i, j, k end
     return nil
 end
 
@@ -200,7 +200,9 @@ local function Roles()
         if ok then
             for _, index in ipairs({ p1 or false, p2 or false, p3 or false, p4 or false, p5 or false }) do
                 if index then
-                    local _, _, _, _, _, skillLine = Try("GetProfessionInfo", index)
+                    -- 7th return is skillLine (6th is spellOffset): the dump used
+                    -- to print the spellbook offset and a "?" for every profession.
+                    local _, _, _, _, _, _, skillLine = Try("GetProfessionInfo", index)
                     if skillLine then
                         local mapped = type(ns.SKILLLINE_ROLE) == "table" and ns.SKILLLINE_ROLE[skillLine]
                         found[#found + 1] = tostring(skillLine) .. (mapped and "" or "?")

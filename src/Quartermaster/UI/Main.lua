@@ -2274,6 +2274,10 @@ function Main:Build()
         if Main.ClearSelection then Main.ClearSelection() end
         if keepPrompt then keepPrompt:Hide() end
         if filterBox then filterBox:ClearFocus() end
+        -- The drop backstop must not remember across a close: a stale `seen` plus
+        -- an empty cursor applied a verdict for an item that was never dropped the
+        -- next time the window opened (0.19.4).
+        Main.Drop.seen, Main.Drop.armed = nil, false
         -- Whoever put it up last, it is closed now: the mailbox no longer owns
         -- the window, so reopening it by hand stays the player's (QM-010).
         mailAutoOpened = false

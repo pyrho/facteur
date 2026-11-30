@@ -631,6 +631,11 @@ function Mail:Fill(delivery)
                 local gotID, gotCount, locked = SlotHolds(toBag, toSlot)
                 if gotID == itemID and gotCount == need and not locked then
                     step.splitTries = tries
+                    -- The staged stack leaves the bag on the attach click, so the
+                    -- slot is free for the next split in this fill. Holding the
+                    -- reservation refused the (freeSlots+1)th over-cap stack with
+                    -- "no free bag slot" while every earlier one was empty (0.19.4).
+                    reserved[toBag .. ":" .. toSlot] = nil
                     AttachFrom(toBag, toSlot, need, item, step)
                     return
                 end

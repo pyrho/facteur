@@ -288,6 +288,29 @@ local function run(files)
         check("[1] ...and it says which side it took", ns.VendorPanel.Info().side == "RIGHT",
             ns.VendorPanel.Info().side)
 
+        -- 0.19.4: the header hit-area must be a HEAD_H band on the frame's TOP
+        -- edge. Anchored to the frame's BOTTOM it was the whole panel plus 30px at
+        -- frame level +10, so it ate every row click and the panel could never
+        -- sell anything -- while every suite stayed green (the stub cannot model
+        -- occlusion; it can model the anchor, so pin the anchor).
+        -- Identified by its own two top anchors (the scroll child also anchors to
+        -- the panel's bottom legitimately, so "no bottom-to-bottom child" would be
+        -- a false alarm on correct code).
+        local band
+        for _, w in ipairs(frames) do
+            local pts = rawget(w, "__pts") or {}
+            local topL, topR = pts[1], pts[2]
+            if topL and topR and topL[1] == "TOPLEFT" and topL[2] == p
+                and topR[1] == "TOPRIGHT" and topR[2] == p and #pts == 3 then
+                local bottom = pts[3]
+                band = (bottom[1] == "BOTTOMLEFT" and bottom[2] == p
+                    and bottom[3] == "TOPLEFT" and bottom[5] == -30)
+                    and "band" or ("%s against %s"):format(tostring(bottom[1]), tostring(bottom[3]))
+            end
+        end
+        check("[1] the header hit-area is a 30px band on the panel's top edge", band == "band",
+            tostring(band))
+
         local rows = vendorRows()
         check("[1] only the vendor rows are listed (Rag + Plate)", #rows == 2, #rows)
         local rag, plate = rowFor(7001), rowFor(3322)
