@@ -38,6 +38,8 @@ A per-item floor across the account: for item I, every character should hold at 
 MCP lint 0 error / 0 warning; highest upvalue count 38 (`UI/Main.lua`, limit 60).
 
 ## In-game acceptance (the player runs these)
+Status: **0.20.0 is installed** (backups `.bak-0.19.5`); nothing below has been run in the client
+yet — the morning pass has to validate it.
 1. `/qm` -> right-click a stack -> **Everyone needs at least...** -> `20`. The row hint says
    `everyone needs 20`; `/qm debug` shows it under `minimums`.
 2. With a stack over 20 in the bags, the surplus rows name a character who is short (not just the
