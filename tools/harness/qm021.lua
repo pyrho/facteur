@@ -325,7 +325,6 @@ local function run(files)
         instrument()
         local ns = loadFresh(files)
         ns.Alts:Set("bank", BANK)
-        ns.db.showQuestItems = true
         ns.Judge:SetMinimum(KIT, 20)
         ns.db.overrides = { [KIT] = { verdict = "mail", to = NOCTURNE } }
         ns.Main:Toggle()
@@ -579,7 +578,6 @@ local function run(files)
         instrument()
         local ns = loadFresh(files)
         ns.Alts:Set("bank", BANK)
-        ns.db.showQuestItems = true
         ns.Judge:SetMinimum(KIT, 12)
         local roster = ns.Synd.Short(KIT, 12)
         check("[9] positive control: Nocturne +5 then Brinwen +3",
@@ -638,7 +636,6 @@ local function run(files)
         instrument()
         local ns = loadFresh(files)
         ns.Alts:Set("bank", BANK)
-        ns.db.showQuestItems = true
         ns.Judge:SetMinimum(KIT, 6)
         local roster = ns.Synd.Short(KIT, 6)
         check("[11] positive control: Nocturne is short 4 alone",

@@ -254,7 +254,6 @@ local function openVendor(files, opts)
     -- from the player's own classification, not from a blacksmith box. (The
     -- panel's rule -- mail rows are never listed -- is what [1] checks.)
     ns.Alts:Set("bank", "Coppergate")
-    ns.db.showQuestItems = true
     if opts.combat then override("InCombatLockdown", function() return true end) end
     fireEvent("MERCHANT_SHOW")
     return ns, contents, mf

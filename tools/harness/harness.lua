@@ -45,7 +45,29 @@ M("SetPoint", "SetAllPoints", "ClearAllPoints", "SetSize", "SetWidth", "SetHeigh
     -- QM-019: RegionAPI's GetWidth is on every frame on 16001 (Blizzard's own
     -- ContainerFrame reads frame:GetWidth(); it was simply missing here) --
     -- the vendor panel measures the merchant window before choosing a side.
-    "SetMultiLine", "SetFontObject", "SetRotation", "GetWidth")
+    -- QM-033: FontString:SetFont / GetFont are real on 16001 -- Blizzard's own
+    -- shipped code reads them (Blizzard_ChatFrameBase/FloatingChatFrame.lua:647
+    -- `local fontFile, fontHeight, fontFlags = currentChatFrame:GetFont()`);
+    -- the stub records the face so a re-font can be observed.
+    "SetMultiLine", "SetFontObject", "SetRotation", "GetWidth", "SetFont", "GetFont")
+
+-- ---------------------------------------------------------------- fonts
+-- QM-033: what a template's fontstring carries, from Blizzard's own shipped
+-- FontStyles (Blizzard_Fonts_Shared/Shared/FontStyles.xml + Fonts.xml):
+--   GameFontNormalSmall    -> SystemFont_Shadow_Small -> FRIZQT__.TTF @10
+--   GameFontNormal         -> SystemFont_Shadow_Med1  -> FRIZQT__.TTF @12
+--   GameFontHighlight      -> inherits GameFontNormal  -> FRIZQT__.TTF @12
+--   GameFontHighlightLarge -> SystemFont_Shadow_Large -> FRIZQT__.TTF @16
+-- Recording the template's real face is what lets the suite see a SIZE survive
+-- a re-font instead of reading back a number the test wrote itself.
+local FONT_PATH = "Fonts\\FRIZQT__.TTF"
+local FONT_TEMPLATES = {
+    GameFontNormalSmall    = { FONT_PATH, 10, "" },
+    GameFontNormal         = { FONT_PATH, 12, "" },
+    GameFontHighlight      = { FONT_PATH, 12, "" },
+    GameFontHighlightLarge = { FONT_PATH, 16, "" },
+}
+_G.STUB_TEMPLATE_FONT = FONT_PATH
 
 local function NewWidget(kind, name, parent)
     local w = {
@@ -101,7 +123,25 @@ local function NewWidget(kind, name, parent)
             end
         end
         if key == "CreateFontString" then
-            return function(s, n, layer, tmpl) return NewWidget("FontString", n, s) end
+            return function(s, n, layer, tmpl)
+                local fs = NewWidget("FontString", n, s)
+                local t = FONT_TEMPLATES[tmpl or "GameFontNormal"] or FONT_TEMPLATES.GameFontNormal
+                rawset(fs, "__tmpl", tmpl)
+                rawset(fs, "__font", { t[1], t[2], t[3] })
+                return fs
+            end
+        end
+        if key == "SetFont" then
+            return function(s, path, size, fl)
+                rawset(s, "__font", { path, tonumber(size) or 12, fl or "" })
+            end
+        end
+        if key == "GetFont" then
+            return function(s)
+                local f = rawget(s, "__font")
+                if type(f) ~= "table" then return nil end
+                return f[1], f[2], f[3]
+            end
         end
         if key == "CreateTexture" then
             return function(s, n, layer, tmpl) return NewWidget("Texture", n, s) end

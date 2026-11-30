@@ -250,7 +250,6 @@ local function openWindow(files, contents, opts)
     if opts.eui then plantEui() end
     local ns = loadFresh(files)
     for key, toon in pairs(opts.roles or {}) do ns.Alts:Set(key, toon) end
-    ns.db.showQuestItems = true
     instrument()
     capture()
     ns.Main:Toggle()

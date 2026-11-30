@@ -206,7 +206,6 @@ local function openWindow(files, contents, roles, withPrices)
     if withPrices then installPrices() end
     local ns = loadFresh(files)
     for key, toon in pairs(roles or {}) do ns.Alts:Set(key, toon) end
-    ns.db.showQuestItems = true
     -- QM-023: a material has no automatic profession route any more, so a
     -- non-priced world keeps its two MAIL rows as PLAYER classifications (the
     -- window must still draw a mail group). A priced world is left alone: there

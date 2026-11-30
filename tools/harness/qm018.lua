@@ -269,7 +269,6 @@ local function openWindow(files, contents, roles, priced)
     if priced then installPrices() end
     local ns = loadFresh(files)
     for key, toon in pairs(roles or {}) do ns.Alts:Set(key, toon) end
-    ns.db.showQuestItems = true
     -- QM-023: a material has no automatic destination any more (no profession
     -- route, no bank-alt catch-all), so the mail section these drop tests target
     -- is the PLAYER's own classification of the fixture's cloth. Same ids the

@@ -4,7 +4,7 @@
 
 local _, ns = ...
 
-ns.version = "0.23.0"
+ns.version = "0.24.0"
 
 -- The account-wide save. TOC declares QuartermasterDB.
 ns.db = _G.QuartermasterDB or {}
@@ -255,6 +255,24 @@ end
 -- client can tell us. ns.db.roles keeps the bank key and any older profession
 -- entries are left in place (nothing reads them).
 
+--- QM-033: the one way Quartermaster creates a fontstring. Live string font
+--- handling is UI/Skin.lua's (Skin.Font / Skin.RefreshFonts): the face comes
+--- from EllesmereUI when it is installed and nothing is touched when it is
+--- not. The factory lives HERE, next to ns.CloseButton and for the same
+--- reason: a window still has to build with UI/Skin.lua out of the picture
+--- (tabs [10] pins it), so the creation call cannot hang off the skin. It
+--- degrades to a plain template fontstring -- exactly today's look -- and the
+--- skin re-fonts it whenever the skin is there.
+function ns.FontString(parent, name, layer, template, size, flags)
+    if not parent then return nil end
+    local fs = parent:CreateFontString(name, layer, template)
+    local skin = ns.Skin
+    if type(skin) == "table" and type(skin.Font) == "function" then
+        return skin.Font(fs, size, flags)
+    end
+    return fs
+end
+
 --- QM-030: the one close-button factory -- a plain Button (no template) with a
 --- single centred "X" fontstring. `UIMenuButtonStretchTemplate` already draws a
 --- glyph texture of its own, so a `SetText("X")` on top of it gave every close
@@ -268,7 +286,7 @@ function ns.CloseButton(parent, size, x, y)
     local btn = CreateFrame("Button", nil, parent)
     btn:SetSize(size or 20, size or 20)
     btn:SetPoint("TOPRIGHT", parent, "TOPRIGHT", x or -4, y or -4)
-    local glyph = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    local glyph = ns.FontString(btn, nil, "OVERLAY", "GameFontHighlight")
     glyph:SetPoint("CENTER", btn, "CENTER", 0, 0)
     glyph:SetText("X")
     btn.__qmClose = true

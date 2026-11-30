@@ -201,7 +201,7 @@ local function MakeTab(bar, key, index)
     b:SetPoint("TOPLEFT", bar, "TOPLEFT", 10 + (index - 1) * (TAB_W + 2), 0)
     local hl = Solid(b, "HIGHLIGHT", 0, C.hover)
     hl:SetAllPoints(b)
-    b.label = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    b.label = ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall")
     b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
     b.label:SetText(Tabs.LABELS[key])
     -- the active tab's underline: two pixels of accent along the bar's bottom edge

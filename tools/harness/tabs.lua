@@ -20,8 +20,9 @@
 --   [6]  Escape / the window's close hide the whole window from any tab, only
 --        QuartermasterFrame is in UISpecialFrames, and the next open lands on ITEMS.
 --   [7]  the graph page has no OnUpdate anywhere, and no second window of its own.
---   [8]  the settings page keeps its controls: the bank alt saves, the quest switch
---        toggles, Copy debug / Diagnostics / Clear classifications exist.
+--   [8]  the settings page keeps its controls: the bank alt saves, no quest
+--        switch any more (QM-034), the keep boxes, Copy debug / Diagnostics /
+--        Clear classifications.
 --   [9]  /qm debug names the tab; the window stays 620x560.
 --   [10] no skin layer: the window still builds, the pages still switch.
 --   [11] one page failing to build does not take the window (or the other page) down.
@@ -595,15 +596,14 @@ local function run(files)
         check("[8] the gold keep box and the per-toon keep box are on the page",
             _G.QuartermasterKeepGold ~= nil and _G.QuartermasterKeepToon ~= nil
             and rawget(_G.QuartermasterKeepGold, "__parent") == settings())
+        -- QM-034 re-pin: the "Quest items: shown/hidden" switch is gone. The
+        -- rule itself (a quest row is never drawn) is pinned in qm016.lua;
+        -- this page-level check only proves no control mentions quest items,
+        -- with the neighbouring buttons as the positive control.
         local quest = buttonByText(settings(), "Quest items:")
-        check("[8] the quest switch is on the page", quest ~= nil)
-        if quest then
-            local was = ns.db.showQuestItems and true or false
-            quest.__scripts.OnClick(quest)
-            check("[8] ...and it toggles", (ns.db.showQuestItems and true or false) ~= was)
-            quest.__scripts.OnClick(quest)
-            check("[8] ...and toggles back", (ns.db.showQuestItems and true or false) == was)
-        end
+        check("[8] no quest switch is on the page any more", quest == nil)
+        check("[8] ...and its neighbours are still drawn (positive control)",
+            buttonByText(settings(), "Clear classifications") ~= nil)
         check("[8] Copy debug, Diagnostics and Clear classifications are on the page",
             buttonByText(settings(), "Copy debug") ~= nil and buttonByText(settings(), "Diagnostics") ~= nil
             and buttonByText(settings(), "Clear classifications") ~= nil)
@@ -638,8 +638,8 @@ local function run(files)
         local ok, err = pcall(ns.Settings.Open, ns.Settings)
         check("[10] without ns.Skin the window builds and opens on SETTINGS",
             ok and win() ~= nil and ns.Tabs.Current() == "settings" and settings():IsShown() == true, err)
-        check("[10] ...the bank box, the quest switch and the keep boxes are all there",
-            _G.QuartermasterRole_bank ~= nil and buttonByText(settings(), "Quest items:") ~= nil
+        check("[10] ...the bank box and the keep boxes are all there (no quest switch)",
+            _G.QuartermasterRole_bank ~= nil and buttonByText(settings(), "Quest items:") == nil
             and _G.QuartermasterKeepGold ~= nil and _G.QuartermasterKeepToon ~= nil)
         ns.Tabs.Select("gold")
         check("[10] ...and the graph tab still switches", graph():IsShown() == true and shownCount(ns) == 1,

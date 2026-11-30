@@ -83,7 +83,12 @@ end
 -- id -> item. `stack` is the bag stack size; `uncached` means GetItemInfo
 -- answers nil (the client has not got the item yet) while the Instant call works.
 local ITEMS = {
-    [1234] = { name = "Quest MacGuffin", classID = 12, sub = 0, ilvl = 1, q = 1, sell = 0 },
+    -- QM-034: this fixture row used to be a quest item the "show quest items"
+    -- switch revealed. Quest items are never drawn now, and these drawing tests
+    -- need their keep row to keep every index, so it is a bound trinket that
+    -- lands on the same keep / "Soulbound" row (the quest rule is pinned in
+    -- qm016.lua). Sorts before "Soulbound Plate", like the old name did.
+    [1234] = { name = "Battered Trinket", classID = 15, sub = 0, ilvl = 1, q = 1, sell = 4, bind = 1 },
     [3322] = { name = "Soulbound Plate", classID = 4, sub = 4, ilvl = 40, q = 4, sell = 90, bind = 1,
         equip = "INVTYPE_CHEST" },
     [2318] = { name = "Light Leather", classID = 7, sub = 6, ilvl = 1, q = 1, sell = 2 },
@@ -234,10 +239,8 @@ local function openWindow(files, contents, roles, withPrices)
     if withPrices then installPrices() end
     local ns = loadFresh(files)
     for key, toon in pairs(roles or {}) do ns.Alts:Set(key, toon) end
-    -- QM-016: quest items are hidden by default; the hide rule is pinned in
-    -- qm016.lua, and this fixture needs its quest row to keep the row indices
-    -- these drawing tests use meaningful.
-    ns.db.showQuestItems = true
+    -- QM-034: quest items are never drawn (qm016.lua pins that rule), and this
+    -- fixture's keep row is a bound trinket so every index below keeps its place.
     -- QM-023: a material has no automatic profession route any more (the player
     -- sells mats on the AH), so this drawing fixture keeps its three MAIL rows
     -- the way a player can produce one: an explicit classification. The window
@@ -549,18 +552,18 @@ local function run(files)
             calls[#calls + 1] = { verdict = verdict, to = to }
             return real(self, id, verdict, to)
         end
-        local mac = rowFor("Quest MacGuffin")
-        check("[3b] (" .. scenario[1] .. ") the quest item starts on KEEP", mac and mac.__verdict == "keep")
+        local mac = rowFor("Battered Trinket")
+        check("[3b] (" .. scenario[1] .. ") the bound keep row starts on KEEP", mac and mac.__verdict == "keep")
         clickChip(mac)
         check("[3b] (" .. scenario[1] .. ") keep -> next skips MAIL and lands on AH",
             #calls == 1 and calls[1].verdict == "auction" and calls[1].to == nil, tostring(calls[1] and calls[1].verdict))
         check("[3b] (" .. scenario[1] .. ") it says so in chat", said("skips MAIL") == 1, said("skips MAIL"))
         shift = true
-        clickChip(rowFor("Quest MacGuffin"))
+        clickChip(rowFor("Battered Trinket"))
         shift = false
         check("[3b] (" .. scenario[1] .. ") going back from AH skips MAIL and lands on KEEP",
             calls[2].verdict == "keep", tostring(calls[2] and calls[2].verdict))
-        clickChip(rowFor("Quest MacGuffin"))
+        clickChip(rowFor("Battered Trinket"))
         check("[3b] (" .. scenario[1] .. ") the notice is said once, not on every click",
             said("skips MAIL") == 1, said("skips MAIL"))
         local mailed = false
@@ -879,7 +882,7 @@ local function run(files)
         -- A chip click on an item with an existing override walks from that verdict.
         ns.Judge:SetOverride(1234, "vendor")
         ns.Main.Refresh()
-        local mac = rowFor("Quest MacGuffin")
+        local mac = rowFor("Battered Trinket")
         check("[8] an overridden item reports its override as the current verdict", mac and mac.__verdict == "vendor")
         clickChip(mac)
         check("[8] the click continues from the override (VEND -> LOOK)", ns.db.overrides[1234].verdict == "look",
@@ -965,7 +968,11 @@ local function run(files)
                 if extra then extra(nextId) end
             end
         end
-        addItems(12, { name = "Quest Thing", classID = 12, sub = 0, ilvl = 1, q = 1, sell = 0 })
+        -- QM-034 re-pin: the card's 12 "quest things" are never drawn now, and
+        -- this bag is about the 58-row layout/counts, so they are 12 bound
+        -- trinkets -- same 12 keep rows, same sections (the quest rule itself
+        -- is pinned in qm016.lua).
+        addItems(12, { name = "Bound Thing", classID = 15, sub = 0, ilvl = 1, q = 1, sell = 4, bind = 1 })
         addItems(13, { name = "Rich Ore", classID = 7, sub = 7, ilvl = 1, q = 1, sell = 1 })
         addItems(18, { name = "Spare Cloth", classID = 7, sub = 5, ilvl = 1, q = 1, sell = 1 })
         addItems(4, { name = "Fine Silk", classID = 7, sub = 5, ilvl = 1, q = 2, sell = 1 },
@@ -981,10 +988,8 @@ local function run(files)
             v = 3, time = 1795821523, packed = table.concat(packed) } } })
         local ns = loadFresh(files)
         for key, toon in pairs(ROLES) do ns.Alts:Set(key, toon) end
-        -- QM-016: this is the card's 58-item example bag, whose keep pile is
-        -- made of quest items; the hide rule is pinned in qm016.lua, and the
-        -- fold/count cases here need all six sections present.
-        ns.db.showQuestItems = true
+        -- QM-034: quest items are never drawn, and the fold/count cases here
+        -- need all four sections present -- the 12 keep rows are bound trinkets.
         instrument()
         local okOpen, errOpen = pcall(ns.Main.Toggle, ns.Main)
         check("[10] 58 items: the window builds and draws", okOpen, errOpen)

@@ -57,6 +57,15 @@ local function SkinWidget(S, kind, frame)
     return true
 end
 
+-- QM-033: the face QM draws with is UI/Skin.lua's business; a skin
+-- (re)registration is exactly when EUI's font may have moved, so ask the skin
+-- to re-apply it to every string QM owns. Guarded: no Skin, no EUI, no-op.
+local function RefreshFonts()
+    local skin = ns.Skin
+    if type(skin) ~= "table" or type(skin.RefreshFonts) ~= "function" then return end
+    pcall(skin.RefreshFonts)
+end
+
 local function Replay()
     if not residentS then return end
     for _, entry in ipairs(pendingWidgets) do
@@ -67,6 +76,9 @@ local function Replay()
             Sketch(residentS, frame, "shell", nil)
         end
     end
+    -- After the skin, never before: EUI repaints its own children and a font
+    -- applied first would be the stale one.
+    RefreshFonts()
 end
 
 local function Register()
@@ -94,6 +106,7 @@ function Eui.PaintShell(frame)
     if not residentS then Register() end
     if residentS then
         Sketch(residentS, frame, "shell", residentHolders)
+        RefreshFonts()
     end
 end
 

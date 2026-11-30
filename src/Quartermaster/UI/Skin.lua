@@ -74,6 +74,99 @@ Skin.source = "Polestar_Skins/Skins/Hairline (tokens only)"
 --- How many tokens the set carries (a test pins this, so a lost key is loud).
 Skin.tokenCount = 20
 
+-- --------------------------------------------------------------- the type face
+-- QM-033: draw QM's text in the face the player's UI already uses. When
+-- EllesmereUI is installed it owns the game's UI font:
+--   * `EllesmereUI.EXPRESSWAY` is its default face -- locale-aware, set at
+--     EllesmereUI.lua:1051 and again at :2607 (`LOCALE_FONT_FALLBACK or
+--     MEDIA_PATH.."fonts\\EUI Highway.ttf"`);
+--   * `EllesmereUI.GetFontPath(key)` resolves a per-module override on top of
+--     that (EllesmereUI_Fonts.lua:410) -- the same call EUI's own minimap uses
+--     in EUI_Minimap_Tooltips.lua:142. It answers the global font when no
+--     override exists and nil only when the font DB is not up yet.
+-- QM already owns every fontstring it draws, so this RE-FONTS them: family
+-- only. Size and flags are read back off the string and passed straight
+-- through unless the caller names its own, and colour is never touched.
+-- No EllesmereUI at all: nothing happens, the Blizzard template font survives
+-- and the addon looks exactly as it did before this pass.
+local fontPath          -- the cached answer; nil = no EUI (or not resolvable yet)
+local fontResolved = false
+local fonted = {}       -- every string handed to Skin.Font, in creation order
+
+local function ResolveFontPath()
+    local eui = rawget(_G, "EllesmereUI")
+    if type(eui) ~= "table" then return nil end
+    local get = eui.GetFontPath
+    if type(get) == "function" then
+        local ok, path = pcall(get, "quartermaster")
+        if ok and type(path) == "string" and path ~= "" then return path end
+    end
+    local exp = eui.EXPRESSWAY
+    if type(exp) == "string" and exp ~= "" then return exp end
+    return nil
+end
+
+--- The font path QM draws with, or nil when EllesmereUI is not installed.
+--- Resolved once and cached; `refresh` re-reads EUI (a theme or font change
+--- moves it) -- Skin.RefreshFonts does that for every string QM owns.
+function Skin.FontPath(refresh)
+    if refresh or not fontResolved then
+        fontPath = ResolveFontPath()
+        fontResolved = true
+    end
+    return fontPath
+end
+
+--- Re-font ONE fontstring in the UI's face. Size (and flags) come off the
+--- string itself unless the caller passes them; returns the string so a
+--- creation site stays one line. A no-op without EllesmereUI.
+function Skin.Font(fs, size, flags)
+    if type(fs) ~= "table" or type(fs.SetFont) ~= "function" then return fs end
+    if not rawget(fs, "__qmFonted") then
+        rawset(fs, "__qmFonted", true)
+        fonted[#fonted + 1] = fs
+    end
+    local path = Skin.FontPath()
+    if not path then return fs end
+    local sz, fl = size, flags
+    if (sz == nil or fl == nil) and type(fs.GetFont) == "function" then
+        local ok, _, curSize, curFlags = pcall(fs.GetFont, fs)
+        if ok then
+            if sz == nil then sz = curSize end
+            if fl == nil then fl = curFlags end
+        end
+    end
+    -- Read the shadow BEFORE the swap: a face change can drop the template's
+    -- shadow, and the text sits on a near-black ground. Both getters are on
+    -- 16001 (wow_api_diff), and both are pcall'd so a string without one is
+    -- simply left alone.
+    local shadow
+    if type(fs.GetShadowColor) == "function" then
+        local okC, r, g, b, a = pcall(fs.GetShadowColor, fs)
+        local okO, x, y = pcall(fs.GetShadowOffset, fs)
+        if okC and okO and r ~= nil and x ~= nil then shadow = { r, g, b, a, x, y } end
+    end
+    fs:SetFont(path, tonumber(sz) or 12, fl or "")
+    if shadow then
+        pcall(fs.SetShadowColor, fs, shadow[1], shadow[2], shadow[3], shadow[4])
+        pcall(fs.SetShadowOffset, fs, shadow[5], shadow[6])
+    end
+    return fs
+end
+
+--- QM-033: re-read EUI's face and re-apply it to every string QM owns. EUI can
+--- register or re-theme after load, and a skin that repaints its own children
+--- can leave our path stale -- UI/Eui.lua calls this from the skin replay.
+--- Returns how many strings it re-fonted.
+function Skin.RefreshFonts()
+    Skin.FontPath(true)
+    for i = 1, #fonted do
+        local fs = fonted[i]
+        if fs then Skin.Font(fs) end
+    end
+    return #fonted
+end
+
 local function Solid(parent, layer, sub, col, alpha)
     local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil, math.max(-8, math.min(7, sub or 0)))
     t:SetTexture(WHITE)
@@ -198,7 +291,7 @@ function Skin.VersionChip(parent, anchorTo)
     bg:SetAllPoints(chip)
     Skin.Border(chip, T.rowLine, Pixel(chip))
 
-    local label = chip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local label = ns.FontString(chip, nil, "OVERLAY", "GameFontNormalSmall")
     label:SetPoint("CENTER", chip, "CENTER", 0, 0)
     label:SetJustifyH("CENTER")
     label:SetWordWrap(false)

@@ -319,7 +319,7 @@ local function MakeChip(parent, kind)
     chip.bg:SetAllPoints(chip)
     AddBorder(chip, C.border, Pixel(chip))
 
-    chip.label = chip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    chip.label = ns.FontString(chip, nil, "OVERLAY", "GameFontNormalSmall")
     chip.label:SetPoint("CENTER", chip, "CENTER", 0, 0)
     chip.label:SetJustifyH("CENTER")
     chip.label:SetWordWrap(false)
@@ -410,7 +410,7 @@ local function RowAt(i)
         ChipTip(row.chip, { "Click: next verdict   Shift-click: previous",
             "Right-click: more choices" })
 
-        row.reason = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        row.reason = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
         row.reason:SetPoint("RIGHT", row.chip, "LEFT", -8, 0)
         row.reason:SetWidth(REASON_W)
         row.reason:SetJustifyH("RIGHT")
@@ -419,7 +419,7 @@ local function RowAt(i)
         row.reason:SetTextColor(C.textMuted[1], C.textMuted[2], C.textMuted[3])
         Shadow(row.reason)
 
-        row.label = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        row.label = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
         row.label:SetPoint("LEFT", row.icon, "RIGHT", 8, 0)
         row.label:SetPoint("RIGHT", row.reason, "LEFT", -8, 0)
         row.label:SetJustifyH("LEFT")
@@ -431,7 +431,7 @@ local function RowAt(i)
         -- QM-012: what the destination already holds, under the item name. A
         -- hint only -- it never hides a row or blocks a click. Empty and hidden
         -- unless the last scan found a stocked target for this mail row.
-        row.hint = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        row.hint = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
         row.hint:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -1)
         row.hint:SetPoint("RIGHT", row.reason, "LEFT", -8, 0)
         row.hint:SetJustifyH("LEFT")
@@ -534,7 +534,7 @@ local function HeaderAt(i)
         if ns.Skin and ns.Skin.Caret then
             h.caret = ns.Skin.Caret(h)
         else
-            h.caret = h:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            h.caret = ns.FontString(h, nil, "OVERLAY", "GameFontNormal")
             h.caret:SetPoint("LEFT", h, "LEFT", 12, 0)
             h.caret:SetWidth(12)
             h.caret:SetJustifyH("LEFT")
@@ -544,14 +544,14 @@ local function HeaderAt(i)
         h.chip = MakeChip(h, "Frame")
         h.chip:SetPoint("LEFT", h, "LEFT", 30, 0)
 
-        h.label = h:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        h.label = ns.FontString(h, nil, "OVERLAY", "GameFontNormal")
         h.label:SetPoint("LEFT", h.chip, "RIGHT", 12, 0)
         h.label:SetJustifyH("LEFT")
         h.label:SetWordWrap(false)
         h.label:SetTextColor(C.text[1], C.text[2], C.text[3])
         Shadow(h.label)
 
-        h.count = h:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        h.count = ns.FontString(h, nil, "OVERLAY", "GameFontNormalSmall")
         h.count:SetPoint("LEFT", h.label, "RIGHT", 6, 0)
         h.count:SetJustifyH("LEFT")
         h.count:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
@@ -781,15 +781,30 @@ end
 --- what a row is -- except a FLOORED item (QM-021), which is one row per
 --- recipient share (`row.units`, `row.parts`) plus one keep row for what stays.
 ---
---- QM-016: quest items are not in any count unless the player asked for them.
---- The window draws, the summary bar, the mail piles and the header counts all
---- read this one list, so they cannot disagree; /qm debug walks Judge.last
+--- QM-034: is this a quest row? Judge sets `row.questItem` on the ones it
+--- judged keep/"Quest item", and the scan also marks the ENTRY itself
+--- (`entry.quest` = "item", or class 12 = the Quest item class -- the same two
+--- witnesses Judge's own skip rule uses). Reading both keeps a stale saved
+--- classification (a quest row the player re-classified before this rule
+--- existed) from resurrecting the row as a mail or vendor line.
+local function IsQuestRow(r)
+    if type(r) ~= "table" then return false end
+    if r.questItem then return true end
+    local e = type(r.entry) == "table" and r.entry or nil
+    return e ~= nil and (e.quest ~= nil or e.classID == 12)
+end
+
+--- QM-034: quest items are never in any count (the player: "they should never
+--- be shown in QM"), so the filter is unconditional -- there is no setting to
+--- read, and a stale quest-items key in an old save cannot bring them back.
+--- The window draws, the summary bar, the mail piles and /qm mail (FillMail)
+--- all read this one list, so they cannot disagree; /qm debug walks Judge.last
 --- instead and still shows every row (state truth).
 local function ShownRows(rows)
-    if ns.db.showQuestItems or type(rows) ~= "table" then return rows end
+    if type(rows) ~= "table" then return rows end
     local out = {}
     for _, r in ipairs(rows) do
-        if not (type(r) == "table" and r.questItem) then out[#out + 1] = r end
+        if not IsQuestRow(r) then out[#out + 1] = r end
     end
     return out
 end
@@ -1010,7 +1025,7 @@ local function MenuRow(i)
         row:SetHeight(MENU_ROW_H)
         row:SetPoint("TOPLEFT", 4, -(i - 1) * MENU_ROW_H - 4)
         row:SetPoint("TOPRIGHT", -4, -(i - 1) * MENU_ROW_H - 4)
-        row.label = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        row.label = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
         row.label:SetPoint("LEFT", 6, 0)
         row.label:SetWidth(190)
         row.label:SetJustifyH("LEFT")
@@ -1044,11 +1059,11 @@ OpenKeepPrompt = function(row)
         })
         keepPrompt:SetBackdropColor(0, 0, 0, 0.96)
 
-        local label = keepPrompt:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        local label = ns.FontString(keepPrompt, nil, "OVERLAY", "GameFontNormalSmall")
         label:SetPoint("TOPLEFT", 10, -10)
         label:SetText("Keep how many on this character?")
 
-        local hint = keepPrompt:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        local hint = ns.FontString(keepPrompt, nil, "OVERLAY", "GameFontNormalSmall")
         hint:SetPoint("TOPLEFT", 10, -26)
         hint:SetText("the rest goes to the bank alt")
         hint:SetTextColor(0.55, 0.55, 0.55)
@@ -1170,11 +1185,11 @@ function Main.BuildMinPrompt()
     })
     p:SetBackdropColor(0, 0, 0, 0.96)
 
-    local label = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local label = ns.FontString(p, nil, "OVERLAY", "GameFontNormalSmall")
     label:SetPoint("TOPLEFT", 10, -10)
     label:SetText("Everyone needs at least how many?")
 
-    local hint = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local hint = ns.FontString(p, nil, "OVERLAY", "GameFontNormalSmall")
     hint:SetPoint("TOPLEFT", 10, -26)
     hint:SetText("every character should hold this many")
     hint:SetTextColor(0.55, 0.55, 0.55)
@@ -1576,7 +1591,7 @@ local function OpenBulkMailMenu()
             r:SetHeight(MENU_ROW_H)
             r:SetPoint("TOPLEFT", 4, -(i - 1) * MENU_ROW_H - 4)
             r:SetPoint("TOPRIGHT", -4, -(i - 1) * MENU_ROW_H - 4)
-            r.label = r:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            r.label = ns.FontString(r, nil, "OVERLAY", "GameFontNormalSmall")
             r.label:SetPoint("LEFT", 6, 0)
             r.label:SetWidth(160)
             r.label:SetJustifyH("LEFT")
@@ -1619,7 +1634,7 @@ local function EnsureGhost()
     local bg = Solid(ghost, "BACKGROUND", -5, C.panel)
     bg:SetAllPoints(ghost)
     AddBorder(ghost, C.accent, Pixel(ghost))
-    ghost.label = ghost:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    ghost.label = ns.FontString(ghost, nil, "OVERLAY", "GameFontNormalSmall")
     ghost.label:SetPoint("LEFT", ghost, "LEFT", 8, 0)
     ghost.label:SetPoint("RIGHT", ghost, "RIGHT", -8, 0)
     ghost.label:SetJustifyH("LEFT")
@@ -2250,6 +2265,9 @@ function Main.FillMail()
     local rows = {}
     local ok, r = pcall(Judge.Verdicts, Judge)
     if ok and type(r) == "table" then rows = r end
+    -- QM-034: the same filter the window draws with, so /qm mail can never send
+    -- a quest item the list does not show.
+    rows = ShownRows(rows)
     local to = MailTargets(rows)[1]
     if not to or to == "?" then ns.Print("Nothing to mail right now.") return end
     local pile = {}
@@ -2557,7 +2575,7 @@ function Main.BuildHeader()
     closeHL:SetTexture(WHITE8X8)
     closeHL:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
     closeHL:SetAllPoints(close)
-    close.label = close:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    close.label = ns.FontString(close, nil, "OVERLAY", "GameFontNormal")
     close.label:SetPoint("CENTER", close, "CENTER", 0, 0)
     close.label:SetText("X")
     close.label:SetTextColor(C.textDim[1], C.textDim[2], C.textDim[3])
@@ -2576,7 +2594,7 @@ function Main.BuildHeader()
     end)
     close:SetScript("OnClick", function() frame:Hide() end)
 
-    titleFS = frame:CreateFontString("QuartermasterTitle", "OVERLAY", "GameFontHighlightLarge")
+    titleFS = ns.FontString(frame, "QuartermasterTitle", "OVERLAY", "GameFontHighlightLarge")
     titleFS:SetPoint("LEFT", frame, "TOPLEFT", 16, -HEAD_H / 2)
     titleFS:SetPoint("RIGHT", close, "LEFT", -8, 0)
     titleFS:SetJustifyH("LEFT")
@@ -2590,7 +2608,7 @@ function Main.BuildHeader()
     -- window.
     if ns.Skin then ns.Skin.VersionChip(frame, close) end
 
-    hintFS = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    hintFS = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 16, FOOT_H + 9)
     hintFS:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, FOOT_H + 9)
     hintFS:SetJustifyH("LEFT")
@@ -2600,7 +2618,7 @@ function Main.BuildHeader()
     Shadow(hintFS)
 
     -- Summary bar: one live line under the title (written by Render).
-    summaryFS = frame:CreateFontString("QuartermasterSummary", "OVERLAY", "GameFontNormalSmall")
+    summaryFS = ns.FontString(frame, "QuartermasterSummary", "OVERLAY", "GameFontNormalSmall")
     summaryFS:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -(HEAD_H + ns.Tabs.H + 7))
     summaryFS:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16, -(HEAD_H + ns.Tabs.H + 7))
     summaryFS:SetHeight(SUM_H - 8)
@@ -2629,7 +2647,7 @@ function Main.BuildFilterRow(px)
     fbBg:SetAllPoints(filterBox)
     AddBorder(filterBox, C.border, px)
 
-    filterHint = filterBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    filterHint = ns.FontString(filterBox, nil, "OVERLAY", "GameFontNormalSmall")
     filterHint:SetPoint("LEFT", filterBox, "LEFT", 6, 0)
     filterHint:SetTextColor(C.textMuted[1], C.textMuted[2], C.textMuted[3])
     filterHint:SetText("filter by name")
@@ -2713,7 +2731,7 @@ function Main.BuildList()
     pcall(StyleScrollBar, scroll)
 
     -- Empty states live in the content area (Render writes them).
-    emptyFS = content:CreateFontString("QuartermasterEmpty", "OVERLAY", "GameFontNormal")
+    emptyFS = ns.FontString(content, "QuartermasterEmpty", "OVERLAY", "GameFontNormal")
     emptyFS:SetPoint("TOP", content, "TOP", 0, -36)
     emptyFS:SetWidth(CONTENT_W - 60)
     emptyFS:SetJustifyH("CENTER")
@@ -2739,7 +2757,7 @@ function Main.BuildBulkBar(px)
     bulkDiv:SetPoint("TOPRIGHT", bulkBar, "TOPRIGHT", 0, 0)
     bulkDiv:SetHeight(px)
 
-    bulkLabel = bulkBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    bulkLabel = ns.FontString(bulkBar, nil, "OVERLAY", "GameFontNormalSmall")
     bulkLabel:SetPoint("LEFT", bulkBar, "LEFT", 16, 0)
     bulkLabel:SetWidth(90)
     bulkLabel:SetJustifyH("LEFT")
@@ -2763,7 +2781,7 @@ function Main.BuildBulkBar(px)
         bHL:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
         bHL:SetAllPoints(b)
 
-        b.label = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        b.label = ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall")
         b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
         b.label:SetWidth(width - 8)
         b.label:SetJustifyH("CENTER")
@@ -2871,7 +2889,7 @@ function Main.BuildFooter(px)
         bHL:SetVertexColor(C.hover[1], C.hover[2], C.hover[3], C.hover[4])
         bHL:SetAllPoints(b)
 
-        b.label = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        b.label = ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall")
         b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
         b.label:SetWidth(width - 12)
         b.label:SetJustifyH("CENTER")

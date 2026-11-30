@@ -1,5 +1,6 @@
--- qm016.lua -- QM-016 evidence: a soulbound non-upgrade is vendor trash, quest
--- items leave the window (one Settings switch brings them back), and the
+-- qm016.lua -- QM-016 evidence: a soulbound non-upgrade is vendor trash,
+-- quest items are never in the window (QM-034: the Settings switch is gone;
+-- the row stays in /qm debug as state truth), and the
 -- disenchant number is a HINT on the row -- QM-023 removed the old
 -- mail-to-the-enchanter route, so a DE value never picks a destination.
 --
@@ -10,8 +11,10 @@
 --       lower -> vendor with the coin; empty slot -> keep; a worn item whose
 --       own data is not cached -> keep (never destroy what could not be
 --       compared); a bound non-equippable keeps the old Soulbound verdict.
---   [2] Quest items are out of the window: no section, no count, no summary
---       number. /qm debug still prints them. The Settings switch flips it.
+--   [2] Quest items are never in the window: no section, no count, no summary
+--       number, no drawn row, and a stale saved key does not bring them back.
+--       /qm debug still prints them. [2b] the mail piles and /qm mail exclude
+--       them too, and [2c] a stale saved override cannot resurrect the row.
 --   [3] Disenchant above both the vendor and the AH net -> the ordinary sell
 --       verdict, with "DE ~X" as the row hint (QM-023: never a mail).
 --   [4] No enchanter role set -> the same verdict and the same hint.
@@ -297,7 +300,9 @@ local function run(files)
     end
 
     -- ================================================================== 2
-    -- Quest items leave the window; the dump keeps them; the switch flips it.
+    -- QM-034: quest items are never in the window, in no count and in no mail
+    -- pile -- the Settings switch is gone and a stale saved key changes
+    -- nothing. /qm debug keeps them (Judge is untouched).
     reset()
     do
         plantDisenchantBuddy()
@@ -331,11 +336,33 @@ local function run(files)
         check("[2] the visible rows are the two real items", layout and layout.rowsShown == 2,
             layout and layout.rowsShown)
 
+        -- Not drawn at all: no row widget carries the quest entry (the scroll
+        -- content is walked for the real entries as the positive control).
+        local drawn, questDrawn, realDrawn = 0, false, false
+        local function walkRows(w, depth)
+            if not w or depth > 4 then return end
+            for _, kid in ipairs(rawget(w, "__children") or {}) do
+                local e = rawget(kid, "__entry")
+                if type(e) == "table" and e.itemID then
+                    drawn = drawn + 1
+                    if e.itemID == QUESTITEM then questDrawn = true end
+                    if e.itemID == TUNIC then realDrawn = true end
+                end
+                walkRows(kid, depth + 1)
+            end
+        end
+        walkRows(_G.QuartermasterScrollContent, 0)
+        check("[2] the window draws the two real rows (positive control)",
+            realDrawn and drawn == 2, drawn)
+        check("[2] ...and the quest row is not drawn at all", questDrawn == false,
+            "a widget carries the quest entry")
+
         local dump = ns.Debug.Build()
         check("[2] /qm debug still prints the quest item",
-            has(dump, "Grime-Encrusted Ring") and has(dump, "Quest item"), "no quest row in the dump")
+            has(dump, "Grime-Encrusted Ring") and has(dump, "[Quest item]"),
+            "no quest row in the dump")
 
-        -- the Settings switch is the one place that says otherwise
+        -- The Settings switch no longer exists, in any wording.
         local settings = ns.Settings:Build()
         local function texts(w, bag, depth)
             bag, depth = bag or {}, depth or 0
@@ -347,23 +374,106 @@ local function run(files)
             end
             return bag
         end
-        local questBtn
+        local questText, clearText, debugText
         for _, entry in ipairs(texts(settings)) do
-            if has(entry.text, "Quest items:") then questBtn = entry break end
+            -- case-insensitive on purpose: a control worded "Quest", "quest
+            -- items" or "QUEST" all count as the thing the player asked to lose.
+            if type(entry.text) == "string" and entry.text:lower():find("quest", 1, true) then
+                questText = entry.text
+            end
+            if has(entry.text, "Clear classifications") then clearText = true end
+            if has(entry.text, "Copy debug") then debugText = true end
         end
-        check("[2] the settings page has the quest switch",
-            questBtn and has(questBtn.text, "hidden"), questBtn and questBtn.text)
-        if questBtn then
-            local click = questBtn.widget.__scripts and questBtn.widget.__scripts.OnClick
-            if click then pcall(click, questBtn.widget) end
-            check("[2] flipping it turns quest items on", ns.db.showQuestItems == true,
-                tostring(ns.db.showQuestItems))
-            local shown = ns.Main.LayoutInfo()
-            check("[2] ...and the summary counts them again", shown
-                and has(shown.summary, "3 items"), shown and shown.summary)
-            check("[2] ...with the keep pile back", shown and has(shown.summary, "keep 1"),
-                shown and shown.summary)
-        end
+        check("[2] no settings control mentions quest items", questText == nil, questText)
+        check("[2] positive control: the page still draws its own buttons",
+            clearText == true and debugText == true)
+
+        -- A save from an older version still carries the key. The read is gone,
+        -- so writing it by hand brings nothing back.
+        ns.db.showQuestItems = true
+        local okRefresh = pcall(ns.Main.Refresh)
+        local back = ns.Main.LayoutInfo()
+        check("[2] a hand-written quest-items key brings no quest row back",
+            okRefresh and back and back.rowsShown == 2 and has(back.summary, "2 items")
+            and not has(back.summary, "3 items"),
+            back and back.summary)
+    end
+
+    -- ================================================================ 2b
+    -- The mail piles and /qm mail read the same filtered list: the quest item
+    -- adds no pile entry and no Fill line.
+    reset()
+    do
+        plantDisenchantBuddy()
+        buildWorld({
+            [1] = { id = QUESTITEM, count = 1 },
+            [2] = { id = TRINKET, count = 3 },     -- cloth the player classified as mail
+        }, { worn = WORN })
+        local ns = loadFresh(files)
+        ns.Judge:SetOverride(TRINKET, "mail", "Coppergate")
+
+        ns.Main:Toggle()
+        local layout = ns.Main.LayoutInfo()
+        check("[2b] the summary counts one item and one mail row",
+            layout and has(layout.summary, "1 item")
+            and has(layout.summary, "mail 1 (Coppergate 1)"), layout and layout.summary)
+        check("[2b] the Fill button carries that one pile",
+            layout and layout.mailButton == "Fill mail: Coppergate (1)",
+            layout and tostring(layout.mailButton))
+
+        local captured, called = nil, 0
+        ns.Mail.Fill = function(self, delivery) captured = delivery; called = called + 1; return true end
+        ns.Gold.FillMailMoney = function() return nil, nil end
+        local okFill, errFill = pcall(ns.Main.FillMail)
+        check("[2b] /qm mail fills one delivery, without throwing", okFill and called == 1,
+            okFill and called or errFill)
+        check("[2b] ...to the one target, with the real item only",
+            captured and captured.to == "Coppergate" and captured.items and #captured.items == 1
+            and captured.items[1].itemID == TRINKET and captured.items[1].count == 3,
+            captured and (tostring(captured.to) .. "/" .. tostring(captured.items and #captured.items)))
+    end
+
+    -- ================================================================ 2c
+    -- A stale saved classification cannot resurrect a quest row: the filter
+    -- reads the entry's own quest mark (and class 12) beside Judge's flag, so
+    -- an old override turns the row into a mail row in Judge and STILL stays
+    -- out of the window and out of the Fill.
+    reset()
+    do
+        plantDisenchantBuddy()
+        buildWorld({
+            [1] = { id = QUESTITEM, count = 1 },
+            [2] = { id = TRINKET, count = 3 },
+        }, { worn = WORN })
+        local ns = loadFresh(files)
+        ns.Judge:SetOverride(QUESTITEM, "mail", "Coppergate")
+        ns.Judge:SetOverride(TRINKET, "mail", "Coppergate")
+
+        local rows = ns.Judge:Verdicts()
+        local questRow = rowFor(rows, QUESTITEM)
+        check("[2c] Judge follows the saved override (state truth unchanged)",
+            questRow and questRow.verdict == "mail" and questRow.questItem == nil,
+            questRow and tostring(questRow.verdict))
+
+        ns.Main:Toggle()
+        local layout = ns.Main.LayoutInfo()
+        check("[2c] the window still hides the quest row", layout and layout.rowsShown == 1,
+            layout and layout.rowsShown)
+        check("[2c] ...no quest section and a one-item summary",
+            layout and has(layout.summary, "1 item")
+            and has(layout.summary, "mail 1 (Coppergate 1)"), layout and layout.summary)
+        check("[2c] ...and one Fill pile, not two",
+            layout and layout.mailButton == "Fill mail: Coppergate (1)",
+            layout and tostring(layout.mailButton))
+
+        local captured, called = nil, 0
+        ns.Mail.Fill = function(self, delivery) captured = delivery; called = called + 1; return true end
+        ns.Gold.FillMailMoney = function() return nil, nil end
+        local okFill, errFill = pcall(ns.Main.FillMail)
+        check("[2c] /qm mail sends the real item only",
+            okFill and called == 1 and captured and captured.items and #captured.items == 1
+            and captured.items[1].itemID == TRINKET,
+            okFill and (captured and #(captured.items or {}) or errFill))
     end
 
     -- ================================================================== 3

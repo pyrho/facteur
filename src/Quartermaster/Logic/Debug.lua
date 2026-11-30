@@ -893,11 +893,11 @@ local function BuildWindow()
     local close = (ns.Skin and ns.Skin.CloseButton or ns.CloseButton)(f, 24, -4, -4)
     close:SetScript("OnClick", function() f:Hide() end)
 
-    local title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+    local title = ns.FontString(f, nil, "OVERLAY", "GameFontHighlightLarge")
     title:SetPoint("TOP", 0, -14)
     title:SetText("Quartermaster - debug")
 
-    local hint = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local hint = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
     hint:SetPoint("TOPLEFT", 20, -40)
     hint:SetWidth(WIN_W - 40)
     hint:SetJustifyH("LEFT")

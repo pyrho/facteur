@@ -266,7 +266,6 @@ local function run(files)
         -- drawn row, so the counts here are drawn rows (the delivery below is
         -- still both stacks).
         instrument()
-        ns.db.showQuestItems = true
         local okOpen, errOpen = pcall(ns.Main.Toggle, ns.Main)
         check("[1] the window builds and draws", okOpen, errOpen)
         local info = ns.Main.LayoutInfo()

@@ -193,7 +193,7 @@ local function ShowList(box, role, label, rowY)
             row:SetHeight(LIST_ROW_H)
             row:SetPoint("TOPLEFT", 3, -(i - 1) * LIST_ROW_H - 3)
             row:SetPoint("TOPRIGHT", -3, -(i - 1) * LIST_ROW_H - 3)
-            local t = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            local t = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
             t:SetPoint("LEFT", 4, 0)
             t:SetWidth(LIST_W - 16)
             t:SetJustifyH("LEFT")
@@ -224,7 +224,7 @@ end
 -- --------------------------------------------------------------- the window
 
 local function RoleBox(role, label, rowY)
-    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    local title = ns.FontString(frame, nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("TOPLEFT", 20, -rowY + 4)
     title:SetJustifyH("LEFT")
     title:SetWidth(96)
@@ -304,12 +304,12 @@ local function LedgerRow(i)
     row:SetHeight(GOLD_STEP)
     row:SetPoint("TOPLEFT", frame, "TOPLEFT", COL_G, -(GOLD_TOP + (i - 1) * GOLD_STEP))
     row:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -20, -(GOLD_TOP + (i - 1) * GOLD_STEP))
-    row.name = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    row.name = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
     row.name:SetPoint("LEFT", 0, 0)
     row.name:SetWidth(150)
     row.name:SetJustifyH("LEFT")
     row.name:SetWordWrap(false)
-    row.money = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    row.money = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
     row.money:SetPoint("RIGHT", 0, 0)
     row.money:SetJustifyH("RIGHT")
     row.money:SetWordWrap(false)
@@ -380,7 +380,7 @@ Settings.RefreshGold = RefreshGold
 --- The Gold column: ledger + both keep boxes + the rule in force. Its own
 --- function so Settings:Build stays under the Lua 5.1 upvalue budget.
 local function BuildGold()
-    goldTitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    goldTitle = ns.FontString(frame, nil, "OVERLAY", "GameFontNormal")
     goldTitle:SetPoint("TOPLEFT", COL_G, -48)
     goldTitle:SetText("GOLD")
     goldTitle:SetTextColor(0.95, 0.95, 0.97)
@@ -404,20 +404,20 @@ local function BuildGold()
     end)
     ns.Eui.Button(graphBtn)
 
-    local sub = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local sub = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     sub:SetPoint("TOPLEFT", COL_G, -68)
     sub:SetText("each character's purse, richest first")
     sub:SetTextColor(0.55, 0.55, 0.55)
 
     -- Ledger rows are made on demand by LedgerRow; the pool tops out at
     -- GOLD_ROWS and the total line says how many are not drawn.
-    goldTotal = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    goldTotal = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     goldTotal:SetPoint("TOPLEFT", COL_G, -(GOLD_TOP + GOLD_ROWS * GOLD_STEP + 4))
     goldTotal:SetJustifyH("LEFT")
     goldTotal:SetTextColor(0.7, 0.7, 0.7)
 
     local accountY = GOLD_TOP + GOLD_ROWS * GOLD_STEP + 26
-    local accountLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local accountLabel = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     accountLabel:SetPoint("TOPLEFT", COL_G, -accountY)
     accountLabel:SetText("keep on each toon")
     accountLabel:SetTextColor(0.9, 0.9, 0.9)
@@ -445,13 +445,13 @@ local function BuildGold()
     end)
     ns.Eui.EditBox(accountBox)
 
-    local accountHint = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local accountHint = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     accountHint:SetPoint("LEFT", accountBox, "RIGHT", 8, 0)
     accountHint:SetText("e.g. 500 / 5g 41s / 1c")
     accountHint:SetTextColor(0.55, 0.55, 0.55)
 
     local toonY = accountY + 52
-    local toonLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local toonLabel = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     toonLabel:SetPoint("TOPLEFT", COL_G, -toonY)
     toonLabel:SetText("keep on this toon")
     toonLabel:SetTextColor(0.9, 0.9, 0.9)
@@ -475,18 +475,18 @@ local function BuildGold()
     end)
     ns.Eui.EditBox(toonBox)
 
-    local toonHint = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local toonHint = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     toonHint:SetPoint("LEFT", toonBox, "RIGHT", 8, 0)
     toonHint:SetText("blank = the account amount")
     toonHint:SetTextColor(0.55, 0.55, 0.55)
 
-    goldStatus = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    goldStatus = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     goldStatus:SetPoint("TOPLEFT", COL_G, -(toonY + 52))
     goldStatus:SetWidth(FRAME_W - COL_G - 20)
     goldStatus:SetJustifyH("LEFT")
     goldStatus:SetTextColor(0.7, 0.7, 0.7)
 
-    local foot = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local foot = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     foot:SetPoint("TOPLEFT", COL_G, -(toonY + 92))
     foot:SetWidth(FRAME_W - COL_G - 20)
     foot:SetJustifyH("LEFT")
@@ -574,7 +574,7 @@ end
 --- The section under the toon chips. Its own function so Settings:Build stays
 --- under the Lua 5.1 upvalue budget.
 local function BuildFloors(top)
-    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    local title = ns.FontString(frame, nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("TOPLEFT", 20, -top)
     title:SetText("Everyone needs")
     title:SetTextColor(0.95, 0.95, 0.97)
@@ -598,13 +598,13 @@ local function BuildFloors(top)
         local row = CreateFrame("Frame", nil, frame)
         row:SetSize(290, 18)
         row:SetPoint("TOPLEFT", 20, -(top + 24 + (i - 1) * FLOOR_STEP))
-        row.name = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        row.name = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
         row.name:SetPoint("LEFT", 0, 0)
         row.name:SetWidth(130)
         row.name:SetJustifyH("LEFT")
         row.name:SetWordWrap(false)
         row.name:SetTextColor(0.9, 0.9, 0.9)
-        row.count = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        row.count = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
         row.count:SetPoint("LEFT", 138, 0)
         row.count:SetWidth(80)
         row.count:SetJustifyH("LEFT")
@@ -620,7 +620,7 @@ local function BuildFloors(top)
         floorUI.rows[i] = row
     end
 
-    local empty = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local empty = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     empty:SetPoint("TOPLEFT", 20, -(top + 24))
     empty:SetWidth(280)
     empty:SetJustifyH("LEFT")
@@ -628,7 +628,7 @@ local function BuildFloors(top)
     empty:SetTextColor(0.55, 0.55, 0.55)
     floorUI.empty = empty
 
-    local more = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local more = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     more:SetPoint("TOPLEFT", 20, -(top + 24 + FLOOR_ROWS * FLOOR_STEP))
     more:SetJustifyH("LEFT")
     more:SetTextColor(0.55, 0.55, 0.55)
@@ -726,7 +726,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
         end
     end)
 
-    local help = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local help = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     help:SetPoint("TOPLEFT", 20, -8)
     help:SetJustifyH("LEFT")
     help:SetWidth(FRAME_W - 40)
@@ -737,7 +737,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     -- One page, two columns: who-is-who on the left, gold on the right (QM-014).
     Hairline(frame, COL_G - 12, -40, FOOT_H + 4)
 
-    local whoTitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    local whoTitle = ns.FontString(frame, nil, "OVERLAY", "GameFontNormal")
     whoTitle:SetPoint("TOPLEFT", 20, -48)
     whoTitle:SetText("WHO IS WHO")
     whoTitle:SetTextColor(0.95, 0.95, 0.97)
@@ -756,7 +756,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
         y = y + ROW_STEP
     end
 
-    local me = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local me = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     me:SetPoint("TOPLEFT", 20, -y - 2)
     me:SetText((("You are: %s"):format((ns.PlayerName and ns.PlayerName())
         or ns.Call({ "UnitName" }, "player") or "?")))
@@ -769,7 +769,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     -- ------------------------------------------------------- your toons
     -- The same names the popup offers, but drawn IN the window: assigning a
     -- toon must never depend on a popup that might not appear.
-    local chipsTitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local chipsTitle = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     chipsTitle:SetPoint("TOPLEFT", 20, -(y + 22))
     chipsTitle:SetText("Your toons - click one to fill the role box you last clicked")
     chipsTitle:SetTextColor(0.55, 0.55, 0.55)
@@ -815,7 +815,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
                 chip = CreateFrame("Button", nil, frame)
                 chip:SetSize(280, 18)
                 chip:SetPoint("TOPLEFT", 20, -chipTop - (i - 1) * 20)
-                local text = chip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+                local text = ns.FontString(chip, nil, "OVERLAY", "GameFontNormalSmall")
                 text:SetPoint("LEFT", 2, 0)
                 text:SetWidth(274)
                 text:SetJustifyH("LEFT")
@@ -857,7 +857,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     BuildFloors(chipTop + 130)
     RefreshFloors()
 
-    local foot = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local foot = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     foot:SetPoint("BOTTOM", 0, 10)
     foot:SetText("Saved account wide - every toon reads the same list.")
     foot:SetTextColor(0.55, 0.55, 0.55)
@@ -877,22 +877,9 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     end)
     ns.Eui.Button(clearBtn)
 
-    -- QM-016: quest items never showed anything actionable, so the window
-    -- hides them by default. This is the one switch that says otherwise, and it
-    -- is saved account wide like every other setting.
-    local questBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    questBtn:SetSize(150, 22)
-    questBtn:SetPoint("BOTTOMLEFT", 168, 30)
-    local function PaintQuest()
-        questBtn:SetText("Quest items: " .. (ns.db.showQuestItems and "shown" or "hidden"))
-    end
-    questBtn:SetScript("OnClick", function()
-        ns.db.showQuestItems = not ns.db.showQuestItems or nil
-        PaintQuest()
-        if ns.Main and ns.Main.Refresh then pcall(ns.Main.Refresh) end
-    end)
-    ns.Eui.Button(questBtn)
-    PaintQuest()
+    -- QM-034: the "Quest items: shown/hidden" switch is gone. Quest items are
+    -- never drawn (UI/Main.lua ShownRows filters them unconditionally); the
+    -- flag stays on the row and in /qm debug as state truth.
 
     -- The full state dump: chat summary + a read-only copy window. The old
     -- autocomplete diagnostics moved to /qm debug settings and /qm debug open.

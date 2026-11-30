@@ -84,7 +84,11 @@ local function loadFresh(files)
 end
 
 local ITEMS = {
-    [1234] = { name = "Quest MacGuffin", classID = 12, sub = 0, ilvl = 1, q = 1, sell = 0 },
+    -- QM-034: this keep row used to be a quest item the old Settings switch
+    -- revealed. Quest items are never drawn now, so it is a bound trinket that
+    -- lands on the same keep row at the same index (the quest rule lives in
+    -- qm016.lua). Sorts before "Soulbound Plate", like the old name did.
+    [1234] = { name = "Battered Trinket", classID = 15, sub = 0, ilvl = 1, q = 1, sell = 4, bind = 1 },
     [3322] = { name = "Soulbound Plate", classID = 4, sub = 4, ilvl = 40, q = 4, sell = 90, bind = 1,
         equip = "INVTYPE_CHEST" },
     [2318] = { name = "Light Leather", classID = 7, sub = 6, ilvl = 1, q = 1, sell = 2 },
@@ -312,9 +316,8 @@ local function openWindow(files, contents, roles, withPrices)
     end)
     local ns = loadFresh(files)
     for key, toon in pairs(roles or {}) do ns.Alts:Set(key, toon) end
-    -- QM-016: the fixture's quest row stays visible so the row order these
-    -- tests walk is unchanged; the hide-by-default rule is pinned in qm016.lua.
-    ns.db.showQuestItems = true
+    -- QM-034: quest items are never drawn (qm016.lua pins that rule); the
+    -- fixture's keep row is a bound trinket so the row order is unchanged.
     -- QM-023: a material has no automatic profession route any more, so this
     -- fixture's three MAIL rows come from an explicit player classification.
     -- Same ids as before (leather -> Zephyrine, the two ores -> Brigid), so the
