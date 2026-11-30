@@ -71,6 +71,24 @@ function Synd.Status()
     return isReady and "on" or "on, data warming up"
 end
 
+--- Units of ONE character inside one GetInventoryInfoByItemID answer: bags +
+--- bank + incoming mail, everything else (equipped/auctions/void) left out.
+--- nil when the answer has no record for that name at all.
+local function HeldFrom(info, toon)
+    if type(info) ~= "table" or type(toon) ~= "string" or toon == "" then return nil end
+    local total
+    for _, held in ipairs(type(info.characters) == "table" and info.characters or {}) do
+        if type(held) == "table" and ns.SameToon(held.character, toon) then
+            -- equipped/auctions/void are deliberately left out: this answers
+            -- "does the toon already have spare copies of this", which is bags,
+            -- bank and an incoming mail pile.
+            total = (total or 0) + (tonumber(held.bags) or 0) + (tonumber(held.bank) or 0)
+                + (tonumber(held.mail) or 0)
+        end
+    end
+    return total
+end
+
 --- What `toon` holds of itemID right now, in units: bags + bank + mail, summed
 --- over that character's records in Syndicator's summaries. nil when Syndicator
 --- cannot answer (absent, threw, or the item is a battle pet cage).
@@ -83,17 +101,69 @@ function Synd.Held(toon, itemID)
     local ok, called, info = ns.Silent(ns.PCall,
         "Syndicator.API.GetInventoryInfoByItemID", itemID, false, false)
     if not ok or not called or type(info) ~= "table" then return nil end
-    local total
-    for _, held in ipairs(type(info.characters) == "table" and info.characters or {}) do
-        if type(held) == "table" and ns.SameToon(held.character, toon) then
-            -- equipped/auctions/void are deliberately left out: this answers
-            -- "does the toon already have spare copies of this", which is bags,
-            -- bank and an incoming mail pile.
-            total = (total or 0) + (tonumber(held.bags) or 0) + (tonumber(held.bank) or 0)
-                + (tonumber(held.mail) or 0)
+    return HeldFrom(info, toon)
+end
+
+--- The characters Quartermaster knows about, as plain names. Syndicator's own
+--- character list first (GetAllCharacters() returns "Name-NormalizedRealm"
+--- strings -- client proof: Syndicator's API/Main.lua:51), then the names the
+--- addon already stores: remembered toons, role targets and the gold ledger.
+--- Read-only: one silent pcall, never a write into SYNDICATOR_* tables.
+--- Deduped on the first word, because ns.SameToon compares the first word.
+local function KnownNames()
+    local names, seen = {}, {}
+    local function add(n)
+        if type(n) ~= "string" then return end
+        n = n:match("^%s*(.-)%s*$")
+        local key = n:lower():match("^(%S+)")
+        if n == "" or not key or seen[key] then return end
+        seen[key] = true
+        names[#names + 1] = n
+    end
+    local all = Resolve("Syndicator.API.GetAllCharacters")
+    if all then
+        local ok, list = ns.Silent(all)
+        if ok and type(list) == "table" then
+            for _, entry in ipairs(list) do
+                local n = type(entry) == "table" and (entry.character or entry.name) or entry
+                if type(n) == "string" then add(n:match("^([^%-]+)") or n) end
+            end
         end
     end
-    return total
+    local db = type(ns.db) == "table" and ns.db or {}
+    if type(db.known) == "table" then for n in pairs(db.known) do add(n) end end
+    if type(db.roles) == "table" then for _, n in pairs(db.roles) do add(n) end end
+    if type(db.gold) == "table" then for n in pairs(db.gold) do add(n) end end
+    return names
+end
+
+--- QM-020a: who is SHORT of itemID, i.e. every known character holding less
+--- than `minimum` units. Returns a list of { name, held, short } sorted by
+--- shortfall (biggest first), then name. A character Syndicator has no record
+--- for holds 0 as far as we can tell, so it counts as short.
+--- nil, "syndicator off" when Syndicator cannot answer at all -- the caller
+--- must be able to tell that from an empty list ("nobody is short").
+function Synd.Short(itemID, minimum)
+    local id, floor = tonumber(itemID), tonumber(minimum)
+    if not id or not floor or floor <= 0 then return nil, "no minimum" end
+    if not Probe() then return nil, "syndicator off" end
+    -- One call answers every character; a throw or a missing API is the whole
+    -- feature being unavailable, not "everyone is short".
+    local ok, called, info = ns.Silent(ns.PCall,
+        "Syndicator.API.GetInventoryInfoByItemID", id, false, false)
+    if not ok or not called or type(info) ~= "table" then return nil, "syndicator off" end
+    local list = {}
+    for _, name in ipairs(KnownNames()) do
+        local held = HeldFrom(info, name) or 0
+        if held < floor then
+            list[#list + 1] = { name = name, held = held, short = floor - held }
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.short == b.short then return a.name < b.name end
+        return a.short > b.short
+    end)
+    return list
 end
 
 --- Add `row.stockHint` to the mail rows whose target already holds at least

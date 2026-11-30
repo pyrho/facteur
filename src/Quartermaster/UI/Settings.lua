@@ -472,6 +472,148 @@ local function BuildGold()
     foot:SetTextColor(0.45, 0.45, 0.45)
 end
 
+-- ------------------------------------------------- QM-020c: Everyone needs
+-- The per-item floors (Judge:SetMinimum), listed with a Clear button each. The
+-- right-click prompt in the /qm window writes them; this is where they are
+-- read back, one by one or all at once. Display + clear only.
+
+local FLOOR_ROWS = 3                 -- drawn before "+N more"
+local FLOOR_STEP = 20
+local floorUI = { rows = {} }
+
+local function FloorItemName(id)
+    local name = ns.Call("GetItemInfo", id)
+    if type(name) == "string" and name ~= "" then return name end
+    return "item " .. tostring(id)
+end
+
+--- Every floor as { id, n, name }, by item name then id.
+local function FloorList()
+    local list = {}
+    local floors = type(ns.db) == "table" and ns.db.minPerToon
+    if type(floors) ~= "table" then return list end
+    for id in pairs(floors) do
+        local n = ns.Judge and ns.Judge:Minimum(id)
+        if n and n > 0 then list[#list + 1] = { id = tonumber(id), n = n, name = FloorItemName(id) } end
+    end
+    table.sort(list, function(a, b)
+        local an, bn = a.name:lower(), b.name:lower()
+        if an == bn then return a.id < b.id end
+        return an < bn
+    end)
+    return list
+end
+
+local function RedrawMain()
+    if ns.Main and ns.Main.Refresh then pcall(ns.Main.Refresh) end
+end
+
+--- Redraw the section from saved state: on build, on show, after a clear.
+local function RefreshFloors()
+    if not floorUI.title then return end
+    local list = FloorList()
+    for i = 1, FLOOR_ROWS do
+        local row, e = floorUI.rows[i], list[i]
+        if e then
+            row.__id, row.__name = e.id, e.name
+            row.name:SetText(e.name)
+            row.count:SetText(("at least %d"):format(e.n))
+            row:Show()
+        else
+            row.__id, row.__name = nil, nil
+            row:Hide()
+        end
+    end
+    if #list == 0 then
+        floorUI.empty:Show()
+    else
+        floorUI.empty:Hide()
+    end
+    if #list > FLOOR_ROWS then
+        floorUI.more:SetText(("+%d more - clear one to see the next"):format(#list - FLOOR_ROWS))
+        floorUI.more:Show()
+    else
+        floorUI.more:SetText("")
+        floorUI.more:Hide()
+    end
+    if #list > 0 then floorUI.clearAll:Show() else floorUI.clearAll:Hide() end
+end
+Settings.RefreshFloors = RefreshFloors
+
+local function ClearFloor(row)
+    local id = row.__id
+    if not id then return end
+    ns.Judge:ClearMinimum(id)
+    ns.Print(("minimum cleared for %s"):format(row.__name or FloorItemName(id)))
+    RefreshFloors()
+    RedrawMain()
+end
+
+--- The section under the toon chips. Its own function so Settings:Build stays
+--- under the Lua 5.1 upvalue budget.
+local function BuildFloors(top)
+    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 20, -top)
+    title:SetText("Everyone needs")
+    title:SetTextColor(0.95, 0.95, 0.97)
+    if ns.Skin then ns.Skin.TitleRule(frame, title) end
+    floorUI.title = title
+
+    local clearAll = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    clearAll:SetSize(80, 18)
+    clearAll:SetPoint("TOPLEFT", 300, -(top - 2))
+    clearAll:SetText("Clear all")
+    clearAll:SetScript("OnClick", function()
+        for _, e in ipairs(FloorList()) do ns.Judge:ClearMinimum(e.id) end
+        ns.Print("all minimums cleared")
+        RefreshFloors()
+        RedrawMain()
+    end)
+    ns.Eui.Button(clearAll)
+    floorUI.clearAll = clearAll
+
+    for i = 1, FLOOR_ROWS do
+        local row = CreateFrame("Frame", nil, frame)
+        row:SetSize(360, 18)
+        row:SetPoint("TOPLEFT", 20, -(top + 24 + (i - 1) * FLOOR_STEP))
+        row.name = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        row.name:SetPoint("LEFT", 0, 0)
+        row.name:SetWidth(190)
+        row.name:SetJustifyH("LEFT")
+        row.name:SetWordWrap(false)
+        row.name:SetTextColor(0.9, 0.9, 0.9)
+        row.count = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        row.count:SetPoint("LEFT", 200, 0)
+        row.count:SetWidth(80)
+        row.count:SetJustifyH("LEFT")
+        row.count:SetWordWrap(false)
+        row.count:SetTextColor(1.0, 0.82, 0.25)
+        row.clear = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+        row.clear:SetSize(60, 18)
+        row.clear:SetPoint("LEFT", 290, 0)
+        row.clear:SetText("Clear")
+        row.clear:SetScript("OnClick", function() ClearFloor(row) end)
+        ns.Eui.Button(row.clear)
+        row:Hide()
+        floorUI.rows[i] = row
+    end
+
+    local empty = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    empty:SetPoint("TOPLEFT", 20, -(top + 24))
+    empty:SetWidth(370)
+    empty:SetJustifyH("LEFT")
+    empty:SetText("none set - right-click an item in /qm: Everyone needs at least...")
+    empty:SetTextColor(0.55, 0.55, 0.55)
+    floorUI.empty = empty
+
+    local more = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    more:SetPoint("TOPLEFT", 20, -(top + 24 + FLOOR_ROWS * FLOOR_STEP))
+    more:SetJustifyH("LEFT")
+    more:SetTextColor(0.55, 0.55, 0.55)
+    more:Hide()
+    floorUI.more = more
+end
+
 --- Open the page. `where == "gold"` (/gold) puts the eye on the Gold column:
 --- the layout is fixed, so nothing scrolls -- the header takes the accent for a
 --- moment and fades back.
@@ -479,6 +621,7 @@ function Settings:Open(where)
     if not frame then Settings:Build() end
     frame:Show()
     RefreshGold()
+    RefreshFloors()
     if where == "gold" and goldTitle then
         goldTitle:SetTextColor(1.0, 0.82, 0.25)
         if C_Timer and C_Timer.After then
@@ -663,10 +806,15 @@ function Settings:Build()
     frame:SetScript("OnShow", function(self)
         if shown then shown(self) end
         RefreshGold()
+        RefreshFloors()
         RefreshChips()
     end)
     RefreshGold()
     RefreshChips()
+    -- QM-020c: the "Everyone needs" section sits under the toon chips (the last
+    -- chip row ends at chipTop + 60), clear of the footer band.
+    BuildFloors(chipTop + 68)
+    RefreshFloors()
 
     local foot = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     foot:SetPoint("BOTTOM", 0, 18)

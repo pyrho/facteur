@@ -182,12 +182,22 @@ local function DEReason(disenchant, vendor)
     return ("DE ~%s (vendor %s)"):format(Money(disenchant), Money(vendor))
 end
 
+--- QM-020e: the player's own classification for this item id, or nil. Read
+--- through ONE function so Judge:Verdict and the floor/cap pass can never
+--- disagree about what counts as "the player set this".
+local function PlayerOverride(entry)
+    local overrides = ns.db and ns.db.overrides
+    if type(overrides) ~= "table" or type(entry) ~= "table" then return nil end
+    local ov = overrides[entry.itemID]
+    if type(ov) == "table" and ov.verdict then return ov end
+    return nil
+end
+
 --- The single verdict for one slot.
 function Judge:Verdict(entry)
     -- The player's own call beats everything: right-click a row and set it.
-    local overrides = ns.db.overrides
-    local ov = type(overrides) == "table" and overrides[entry.itemID]
-    if type(ov) == "table" and ov.verdict then
+    local ov = PlayerOverride(entry)
+    if ov then
         if ov.verdict == "mail" then
             local to = ov.to
             if not to then
@@ -384,24 +394,213 @@ function Judge:KeepCountTotal()
     return n
 end
 
---- Rewrite the verdicts of a finished scan so the cap wins. Walking in bag
---- order keeps the first units up to `cap`; a stack that straddles `cap`
---- gets `sendCount` set to the surplus so Mail:Fill splits off only what is
---- over the cap.
+--- QM-020a: "every character should hold at least X of this item". Stored
+--- account-wide next to the cap, same shape: ns.db.minPerToon = { [itemID] = N }.
+--- Units, never money.
+--- The floor set for this item id, or nil.
+function Judge:Minimum(itemID)
+    local floors = ns.db.minPerToon
+    if type(floors) ~= "table" then return nil end
+    local n = tonumber(floors[tonumber(itemID) or -1])
+    return n and math.floor(n) or nil
+end
+
+--- Set (or clear, with 0/nil) the floor for one item id. A non-numeric item
+--- id or count is refused with a reason: nothing is written on a guess.
+function Judge:SetMinimum(itemID, count)
+    local id = tonumber(itemID)
+    if not id then return false, "no item" end
+    local n = tonumber(count)
+    if not n then return false, "not a number" end
+    n = math.floor(n)
+    if n <= 0 then return self:ClearMinimum(id) end
+    if type(ns.db.minPerToon) ~= "table" then ns.db.minPerToon = {} end
+    ns.db.minPerToon[id] = n
+    return true
+end
+
+function Judge:ClearMinimum(itemID)
+    local id = tonumber(itemID)
+    if not id then return false, "no item" end
+    if type(ns.db.minPerToon) == "table" then ns.db.minPerToon[id] = nil end
+    return true
+end
+
+--- How many floors are set (the window and the test report it).
+function Judge:MinimumCount()
+    local n = 0
+    if type(ns.db.minPerToon) == "table" then
+        for _ in pairs(ns.db.minPerToon) do n = n + 1 end
+    end
+    return n
+end
+
+--- Print the floor-beats-cap notice once per item per session, never per row.
+local floorWarned = {}
+
+--- QM-020b: the last fill plan printed this session. A rescan of the same plan
+--- says nothing; the recipients are announced once per plan, never per row.
+local lastFillLine
+
+--- "Brigid Lightbane" -> "Brigid", the way the rows and the summary bar say it.
+local function ShortName(name)
+    local text = tostring(name)
+    return text:match("^(%S+)") or text
+end
+
+--- QM-020b: who gets the surplus of one floored item. Syndicator's short
+--- roster is asked ONCE per pass (`state[id]`), best shortfall first, and the
+--- toon you are on is dropped from it. The Nth surplus stack of that item goes
+--- to the Nth short character; a used-up roster falls back to the bank alt.
+--- Returns toon, hint. The hint is a row field, never a verdict, and is set
+--- only for the fallback: nobody asked, or nobody is short.
+local function FloorTarget(state, id, floor, me, bank)
+    local route = state[id]
+    if not route then
+        route = {}
+        state[id] = route
+        -- Dot-declared on purpose: Synd.Short(itemID, minimum) takes no self.
+        local asked = ns.Synd and ns.Synd.Short
+        if type(asked) == "function" then
+            local ok, list = pcall(asked, id, floor)
+            if ok and type(list) == "table" then
+                local short = {}
+                for _, entry in ipairs(list) do
+                    local name = type(entry) == "table" and entry.name or entry
+                    if type(name) == "string" and name ~= "" and not ns.SameToon(name, me) then
+                        short[#short + 1] = name
+                    end
+                end
+                route.short = short
+            end
+        end
+    end
+    local short = route.short
+    if not short then
+        -- Syndicator absent or threw: the floor was never checked against the
+        -- other characters, so say that instead of pretending nobody needs it.
+        return bank, ("everyone needs %d (nobody checked: syndicator off)"):format(floor)
+    end
+    local n = (route.taken or 0) + 1
+    if short[n] then
+        route.taken = n
+        return short[n], nil
+    end
+    return bank, ("everyone has %d - surplus to the bank"):format(floor)
+end
+
+--- QM-020e: rows the floor/cap pass must leave alone. A soulbound item can
+--- never be mailed, a quest item has to stay, and an explicit player
+--- classification must not be overruled by an automatic rule. Counted per pass
+--- (same table, zeroed each time) so /qm debug can say how many it kept its
+--- hands off; the kinds are kept apart for the next reader, not for display.
+local skipped = { total = 0, bound = 0, quest = 0, override = 0 }
+Judge.skipped = skipped
+
+--- The rule that puts this row off limits to a cap or a floor, or nil.
+local function SkipReason(row)
+    local entry = type(row) == "table" and row.entry
+    if type(entry) ~= "table" then return nil end
+    if entry.bound == true then return "bound" end
+    if row.questItem or entry.quest or entry.classID == QUEST then return "quest" end
+    if PlayerOverride(entry) then return "override" end
+    return nil
+end
+
+--- How many rows the last pass left alone (0 when no floor/cap is set).
+function Judge.SkipCount() return skipped.total end
+
+--- Rewrite the verdicts of a finished scan so the cap -- or the floor -- wins.
+--- Walking in bag order keeps the first units up to the limit; a stack that
+--- straddles it gets `sendCount` set to the surplus so Mail:Fill splits off
+--- only what is over, and `keepCount` to what stays here.
+
 function Judge:ApplyKeepCounts(rows)
-    local caps = ns.db.keepCounts
-    if type(caps) ~= "table" then return end
+    local caps = type(ns.db.keepCounts) == "table" and ns.db.keepCounts or nil
+    local floors = type(ns.db.minPerToon) == "table" and ns.db.minPerToon or nil
+    skipped.total, skipped.bound, skipped.quest, skipped.override = 0, 0, 0, 0
+    if not caps and not floors then return end
     local bank = ns.Alts and ns.Alts:Bank()
-    if not bank or bank == "" then return end
+    if type(bank) ~= "string" or bank == "" then bank = nil end
+    -- QM-020b: a floored surplus can go to a character who is SHORT, so the
+    -- floor pass runs without a bank alt; the keep cap has no other
+    -- destination, so without a bank alt it has nothing to apply.
+    if not bank then
+        if not floors then return end
+        caps = nil
+    end
     local me = MyName()
-    local onBankAlt = ns.SameToon(bank, me)
+    local onBankAlt = bank ~= nil and ns.SameToon(bank, me)
 
     local seen = {}
     for _, row in ipairs(rows) do
         local id = row.entry and row.entry.itemID
-        local cap = id and tonumber(caps[id])
+        -- QM-020b/c read `row.floor` to know which rows came from a floor rule;
+        -- clear it first so a second pass over the same rows cannot be stale.
+        row.floor, row.floorHint = nil, nil
+        -- QM-020e: a soulbound row (the mailbox refuses it), a quest row (it
+        -- has to stay) and a row the PLAYER classified are off limits to both
+        -- passes: their verdict, reason and destination stay exactly as
+        -- Judge:Verdict wrote them. Nor do they count in `seen` -- a unit that
+        -- cannot be mailed must not eat the quota the floor leaves here.
+        local blocked = SkipReason(row)
+        if blocked then
+            skipped[blocked] = (skipped[blocked] or 0) + 1
+            skipped.total = skipped.total + 1
+            row.floor, row.sendCount, row.keepCount = nil, nil, nil
+        end
+        local cap = not blocked and id and caps and tonumber(caps[id]) or nil
         cap = cap and math.floor(cap) or nil
-        if cap and cap > 0 then
+        if cap and cap <= 0 then cap = nil end
+        local floor = not blocked and id and floors and tonumber(floors[id]) or nil
+        floor = floor and math.floor(floor) or nil
+        if floor and floor <= 0 then floor = nil end
+        if floor then
+            -- QM-020b/c read this to know the row came from a floor rule.
+            row.floor = floor
+            -- QM-020a: "everyone needs at least X of these". A floor set on the
+            -- same item as a cap WINS; say so once per item, never per row.
+            if cap and not floorWarned[id] then
+                floorWarned[id] = true
+                ns.Print(("Everyone needs %d %s - the keep cap %d is ignored"):format(
+                    floor, tostring(row.entry.name or id), cap))
+            end
+            if onBankAlt then
+                -- The bank alt holds the surplus: keep the lot, no floor here.
+                row.verdict, row.reason, row.to = "keep",
+                    ("Everyone needs %d (bank alt)"):format(floor), nil
+                row.sendCount, row.keepCount = nil, nil
+            else
+                local count = tonumber(row.entry.count) or 1
+                local already = seen[id] or 0
+                local keepHere, send = nil, count
+                if already >= floor then
+                    keepHere, send = nil, count          -- whole stack is surplus
+                elseif already + count > floor then
+                    keepHere = floor - already           -- the stack straddles
+                    send = count - keepHere
+                else
+                    keepHere, send = count, 0            -- whole stack stays
+                end
+                local parts = {}
+                if keepHere and send > 0 then
+                    parts[#parts + 1] = ("you keep %d"):format(keepHere)
+                elseif send > 0 then
+                    parts[#parts + 1] = ("send %d"):format(send)
+                end
+                if cap then parts[#parts + 1] = ("overrides keep %d"):format(cap) end
+                local reason = ("Everyone needs %d"):format(floor)
+                if #parts > 0 then reason = reason .. " (" .. table.concat(parts, ", ") .. ")" end
+                if send > 0 then
+                    row.verdict, row.reason, row.to = "mail", reason, bank
+                    row.sendCount, row.keepCount = send, keepHere
+                else
+                    row.verdict, row.reason, row.to = "keep", reason, nil
+                    row.sendCount, row.keepCount = nil, nil
+                end
+                seen[id] = already + count
+            end
+        elseif cap then
             if onBankAlt then
                 -- The bank alt is where the surplus lands: keep the lot.
                 row.verdict, row.reason, row.to = "keep", ("Keep %d here (bank alt)"):format(cap), nil
@@ -428,6 +627,66 @@ function Judge:ApplyKeepCounts(rows)
             end
         end
     end
+    -- QM-020b: retarget the floored rows' surplus at whoever is SHORT, and say
+    -- once where the fill goes. The arithmetic above is left exactly as it was.
+    self:RouteFloorSends(rows, bank, me)
+end
+
+--- QM-020b: give every floored row's surplus its real destination: the short
+--- roster of that item, best shortfall first, one stack per character, then the
+--- bank alt. Read-only apart from the row fields and the one chat line.
+function Judge:RouteFloorSends(rows, bank, me)
+    me = me or MyName()
+    local routes, routed = {}, 0
+    for _, row in ipairs(rows) do
+        local id = tonumber(row.entry and row.entry.itemID)
+        if row.floor and row.sendCount and row.verdict == "mail" and id then
+            local to, hint = FloorTarget(routes, id, row.floor, me, bank)
+            -- Why it had to go to the bank, when that is what happened.
+            row.floorHint = hint
+            if to then
+                row.to = to
+                routed = routed + 1
+            else
+                -- Nobody short, and no bank alt to fall back on: keep it here,
+                -- and let the reason say why it is not on its way anywhere.
+                row.verdict, row.to = "keep", nil
+                row.reason = ("%s (no bank alt set)"):format(tostring(row.reason or ""))
+                row.sendCount, row.keepCount = nil, nil
+            end
+        end
+    end
+    if routed > 0 then
+        local line = self:FillLine(rows)
+        if line and line ~= lastFillLine then
+            lastFillLine = line
+            ns.Print(line)
+        end
+    end
+    return routed
+end
+
+--- QM-020b: the recipients of one fill, in pile order, as one sentence:
+--- "Fill goes to Brigid, Zephyrine and the bank alt". The bank alt is spelled
+--- that way, the toon you are on never appears. nil when nothing is queued.
+function Judge:FillLine(rows)
+    local bank = ns.Alts and ns.Alts:Bank()
+    local me = MyName()
+    local names, seen = {}, {}
+    for _, row in ipairs(rows) do
+        if row.verdict == "mail" and type(row.to) == "string" and row.to ~= ""
+            and not ns.SameToon(row.to, me) then
+            local label = ns.SameToon(row.to, bank) and "the bank alt" or ShortName(row.to)
+            if not seen[label] then
+                seen[label] = true
+                names[#names + 1] = label
+            end
+        end
+    end
+    if #names == 0 then return nil end
+    if #names == 1 then return ("Fill goes to %s"):format(names[1]) end
+    return ("Fill goes to %s and %s"):format(
+        table.concat(names, ", ", 1, #names - 1), names[#names])
 end
 
 --- The first toon with items to mail, and those items as

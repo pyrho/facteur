@@ -33,6 +33,8 @@ local MAX_VERDICTS = 40
 local MAX_OVERRIDES = 10
 local MAX_PREV_ERRORS = 4
 local MAX_MISSING_SHOWN = 8
+local MAX_MINIMUMS = 6
+local MAX_SHORT = 4
 
 -- ------------------------------------------------------------------ helpers
 
@@ -236,6 +238,68 @@ local function Keep()
         Count(db.keepCounts), T(Floor(effective)), T(source), T(money))
     if source == "toon" then line = line .. ("  account=%s"):format(T(Floor(account))) end
     return { line }
+end
+
+--- QM-020a: the per-item floors -- how many are set, and for each one the
+--- toons still short of it. READ-ONLY: ns.Synd.Short only reads Syndicator's
+--- API (and its own answer is looked up under Quiet, so the counters this dump
+--- prints do not move).
+local function Minimums(ctx)
+    local floors = type(Db().minPerToon) == "table" and Db().minPerToon or {}
+    local list = {}
+    for id, n in pairs(floors) do
+        local key, num = tonumber(id), tonumber(n)
+        if key and num and num > 0 then list[#list + 1] = { id = key, n = Floor(num) } end
+    end
+    table.sort(list, function(a, b)
+        if a.n == b.n then return a.id < b.id end
+        return a.n > b.n
+    end)
+
+    --- The item's name: the last scan's row, else the item cache, else its id.
+    local function label(id)
+        for _, row in ipairs(ctx.rows or {}) do
+            local e = type(row) == "table" and row.entry
+            if type(e) == "table" and tonumber(e.itemID) == id then return ItemName(e) end
+        end
+        local name = Try("GetItemInfo", id)
+        if type(name) == "string" and name ~= "" then return name end
+        return "item " .. tostring(id)
+    end
+
+    local parts = {}
+    for i = 1, math.min(#list, MAX_MINIMUMS) do
+        local rec = list[i]
+        local tail = "short ?"
+        if ns.Synd and type(ns.Synd.Short) == "function" then
+            local ok, result, why = Quiet(ns.Synd.Short, rec.id, rec.n)
+            if not ok or type(result) ~= "table" then
+                tail = "short " .. T(why or "?", 30)
+            elseif #result == 0 then
+                tail = "short nobody"
+            else
+                local who = {}
+                for j = 1, math.min(#result, MAX_SHORT) do
+                    local s = result[j]
+                    if type(s) == "table" then
+                        who[#who + 1] = ("%s +%d"):format(T(s.name, 30), Floor(s.short))
+                    end
+                end
+                tail = "short " .. (#who > 0 and table.concat(who, ", ") or "nobody")
+            end
+        end
+        parts[#parts + 1] = ("%s x%d: %s"):format(T(label(rec.id), 40), rec.n, tail)
+    end
+    --- QM-020e: how many rows the last floor/cap pass left alone (soulbound,
+    --- quest item, player-set). A counter read, never a row walk.
+    local skipped = 0
+    if ns.Judge and type(ns.Judge.SkipCount) == "function" then
+        local ok, n = Quiet(ns.Judge.SkipCount)
+        if ok and tonumber(n) then skipped = tonumber(n) end
+    end
+    return { ("%d set (%s)  skipped=%d"):format(#list,
+            #parts > 0 and table.concat(parts, "; ") or "none", skipped) },
+        ("%d set"):format(#list)
 end
 
 local function Scan(ctx)
@@ -576,7 +640,7 @@ end
 
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
-    { "keep", Keep }, { "scan", Scan }, { "verdicts", Verdicts }, { "sections", Sections },
+    { "keep", Keep }, { "minimums", Minimums }, { "scan", Scan }, { "verdicts", Verdicts }, { "sections", Sections },
     { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "money", Money },
     { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },
 }
@@ -699,8 +763,8 @@ local function Join(dump)
 end
 
 --- The dump as one multi-line string. Never throws; section order is fixed:
---- client, player, zone, roles, keep, scan, verdicts, sections, prices, mail,
---- money, frames, overrides, errors.
+--- client, player, zone, roles, keep, minimums, scan, verdicts, sections,
+--- prices, mail, money, frames, overrides, errors.
 function Debug.Build(arg)
     local ok, text = pcall(function() return Join(Collect(arg)) end)
     if ok and type(text) == "string" then return text end

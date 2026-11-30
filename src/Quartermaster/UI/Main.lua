@@ -1069,6 +1069,8 @@ OpenKeepPrompt = function(row)
         keepPrompt:Hide()
     end
 
+    -- QM-020c: one popup at a time -- both sit beside the same row.
+    if Main.minPrompt then Main.minPrompt:Hide() end
     keepPrompt.__entry = entry
     local current = Judge:KeepCount(entry.itemID) or tonumber(entry.count) or 1
     keepPrompt.box:SetText(tostring(current))
@@ -1077,6 +1079,139 @@ OpenKeepPrompt = function(row)
     keepPrompt:Show()
     keepPrompt.box:SetFocus()
     keepPrompt.box:HighlightText()
+end
+
+-- ----------------------------------------------- QM-020c: "everyone needs"
+-- The per-item floor's prompt (Judge:SetMinimum / Minimum / ClearMinimum). All
+-- of it hangs on Main, not on new chunk locals: this file's chunk is close to
+-- the 200-locals cap and every extra local is one more upvalue candidate.
+-- Like the keep prompt it is NOT in UISpecialFrames (CloseSpecialWindows would
+-- hide the window with it); the window's OnHide closes it.
+
+--- Enter / the Set button: store, clear or refuse what is in the box.
+--- Blank (or 0) clears; anything that is not a whole number is refused with a
+--- chat line and the prompt stays open so the player can fix it.
+function Main.ApplyMinPrompt()
+    local p = Main.minPrompt
+    if not p then return end
+    local target = p.__entry
+    if not target or not target.itemID then p:Hide() return end
+    local text = tostring(p.box:GetText() or "")
+    text = text:gsub("^%s+", "")
+    text = text:gsub("%s+$", "")
+    local name = Name_of(target)
+    if text == "" then
+        Judge:ClearMinimum(target.itemID)
+        ns.Print(("minimum cleared for %s"):format(name))
+    elseif text:match("^%d+$") then
+        local ok = Judge:SetMinimum(target.itemID, text)
+        if not ok then
+            ns.Print(("couldn't save a minimum for %s"):format(name))
+            return
+        end
+        local n = Judge:Minimum(target.itemID)
+        if n then
+            ns.Print(("everyone needs %d of %s"):format(n, name))
+        else
+            ns.Print(("minimum cleared for %s"):format(name))
+        end
+    else
+        ns.Print(("couldn't read \"%s\" - type a whole number (blank clears it)"):format(text))
+        return
+    end
+    p:Hide()
+    HideMenu()
+    if Main.Refresh then Main.Refresh() end
+end
+
+function Main.BuildMinPrompt()
+    local p = CreateFrame("Frame", "QuartermasterMinPrompt", frame, "BackdropTemplate")
+    p:SetSize(236, 104)
+    p:SetFrameLevel((frame:GetFrameLevel() or 1) + 40)
+    p:EnableMouse(true)
+    p:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = true, tileSize = 8, edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    p:SetBackdropColor(0, 0, 0, 0.96)
+
+    local label = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    label:SetPoint("TOPLEFT", 10, -10)
+    label:SetText("Everyone needs at least how many?")
+
+    local hint = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    hint:SetPoint("TOPLEFT", 10, -26)
+    hint:SetText("every character should hold this many")
+    hint:SetTextColor(0.55, 0.55, 0.55)
+
+    local box = CreateFrame("EditBox", "QuartermasterMinCountBox", p, "InputBoxTemplate")
+    box:SetSize(70, 20)
+    box:SetPoint("TOPLEFT", 10, -46)
+    box:SetAutoFocus(false)
+    box:SetMaxLetters(4)
+    p.box = box
+
+    local setBtn = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+    setBtn:SetSize(70, 20)
+    setBtn:SetPoint("BOTTOMRIGHT", -84, 10)
+    setBtn:SetText("Set")
+    local clearBtn = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
+    clearBtn:SetSize(78, 20)
+    clearBtn:SetPoint("BOTTOMRIGHT", -6, 10)
+    clearBtn:SetText("No minimum")
+
+    setBtn:SetScript("OnClick", Main.ApplyMinPrompt)
+    clearBtn:SetScript("OnClick", function()
+        box:SetText("")
+        Main.ApplyMinPrompt()
+    end)
+    box:SetScript("OnEnterPressed", Main.ApplyMinPrompt)
+    box:SetScript("OnEscapePressed", function() p:Hide() end)
+    p:Hide()
+    return p
+end
+
+--- Row menu -> "Everyone needs at least...": open the prompt for that row's item.
+function Main.OpenMinPrompt(row)
+    local entry = row and row.__entry
+    if not entry or not entry.itemID then return end
+    if not Main.minPrompt then Main.minPrompt = Main.BuildMinPrompt() end
+    local p = Main.minPrompt
+    if keepPrompt then keepPrompt:Hide() end
+    p.__entry = entry
+    local current = Judge:Minimum(entry.itemID)
+    p.box:SetText(current and tostring(current) or "")
+    p:ClearAllPoints()
+    p:SetPoint("TOPLEFT", row, "TOPRIGHT", 6, -24)
+    p:Show()
+    p.box:SetFocus()
+    p.box:HighlightText()
+end
+
+--- The row hint for an item with a floor: "everyone needs 20", then
+--- " . short: Amelia, Brinwen" when Syndicator can say who is below it. nil
+--- when the item has no floor (the caller keeps its own hint). Hint only: it
+--- never changes the verdict or its reason.
+function Main.FloorHint(itemID)
+    local n = Judge:Minimum(itemID)
+    if not n then return nil end
+    local text = ("everyone needs %d"):format(n)
+    local synd = ns.Synd
+    local list = type(synd) == "table" and type(synd.Short) == "function"
+        and synd.Short(itemID, n) or nil
+    if type(list) == "table" and #list > 0 then
+        local names = {}
+        for i = 1, math.min(#list, 3) do
+            local who = tostring(list[i].name or "")
+            if #who > 10 then who = who:match("^(%S+)") or who end
+            names[i] = Truncate(who, 10)
+        end
+        text = text .. " " .. DOT .. " short: " .. table.concat(names, ", ")
+        if #list > 3 then text = text .. " +" .. (#list - 3) end
+    end
+    return text
 end
 
 OpenMenu = function(row)
@@ -1094,6 +1229,7 @@ OpenMenu = function(row)
         ns.ApplyVerdict({ entry.itemID }, "keep", nil, single)
     end)
     add("Keep N here...", function() OpenKeepPrompt(row) end)
+    add("Everyone needs at least...", function() Main.OpenMinPrompt(row) end)
 
     local bank = Alts:Bank()
     if bank then
@@ -1877,6 +2013,13 @@ local function FillRow(widget, r, isMuted)
     -- QM-016: a disenchant number the route could not use says so here.
     local hint = type(r.stockHint) == "string" and r.stockHint
         or (type(r.deHint) == "string" and r.deHint or "")
+    -- QM-020c: an item with a floor says so ("everyone needs 20 . short: A, B")
+    -- in place of the other hints; the reason column is never touched. The
+    -- Judge's own `floorHint` (QM-020b: "nobody checked: syndicator off" /
+    -- "everyone has N - surplus to the bank") is the more specific line on the
+    -- rows it is set on, so it wins over Main.FloorHint's generic one.
+    hint = (type(r.floorHint) == "string" and r.floorHint ~= "" and r.floorHint)
+        or Main.FloorHint(e.itemID) or hint
     hint = hint ~= "" and Truncate(hint, 46) or ""
     -- QM-017: a grouped row says how its total was built ("240 total in 6
     -- stacks"), after any hint the scan produced. The scan hint keeps its own
@@ -2294,6 +2437,7 @@ function Main:Build()
         -- A closed window forgets what was selected: reopening starts clean.
         if Main.ClearSelection then Main.ClearSelection() end
         if keepPrompt then keepPrompt:Hide() end
+        if Main.minPrompt then Main.minPrompt:Hide() end
         if filterBox then filterBox:ClearFocus() end
         -- The drop backstop must not remember across a close: a stale `seen` plus
         -- an empty cursor applied a verdict for an item that was never dropped the
@@ -2337,6 +2481,7 @@ function Main.BuildInput()
         local typing = kbFocus ~= nil
             or (filterBox and filterBox.HasFocus and filterBox:HasFocus())
             or (keepPrompt and keepPrompt:IsShown())
+            or (Main.minPrompt and Main.minPrompt:IsShown())
         local mine = (key == "A" or key == "a") and CtrlDown()
             and not ShiftDown() and not AltDown() and not typing
         if self.SetPropagateKeyboardInput and not InCombat() then

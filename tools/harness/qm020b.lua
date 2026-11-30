@@ -1,0 +1,432 @@
+-- qm020b.lua -- QM-020b evidence: the DESTINATION choice for a floored item's
+-- surplus. QM-020a kept the arithmetic (floor -> sendCount / keepCount / reason);
+-- this suite pins who receives it: the short roster of that item, one surplus
+-- stack per character (largest shortfall first, never the toon you are on),
+-- then the bank alt, with the row hint that says why it went to the bank.
+-- Run AFTER harness.lua (it uses that strict widget/API stub); it replaces RUN:
+--
+--   node run.js <addonDir> harness.lua qm020b.lua
+--
+-- Blocks:
+--   [1] four 6-stacks, floor 6, two short alts + the bank alt: the three surplus
+--       stacks go Amelia, Brinwen, bank -- in that order -- with the counts per
+--       recipient, and the delivery Judge hands Mail:Fill for each of them.
+--   [2] more surplus stacks than short characters: the second surplus stack of
+--       the same item falls back to the bank alt, with the "everyone has N" hint.
+--   [3] a short character that IS the toon you are on is skipped (and the roster
+--       really does name it first -- positive control).
+--   [4] Syndicator off: bank alt, and the exact "nobody checked" hint.
+--   [5] nobody short: bank alt, and the exact "everyone has N" hint.
+--   [6] nothing over the floor: zero mail rows, and no fill line at all.
+--   [7] the keep cap keeps its own destination (the bank alt) -- routing is
+--       floor-only.
+--   [8] one chat line per fill plan, not one per row and not one per rescan.
+
+unpack = unpack or table.unpack
+
+local out = print
+local failures, passes = 0, 0
+local function check(name, cond, detail)
+    if cond then
+        passes = passes + 1
+        out("PASS  " .. name)
+    else
+        failures = failures + 1
+        out("FAIL  " .. name .. (detail and ("  :: " .. tostring(detail)) or ""))
+    end
+end
+
+local function has(text, needle)
+    return type(text) == "string" and text:find(needle, 1, true) ~= nil
+end
+
+local function countOf(list, pred)
+    local n = 0
+    for _, v in ipairs(list) do if pred(v) then n = n + 1 end end
+    return n
+end
+
+-- ----------------------------------------------------------------- the world
+local baseline = {}
+for k in pairs(_G) do baseline[k] = true end
+local originals = {}
+
+local function override(name, value)
+    if originals[name] == nil then
+        originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
+    end
+    _G[name] = value
+end
+
+local function reset()
+    for name, o in pairs(originals) do _G[name] = o.had and o.value or nil end
+    originals = {}
+    for k in pairs(_G) do
+        if not baseline[k] then _G[k] = nil end
+    end
+    _G.SlashCmdList = {}
+    _G.UISpecialFrames = {}
+    _G.QuartermasterDB = nil
+end
+
+local function loadFresh(files)
+    local ns = {}
+    for _, f in ipairs(files) do
+        local chunk, err = load(f.code, "@" .. f.name)
+        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
+        local ok, e = pcall(chunk, "Quartermaster", ns)
+        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
+    end
+    return ns
+end
+
+--- Plant Syndicator's read-only API. `answer` is called as answer(itemID) and
+--- returns the GetInventoryInfoByItemID shape. opts.chars is what
+--- GetAllCharacters() returns; absent means the function is not on the API.
+local function plantSyndicator(answer, opts)
+    opts = opts or {}
+    local API = {
+        GetInventoryInfoByItemID = function(itemID)
+            if opts.throws then error("syndicator exploded") end
+            return answer(itemID)
+        end,
+        IsReady = function() return true end,
+    }
+    if opts.chars then
+        API.GetAllCharacters = function() return opts.chars end
+    end
+    override("Syndicator", { API = API })
+end
+
+--- One character record the way Syndicator's ItemSummaries builds it.
+local function person(name, bags, bank, mail, equipped)
+    return { character = name, realmNormalized = "Test", className = "PALADIN",
+        race = "Human", sex = 2, bags = bags or 0, bank = bank or 0, mail = mail or 0,
+        equipped = equipped or 0, auctions = 0, void = 0 }
+end
+
+local function spread(rows) return { characters = rows or {}, guilds = {}, warband = { 0 } } end
+
+--- A live bag world: `slots` is { [slot] = { id = , count = } } in bag 0.
+local function buildWorld(slots, chat)
+    local bags = { [0] = { size = 8, slots = slots or {} }, [1] = { size = 4, slots = {} } }
+    local ITEM = { [2589] = "Linen Cloth", [2770] = "Copper Ore", [765] = "Silverleaf",
+        [2318] = "Light Leather" }
+    local function link(id) return ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, ITEM[id] or "?") end
+
+    override("GetTime", function() return 1000 end)
+    override("InCombatLockdown", function() return false end)
+    override("print", function(...)
+        local parts = {}
+        for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
+        chat[#chat + 1] = table.concat(parts, " ")
+    end)
+    override("C_Container", {
+        GetContainerNumSlots = function(b) return bags[b] and bags[b].size or 0 end,
+        GetContainerNumFreeSlots = function(b)
+            local free = 0
+            for s = 1, (bags[b] and bags[b].size or 0) do
+                if not bags[b].slots[s] then free = free + 1 end
+            end
+            return free, 0
+        end,
+        GetContainerItemLink = function(b, s)
+            local st = bags[b] and bags[b].slots[s]
+            return st and link(st.id) or nil
+        end,
+        GetContainerItemInfo = function(b, s)
+            local st = bags[b] and bags[b].slots[s]
+            if not st then return nil end
+            return { itemID = st.id, stackCount = st.count, quality = 1,
+                isLocked = st.locked == true, hyperlink = link(st.id) }
+        end,
+        PickupContainerItem = function() return nil end,
+    })
+    override("GetItemInfo", function(id)
+        local name = ITEM[id]
+        if not name then return nil end
+        return name, link(id), 1, 1, 1, "Trade Goods", "x", 20, "", "icon", 1, 7, 5, 0, 0, 0, false
+    end)
+    return { bags = bags }
+end
+
+local function clothRows(rows)
+    local list = {}
+    for _, r in ipairs(rows) do if r.entry.itemID == 2589 then list[#list + 1] = r end end
+    return list
+end
+
+--- The units each recipient is queued to get, per name, from the rows.
+local function unitsByTo(rows)
+    local out2 = {}
+    for _, r in ipairs(rows) do
+        if r.verdict == "mail" and type(r.to) == "string" then
+            out2[r.to] = (out2[r.to] or 0) + (tonumber(r.sendCount) or 0)
+        end
+    end
+    return out2
+end
+
+-- ------------------------------------------------------------------- cases
+
+local function run(files)
+    -- ================================================================== 1
+    -- Four 6-stacks, floor 6, two short alts and the bank alt: the first stack
+    -- fills the floor here, the next three go out one per shortfall, then bank.
+    reset()
+    do
+        local chat = {}
+        buildWorld({
+            [1] = { id = 2589, count = 6 }, [2] = { id = 2589, count = 6 },
+            [3] = { id = 2589, count = 6 }, [4] = { id = 2589, count = 6 },
+        }, chat)
+        -- Amelia holds 0, Brinwen 2; the bank alt already holds plenty, so it
+        -- is not "short" (it is a role target, so it IS in the known roster).
+        plantSyndicator(function()
+            return spread({ person("Amelia", 0, 0, 0), person("Brinwen", 2, 0, 0),
+                person("Coppergate", 100, 0, 0) })
+        end, { chars = { "Amelia-Forever-Test", "Brinwen-Forever-Test", "Coppergate-Forever-Test" } })
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        ns.Judge:SetMinimum(2589, 6)
+        local rows = clothRows(ns.Judge:Verdicts())
+
+        check("[1] four cloth stacks judged", #rows == 4, #rows)
+        check("[1] the first stack fills the floor here", rows[1] and rows[1].verdict == "keep"
+            and rows[1].reason == "Everyone needs 6", rows[1] and tostring(rows[1].reason))
+        check("[1] surplus 1 goes to the biggest shortfall (Amelia)",
+            rows[2] and rows[2].to == "Amelia" and rows[2].sendCount == 6,
+            rows[2] and (tostring(rows[2].to) .. "/" .. tostring(rows[2].sendCount)))
+        check("[1] surplus 2 goes to the next short character (Brinwen)",
+            rows[3] and rows[3].to == "Brinwen" and rows[3].sendCount == 6,
+            rows[3] and (tostring(rows[3].to) .. "/" .. tostring(rows[3].sendCount)))
+        check("[1] surplus 3 falls back to the bank alt",
+            rows[4] and rows[4].to == "Coppergate" and rows[4].sendCount == 6,
+            rows[4] and (tostring(rows[4].to) .. "/" .. tostring(rows[4].sendCount)))
+        local units = unitsByTo(rows)
+        check("[1] counts per recipient: 6 each to Amelia, Brinwen and the bank",
+            units.Amelia == 6 and units.Brinwen == 6 and units.Coppergate == 6,
+            ("%s/%s/%s"):format(tostring(units.Amelia), tostring(units.Brinwen),
+                tostring(units.Coppergate)))
+        check("[1] routing is not a verdict: the reason is still the floor's",
+            rows[2] and rows[2].reason == "Everyone needs 6 (send 6)",
+            rows[2] and tostring(rows[2].reason))
+
+        -- The delivery Judge hands Mail:Fill is one recipient at a time, and it
+        -- carries that recipient's own stack (the contract Mail:Fill expects).
+        local to1, items1 = ns.Judge:FirstDeliveryFrom(rows)
+        check("[1] the first delivery is Amelia's own 6-stack",
+            to1 == "Amelia" and items1 and #items1 == 1 and items1[1].count == 6
+            and items1[1].stackCount == 6 and items1[1].split == false
+            and items1[1].slot == 2,
+            to1 and items1 and items1[1] and ("%s/%s/%s/%s"):format(tostring(to1),
+                tostring(items1[1].count), tostring(items1[1].split), tostring(items1[1].slot)))
+        local to2, items2 = ns.Judge:FirstDeliveryFrom({ rows[3] })
+        check("[1] Brinwen's delivery is her own stack",
+            to2 == "Brinwen" and items2 and items2[1].count == 6 and items2[1].slot == 3,
+            to2 and items2 and items2[1] and ("%s/%s"):format(tostring(to2),
+                tostring(items2[1].slot)))
+        local to3, items3 = ns.Judge:FirstDeliveryFrom({ rows[4] })
+        check("[1] the bank alt's delivery is its own stack",
+            to3 == "Coppergate" and items3 and items3[1].count == 6 and items3[1].slot == 4,
+            to3 and items3 and items3[1] and ("%s/%s"):format(tostring(to3),
+                tostring(items3[1].slot)))
+
+        local fills = {}
+        for _, line in ipairs(chat) do if has(line, "Fill goes to") then fills[#fills + 1] = line end end
+        check("[1] ONE chat line for the whole plan, not one per row", #fills == 1, #fills)
+        check("[1] ...naming every recipient and the bank alt",
+            fills[1] and has(fills[1], "Fill goes to Amelia, Brinwen and the bank alt"),
+            fills[1])
+        check("[1] only the bank fallback carries a hint",
+            rows[2] and rows[2].floorHint == nil and rows[3] and rows[3].floorHint == nil
+            and rows[4] and rows[4].floorHint == "everyone has 6 - surplus to the bank",
+            rows[4] and tostring(rows[4].floorHint))
+    end
+
+    -- ================================================================== 2
+    -- Three surplus stacks, one short character: the second surplus stack of
+    -- the same item goes to the bank alt, and its hint says why.
+    reset()
+    do
+        local chat = {}
+        buildWorld({
+            [1] = { id = 2589, count = 6 }, [2] = { id = 2589, count = 6 },
+            [3] = { id = 2589, count = 6 },
+        }, chat)
+        plantSyndicator(function()
+            return spread({ person("Amelia", 0, 0, 0), person("Coppergate", 100, 0, 0) })
+        end, { chars = { "Amelia-Forever-Test", "Coppergate-Forever-Test" } })
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        ns.Judge:SetMinimum(2589, 6)
+        local rows = clothRows(ns.Judge:Verdicts())
+        check("[2] surplus 1 is the only short character", rows[2] and rows[2].to == "Amelia",
+            rows[2] and tostring(rows[2].to))
+        check("[2] the short roster is exhausted -> bank alt",
+            rows[3] and rows[3].to == "Coppergate", rows[3] and tostring(rows[3].to))
+        check("[2] ...and the row says why", rows[3]
+            and rows[3].floorHint == "everyone has 6 - surplus to the bank",
+            rows[3] and tostring(rows[3].floorHint))
+        check("[2] the hinted row is still a mail row, not a keep",
+            rows[3] and rows[3].verdict == "mail" and rows[3].sendCount == 6,
+            rows[3] and (tostring(rows[3].verdict) .. "/" .. tostring(rows[3].sendCount)))
+    end
+
+    -- ================================================================== 3
+    -- The biggest shortfall is the toon you are on (Nocturne in this stub):
+    -- it is skipped, and the stack goes to the next short character.
+    reset()
+    do
+        local chat = {}
+        buildWorld({
+            [1] = { id = 2589, count = 6 }, [2] = { id = 2589, count = 6 },
+            [3] = { id = 2589, count = 6 },
+        }, chat)
+        plantSyndicator(function()
+            return spread({ person("Nocturne", 0, 0, 0), person("Brinwen", 2, 0, 0),
+                person("Coppergate", 100, 0, 0) })
+        end, { chars = { "Nocturne-Forever-Test", "Brinwen-Forever-Test", "Coppergate-Forever-Test" } })
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        ns.Judge:SetMinimum(2589, 6)
+        -- Positive control: the roster really does name this toon first.
+        local roster = ns.Synd.Short(2589, 6)
+        check("[3] the short roster names the toon you are on FIRST",
+            roster and roster[1] and roster[1].name == "Nocturne",
+            roster and roster[1] and tostring(roster[1].name))
+        local rows = clothRows(ns.Judge:Verdicts())
+        check("[3] surplus 1 skips the toon you are on, to the next short character",
+            rows[2] and rows[2].to == "Brinwen", rows[2] and tostring(rows[2].to))
+        check("[3] no row is addressed to the toon you are on",
+            countOf(rows, function(r) return r.to ~= nil and r.to == "Nocturne" end) == 0)
+        check("[3] the roster is then exhausted -> bank alt",
+            rows[3] and rows[3].to == "Coppergate", rows[3] and tostring(rows[3].to))
+    end
+
+    -- ================================================================== 4
+    -- Syndicator off: bank alt, and the hint says the check never happened.
+    reset()
+    do
+        local chat = {}
+        buildWorld({ [1] = { id = 2589, count = 6 }, [2] = { id = 2589, count = 6 } }, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        ns.Judge:SetMinimum(2589, 6)
+        -- Positive control: the query itself answers nil, not {}.
+        local list, why = ns.Synd.Short(2589, 6)
+        check("[4] Short() answers nil, \"syndicator off\"",
+            list == nil and why == "syndicator off", tostring(list) .. "/" .. tostring(why))
+        local rows = clothRows(ns.Judge:Verdicts())
+        check("[4] the surplus goes to the bank alt", rows[2] and rows[2].to == "Coppergate",
+            rows[2] and tostring(rows[2].to))
+        check("[4] ...with the exact \"nobody checked\" hint",
+            rows[2] and rows[2].floorHint == "everyone needs 6 (nobody checked: syndicator off)",
+            rows[2] and tostring(rows[2].floorHint))
+        check("[4] the hint is a field, not the verdict",
+            rows[2] and rows[2].verdict == "mail" and rows[2].to == "Coppergate",
+            rows[2] and tostring(rows[2].verdict))
+    end
+
+    -- ================================================================== 5
+    -- Syndicator answers and nobody is short: bank alt + its own hint.
+    reset()
+    do
+        local chat = {}
+        buildWorld({ [1] = { id = 2589, count = 6 }, [2] = { id = 2589, count = 6 } }, chat)
+        plantSyndicator(function()
+            return spread({ person("Amelia", 50, 0, 0), person("Coppergate", 100, 0, 0) })
+        end, { chars = { "Amelia-Forever-Test", "Coppergate-Forever-Test" } })
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        ns.Judge:SetMinimum(2589, 6)
+        local roster = ns.Synd.Short(2589, 6)
+        check("[5] the roster is empty, not nil", type(roster) == "table" and #roster == 0,
+            tostring(roster and #roster))
+        local rows = clothRows(ns.Judge:Verdicts())
+        check("[5] the surplus goes to the bank alt", rows[2] and rows[2].to == "Coppergate",
+            rows[2] and tostring(rows[2].to))
+        check("[5] ...with the exact \"everyone has\" hint",
+            rows[2] and rows[2].floorHint == "everyone has 6 - surplus to the bank",
+            rows[2] and tostring(rows[2].floorHint))
+    end
+
+    -- ================================================================== 6
+    -- Nothing is over the floor: no mail rows at all, and no fill line.
+    reset()
+    do
+        local chat = {}
+        buildWorld({ [1] = { id = 2589, count = 3 }, [2] = { id = 2589, count = 3 } }, chat)
+        plantSyndicator(function() return spread({ person("Amelia", 0, 0, 0) }) end,
+            { chars = { "Amelia-Forever-Test" } })
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        ns.Judge:SetMinimum(2589, 6)
+        local rows = clothRows(ns.Judge:Verdicts())
+        check("[6] both stacks stay", rows[1] and rows[1].verdict == "keep"
+            and rows[2] and rows[2].verdict == "keep",
+            rows[2] and tostring(rows[2].verdict))
+        check("[6] zero rows are queued for mail",
+            countOf(rows, function(r) return r.verdict == "mail" end) == 0)
+        check("[6] no fill line is printed",
+            countOf(chat, function(line) return has(line, "Fill goes to") end) == 0)
+        check("[6] no row carries a bank hint",
+            rows[1].floorHint == nil and rows[2].floorHint == nil,
+            tostring(rows[2].floorHint))
+    end
+
+    -- ================================================================== 7
+    -- The keep cap keeps its own destination: routing is floor-only.
+    reset()
+    do
+        local chat = {}
+        buildWorld({ [1] = { id = 2589, count = 6 }, [2] = { id = 2589, count = 6 } }, chat)
+        plantSyndicator(function()
+            return spread({ person("Amelia", 0, 0, 0), person("Coppergate", 100, 0, 0) })
+        end, { chars = { "Amelia-Forever-Test", "Coppergate-Forever-Test" } })
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        ns.Judge:SetKeepCount(2589, 6)
+        local rows = clothRows(ns.Judge:Verdicts())
+        check("[7] the cap's surplus still goes to the bank alt",
+            rows[2] and rows[2].to == "Coppergate" and rows[2].sendCount == 6,
+            rows[2] and tostring(rows[2].to))
+        check("[7] ...and a cap row is not a floor row (no floor, no hint)",
+            rows[2] and rows[2].floor == nil and rows[2].floorHint == nil,
+            rows[2] and (tostring(rows[2].floor) .. "/" .. tostring(rows[2].floorHint)))
+        check("[7] the window still reads a bank-only plan",
+            ns.Judge:FillLine(rows) == "Fill goes to the bank alt",
+            ns.Judge:FillLine(rows))
+    end
+
+    -- ================================================================== 8
+    -- One line per plan: a rescan of the same bags prints nothing new.
+    reset()
+    do
+        local chat = {}
+        buildWorld({ [1] = { id = 2589, count = 6 }, [2] = { id = 2589, count = 6 } }, chat)
+        plantSyndicator(function()
+            return spread({ person("Amelia", 0, 0, 0), person("Coppergate", 100, 0, 0) })
+        end, { chars = { "Amelia-Forever-Test", "Coppergate-Forever-Test" } })
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        ns.Judge:SetMinimum(2589, 6)
+        ns.Judge:Verdicts()
+        local first = countOf(chat, function(line) return has(line, "Fill goes to") end)
+        ns.Judge:Verdicts()
+        local second = countOf(chat, function(line) return has(line, "Fill goes to") end)
+        check("[8] the first scan announces the plan once", first == 1, first)
+        check("[8] an identical rescan says nothing again", second == 1, second)
+
+        -- A different plan is announced: the bank alt joins the line.
+        ns.Judge:SetMinimum(2589, 3)
+        ns.Judge:Verdicts()
+        local third = countOf(chat, function(line) return has(line, "Fill goes to") end)
+        check("[8] a changed plan is announced again", third == 2, third)
+    end
+
+    out(("\n%d passed, %d failed"):format(passes, failures))
+    if failures > 0 then error("qm020b failures: " .. failures) end
+end
+
+_G.RUN = run
