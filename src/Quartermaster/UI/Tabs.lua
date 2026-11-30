@@ -1,0 +1,294 @@
+-- UI/Tabs.lua
+-- QM-032: ONE window, three tabs -- ITEMS (the bag-verdicts view the /qm window
+-- always was), SETTINGS and GOLD (the graph). The settings page and the graph used
+-- to be two more top-level windows with their own close buttons; they are page
+-- frames inside QuartermasterFrame now and the window's own X / Escape owns
+-- navigation.
+--
+--   Tabs.Install(frame, headH)  once, at the end of Main:Build(): the tab bar under
+--                               the title band + the three pages
+--   Tabs.Select(key)            "items" | "settings" | "gold": exactly one page shown,
+--                               the page it reveals is repainted
+--   Tabs.Show(key)              build + show the WINDOW, then Select(key): what every
+--                               entry point (/qms, the minimap right-click,
+--                               /qm gold graph, the Settings button) calls
+--   Tabs.Current()              the key on screen ("items" when nothing is installed)
+--
+-- How the pages stack. The ITEMS view is the window's own content (rows, headers,
+-- bulk bar, footer): this card is navigation, it does not move it. The SETTINGS and
+-- GOLD pages are opaque, mouse-enabled frames raised well above everything the
+-- items view draws (frame level +60; the highest item popup is +40) and sized to
+-- the area under the tab bar, so a page both hides the list under it and eats every
+-- click aimed at it. `pages.items` is the matching marker frame: it carries no
+-- children, it is only shown while ITEMS is up, so "exactly one page is shown" is
+-- one rule over all three.
+--
+-- A fresh open always lands on ITEMS: the window's OnHide resets the selection (no
+-- last-tab memory in ns.db). Entry points call Show(key), i.e. Show the window and
+-- then Select(key), in the same Lua call, so the first frame already has the right
+-- tab.
+--
+-- HookScript is not used: the window's OnShow/OnHide are wrapped by hand
+-- (get the old script, set a new one that calls it first) so the harness stub, which
+-- has no HookScript behaviour, drives the very same path the client does.
+--
+-- CreateFrame is a global, not a frame method.
+
+local _, ns = ...
+
+local Tabs = {}
+ns.Tabs = Tabs
+
+local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
+
+Tabs.KEYS = { "items", "settings", "gold" }
+Tabs.LABELS = { items = "ITEMS", settings = "SETTINGS", gold = "GOLD" }
+
+-- Geometry. The window is 620x560 and not resizable (Main's scroll maths is
+-- width-dependent); the pages fill what is left under the title band (HEAD_H = 38,
+-- passed by Main) and the bar, inside the one-pixel outline.
+Tabs.H = 24                  -- the tab bar
+Tabs.WIN_W, Tabs.WIN_H = 620, 560
+Tabs.HEAD_H = 38
+Tabs.PAGE_W = Tabs.WIN_W - 2
+Tabs.PAGE_H = Tabs.WIN_H - Tabs.HEAD_H - Tabs.H - 1
+Tabs.PAGE_LEVEL = 60         -- frame levels above the window
+local TAB_W = 96
+
+local C = {
+    panel      = { 0.051, 0.059, 0.075, 1.00 },
+    ground     = { 0.039, 0.043, 0.055, 1.00 },
+    text       = { 0.957, 0.961, 0.969, 1.00 },
+    textMuted  = { 0.569, 0.584, 0.620, 1.00 },
+    divider    = { 1.000, 1.000, 1.000, 0.08 },
+    hover      = { 1.000, 1.000, 1.000, 0.07 },
+    accent     = { 0.345, 0.651, 1.000, 0.90 },
+}
+if type(ns.Skin) == "table" and type(ns.Skin.T) == "table" then
+    for k, v in pairs(ns.Skin.T) do C[k] = v end
+end
+
+-- Everything kept between calls lives in one table: chunk locals are upvalues for
+-- every function in this file (Lua 5.1 allows 60 per function).
+local S = {
+    frame = nil, bar = nil, pages = {}, buttons = {}, errors = {},
+    current = "items", selects = 0, refreshes = { settings = 0, gold = 0 },
+}
+
+--- A flat WHITE8X8 rectangle. The 4th CreateTexture argument is a draw sublevel,
+--- hard-capped to [-8, 7] on Forever: clamp it here (an over-cap call aborts the
+--- whole Build silently).
+local function Solid(parent, layer, sub, col, alpha)
+    local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil,
+        math.max(-8, math.min(7, sub or 0)))
+    t:SetTexture(WHITE8X8)
+    t:SetVertexColor(col[1], col[2], col[3], alpha or col[4] or 1)
+    return t
+end
+
+--- Colour the tab labels / underlines for the current key.
+local function PaintButtons()
+    for _, key in ipairs(Tabs.KEYS) do
+        local b = S.buttons[key]
+        if b then
+            local on = key == S.current
+            local col = on and C.text or C.textMuted
+            b.label:SetTextColor(col[1], col[2], col[3])
+            if on then b.rule:Show() else b.rule:Hide() end
+            b.__active = on
+        end
+    end
+end
+
+--- Show exactly one page and hide the others. No refresh: this is also what the
+--- window's OnShow / OnHide use.
+local function Apply(key)
+    S.current = key
+    -- hide first, show last: there is never a moment with two pages up. A page
+    -- is only touched when its flag really changes: Hide() on a hidden page must
+    -- not run its OnHide again (the settings page's OnHide closes the debug dump).
+    for _, k in ipairs(Tabs.KEYS) do
+        local p = S.pages[k]
+        if p and k ~= key and p:IsShown() then p:Hide() end
+    end
+    local want = S.pages[key]
+    if want and not want:IsShown() then want:Show() end
+    PaintButtons()
+end
+
+--- Repaint the page a switch just revealed. Each page owns its own repaint; a
+--- missing module only costs that page its refresh, never the switch.
+local function Reveal(key)
+    if key == "settings" then
+        local s = ns.Settings
+        if type(s) == "table" and type(s.RefreshPage) == "function" then
+            S.refreshes.settings = S.refreshes.settings + 1
+            local ok, err = pcall(s.RefreshPage)
+            if not ok then S.errors.settings = tostring(err) end
+        end
+    elseif key == "gold" then
+        local g = ns.GoldGraph
+        if type(g) == "table" and type(g.Draw) == "function" then
+            S.refreshes.gold = S.refreshes.gold + 1
+            local ok, err = pcall(g.Draw)
+            if not ok then S.errors.gold = tostring(err) end
+        end
+    end
+end
+
+--- Switch to `key`. Returns true when that page exists.
+function Tabs.Select(key)
+    if not S.frame or not S.pages[key] then return false end
+    Apply(key)
+    S.selects = S.selects + 1
+    Reveal(key)
+    return true
+end
+
+function Tabs.Current()
+    return S.current
+end
+
+--- Build (once) and show the WINDOW, then land on `key` (default "items").
+--- The entry points all come through here, so "which tab does X open" is one place.
+function Tabs.Show(key)
+    key = key or "items"
+    if not S.frame then
+        local main = ns.Main
+        if type(main) == "table" and type(main.Build) == "function" then
+            local ok, err = pcall(main.Build, main)
+            if not ok then
+                ns.Print("window failed to build: " .. tostring(err))
+                return false
+            end
+        end
+    end
+    local f = S.frame
+    if not f then return false end
+    if not f:IsShown() then f:Show() end
+    return Tabs.Select(key)
+end
+
+--- /qm-style toggle for one tab: closes the window when it is up on `key`,
+--- otherwise opens (or switches) to it.
+function Tabs.Toggle(key)
+    local f = S.frame
+    if f and f:IsShown() and S.current == key then
+        f:Hide()
+        return true
+    end
+    return Tabs.Show(key)
+end
+
+--- Read-only state for /qm debug and the suite. Never builds, selects or draws.
+function Tabs.Info()
+    local shown = {}
+    for _, k in ipairs(Tabs.KEYS) do
+        local p = S.pages[k]
+        shown[k] = p ~= nil and p:IsShown() and true or false
+    end
+    return {
+        built = S.frame ~= nil, current = S.current, shown = shown,
+        selects = S.selects, settingsRefreshes = S.refreshes.settings,
+        goldRefreshes = S.refreshes.gold, errors = S.errors,
+    }
+end
+
+--- One tab button on the bar.
+local function MakeTab(bar, key, index)
+    local b = CreateFrame("Button", nil, bar)
+    b:SetSize(TAB_W, Tabs.H)
+    b:SetPoint("TOPLEFT", bar, "TOPLEFT", 10 + (index - 1) * (TAB_W + 2), 0)
+    local hl = Solid(b, "HIGHLIGHT", 0, C.hover)
+    hl:SetAllPoints(b)
+    b.label = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
+    b.label:SetText(Tabs.LABELS[key])
+    -- the active tab's underline: two pixels of accent along the bar's bottom edge
+    b.rule = Solid(b, "OVERLAY", 2, C.accent)
+    b.rule:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 8, 0)
+    b.rule:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -8, 0)
+    b.rule:SetHeight(2)
+    b.rule:Hide()
+    b.__key = key
+    b:SetScript("OnClick", function() Tabs.Select(key) end)
+    S.buttons[key] = b
+    return b
+end
+
+--- Build the bar and the three pages inside `frame` (Main's window). Called once
+--- at the end of Main:Build(); a second call is a no-op. A page that fails to build
+--- is recorded in `Info().errors` and its tab answers false -- one broken page never
+--- takes the window with it.
+function Tabs.Install(frame, headH)
+    if not frame or S.frame == frame then return S.frame end
+    S.frame = frame
+    headH = tonumber(headH) or Tabs.HEAD_H
+    local level = (frame:GetFrameLevel() or 1)
+
+    -- the bar: under the title band, one panel-coloured strip with a hairline under it
+    local bar = CreateFrame("Frame", nil, frame)
+    bar:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -headH)
+    bar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -1, -headH)
+    bar:SetHeight(Tabs.H)
+    bar:SetFrameLevel(level + 2)
+    bar:EnableMouse(true)
+    local bg = Solid(bar, "BACKGROUND", -7, C.panel)
+    bg:SetAllPoints(bar)
+    local rule = Solid(bar, "BORDER", 1, C.divider)
+    rule:SetPoint("BOTTOMLEFT", bar, "BOTTOMLEFT", 0, 0)
+    rule:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", 0, 0)
+    rule:SetHeight(1)
+    S.bar = bar
+    for i, key in ipairs(Tabs.KEYS) do MakeTab(bar, key, i) end
+
+    -- ITEMS: the marker page (see the header comment)
+    local items = CreateFrame("Frame", nil, frame)
+    items:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -(headH + Tabs.H))
+    items:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, 1)
+    items:SetFrameLevel(level + 1)
+    S.pages.items = items
+
+    -- SETTINGS / GOLD: built by their own modules into a page frame of this window
+    local builders = {
+        settings = function() return ns.Settings and ns.Settings.BuildPage end,
+        gold = function() return ns.GoldGraph and ns.GoldGraph.BuildPage end,
+    }
+    for _, key in ipairs({ "settings", "gold" }) do
+        local build = builders[key]()
+        if type(build) ~= "function" then
+            S.errors[key] = "no page builder"
+        else
+            local pageLevel = level + Tabs.PAGE_LEVEL
+            -- the level goes in with the build (the page's children take theirs from it
+            -- when they are created) and is set again below, as the one owner
+            local ok, page = pcall(build, frame, Tabs.PAGE_W, Tabs.PAGE_H, pageLevel)
+            if ok and type(page) == "table" then
+                page:ClearAllPoints()
+                page:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -(headH + Tabs.H))
+                page:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, 1)
+                page:SetFrameLevel(pageLevel)
+                page:Hide()
+                S.pages[key] = page
+            else
+                S.errors[key] = tostring(page)
+                ns.Print(("%s page failed to build: %s"):format(Tabs.LABELS[key], S.errors[key]))
+            end
+        end
+    end
+
+    -- the window owns navigation: closing it forgets the tab (the next open lands on
+    -- ITEMS), showing it puts the current page back. The old scripts run first.
+    local oldShow, oldHide = frame:GetScript("OnShow"), frame:GetScript("OnHide")
+    frame:SetScript("OnShow", function(self, ...)
+        if oldShow then oldShow(self, ...) end
+        Apply(S.current)
+    end)
+    frame:SetScript("OnHide", function(self, ...)
+        if oldHide then oldHide(self, ...) end
+        Apply("items")
+    end)
+
+    Apply("items")
+    return frame
+end

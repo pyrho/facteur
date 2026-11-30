@@ -23,6 +23,7 @@ const files = [
   'UI/Vendor.lua',
   'UI/Settings.lua',
   'UI/DebugMenu.lua',
+  'UI/Tabs.lua',
   'UI/Main.lua',
   'UI/GoldGraph.lua',
   'UI/Minimap.lua',

@@ -814,12 +814,13 @@ local function run(files)
         check("[7] Copy debug runs the /qm debug dump", ran == 1, ran)
 
         -- QM-014: the Settings button is the one door to the gold column.
-        _G.QuartermasterSettings = nil
+        -- QM-032: and the settings page is a tab of THIS window now, not a second one.
         ns.Settings = ns.Settings or {}
         byLabel[2].__scripts.OnClick(byLabel[2])
-        check("[7] the Settings button opens the settings page, not a second window",
+        check("[7] the Settings button switches this window to the SETTINGS tab, not a second window",
             _G.QuartermasterSettings ~= nil and _G.QuartermasterSettings:IsShown() == true
-            and _G.QuartermasterGold == nil,
+            and _G.QuartermasterGold == nil and ns.Tabs.Current() == "settings"
+            and _G.QuartermasterFrame:IsShown() == true,
             tostring(_G.QuartermasterSettings and _G.QuartermasterSettings:IsShown()))
 
         -- Fill mail keeps its guards: no mailbox -> Mail:Fill's own refusal.

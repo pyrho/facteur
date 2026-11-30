@@ -1,8 +1,10 @@
 -- UI/Settings.lua
 -- The one settings page: who is who (QM-031: the bank alt, the only role left)
 -- and the Gold column (every recorded purse, the account keep-amount and this
--- toon's own). /qms (or /qm s) opens it; /gold opens the same window with the
--- Gold column called out (QM-014).
+-- toon's own). QM-032: it is a PAGE of the one /qm window now (the SETTINGS tab),
+-- built by Settings.BuildPage(parent) from UI/Tabs.lua -- no window of its own, no
+-- close button, no Escape handling. /qms (or /qm s) and the minimap right-click
+-- land on the tab; /gold lands on it with the Gold column called out (QM-014).
 --
 -- Names in this client are "Firstname Lastname" with a space, so every box
 -- has an autocomplete list. THE LIST IS A CHILD OF THIS WINDOW, never a frame
@@ -27,22 +29,23 @@ local boxes = {}
 -- them when money changes, not only when the window is built.
 local ledgerRows, accountBox, toonBox, goldStatus, goldTotal, goldTitle = {}, nil, nil, nil, nil, nil
 
-local FRAME_W, FRAME_H = 700, 620   -- QM-031: size held for the QM-032 tabs card
-local HEAD_H = 38                    -- title band, same height as /qm's
-local FOOT_H = 96                    -- footer band behind the bottom buttons
--- QM-031: one box (the bank alt), no "profession routing is off" note. The
--- box keeps the row it always had so the gold column beside it does not move.
-local ROW_TOP, ROW_STEP = 112, 28
+-- QM-032: the page fills the area under the title band and the tab bar of the
+-- 620x560 window (Tabs.PAGE_W x Tabs.PAGE_H = 618x497); every offset below is
+-- measured from the PAGE's top-left, not the window's.
+local FRAME_W, FRAME_H = 618, 497
+local FOOT_H = 64                    -- footer band behind the bottom button row
+-- QM-031: one box (the bank alt), no "profession routing is off" note.
+local ROW_TOP, ROW_STEP = 76, 28
 local LIST_W, LIST_ROW_H = 210, 20
 local LIST_MAX = 6
 
 -- The Gold column (QM-014): the ledger the deleted /gold window used to draw,
 -- on the same page as who-is-who. Everything here is exact (Gold.BoxMoney):
 -- a purse the player cannot retype is a bug, not a rounding choice.
-local COL_G = 420                    -- gold column's left edge
-local GOLD_TOP = 112                 -- first ledger row, from the window top
+local COL_G = 330                    -- gold column's left edge (QM-032: 618 wide, was 700)
+local GOLD_TOP = 88                  -- first ledger row, from the page top
 local GOLD_STEP = 18
-local GOLD_ROWS = 10                 -- drawn before "+N more"
+local GOLD_ROWS = 8                  -- drawn before "+N more" (was 10: the page is shorter)
 local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
 
 -- ------------------------------------------------------------ name matching
@@ -224,12 +227,12 @@ local function RoleBox(role, label, rowY)
     local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("TOPLEFT", 20, -rowY + 4)
     title:SetJustifyH("LEFT")
-    title:SetWidth(150)
+    title:SetWidth(96)
     title:SetText(label)
 
     local box = CreateFrame("EditBox", "QuartermasterRole_" .. role.key, frame, "InputBoxTemplate")
-    box:SetSize(160, 22)
-    box:SetPoint("TOPLEFT", 175, -rowY)
+    box:SetSize(170, 22)
+    box:SetPoint("TOPLEFT", 122, -rowY)
     box:SetAutoFocus(false)
     box:SetMaxLetters(32)   -- "Firstname Lastname" can run past 24
     box:SetText(Alts:Toon(role.key) or "")
@@ -378,30 +381,31 @@ Settings.RefreshGold = RefreshGold
 --- function so Settings:Build stays under the Lua 5.1 upvalue budget.
 local function BuildGold()
     goldTitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    goldTitle:SetPoint("TOPLEFT", COL_G, -74)
+    goldTitle:SetPoint("TOPLEFT", COL_G, -48)
     goldTitle:SetText("GOLD")
     goldTitle:SetTextColor(0.95, 0.95, 0.97)
     -- QM-013: the same accent underline as WHO IS WHO.
     if ns.Skin then ns.Skin.TitleRule(frame, goldTitle) end
 
-    -- QM-026: the gold-over-time graph, one button away. UI/GoldGraph.lua loads
-    -- AFTER this file (toc order), so the module is read at CLICK time.
+    -- QM-026 / QM-032: the gold-over-time graph is the GOLD tab now; this button
+    -- is the same switch the tab bar carries. UI/Tabs.lua loads before this page is
+    -- built but is read at CLICK time, like every cross-module call here.
     local graphBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
     graphBtn:SetSize(56, 20)
-    graphBtn:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -20, -72)
+    graphBtn:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -20, -46)
     graphBtn:SetText("Graph")
     graphBtn:SetScript("OnClick", function()
-        local graph = ns.GoldGraph
-        if type(graph) == "table" and type(graph.Toggle) == "function" then
-            graph.Toggle()
+        local tabs = ns.Tabs
+        if type(tabs) == "table" and type(tabs.Select) == "function" then
+            tabs.Select("gold")
         else
-            ns.Print("gold graph module not loaded (UI/GoldGraph.lua)")
+            ns.Print("tabs module not loaded (UI/Tabs.lua)")
         end
     end)
     ns.Eui.Button(graphBtn)
 
     local sub = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    sub:SetPoint("TOPLEFT", COL_G, -94)
+    sub:SetPoint("TOPLEFT", COL_G, -68)
     sub:SetText("each character's purse, richest first")
     sub:SetTextColor(0.55, 0.55, 0.55)
 
@@ -483,7 +487,7 @@ local function BuildGold()
     goldStatus:SetTextColor(0.7, 0.7, 0.7)
 
     local foot = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    foot:SetPoint("TOPLEFT", COL_G, -(toonY + 120))
+    foot:SetPoint("TOPLEFT", COL_G, -(toonY + 92))
     foot:SetWidth(FRAME_W - COL_G - 20)
     foot:SetJustifyH("LEFT")
     foot:SetText("nothing is sent until you press Send in the mailbox")
@@ -579,7 +583,7 @@ local function BuildFloors(top)
 
     local clearAll = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
     clearAll:SetSize(80, 18)
-    clearAll:SetPoint("TOPLEFT", 300, -(top - 2))
+    clearAll:SetPoint("TOPLEFT", 205, -(top - 2))
     clearAll:SetText("Clear all")
     clearAll:SetScript("OnClick", function()
         for _, e in ipairs(FloorList()) do ns.Judge:ClearMinimum(e.id) end
@@ -592,23 +596,23 @@ local function BuildFloors(top)
 
     for i = 1, FLOOR_ROWS do
         local row = CreateFrame("Frame", nil, frame)
-        row:SetSize(360, 18)
+        row:SetSize(290, 18)
         row:SetPoint("TOPLEFT", 20, -(top + 24 + (i - 1) * FLOOR_STEP))
         row.name = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         row.name:SetPoint("LEFT", 0, 0)
-        row.name:SetWidth(190)
+        row.name:SetWidth(130)
         row.name:SetJustifyH("LEFT")
         row.name:SetWordWrap(false)
         row.name:SetTextColor(0.9, 0.9, 0.9)
         row.count = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        row.count:SetPoint("LEFT", 200, 0)
+        row.count:SetPoint("LEFT", 138, 0)
         row.count:SetWidth(80)
         row.count:SetJustifyH("LEFT")
         row.count:SetWordWrap(false)
         row.count:SetTextColor(1.0, 0.82, 0.25)
         row.clear = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
         row.clear:SetSize(60, 18)
-        row.clear:SetPoint("LEFT", 290, 0)
+        row.clear:SetPoint("LEFT", 224, 0)
         row.clear:SetText("Clear")
         row.clear:SetScript("OnClick", function() ClearFloor(row) end)
         ns.Eui.Button(row.clear)
@@ -618,7 +622,7 @@ local function BuildFloors(top)
 
     local empty = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     empty:SetPoint("TOPLEFT", 20, -(top + 24))
-    empty:SetWidth(370)
+    empty:SetWidth(280)
     empty:SetJustifyH("LEFT")
     empty:SetText("none set - right-click an item in /qm: Everyone needs at least...")
     empty:SetTextColor(0.55, 0.55, 0.55)
@@ -632,14 +636,17 @@ local function BuildFloors(top)
     floorUI.more = more
 end
 
---- Open the page. `where == "gold"` (/gold) puts the eye on the Gold column:
---- the layout is fixed, so nothing scrolls -- the header takes the accent for a
---- moment and fades back.
+--- Open the page. QM-032: that is the window's SETTINGS tab -- Tabs.Show builds
+--- and shows the window, selects the tab and repaints it. `where == "gold"`
+--- (/gold) puts the eye on the Gold column: the layout is fixed, so nothing
+--- scrolls -- the header takes the accent for a moment and fades back.
 function Settings:Open(where)
-    if not frame then Settings:Build() end
-    frame:Show()
-    RefreshGold()
-    RefreshFloors()
+    local tabs = ns.Tabs
+    if type(tabs) ~= "table" or type(tabs.Show) ~= "function" then
+        ns.Print("tabs module not loaded (UI/Tabs.lua)")
+        return false
+    end
+    if not tabs.Show("settings") then return false end
     if where == "gold" and goldTitle then
         goldTitle:SetTextColor(1.0, 0.82, 0.25)
         if C_Timer and C_Timer.After then
@@ -648,80 +655,90 @@ function Settings:Open(where)
             end)
         end
     end
+    return true
 end
 
+--- Repaint everything on the page that reads saved state: the ledger and keep
+--- boxes, the floors list, the toon chips. Tabs.Select calls it on every switch
+--- to SETTINGS, so a purse or a floor changed while the tab was hidden is current.
+function Settings.RefreshPage()
+    if not frame then return false end
+    RefreshGold()
+    RefreshFloors()
+    if frame.RefreshChips then frame.RefreshChips() end
+    return true
+end
+
+--- The page frame (nil until the window is built). Building the window builds it:
+--- the page has no existence of its own any more.
 function Settings:Build()
     if frame then return frame end
-    frame = CreateFrame("Frame", "QuartermasterSettings", UIParent, "BackdropTemplate")
-    frame:SetSize(FRAME_W, FRAME_H)
-    frame:SetPoint("CENTER")
-    frame:SetMovable(true)
-    frame:EnableMouse(true)
-    frame:SetClampedToScreen(true)
-    frame:SetFrameStrata("DIALOG")
-    frame:SetToplevel(true)
-    frame:RegisterForDrag("LeftButton")
-    frame:SetScript("OnDragStart", function(self) self:StartMoving() end)
-    frame:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    local main = ns.Main
+    if type(main) == "table" and type(main.Build) == "function" then pcall(main.Build, main) end
+    return frame
+end
 
-    -- QM-013: the same black glass, hairline outline, title band, accent rule
-    -- and footer band the /qm window wears, from UI/Skin.lua. Without the skin
-    -- layer the page keeps the plain dialog backdrop it always had.
-    local px = 1
-    if ns.Skin then
-        px = ns.Skin.Px and ns.Skin.Px(frame) or 1
-        ns.Skin.Ground(frame, px)
-        ns.Skin.HeaderBar(frame, HEAD_H, px)
-        ns.Skin.AccentRule(frame, HEAD_H, px)
-        ns.Skin.FooterBar(frame, FOOT_H, px)
-    else
-        frame:SetBackdrop({
-            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-            tile = true, tileSize = 32, edgeSize = 32,
-            insets = { left = 11, right = 12, top = 12, bottom = 11 },
-        })
+--- Build the SETTINGS page into `parent` (the /qm window) and return it. Called
+--- once by Tabs.Install. The page is an opaque, mouse-enabled frame: it hides the
+--- bag list under it and eats the clicks aimed at it. No close button, no drag
+--- handlers, no Escape handling -- the window owns all three.
+function Settings.BuildPage(parent, _, _, pageLevel)
+    if frame then return frame end
+    local window = parent
+    frame = CreateFrame("Frame", "QuartermasterSettings", parent)
+    if pageLevel then frame:SetFrameLevel(pageLevel) end   -- before the children exist
+    frame:SetSize(FRAME_W, FRAME_H)
+    frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 1, -62)
+    frame:EnableMouse(true)
+
+    -- The ground: a flat opaque wash from WHITE8X8 (no backdrop template), so the
+    -- page reads the same with and without the skin layer and the list under it
+    -- never shows through. The footer band behind the button row comes from the
+    -- skin when it is there.
+    local skinT = ns.Skin and ns.Skin.T
+    local ground = frame:CreateTexture(nil, "BACKGROUND", nil, -7)
+    ground:SetTexture(WHITE8X8)
+    local gc = (skinT and skinT.bg) or { 0.039, 0.043, 0.055, 1 }
+    ground:SetVertexColor(gc[1], gc[2], gc[3], 1)
+    ground:SetAllPoints(frame)
+    if ns.Skin and ns.Skin.FooterBar then
+        ns.Skin.FooterBar(frame, FOOT_H, (ns.Skin.Px and ns.Skin.Px(frame)) or 1)
     end
-    frame:SetScript("OnShow", function() ns.Eui.PaintShell(frame) end)
+
+    -- The window's own OnShow paints the EllesmereUI shell (UI/Main.lua); a page
+    -- inside it takes no shell of its own.
     frame:SetScript("OnHide", function()
         HideList()
         for _, box in pairs(boxes) do box:ClearFocus() end
         -- QM-028: the debug copy window is opened from this page's "Copy debug"
-        -- button and is NOT in UISpecialFrames any more (one ESC used to close
-        -- the page, the dump and the /qm window together), so the page owns it:
-        -- hiding the page takes the dump with it. Looked up at hide time --
-        -- Logic/Debug.lua is loaded before this file but builds the window
-        -- lazily, so a nil module at build time is normal.
+        -- button and is NOT in UISpecialFrames (one ESC used to close the page,
+        -- the dump and the /qm window together), so the page owns it WHILE THE
+        -- WINDOW STAYS: leaving the page for another tab takes the dump with it.
+        -- When the whole window closes (its X, Escape) the dump is left alone, as
+        -- QM-028 pinned: one ESC closes the /qm window alone, and the dump has its
+        -- own Close button. (The window's IsShown is already false by the time the
+        -- page's OnHide runs for that case.) Looked up at hide time -- Logic/Debug.lua
+        -- is loaded before this file but builds the window lazily, so a nil module at
+        -- build time is normal.
         local dbg = ns.Debug
-        if type(dbg) == "table" and type(dbg.Hide) == "function" then pcall(dbg.Hide) end
+        if window:IsShown() and type(dbg) == "table" and type(dbg.Hide) == "function" then
+            pcall(dbg.Hide)
+        end
     end)
 
-    -- QM-030: one control, one glyph -- Skin.CloseButton draws the single X
-    -- (ns.CloseButton is the plain fallback for a no-skin build). The old
-    -- UIMenuButtonStretchTemplate + SetText("X") + EUI skin stacked two/three.
-    local close = (ns.Skin and ns.Skin.CloseButton or ns.CloseButton)(frame, 24, -4, -4)
-    close:SetScript("OnClick", function() frame:Hide() end)
-
-    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
-    title:SetPoint("TOP", 0, -14)
-    title:SetText("Quartermaster - Settings")
-    -- QM-013: the version chip on the title band, left of the close button.
-    -- It never takes a click, so a drag on the band still moves the window.
-    if ns.Skin then ns.Skin.VersionChip(frame, close) end
-
     local help = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    help:SetPoint("TOPLEFT", 20, -40)
+    help:SetPoint("TOPLEFT", 20, -8)
     help:SetJustifyH("LEFT")
-    help:SetWidth(COL_G - 40)
+    help:SetWidth(FRAME_W - 40)
     help:SetText("Click a box: the list shows toons you have used here (or type any name). "
         .. "Down/Up cycles, Tab or a click fills it, Enter saves, Esc cancels.")
     help:SetTextColor(0.7, 0.7, 0.7)
 
     -- One page, two columns: who-is-who on the left, gold on the right (QM-014).
-    Hairline(frame, COL_G - 20, -70, 70)
+    Hairline(frame, COL_G - 12, -40, FOOT_H + 4)
 
     local whoTitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    whoTitle:SetPoint("TOPLEFT", 20, -74)
+    whoTitle:SetPoint("TOPLEFT", 20, -48)
     whoTitle:SetText("WHO IS WHO")
     whoTitle:SetTextColor(0.95, 0.95, 0.97)
     -- QM-013: a one-pixel accent underline, the same treatment the /qm section
@@ -756,8 +773,10 @@ function Settings:Build()
     chipsTitle:SetPoint("TOPLEFT", 20, -(y + 22))
     chipsTitle:SetText("Your toons - click one to fill the role box you last clicked")
     chipsTitle:SetTextColor(0.55, 0.55, 0.55)
+    chipsTitle:SetWidth(290)
+    chipsTitle:SetJustifyH("LEFT")
 
-    local chipTop = y + 38
+    local chipTop = y + 52
     local chipButtons = {}
 
     local function RoleLabelFor(key)
@@ -794,13 +813,11 @@ function Settings:Build()
             local chip = chipButtons[i]
             if not chip then
                 chip = CreateFrame("Button", nil, frame)
-                chip:SetSize(185, 18)
-                local rowIndex = math.floor((i - 1) / 2)
-                local column = (i - 1) % 2
-                chip:SetPoint("TOPLEFT", 20 + column * 192, -chipTop - rowIndex * 20)
+                chip:SetSize(280, 18)
+                chip:SetPoint("TOPLEFT", 20, -chipTop - (i - 1) * 20)
                 local text = chip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
                 text:SetPoint("LEFT", 2, 0)
-                text:SetWidth(178)
+                text:SetWidth(274)
                 text:SetJustifyH("LEFT")
                 text:SetWordWrap(false)
                 chip.text = text
@@ -831,32 +848,27 @@ function Settings:Build()
     end
     frame.RefreshChips = RefreshChips
 
-    local shown = frame.GetScript and frame:GetScript("OnShow")
-    frame:SetScript("OnShow", function(self)
-        if shown then shown(self) end
-        RefreshGold()
-        RefreshFloors()
-        RefreshChips()
-    end)
+    -- QM-032: no OnShow here -- Tabs.Select repaints the page (Settings.RefreshPage)
+    -- every time the tab is revealed, which is the one path that runs.
     RefreshGold()
     RefreshChips()
-    -- QM-020c: the "Everyone needs" section sits under the toon chips (the last
-    -- chip row ends at chipTop + 60), clear of the footer band.
-    BuildFloors(chipTop + 68)
+    -- QM-020c: the "Everyone needs" section sits under the toon chips (six chip
+    -- rows end at chipTop + 120), clear of the button row.
+    BuildFloors(chipTop + 130)
     RefreshFloors()
 
     local foot = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    foot:SetPoint("BOTTOM", 0, 18)
+    foot:SetPoint("BOTTOM", 0, 10)
     foot:SetText("Saved account wide - every toon reads the same list.")
     foot:SetTextColor(0.55, 0.55, 0.55)
 
     -- QM-031: "Use this toon's skills" is gone with the profession roles: there
     -- is nothing for the client to detect any more (the bank alt is a decision,
     -- not a skill line).
-    -- Every slash command that mattered, as a button.
+    -- Every slash command that mattered, as a button -- one row along the bottom.
     local clearBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    clearBtn:SetSize(150, 22)
-    clearBtn:SetPoint("BOTTOMLEFT", 20, 40)
+    clearBtn:SetSize(140, 22)
+    clearBtn:SetPoint("BOTTOMLEFT", 20, 30)
     clearBtn:SetText("Clear classifications")
     clearBtn:SetScript("OnClick", function()
         ns.db.overrides = {}
@@ -869,8 +881,8 @@ function Settings:Build()
     -- hides them by default. This is the one switch that says otherwise, and it
     -- is saved account wide like every other setting.
     local questBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    questBtn:SetSize(170, 22)
-    questBtn:SetPoint("BOTTOMLEFT", 20, 68)
+    questBtn:SetSize(150, 22)
+    questBtn:SetPoint("BOTTOMLEFT", 168, 30)
     local function PaintQuest()
         questBtn:SetText("Quest items: " .. (ns.db.showQuestItems and "shown" or "hidden"))
     end
@@ -885,8 +897,8 @@ function Settings:Build()
     -- The full state dump: chat summary + a read-only copy window. The old
     -- autocomplete diagnostics moved to /qm debug settings and /qm debug open.
     local debugBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    debugBtn:SetSize(150, 22)
-    debugBtn:SetPoint("BOTTOMRIGHT", -20, 68)
+    debugBtn:SetSize(100, 22)
+    debugBtn:SetPoint("BOTTOMRIGHT", -20, 30)
     debugBtn:SetText("Copy debug")
     debugBtn:SetScript("OnClick", function()
         if ns.Debug and ns.Debug.Run then ns.Debug.Run() else ns.Print("debug module missing") end
@@ -899,8 +911,8 @@ function Settings:Build()
     -- nothing is touched at load: a missing module says so instead of throwing
     -- while the page is built.
     local diagBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    diagBtn:SetSize(110, 22)
-    diagBtn:SetPoint("BOTTOMRIGHT", -178, 68)
+    diagBtn:SetSize(100, 22)
+    diagBtn:SetPoint("BOTTOMRIGHT", -128, 30)
     diagBtn:SetText("Diagnostics")
     diagBtn:SetScript("OnClick", function(self)
         local menu = ns.DebugMenu
@@ -912,11 +924,10 @@ function Settings:Build()
     end)
     ns.Eui.Button(diagBtn)
 
-    frame:Hide()
     -- QM-028 / the 0.19.5 rule: NOT in UISpecialFrames. CloseSpecialWindows()
-    -- hides EVERY listed shown frame in one pass, so a registered page made one
-    -- ESC at a mailbox close the /qm window and this page together. The page
-    -- closes on its own X button; an edit box's ESC reverts that box only.
+    -- hides EVERY listed shown frame in one pass. QM-032: the page is part of the
+    -- /qm window, which is the one registered frame; an edit box's ESC reverts
+    -- that box only.
     return frame
 end
 
@@ -985,8 +996,9 @@ end
 --- player's click drives.
 function Settings:DebugOpen(roleKey)
     roleKey = roleKey or "bank"
-    if not frame then Settings:Build() end
-    frame:Show()
+    if not (ns.Tabs and ns.Tabs.Show and ns.Tabs.Show("settings")) then
+        return { "settings page could not be opened (window failed to build)" }
+    end
     local box = boxes[roleKey]
     if not box then return { "no box for " .. tostring(roleKey) } end
     local handler = box.GetScript and box:GetScript("OnEditFocusGained")

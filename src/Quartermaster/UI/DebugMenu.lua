@@ -317,8 +317,9 @@ local function Build()
     -- walks the whole list and hides EVERY shown entry -- no early break -- so a
     -- registered popup made one ESC close the /qm window and this together. It
     -- is closed by its own Close button, and while it is up it watches the page
-    -- it was opened from: the page going away (its X, or ESC on the page) takes
-    -- the menu with it, so the popup can never outlive the page that owns it.
+    -- it was opened from: the page going away (another tab, or the /qm window
+    -- closing -- QM-032) takes the menu with it, so the popup can never outlive the
+    -- page that owns it.
     -- An OnUpdate only ticks while the frame is shown, so a closed menu costs
     -- nothing; no hook, so the page's own OnHide stays its own business.
     f:SetScript("OnUpdate", function(self)

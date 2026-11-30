@@ -1,5 +1,5 @@
 # wow_lua_lint, flavor=forever, WOW_ADDON_PATH=C:\Users\black\wow-addons\quartermaster\src
-# files: 19
+# files: 20
 
 ===== Quartermaster/Core/Core.lua =====
 Core.lua: no issues found (WoW Forever (Camelot), 291 lines, 105 calls checked).
@@ -16,14 +16,14 @@ Alts.lua: no issues found (WoW Forever (Camelot), 83 lines, 23 calls checked).
 ===== Quartermaster/Logic/Debug.lua =====
 Debug.lua  [WoW Forever (Camelot)]
 
-  872:15  info    global-frame-name
+  874:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  910:20  info    global-frame-name
+  912:20  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  914:18  info    global-frame-name
+  916:18  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 3 note(s) across 1030 lines.
+0 error(s), 0 warning(s), 3 note(s) across 1032 lines.
 
 ===== Quartermaster/Logic/Disenchant.lua =====
 Disenchant.lua: no issues found (WoW Forever (Camelot), 301 lines, 113 calls checked).
@@ -52,10 +52,10 @@ DebugMenu.lua  [WoW Forever (Camelot)]
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
   282:18  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  324:7  info    onupdate-string-alloc
+  325:7  info    onupdate-string-alloc
       OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
 
-0 error(s), 0 warning(s), 4 note(s) across 392 lines.
+0 error(s), 0 warning(s), 4 note(s) across 393 lines.
 
 ===== Quartermaster/UI/Eui.lua =====
 Eui.lua: no issues found (WoW Forever (Camelot), 118 lines, 35 calls checked).
@@ -63,10 +63,10 @@ Eui.lua: no issues found (WoW Forever (Camelot), 118 lines, 35 calls checked).
 ===== Quartermaster/UI/GoldGraph.lua =====
 GoldGraph.lua  [WoW Forever (Camelot)]
 
-  284:15  info    global-frame-name
+  292:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 1 note(s) across 453 lines.
+0 error(s), 0 warning(s), 1 note(s) across 457 lines.
 
 ===== Quartermaster/UI/Main.lua =====
 Main.lua  [WoW Forever (Camelot)]
@@ -93,18 +93,18 @@ Main.lua  [WoW Forever (Camelot)]
       OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
   2420:13  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  2529:17  info    onupdate-string-alloc
+  2533:17  info    onupdate-string-alloc
       OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
-  2617:17  info    global-frame-name
+  2621:17  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  2693:14  info    global-frame-name
+  2697:14  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  2706:15  info    global-frame-name
+  2710:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  2726:15  info    global-frame-name
+  2730:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 16 note(s) across 3253 lines.
+0 error(s), 0 warning(s), 16 note(s) across 3257 lines.
 
 ===== Quartermaster/UI/Minimap.lua =====
 Minimap.lua  [WoW Forever (Camelot)]
@@ -121,21 +121,24 @@ Minimap.lua  [WoW Forever (Camelot)]
 ===== Quartermaster/UI/Settings.lua =====
 Settings.lua  [WoW Forever (Camelot)]
 
-  113:12  info    global-frame-name
+  116:12  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  230:17  info    global-frame-name
+  233:17  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  421:18  info    global-frame-name
+  425:18  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  455:15  info    global-frame-name
+  459:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  655:13  info    global-frame-name
+  688:13  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 5 note(s) across 1014 lines.
+0 error(s), 0 warning(s), 5 note(s) across 1026 lines.
 
 ===== Quartermaster/UI/Skin.lua =====
 Skin.lua: no issues found (WoW Forever (Camelot), 433 lines, 195 calls checked).
+
+===== Quartermaster/UI/Tabs.lua =====
+Tabs.lua: no issues found (WoW Forever (Camelot), 295 lines, 107 calls checked).
 
 ===== Quartermaster/UI/Vendor.lua =====
 Vendor.lua  [WoW Forever (Camelot)]

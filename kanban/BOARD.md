@@ -24,6 +24,7 @@ The board of record for execution is the Hermes kanban DB (`hermes kanban list`,
 | Done | QM-029 AH category is mailed to the bank alt off the bank alt (tree only, not deployed) | hard | deepseek-v4.1 | t_59fa5258 |
 | Done | QM-030 one control, one glyph: close buttons and the caret (tree only, not deployed) | hard | deepseek-v4.1 | t_d237cc56 |
 | Done | QM-031 who-is-who keeps only the bank alt; professions gone from page and login (tree only) | hard | deepseek-v4.1 | t_76ebaebe |
+| Done | QM-032 tabbed window: ITEMS / SETTINGS / GOLD in one frame (tree only, not deployed) | hard | deepseek-v4.1 | t_f9bd8d00 |
 | Done | QM-020a floor data + Judge + who-is-short | hard | deepseek-v4.1 | t_0822c3d6 |
 | Done | QM-020b surplus routes to the short toon | hard | deepseek-v4.1 | t_083dddf6 |
 | Done | QM-020c floor UI (menu, prompt, hint, settings) | hard | sonnet-5.5 | t_ef3b7506 |

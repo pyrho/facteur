@@ -385,17 +385,24 @@ local function run(files)
         local ns = world(files)
         local now = clock
         ns.Settings:Open()
-        check("[4] nothing is built at load (the frame exists only after Open)", win() == nil)
+        check("[4] the graph is a PAGE of the one window: built with it, hidden until its tab is picked (QM-032)",
+            win() ~= nil and win():IsShown() == false and ns.Tabs.Current() == "settings"
+            and rawget(win(), "__parent") == _G.QuartermasterFrame,
+            tostring(ns.Tabs.Current()) .. "/" .. tostring(win() and rawget(win(), "__parent")))
+        local mainWin = _G.QuartermasterFrame
 
         -- slash, player path
         local slash = _G.SlashCmdList.QUARTERMASTER
         local okS = pcall(slash, "gold graph")
-        check("[4] /qm gold graph opens the window", okS and win() ~= nil and win():IsShown() == true)
+        check("[4] /qm gold graph opens the window on the GOLD tab",
+            okS and win() ~= nil and win():IsShown() == true and mainWin:IsShown() == true
+            and ns.Tabs.Current() == "gold", tostring(ns.Tabs.Current()))
         pcall(slash, "gold graph")
-        check("[4] ...and the same line closes it again", win():IsShown() == false)
+        check("[4] ...and the same line closes the window again (the graph has no window of its own)",
+            win():IsShown() == false and mainWin:IsShown() == false)
         pcall(slash, "GOLD GRAPH")
-        check("[4] ...case does not matter", win():IsShown() == true)
-        win():Hide()
+        check("[4] ...case does not matter", win():IsShown() == true and ns.Tabs.Current() == "gold")
+        mainWin:Hide()
 
         -- the passthrough keeps /qm gold alive (positive control for the hook)
         for i in pairs(chat) do chat[i] = nil end
@@ -405,16 +412,19 @@ local function run(files)
             has(ledger, "gold across 2 toon(s)") and win():IsShown() == false, ledger)
 
         -- settings button, player path
+        ns.Settings:Open()
         local btn = buttonIn(_G.QuartermasterSettings, "Graph")
         check("[4] the settings page carries a Graph button", btn ~= nil)
         local okB = press(btn)
-        check("[4] ...and pressing it opens the graph", okB and win():IsShown() == true)
+        check("[4] ...and pressing it switches to the GOLD tab", okB and win():IsShown() == true
+            and _G.QuartermasterSettings:IsShown() == false and ns.Tabs.Current() == "gold")
         press(btn)
-        check("[4] ...pressing it again closes it", win():IsShown() == false)
+        check("[4] ...pressing it again keeps GOLD up (a switch, not a toggle; the window closes on its own X)",
+            win():IsShown() == true and mainWin:IsShown() == true)
 
         -- empty state (< 2 samples)
         ns.db.goldHistory = { { t = now, total = 12345600, chars = 2 } }
-        win():Show()
+        ns.Tabs.Select("gold")
         local emptyFS, emptyText = findText(win(), "Not enough history yet")
         check("[4] one sample = the empty state, with the card's text",
             emptyFS and has(emptyText, "Not enough history yet - one sample every 15 minutes.")
@@ -423,11 +433,11 @@ local function run(files)
         check("[4] ...and draws no bars", #drawnBars() == 0, #drawnBars())
         local _, footEmpty = findText(win(), "1 sample")
         check("[4] ...the footer counts the lone sample", footEmpty == "1 sample", tostring(footEmpty))
-        win():Hide()
+        ns.Tabs.Select("items")
 
         -- data: 30 hourly rows
         seedUi(ns, now)
-        win():Show()
+        ns.Tabs.Select("gold")
         local bars = drawnBars()
         check("[4] 30 hourly rows in 7d draw 30 bars", #bars == 30, #bars)
         local mono, nonneg = true, true
@@ -497,7 +507,7 @@ local function run(files)
         press(chipFor(win(), "30d"))
         local bigBars = drawnBars()
         check("[4] 200 rows are bucketed to at most MAX_BARS bars",
-            #bigBars == ns.GoldGraph.MAX_BARS and #bigBars <= 56, #bigBars)
+            #bigBars == ns.GoldGraph.MAX_BARS and #bigBars <= 89, #bigBars)   -- QM-032: 56 -> 89 (the page is 618 wide: floor(536/6))
         for i in pairs(tipLines) do tipLines[i] = nil end
         bigBars[#bigBars].hit.__scripts.OnEnter(bigBars[#bigBars].hit)
         check("[4] ...the last bar is still the last value (and says it merges samples)",

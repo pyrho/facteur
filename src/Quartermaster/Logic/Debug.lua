@@ -482,8 +482,10 @@ local function Frames()
         local ok, shown = pcall(function() return mm:IsShown() end)
         minimap = (ok and shown) and "yes" or "hidden"
     end
-    return { ("main=%s settings=%s minimap=%s esc=%d"):format(
-        Shown("QuartermasterFrame"), Shown("QuartermasterSettings"), minimap, esc) }
+    local tab = (type(ns.Tabs) == "table" and type(ns.Tabs.Current) == "function")
+        and ns.Tabs.Current() or "-"
+    return { ("main=%s settings=%s tab=%s minimap=%s esc=%d"):format(
+        Shown("QuartermasterFrame"), Shown("QuartermasterSettings"), tostring(tab), minimap, esc) }
 end
 
 local function Overrides()

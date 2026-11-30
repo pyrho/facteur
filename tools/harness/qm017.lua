@@ -367,11 +367,13 @@ local function run(files)
         check("[4] the content is as tall as the last line + 4px",
             (rawget(_G.QuartermasterScrollContent, "__h") or 0) == math.max(ey + 4, 100),
             tostring(rawget(_G.QuartermasterScrollContent, "__h")) .. " vs " .. tostring(ey + 4))
-        check("[4] the scroll starts below the filter row with room (LIST_TOP = 38+26+32+4)",
+        check("[4] the scroll starts below the tab bar, the filter row and room (LIST_TOP = 38+tab bar+26+32+4)",
             (function()
                 local p = rawget(_G.QuartermasterScrollFrame, "__pts") or {}
                 p = p[1]
-                return p and p[1] == "TOPLEFT" and p[5] == -100
+                -- QM-032: re-pinned from -100; the tab bar (ns.Tabs.H, read live) now
+                -- sits between the title band and the summary line
+                return p and p[1] == "TOPLEFT" and p[5] == -(100 + ns.Tabs.H)
             end)(), tostring((rawget(_G.QuartermasterScrollFrame, "__pts") or {})[1] and (rawget(_G.QuartermasterScrollFrame, "__pts") or {})[1][5]))
     end
 

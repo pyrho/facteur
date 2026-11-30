@@ -75,7 +75,7 @@ local CHIP_W, CHIP_H = 44, 18
 local ROW_GAP = 2
 local HEAD_GAP = 4
 local SECTION_GAP = 8
-local LIST_TOP = HEAD_H + SUM_H + FILTER_H + 4
+local LIST_TOP = HEAD_H + SUM_H + FILTER_H + 4 + ns.Tabs.H   -- QM-032: the tab bar sits under the title band
 -- QM-018: how often the cursor poll asks what is on the cursor (16001 has no
 -- cursor event), in seconds.
 local DROP_POLL = 0.1
@@ -2489,6 +2489,10 @@ function Main:Build()
     Main.BuildBulkBar(px)
     Main.BuildFooter(px)
     Main.BuildDropTargets()
+    -- QM-032: the tab bar and the SETTINGS / GOLD pages. Last, so every page is
+    -- raised above everything the list built (and the window's OnShow / OnHide,
+    -- set above, are the ones Tabs wraps).
+    ns.Tabs.Install(frame, HEAD_H)
 
     frame:Hide()
     ns.EscClose("QuartermasterFrame")
@@ -2597,8 +2601,8 @@ function Main.BuildHeader()
 
     -- Summary bar: one live line under the title (written by Render).
     summaryFS = frame:CreateFontString("QuartermasterSummary", "OVERLAY", "GameFontNormalSmall")
-    summaryFS:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -(HEAD_H + 7))
-    summaryFS:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16, -(HEAD_H + 7))
+    summaryFS:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -(HEAD_H + ns.Tabs.H + 7))
+    summaryFS:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16, -(HEAD_H + ns.Tabs.H + 7))
     summaryFS:SetHeight(SUM_H - 8)
     summaryFS:SetJustifyH("LEFT")
     summaryFS:SetWordWrap(false)
@@ -2613,7 +2617,7 @@ end
 function Main.BuildFilterRow(px)
     -- Filter row: one name box (live, no Enter needed) + five chips that mute a
     -- group. Muting dims a verdict and files it under "Muted"; it never hides.
-    local filterTop = -(HEAD_H + SUM_H + 4)
+    local filterTop = -(HEAD_H + ns.Tabs.H + SUM_H + 4)
     filterBox = CreateFrame("EditBox", "QuartermasterFilterBox", frame)
     filterBox:SetSize(180, 22)
     filterBox:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, filterTop)

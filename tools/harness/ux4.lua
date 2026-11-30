@@ -808,22 +808,28 @@ local function run(files)
         local ns = openWindow(files, BAGS, { roles = ROLES })
 
         ns.Settings:Open()
-        local pageClose = closeOf(_G.QuartermasterSettings)
-        local fs0, tex0, skin0 = glyphs(pageClose)
-        check("[12] the settings page close button draws one X, no template glyph",
-            pageClose ~= nil and fs0 == 1 and tex0 == 0 and skin0 == nil,
-            ("fontstrings=%d textures=%d skinned=%s"):format(fs0, tex0, tostring(skin0)))
-        check("[12] ...and the button itself has no text (the old SetText X)",
-            pageClose ~= nil and rawget(pageClose, "__text") == "",
-            pageClose and tostring(rawget(pageClose, "__text")))
-        check("[12] ...and its click still closes the page", (function()
-            local ok, err = pcall(pageClose.__scripts.OnClick, pageClose)
-            return ok and _G.QuartermasterSettings:IsShown() == false, err
-        end)())
+        -- QM-032: the settings page and the gold graph are PAGES of the /qm window:
+        -- neither carries a close button of its own any more (the window's X and
+        -- Escape own navigation), so there is nothing on them to double.
+        check("[12] the settings page has no close button of its own (QM-032: the window's X closes it)",
+            closeOf(_G.QuartermasterSettings) == nil)
+        check("[12] the gold graph page has no close button of its own",
+            closeOf(_G.QuartermasterGoldGraph) == nil)
+        check("[12] ...positive control: the helper still finds a close button where one exists (the diagnostics menu)",
+            (function()
+                ns.DebugMenu.Popup(nil)
+                local found = closeOf(_G.QuartermasterDebugMenu)
+                _G.QuartermasterDebugMenu:Hide()
+                return found ~= nil
+            end)())
+        check("[12] ...and closing the window takes the settings page with it",
+            (function()
+                _G.QuartermasterFrame:Hide()
+                return _G.QuartermasterSettings:IsShown() == false
+                    and ns.Tabs.Current() == "items"
+            end)())
 
         check("[12] the gold graph opens", ns.GoldGraph.Open() == true)
-        checkClose("[12] gold graph", _G.QuartermasterGoldGraph, _G.QuartermasterGoldGraph)
-
         ns.DebugMenu.Popup(nil)
         check("[12] the diagnostics menu opens", _G.QuartermasterDebugMenu ~= nil
             and _G.QuartermasterDebugMenu:IsShown() == true)
@@ -869,10 +875,10 @@ local function run(files)
     do
         local ns = openWindow(files, BAGS, { roles = ROLES, eui = true })
         check("[12] (EUI fixture: the addon registered a skin callback)", type(euiSkin) == "function")
-        ns.Settings:Open()
-        local btn = closeOf(_G.QuartermasterSettings)
+        ns.DebugMenu.Popup(nil)
+        local btn = closeOf(_G.QuartermasterDebugMenu)
         local fs, tex, skinned = glyphs(btn)
-        check("[12] EUI present, skin not painted yet: our X is the only glyph",
+        check("[12] EUI present, skin not painted yet: our X is the only glyph (on the diagnostics menu, QM-032)",
             btn ~= nil and fs == 1 and tex == 0 and skinned == nil,
             ("fontstrings=%d textures=%d skinned=%s"):format(fs, tex, tostring(skinned)))
         if type(euiSkin) == "function" then
@@ -882,9 +888,9 @@ local function run(files)
         check("[12] skin painted: the house glyph replaces ours (one texture, our X stepped aside)",
             fs2 == 1 and tex2 == 1 and skinned2 == true,
             ("fontstrings=%d textures=%d skinned=%s"):format(fs2, tex2, tostring(skinned2)))
-        check("[12] ...and the button still closes the page", (function()
+        check("[12] ...and the button still closes the menu", (function()
             local ok, err = pcall(btn.__scripts.OnClick, btn)
-            return ok and _G.QuartermasterSettings:IsShown() == false, err
+            return ok and _G.QuartermasterDebugMenu:IsShown() == false, err
         end)())
     end
 

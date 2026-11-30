@@ -23,12 +23,13 @@
 --       is not left hidden by it.
 --   [6] READ-ONLY: no click rescans the bags and none moves the ns.Call error
 --       counters; no clipboard call happens on show (a restricted call).
---   [7] the popup works with the /qm window hidden, and it neither hides nor
---       opens the settings page or the vendor panel around it.
---   [8] QM-027 ESC rule: UISpecialFrames carries the /qm window and NOT the
---       diagnostics menu; the popup's own Close button still closes it; hiding
---       the settings page (its X, or ESC in game) takes the menu with it, and
---       the button still reopens it afterwards.
+--   [7]  the popup does not move the window, the tab or any other frame of ours
+--        (QM-032: the settings page is a tab of the /qm window, so the menu can no
+--        longer be used with the window hidden).
+--   [8]  QM-027 ESC rule: UISpecialFrames carries the /qm window and NOT the
+--        diagnostics menu; the popup's own Close button still closes it; the page
+--        going away (another tab, or the whole window closing) takes the menu with
+--        it, and the button still reopens it afterwards.
 
 unpack = unpack or table.unpack
 
@@ -220,10 +221,10 @@ local function run(files)
         check("[1] the settings page finished building", _G.QuartermasterSettings ~= nil)
         local btn = diagButton()
         check("[1] the settings page has a Diagnostics button", btn ~= nil)
-        check("[1] ...and it sits in the footer band, right of the left column",
+        check("[1] ...and it sits in the footer band, right of the left column (QM-032: one button row, bottom right)",
             btn ~= nil and type(rawget(btn, "__pts")) == "table" and (function()
                 local p = rawget(btn, "__pts")[1]
-                return p and p[1] == "BOTTOMRIGHT" and p[2] == -178 and p[3] == 68
+                return p and p[1] == "BOTTOMRIGHT" and p[2] == -128 and p[3] == 30
             end)())
 
         check("[1] nothing is built before the player presses it (lazy, no load hunk)",
@@ -364,7 +365,7 @@ local function run(files)
             ns.Print == realPrint)
 
         -- A main window the player already had up must not be left hidden.
-        ns.Main:Toggle()
+        -- (QM-032: Settings:Open put it up already -- the page lives inside it.)
         check("[5] (the /qm window is up before the self-test)", _G.QuartermasterFrame:IsShown() == true)
         press(menuButton("Self-test"))
         check("[5] ...and Self-test leaves it up, not hidden by /qm test's own Hide",
@@ -404,18 +405,20 @@ local function run(files)
         ns.Scan.All = realAll
     end
 
-    -- ============== 7 independent of the main window
+    -- ============== 7 a click on the menu changes nothing else
+    -- QM-032: the settings page is a tab of the /qm window, so the menu can no
+    -- longer be used with the window hidden; what stays pinned is that neither
+    -- the menu nor Dump moves the window, the tab or any other frame of ours.
     do
         local ns = openSettings(files)
-        ns.Main:Toggle()
-        check("[7] (the /qm window is up)", _G.QuartermasterFrame:IsShown() == true)
-        _G.QuartermasterFrame:Hide()
+        check("[7] (the /qm window is up on the SETTINGS tab)",
+            _G.QuartermasterFrame:IsShown() == true and ns.Tabs.Current() == "settings")
         local ok, err = press(diagButton())
-        check("[7] the menu opens with the /qm window hidden", ok and menu():IsShown() == true, err)
+        check("[7] the menu opens from the page", ok and menu():IsShown() == true, err)
         local okD = press(menuButton("Dump"))
         check("[7] ...and Dump still renders", okD and has(boxText(), "=== Quartermaster "))
-        check("[7] ...and it did not show the /qm window behind the player's back",
-            _G.QuartermasterFrame:IsShown() == false)
+        check("[7] ...and it moved neither the window nor the tab",
+            _G.QuartermasterFrame:IsShown() == true and ns.Tabs.Current() == "settings")
         check("[7] the settings page keeps its own place", _G.QuartermasterSettings:IsShown() == true)
 
         -- Nothing else of ours may be opened or hidden by it. (This world has
@@ -426,16 +429,15 @@ local function run(files)
         press(diagButton())
         check("[7] no vendor panel is built or hidden by it",
             _G.QuartermasterVendorPanel == vp)
-        check("[7] closing the menu leaves the settings page up",
+        check("[7] reopening the menu leaves the settings page up",
             menu():IsShown() == true and _G.QuartermasterSettings:IsShown() == true)
     end
 
     -- ============== 8 QM-027: the ESC rule and the popup's own close paths
     do
         local ns = openSettings(files)
-        ns.Main:Toggle()            -- builds the /qm window (its ESC entry)
-        check("[8] (the /qm window is built)", _G.QuartermasterFrame ~= nil)
-        _G.QuartermasterFrame:Hide()
+        check("[8] (the /qm window is built and up)", _G.QuartermasterFrame ~= nil
+            and _G.QuartermasterFrame:IsShown() == true)
 
         press(diagButton())
         local esc = escList()
@@ -452,8 +454,9 @@ local function run(files)
         check("[8] ...and pressing it closes the menu", okX and menu():IsShown() == false, errX)
 
         -- (b) the page that opened it never leaves it behind. The popup watches
-        -- the page it came from: hiding the page (its X here; ESC in game hides
-        -- the same frame) closes the menu on the next client tick.
+        -- the page it came from: the page going away (another tab, or the window
+        -- closing -- ESC in game hides that same frame) closes the menu on the
+        -- next client tick.
         press(diagButton())
         check("[8] (reopened from the settings button)", menu():IsShown() == true)
         local tick = menu():GetScript("OnUpdate")
@@ -461,11 +464,8 @@ local function run(files)
         if type(tick) == "function" then tick(menu(), 0.05) end
         check("[8] ...and stays put while the page is up", menu():IsShown() == true)
 
-        local pageClose = closeButtonIn(_G.QuartermasterSettings)
-        check("[8] (the settings page has its own Close button)", pageClose ~= nil)
-        local okP, errP = press(pageClose)
-        check("[8] (the settings page is hidden)", okP
-            and _G.QuartermasterSettings:IsShown() == false, errP)
+        check("[8] (the settings page is a tab: switching to ITEMS hides it)",
+            ns.Tabs.Select("items") and _G.QuartermasterSettings:IsShown() == false)
         if type(tick) == "function" then tick(menu(), 0.05) end   -- one client frame
         check("[8] hiding the settings page hides the diagnostics menu with it",
             menu():IsShown() == false, "menu still up after the page closed")
@@ -475,14 +475,19 @@ local function run(files)
         press(diagButton())
         check("[8] ...and the button still reopens it after that",
             menu():IsShown() == true)
+
+        -- the same watch when the WHOLE window goes (ESC / its X)
+        _G.QuartermasterFrame:Hide()
+        if type(tick) == "function" then tick(menu(), 0.05) end
+        check("[8] closing the window hides the diagnostics menu too (the page went with it)",
+            menu():IsShown() == false and _G.QuartermasterSettings:IsShown() == false)
     end
 
     -- ============== 9 QM-028: one ESC closes the /qm window ALONE
     do
         local ns = openSettings(files)
-        ns.Main:Toggle()                -- builds the /qm window (its ESC entry)
-        check("[9] (the /qm window is built)", _G.QuartermasterFrame ~= nil)
-        _G.QuartermasterFrame:Hide()
+        check("[9] (the /qm window is built and up)", _G.QuartermasterFrame ~= nil
+            and _G.QuartermasterFrame:IsShown() == true)
 
         -- The dump the player opens from this page ("Copy debug").
         local copyDebug
@@ -504,9 +509,8 @@ local function run(files)
 
         -- The client's own CloseSpecialWindows(): walk the whole list and hide
         -- EVERY shown entry (no early break). A registered page or dump would be
-        -- hidden here, which is exactly the bug this card fixes. The window is
-        -- up for the walk: that is the ESC the player presses at the mailbox.
-        _G.QuartermasterFrame:Show()
+        -- hidden here, which is exactly the bug QM-028 fixed. The window is up
+        -- for the walk: that is the ESC the player presses at the mailbox.
         local hiddenByEsc = {}
         for _, name in ipairs(_G.UISpecialFrames or {}) do
             local f = rawget(_G, name)
@@ -518,14 +522,18 @@ local function run(files)
         check("[9] one ESC hides the /qm window",
             #hiddenByEsc == 1 and hiddenByEsc[1] == "QuartermasterFrame",
             table.concat(hiddenByEsc, ","))
-        check("[9] ...and leaves the settings page up", _G.QuartermasterSettings:IsShown() == true)
-        check("[9] ...and leaves the debug dump up", dbgWin ~= nil and dbgWin:IsShown() == true)
+        check("[9] ...the settings page goes with it (it is a page of that window)",
+            _G.QuartermasterSettings:IsShown() == false and ns.Tabs.Current() == "items")
+        check("[9] ...and leaves the debug dump up (QM-028: the dump is its own window)",
+            dbgWin ~= nil and dbgWin:IsShown() == true)
 
-        -- The page that opened the dump owns it: its X takes the dump with it.
-        local pageClose = closeButtonIn(_G.QuartermasterSettings)
-        check("[9] (the settings page has its Close button)", pageClose ~= nil)
-        local okP, errP = press(pageClose)
-        check("[9] closing the settings page does not error", okP, errP)
+        -- The page that opened the dump owns it while the window stays: leaving
+        -- the page for another tab takes the dump with it.
+        ns.Settings:Open()
+        check("[9] (the window is back up on SETTINGS, the dump still up)",
+            _G.QuartermasterSettings:IsShown() == true and dbgWin:IsShown() == true)
+        local okP = ns.Tabs.Select("items")
+        check("[9] switching to another tab does not error", okP == true)
         check("[9] the page is hidden", _G.QuartermasterSettings:IsShown() == false)
         check("[9] ...and the debug dump goes with it (it belongs to that page)",
             dbgWin ~= nil and dbgWin:IsShown() == false, "dump still up after the page closed")

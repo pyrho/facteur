@@ -451,21 +451,23 @@ local function run(files)
     check("[13] the settings page is built", sx ~= nil)
     if sx then
         pcall(ns.Settings.Open, ns.Settings, "gold")   -- the player's own entry
-        check("[13] the page carries the window ground",
-            sx.__qmGround ~= nil and same(rawget(sx.__qmGround, "__vc"), T.bg))
-        local hb = sx.__qmHeaderBar
-        check("[13] the page carries the same 38px title band",
-            hb ~= nil and same(rawget(hb, "__vc"), T.panel) and rawget(hb, "__h") == 37,
-            hb and rawget(hb, "__h"))
-        local ar = sx.__qmAccentRule
-        check("[13] the band is closed by the accent rule",
-            ar ~= nil and same(rawget(ar, "__vc"), T.accentRule) and rawget(ar, "__h") == 1)
+        -- QM-032: the page is INSIDE the /qm window, so the band, the accent rule and
+        -- the version chip are the window's own (one of each, not two). What the page
+        -- carries itself is an opaque ground (it has to hide the list under it) and the
+        -- footer band behind its button row.
+        check("[13] the page carries an OPAQUE window-ground wash (alpha 1: the list must not show through)",
+            textureIn(sx, { T.bg[1], T.bg[2], T.bg[3], 1 }) ~= nil)
+        local mainWin = _G.QuartermasterFrame
+        check("[13] the page draws no title band, accent rule or version chip of its own (QM-032: the window's are above it)",
+            sx.__qmHeaderBar == nil and sx.__qmAccentRule == nil and sx.__qmVersionChip == nil
+            and sx.__qmGround == nil)
+        check("[13] ...positive control: the window still carries its title band, rule and version chip",
+            mainWin.__qmHeaderBar ~= nil and mainWin.__qmVersionChip ~= nil
+            and text(mainWin.__qmVersionChip.label) == "v" .. ns.version,
+            mainWin.__qmVersionChip and text(mainWin.__qmVersionChip.label))
         local fb = sx.__qmFooterBar
         check("[13] the page carries a footer band",
             fb ~= nil and same(rawget(fb, "__vc"), T.footer))
-        local vc = sx.__qmVersionChip
-        check("[13] the page's version chip reads v + the version",
-            vc ~= nil and text(vc.label) == "v" .. ns.version, vc and text(vc.label))
         local who = findText(sx, "WHO IS WHO")
         check("[13] WHO IS WHO carries the accent underline",
             who ~= nil and who.__qmUnderline ~= nil
@@ -475,10 +477,12 @@ local function run(files)
         check("[13] GOLD carries the accent underline",
             gilt ~= nil and gilt.__qmUnderline ~= nil)
         -- QM-031: the "profession routing is off" note and the six profession
-        -- boxes are gone. The size is held at 700x620 for the QM-032 tabs card,
-        -- so the gold column and the footer do not move in the meantime.
-        check("[13] the page keeps its 700x620 (held for the QM-032 tabs card)",
-            rawget(sx, "__size")[1] == 700 and rawget(sx, "__size")[2] == 620,
+        -- boxes are gone. QM-032: the page is 618x497, what is left of the 620x560
+        -- window under the 38px band and the 24px tab bar (and inside its outline).
+        check("[13] the page is 618x497 (Tabs.PAGE_W x PAGE_H) inside the window",
+            rawget(sx, "__size")[1] == ns.Tabs.PAGE_W and rawget(sx, "__size")[2] == ns.Tabs.PAGE_H
+            and ns.Tabs.PAGE_W == 618 and ns.Tabs.PAGE_H == 497
+            and rawget(sx, "__parent") == mainWin,
             tostring(rawget(sx, "__size")[1]) .. "x" .. tostring(rawget(sx, "__size")[2]))
         local note = findText(sx, "Profession routing is off")
         check("[13] QM-031: the profession-routing note is gone", note == nil, note and text(note))

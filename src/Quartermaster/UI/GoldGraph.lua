@@ -1,8 +1,11 @@
 -- UI/GoldGraph.lua
--- QM-026: the account's total gold over time, as a bar graph in its own window.
+-- QM-026: the account's total gold over time, as a bar graph. QM-032: it is the
+-- GOLD tab of the one /qm window now -- GoldGraph.BuildPage(parent) is called by
+-- UI/Tabs.lua and builds into the window; there is no frame of its own, no close
+-- button and no Escape handling (the window owns all three).
 --
---   /qm gold graph      open / close it
---   Graph button        on the settings page, in the Gold column
+--   /qm gold graph      open the window on the GOLD tab / close it from there
+--   Graph button        on the settings page, in the Gold column: switches the tab
 --
 -- The numbers come from Logic/Gold.lua (Gold.History / Gold.Bucket): this file
 -- only draws them. One bar per bucket, every bar a flat WHITE8X8 rectangle --
@@ -10,9 +13,10 @@
 -- needed for a slanted stroke, which a bar chart does not have, so there is no
 -- SetRotation anywhere in here.
 --
--- Same shape as UI/Vendor.lua and UI/DebugMenu.lua: its own frame, its own
--- event frame, NO hunk in UI/Main.lua (so no upvalue risk there). The window is
--- NOT registered for ESC: it closes on its X button and on /qm gold graph.
+-- Same shape as UI/Vendor.lua and UI/DebugMenu.lua: its own event frame and NO
+-- hunk in UI/Main.lua (so no upvalue risk there). It redraws when the tab is
+-- revealed (Tabs.Select calls GoldGraph.Draw) and on a range click; there is no
+-- OnUpdate loop.
 --
 -- The axis is NOT zero-based: the lowest bar on screen is the minimum and the
 -- tallest the maximum (labelled at the left), because an account that moves
@@ -49,7 +53,7 @@ if ns.Skin and type(ns.Skin.T) == "table" then
     for k, v in pairs(ns.Skin.T) do C[k] = v end
 end
 
-local W, H = 420, 220
+local W, H = 618, 497                 -- QM-032: the page under the title band + tab bar
 local HEAD_H, FOOT_H = 30, 24
 local PAD = 10
 local CHIP_W, CHIP_H, CHIP_GAP = 38, 18, 4
@@ -280,29 +284,27 @@ local function MakeChip(parent, key, x)
     return chip
 end
 
-local function Build()
-    local f = CreateFrame("Frame", "QuartermasterGoldGraph", UIParent)
+--- Build the GOLD page into `parent` (the /qm window) and return it. Called once
+--- by Tabs.Install. An opaque, mouse-enabled frame: it hides the bag list under it
+--- and eats the clicks aimed at it. No drag handlers, no close button.
+function GoldGraph.BuildPage(parent, _, _, pageLevel)
+    if S.frame then return S.frame end
+    local f = CreateFrame("Frame", "QuartermasterGoldGraph", parent)
+    if pageLevel then f:SetFrameLevel(pageLevel) end   -- before the children exist
     S.frame = f
     f:SetSize(W, H)
-    f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
-    f:SetFrameStrata("DIALOG")
-    f:SetToplevel(true)
-    f:SetMovable(true)
+    f:SetPoint("TOPLEFT", parent, "TOPLEFT", 1, -62)
     f:EnableMouse(true)
-    f:SetClampedToScreen(true)
-    f:RegisterForDrag("LeftButton")
-    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
-    f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
 
-    if ns.Skin then
-        Skin("Ground", f, nil, C.bg)
-        Skin("HeaderBar", f, HEAD_H)
-        Skin("AccentRule", f, HEAD_H)
-        Skin("FooterBar", f, FOOT_H)
-    else
-        local ground = Solid(f, "BACKGROUND", -7, C.bg)
-        ground:SetAllPoints(f)
-    end
+    -- the ground is opaque on purpose (see Tabs.lua); the window's own band and
+    -- outline already frame the page
+    local ground = Solid(f, "BACKGROUND", -7, C.bg, 1)
+    ground:SetAllPoints(f)
+    local rule = Solid(f, "BORDER", 1, C.divider)
+    rule:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -HEAD_H)
+    rule:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, -HEAD_H)
+    rule:SetHeight(1)
+    Skin("FooterBar", f, FOOT_H)
 
     local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -9)
@@ -314,11 +316,7 @@ local function Build()
     S.current:SetJustifyH("LEFT")
     S.current:SetTextColor(1.0, 0.82, 0.25)
 
-    -- QM-030: one control, one glyph (see Skin.CloseButton).
-    local close = (ns.Skin and ns.Skin.CloseButton or ns.CloseButton)(f, 20, -4, -5)
-    close:SetScript("OnClick", function() f:Hide() end)
-
-    -- range chips, right-aligned under the title band: 7d | 30d | all
+    -- range chips, right-aligned under the header rule: 7d | 30d | all
     local order = ns.Gold.RANGE_ORDER
     for i = #order, 1, -1 do
         MakeChip(f, order[i], -(PAD + (#order - i) * (CHIP_W + CHIP_GAP)))
@@ -359,39 +357,45 @@ local function Build()
     S.footer:SetWordWrap(false)
     Tint(S.footer, C.textMuted)
 
-    -- Rebuilt on show and on a range click; there is no OnUpdate loop.
-    f:SetScript("OnShow", function()
-        if ns.Eui and ns.Eui.PaintShell then ns.Eui.PaintShell(f) end
-        GoldGraph.Draw()
-    end)
+    -- Redrawn by Tabs.Select when the tab is revealed and on a range click; there
+    -- is no OnUpdate loop and no OnShow draw (one path, no double paint).
     f:SetScript("OnHide", function() GameTooltip:Hide() end)
-    f:Hide()
     return f
 end
 
---- Build on first use; a Build error is reported, never thrown at a click.
+--- Open the window on the GOLD tab. A build error is reported by Tabs, never
+--- thrown at a click.
 function GoldGraph.Open()
-    if not S.frame then
-        local ok, err = pcall(Build)
-        if not ok then
-            S.frame = nil
-            S.lastError = tostring(err)
-            ns.Print("gold graph failed to build: " .. S.lastError)
-            return false
-        end
+    local tabs = ns.Tabs
+    if type(tabs) ~= "table" or type(tabs.Show) ~= "function" then
+        S.lastError = "tabs module not loaded"
+        ns.Print("gold graph failed to open: " .. S.lastError)
+        return false
     end
-    if not S.frame:IsShown() then S.frame:Show() else GoldGraph.Draw() end
+    local ok = tabs.Show("gold")
+    if not ok then
+        S.lastError = S.lastError or "the GOLD page did not build"
+        return false
+    end
     return true
 end
 
+--- Leave the GOLD tab (back to ITEMS); the window itself stays up.
 function GoldGraph.Close()
-    if S.frame and S.frame:IsShown() then S.frame:Hide() end
+    local tabs = ns.Tabs
+    if type(tabs) == "table" and tabs.Current and tabs.Current() == "gold" then
+        tabs.Select("items")
+    end
 end
 
---- /qm gold graph and the settings button: open it, or close it when it is up.
+--- /qm gold graph: open the window on GOLD, or close the window when it is
+--- already showing GOLD.
 function GoldGraph.Toggle()
-    if S.frame and S.frame:IsShown() then S.frame:Hide(); return true end
-    return GoldGraph.Open()
+    local tabs = ns.Tabs
+    if type(tabs) ~= "table" or type(tabs.Toggle) ~= "function" then
+        return GoldGraph.Open()
+    end
+    return tabs.Toggle("gold")
 end
 
 --- Read-only state for /qm debug. Never builds, draws or samples.
