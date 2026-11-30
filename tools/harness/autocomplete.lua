@@ -423,6 +423,23 @@ local function run(files)
     ns.db.goldKeep = 0
     ns.db.goldKeepToon = nil
 
+    -- QM-048: the gold target box, saved the same way (drive Enter, read the
+    -- SAVE, not the text the handler just typed).
+    local targetBox = _G.QuartermasterGoldTarget
+    check("ui: settings gold target box exists", targetBox ~= nil)
+    if targetBox then
+        targetBox:SetText("12g 50s")
+        targetBox.__scripts.OnEnterPressed(targetBox)
+        check("ui: the target box saves 12g 50s as 125000 copper", ns.db.goldTarget == 125000,
+            tostring(ns.db.goldTarget))
+        check("ui: ...and the reader answers it", ns.Gold.Target() == 125000,
+            tostring(ns.Gold.Target()))
+        targetBox:SetText("")
+        targetBox.__scripts.OnEnterPressed(targetBox)
+        check("ui: an empty target box turns the line off",
+            ns.Gold.Target() == 0 and ns.db.goldTarget == 0, tostring(ns.db.goldTarget))
+    end
+
     -- --------------------------------------------------------------- debug
     local report = ns.Settings:DebugReport()
     check("debug report has lines", type(report) == "table" and #report >= 4, #report)

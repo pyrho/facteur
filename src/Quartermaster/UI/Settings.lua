@@ -28,9 +28,9 @@ local Alts, Professions = ns.Alts, ns.Professions
 local Settings = {}
 local frame
 local boxes = {}
--- The Gold column's two inputs (QM-014). File scope so RefreshGold can refill
--- them when money changes, not only when the window is built.
-local accountBox, toonBox, goldTitle = nil, nil, nil
+-- The Gold column's three inputs (QM-014, QM-048). File scope so RefreshGold can
+-- refill them when money changes, not only when the window is built.
+local accountBox, toonBox, goldTargetBox, goldTitle = nil, nil, nil, nil
 
 -- QM-032: the page fills the area under the title band and the tab bar of the
 -- 620x560 window (Tabs.PAGE_W x Tabs.PAGE_H = 618x497); every offset below is
@@ -313,6 +313,11 @@ local function RefreshGold()
     if toonBox then
         toonBox:SetText(toon and ns.Gold.BoxMoney(toon) or "")
     end
+    -- QM-048: the chart target, shown exactly the way it is retyped (BoxMoney).
+    local target = ns.Gold.Target and ns.Gold.Target() or 0
+    if goldTargetBox then
+        goldTargetBox:SetText(target > 0 and ns.Gold.BoxMoney(target) or "")
+    end
 end
 Settings.RefreshGold = RefreshGold
 
@@ -413,6 +418,66 @@ local function BuildGold()
     toonHint:SetPoint("LEFT", toonBox, "RIGHT", 8, 0)
     toonHint:SetText("blank = the account amount")
     ns.PaintText(toonHint, ns.Ink("textMuted"))
+
+    -- QM-048: the chart's gold target -- a reference line, not a rule: nothing
+    -- here keeps, mails or moves money. A third row in the same column, one
+    -- GOLD_ROW_STEP below the toon row (y 180), so the page geometry is the same
+    -- rhythm and still clears the footer band (top at 433 of 497).
+    local targetY = toonY + GOLD_ROW_STEP
+    local targetLabel = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    targetLabel:SetPoint("TOPLEFT", COL_G, -targetY)
+    targetLabel:SetText("Gold target")
+    ns.PaintText(targetLabel, ns.Ink("text"))
+
+    goldTargetBox = CreateFrame("EditBox", "QuartermasterGoldTarget", frame, "InputBoxTemplate")
+    goldTargetBox:SetSize(100, 22)
+    goldTargetBox:SetPoint("TOPLEFT", COL_G, -(targetY + 16))
+    goldTargetBox:SetAutoFocus(false)
+    goldTargetBox:SetMaxLetters(12)
+    -- QM-048: one commit path for Enter AND focus loss (the page's own saving
+    -- pattern). A value that parses saves; junk is refused with the same chat
+    -- line. A focus loss writes nothing when the amount did not change, so
+    -- Enter's own ClearFocus cannot save twice or print twice.
+    local function CommitTarget(self, speak)
+        local copper = ns.Gold.ParseMoney(self:GetText())
+        local saved = ns.Gold.Target and ns.Gold.Target() or 0
+        if copper == nil then
+            if speak then
+                ns.Print("couldn't read that amount - type 20, 12g 50s, 150s20c or 1c")
+            end
+            RefreshGold()
+            return
+        end
+        if copper ~= saved then
+            ns.Gold.SetTarget(self:GetText())
+            if speak then
+                ns.Print(copper > 0
+                    and ("gold target %s on the chart"):format(ns.Gold.BoxMoney(copper))
+                    or "gold target cleared")
+            end
+        end
+        RefreshGold()
+    end
+    goldTargetBox:SetScript("OnEnterPressed", function(self)
+        CommitTarget(self, true)
+        self:ClearFocus()
+    end)
+    goldTargetBox:SetScript("OnEscapePressed", function(self)
+        self:ClearFocus()
+        RefreshGold()
+    end)
+    goldTargetBox:SetScript("OnEditFocusLost", function(self)
+        CommitTarget(self, false)
+    end)
+    ns.Eui.EditBox(goldTargetBox)
+
+    -- the hint sits UNDER the box: "drawn on the gold chart as a dotted line" is
+    -- too wide for the right of a 100px box at COL_G (it would clip at 618).
+    -- Grey .53 (textMuted): it explains a feature, it is not a .41 tag.
+    local targetHint = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    targetHint:SetPoint("TOPLEFT", goldTargetBox, "BOTTOMLEFT", 0, -4)
+    targetHint:SetText("drawn on the gold chart as a dotted line")
+    ns.PaintText(targetHint, ns.Ink("textMuted"))
 end
 
 -- ------------------------------------------------- QM-020c: Everyone needs

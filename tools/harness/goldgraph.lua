@@ -134,10 +134,14 @@ local function wrapWidget(w)
         return t
     end
     -- QM-039: text colours (the footnote's .41 step) are read back too
+    -- QM-048: and a fontstring's anchor, which is how the target label's side
+    -- (above/below the line) is asserted.
     local cfs = w.CreateFontString
     w.CreateFontString = function(self, ...)
         local fs = cfs(self, ...)
         fs.SetTextColor = function(s, r, g, b, a) rawset(s, "__tc", { r, g, b, a }) end
+        fs.SetPoint = function(s, ...) rawset(s, "__pt", { ... }) end
+        fs.ClearAllPoints = function(s) rawset(s, "__pt", nil) end
         return fs
     end
     w.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
@@ -1960,6 +1964,316 @@ local function run(files)
             ns.Gold.Record == nil and ns.Gold.Ledger == nil)
         check("[18] ...while the read path it does expose writes nothing",
             type(ns.Gold.Snapshot) == "function" and ns.db.gold == nil)
+    end
+
+    -- ============================ [19] QM-048: the gold-target reference line
+    do
+        local ns = world(files)
+        local GG = ns.GoldGraph
+        local now = clock
+
+        --- every texture under `f`, recursively (the stub keeps __children)
+        local function allTextures(f, acc)
+            acc = acc or {}
+            for _, kid in ipairs(rawget(f, "__children") or {}) do
+                if rawget(kid, "__kind") == "Texture" then acc[#acc + 1] = kid end
+                allTextures(kid, acc)
+            end
+            return acc
+        end
+        --- the dash pool as it was DRAWN: 1px-tall textures anchored on the plot
+        local function drawnDashes(f)
+            local list = {}
+            for _, tex in ipairs(allTextures(f)) do
+                local sz = rawget(tex, "__size") or {}
+                local pt = rawget(tex, "__pt") or {}
+                if sz[2] == 1 and (sz[1] == 1 or sz[1] == 2) and pt[4] ~= nil then
+                    list[#list + 1] = tex
+                end
+            end
+            table.sort(list, function(a, b)
+                return (rawget(a, "__pt")[4] or 0) < (rawget(b, "__pt")[4] or 0)
+            end)
+            return list
+        end
+        local function shownDashes(f)
+            local list = {}
+            for _, tex in ipairs(drawnDashes(f)) do
+                if rawget(tex, "__shown") ~= false then list[#list + 1] = tex end
+            end
+            return list
+        end
+        --- the on-screen "target ..." label (nil when hidden, even though its
+        --- last text is still there -- a hidden fontstring is not a label)
+        local function shownLabel(f)
+            for _, t in ipairs(texts(f)) do
+                if type(t.text) == "string" and t.text:find("^target ") ~= nil
+                    and rawget(t.fs, "__shown") ~= false then
+                    return t.fs, t.text
+                end
+            end
+        end
+        --- n hourly rows rising from `from` to `to` copper
+        local function series(from, to, n)
+            local rows = {}
+            for i = 1, n do
+                rows[i] = { t = now - (n - i) * HOUR, chars = 2,
+                    total = math.floor(from + (to - from) * (i - 1) / (n - 1)) }
+            end
+            return rows
+        end
+
+        -- ---- OFF: no target at all (the chart as it was before the feature)
+        ns.db.goldHistory = series(150000, 190000, 10)   -- 15g .. 19g
+        ns.Settings:Open()
+        ns.Tabs.Select("gold")
+        local page = win()
+        local base = GG.Model("7d", now)
+        local baseTex = #allTextures(page)
+        local baseHeights = {}
+        for i, h in ipairs(base.heights) do baseHeights[i] = h end
+        check("[19] no target: the model has none and the ceiling keeps the 2% pad",
+            base.target == nil and base.targetY == nil
+            and math.abs(base.ceiling - 190000 * 1.02) < 1e-6,
+            tostring(base.target) .. "/" .. tostring(base.ceiling))
+        check("[19] no target: no dash and no label is on screen",
+            #shownDashes(page) == 0 and shownLabel(page) == nil,
+            #shownDashes(page))
+
+        -- ---- A: the card's case -- target 12g 50s under a 15g..19g series
+        ns.db.goldTarget = 125000
+        ns.Tabs.Select("items")
+        ns.Tabs.Select("gold")
+        local m1 = GG.Model("7d", now)
+        local floor1, ceil1 = m1.floor, m1.ceiling
+        check("[19] in scale: target 125000 / data 150k-190k -> floor 147,000, ceiling = max(hi,target) = 190,000",
+            floor1 == 150000 * 0.98 and ceil1 == 190000, tostring(floor1) .. "/" .. tostring(ceil1))
+        local d1 = shownDashes(page)
+        check("[19] ...the line is drawn: ceil(536/5) = 108 dashes (2px on, 3px off)",
+            #d1 == GG.DASH_COUNT and GG.DASH_COUNT == 108, #d1 .. "/" .. GG.DASH_COUNT)
+        local wantY1 = GG.TargetY(125000, floor1, ceil1, GG.PLOT_H, GG.MIN_BAR_H, false)
+        check("[19] ...at the bar formula's y for that pair (below the floor -> clamped to the floor's sliver)",
+            m1.targetY == 2 and wantY1 == 2 and 125000 < floor1, tostring(m1.targetY))
+        local pitchOk, yOk, widthOk = true, true, true
+        for i, tex in ipairs(d1) do
+            local pt, sz = rawget(tex, "__pt") or {}, rawget(tex, "__size") or {}
+            local wantW = math.min(2, GG.PLOT_W - (i - 1) * GG.DASH_PITCH)
+            if pt[4] ~= (i - 1) * GG.DASH_PITCH then pitchOk = false end
+            if pt[5] ~= 2 then yOk = false end
+            if sz[1] ~= wantW or sz[2] ~= 1 then widthOk = false end
+        end
+        check("[19] ...every dash on that y, on a 5px pitch, 2px wide and 1px tall", pitchOk and yOk and widthOk,
+            tostring(d1[1] and d1[1].__pt and d1[1].__pt[4]) .. "/" .. tostring(d1[2] and d1[2].__pt and d1[2].__pt[4]))
+        local vc1 = rawget(d1[1] or {}, "__vc") or {}
+        check("[19] ...in the dim text step (.53), not a bar step and not .41",
+            math.abs((vc1[4] or -1) - 0.53) < 1e-9
+            and math.abs(vc1[4] - ns.Skin.TextAlpha("dim")) < 1e-9
+            and vc1[1] == 1 and vc1[2] == 1 and vc1[3] == 1,
+            tostring(vc1[4]))
+        local fs1, text1 = shownLabel(page)
+        check("[19] ...with a right-aligned label reading 'target 12g 50s'",
+            fs1 ~= nil and text1 == "target 12g 50s", tostring(text1))
+        local pt1 = fs1 and rawget(fs1, "__pt") or {}
+        check("[19] ...held inside the plot (right edge -6, the box the page gave it)",
+            pt1[1] == "BOTTOMRIGHT" and pt1[4] == -6 and fs1:GetWidth() == 160,
+            tostring(pt1[1]) .. "@" .. tostring(pt1[4]))
+        local tc1 = fs1 and rawget(fs1, "__tc") or {}
+        check("[19] ...in the same dim colour as the dashes", math.abs((tc1[4] or -1) - 0.53) < 1e-9,
+            tostring(tc1[4]))
+
+        -- ---- B: a target INSIDE the data -- line mid-plot, label above it
+        ns.db.goldTarget = 170000                     -- 17g, between 15g and 19g
+        ns.Tabs.Select("items")
+        ns.Tabs.Select("gold")
+        local m2 = GG.Model("7d", now)
+        local wantY2 = 2 + (170000 - m2.floor) / (m2.ceiling - m2.floor) * (GG.PLOT_H - 2)
+        check("[19] mid-plot target: ceiling is still the data maximum (190,000)",
+            m2.ceiling == 190000 and m2.targetY == wantY2 and wantY2 > 100 and wantY2 < GG.PLOT_H - 20,
+            tostring(m2.ceiling) .. "/" .. tostring(m2.targetY))
+        local d2 = shownDashes(page)
+        local fsB, textB = shownLabel(page)
+        check("[19] ...the line moved to exactly that y and the label stays above it",
+            #d2 == 108 and d2[1].__pt[5] == wantY2
+            and textB ~= nil and textB:find("target 17g", 1, true) ~= nil,
+            tostring(d2[1] and d2[1].__pt and d2[1].__pt[5]) .. "/" .. tostring(wantY2))
+        check("[19] ...anchored BOTTOMRIGHT (above the line), never over the ceiling label",
+            rawget(fsB or {}, "__pt") and fsB.__pt[1] == "BOTTOMRIGHT", tostring(fsB and fsB.__pt and fsB.__pt[1]))
+
+        -- ---- C: a target above the data but inside 2x -- it pulls the ceiling
+        ns.db.goldTarget = 250000                     -- 25g > 19g, < 38g
+        ns.Tabs.Select("items")
+        ns.Tabs.Select("gold")
+        local m3 = GG.Model("7d", now)
+        check("[19] a target above the data pulls the ceiling up to it (25g > 19g -> ceiling 250,000)",
+            m3.ceiling == 250000 and m3.target == 250000 and m3.targetPinned == false,
+            tostring(m3.ceiling) .. "/" .. tostring(m3.targetPinned))
+        check("[19] ...so the line sits on the plot's top edge, not above it", m3.targetY == GG.PLOT_H,
+            tostring(m3.targetY))
+        check("[19] ...and the bars are measured on that same pair (tallest = ceiling's share)", (function()
+            local top = 2 + (190000 - m3.floor) / (m3.ceiling - m3.floor) * (GG.PLOT_H - 2)
+            return math.abs(m3.heights[10] - top) < 1e-6
+        end)(), tostring(m3.heights[10]))
+        local fs3 = shownLabel(page)
+        check("[19] ...the label flips UNDER the line when it is that close to the top",
+            fs3 ~= nil and rawget(fs3, "__pt")[1] == "TOPRIGHT", tostring(fs3 and fs3.__pt and fs3.__pt[1]))
+
+        -- ---- D: 900g pinned -- the chart must not be flattened
+        ns.db.goldTarget = 9000000                    -- 900g, > 2 x 19g
+        ns.Tabs.Select("items")
+        ns.Tabs.Select("gold")
+        local m4 = GG.Model("7d", now)
+        check("[19] pinned: 900g over a 19g maximum keeps the DATA scale (ceiling 193,800)",
+            m4.targetPinned == true and math.abs(m4.ceiling - 190000 * 1.02) < 1e-6, tostring(m4.ceiling))
+        check("[19] ...the line is pinned to the top edge", m4.targetY == GG.PLOT_H, tostring(m4.targetY))
+        local same = #m4.heights == #baseHeights
+        for i = 1, #baseHeights do
+            if m4.heights[i] ~= baseHeights[i] then same = false end
+        end
+        check("[19] ...the bars keep exactly their no-target heights", same,
+            tostring(m4.heights[10]) .. " vs " .. tostring(baseHeights[10]))
+        local fs4, text4 = shownLabel(page)
+        check("[19] ...the label says it is above the scale: 'target 900g ↑'",
+            fs4 ~= nil and text4 == "target 900g ↑", tostring(text4))
+        local d4 = shownDashes(page)
+        check("[19] ...the dashed rule itself stays inside the plot (top pixel row, 282)",
+            #d4 == 108 and d4[1].__pt[5] == GG.PLOT_H - 1, tostring(d4[1] and d4[1].__pt and d4[1].__pt[5]))
+
+        -- ---- E: both axis modes position from their OWN floor/ceiling pair
+        ns.db.goldTarget = 170000
+        ns.Tabs.Select("items")
+        ns.Tabs.Select("gold")
+        local minM = GG.Model("7d", now)
+        press(chipFor(page, "0"))
+        local zeroM = GG.Model("7d", now)
+        check("[19] the two modes give different y for the same target (the floors differ)",
+            minM.floor == 147000 and zeroM.floor == 0 and minM.targetY ~= zeroM.targetY,
+            tostring(minM.targetY) .. " vs " .. tostring(zeroM.targetY))
+        check("[19] ...each computed from ITS OWN pair, the pair the bars use", (function()
+            local ym = 2 + (170000 - minM.floor) / (minM.ceiling - minM.floor) * (GG.PLOT_H - 2)
+            local yz = 2 + (170000 - zeroM.floor) / (zeroM.ceiling - zeroM.floor) * (GG.PLOT_H - 2)
+            local barm = 2 + (190000 - zeroM.floor) / (zeroM.ceiling - zeroM.floor) * (GG.PLOT_H - 2)
+            return minM.targetY == ym and zeroM.targetY == yz
+                and math.abs(zeroM.heights[10] - barm) < 1e-6
+        end)(), tostring(zeroM.targetY))
+        local dz = shownDashes(page)
+        check("[19] ...and the drawn line follows the switch (zero mode's y)", #dz == 108
+            and dz[1].__pt[5] == zeroM.targetY, tostring(dz[1] and dz[1].__pt and dz[1].__pt[5]))
+        press(chipFor(page, "MIN"))
+
+        -- ---- F: the pool never grows (pool count + the page's whole texture set)
+        local pool0 = GG.Info().dashes
+        local tex0 = #allTextures(page)
+        ns.Tabs.Select("items")
+        ns.Tabs.Select("gold")                        -- a redraw on reveal
+        press(chipFor(page, "30d"))                   -- a range change
+        press(chipFor(page, "0"))                     -- an axis toggle
+        press(chipFor(page, "MIN"))
+        press(chipFor(page, "7d"))
+        ns.Tabs.Select("gold")                        -- and one more reveal
+        check("[19] the dash pool is created once: ceil(536/5) textures, unchanged by redraw/range/axis",
+            pool0 == 108 and GG.Info().dashes == 108, tostring(pool0) .. "/" .. tostring(GG.Info().dashes))
+        check("[19] ...and no texture was created after the page was built", #allTextures(page) == tex0,
+            #allTextures(page) .. " vs " .. tex0)
+
+        -- ---- G: the off states draw nothing (0, empty history, no source)
+        for i in pairs(chat) do chat[i] = nil end
+        ns.db.goldTarget = 0
+        ns.Tabs.Select("items")
+        ns.Tabs.Select("gold")
+        local m0 = GG.Model("7d", now)
+        check("[19] target 0 is 'no target': no line, no label, the chart of before",
+            m0.target == nil and #shownDashes(page) == 0 and shownLabel(page) == nil
+            and math.abs(m0.ceiling - 190000 * 1.02) < 1e-6, tostring(m0.target))
+        local sameZero = #m0.heights == #baseHeights
+        for i = 1, #baseHeights do
+            if m0.heights[i] ~= baseHeights[i] then sameZero = false end
+        end
+        check("[19] ...and every bar is byte-identical to the run before the target existed", sameZero)
+
+        ns.db.goldTarget = 125000
+        ns.db.goldHistory = { { t = now, total = 150000, chars = 1 } }   -- one sample
+        ns.Tabs.Select("items")
+        ns.Tabs.Select("gold")
+        check("[19] the empty-history state draws no line even with a target set",
+            #shownDashes(page) == 0 and shownLabel(page) == nil
+            and findText(page, "Not enough history") ~= nil, #shownDashes(page))
+
+        ns.db.goldHistory = series(150000, 190000, 10)
+        override("Syndicator", nil)
+        ns.Tabs.Select("items")
+        ns.Tabs.Select("gold")
+        check("[19] the absent-Syndicator state draws no line either (no source, no reference)",
+            #shownDashes(page) == 0 and shownLabel(page) == nil
+            and findText(page, GG.NO_SYND_TEXT) ~= nil, #shownDashes(page))
+
+        -- ---- H: the SETTING -- the row, its words, its colour, its save path
+        local ns2 = world(files)
+        ns2.Settings:Open("gold")
+        local settingsPage = _G.QuartermasterSettings
+        local box = _G.QuartermasterGoldTarget
+        check("[19] settings: the GOLD column carries a 'Gold target' box", box ~= nil
+            and rawget(box, "__parent") == settingsPage)
+        local labelFS, labelText = findText(settingsPage, "Gold target")
+        check("[19] ...under a label that says exactly that", labelText == "Gold target", tostring(labelText))
+        local hintFS, hintText = findText(settingsPage, "dotted line")
+        check("[19] ...and a hint saying what it does: 'drawn on the gold chart as a dotted line'",
+            hintText == "drawn on the gold chart as a dotted line", tostring(hintText))
+        local hintTC = hintFS and rawget(hintFS, "__tc") or {}
+        check("[19] ...in the .53 grey, not the .41 tag step",
+            math.abs((hintTC[4] or -1) - 0.53) < 1e-9 and math.abs((hintTC[4] or -1) - 0.41) > 0.05,
+            tostring(hintTC[4]))
+        local lp, bp, hp = labelFS and rawget(labelFS, "__pt") or nil,
+            rawget(box, "__pt") or nil, hintFS and rawget(hintFS, "__pt") or nil
+        check("[19] ...laid out label -> box -> hint, and clear of the footer band", (function()
+            if type(lp) ~= "table" or type(bp) ~= "table" or type(hp) ~= "table" then return false end
+            local ly, by = lp[3], bp[3]
+            local hintBottom = by - 22 - 4 - (hintFS:GetHeight() or 12)
+            return ly == -180 and by == -196 and hp[1] == "TOPLEFT" and hp[2] == box
+                and hintBottom > -433 and (hintFS:GetStringWidth() + 330) <= 608
+        end)(), tostring(lp and lp[3]) .. "/" .. tostring(bp and bp[3]) .. "/" .. tostring(hintFS and hintFS:GetStringWidth()))
+
+        local function enter(text)
+            box:SetText(text)
+            box.__scripts.OnEnterPressed(box)
+        end
+        enter("12g 50s")
+        check("[19] typing '12g 50s' and pressing Enter saves 125000 copper", ns2.db.goldTarget == 125000,
+            tostring(ns2.db.goldTarget))
+        check("[19] ...and the reader answers it", ns2.Gold.Target() == 125000, tostring(ns2.Gold.Target()))
+        check("[19] ...and the box shows it back in its own shape", box:GetText() == "12g 50s", box:GetText())
+        enter("lots")
+        check("[19] junk in the box keeps the saved target", ns2.db.goldTarget == 125000,
+            tostring(ns2.db.goldTarget))
+        check("[19] ...and explains itself in chat",
+            table.concat(chat, "|"):find("couldn't read that amount", 1, true) ~= nil,
+            table.concat(chat, "|"))
+        enter("")                                       -- empty clears it
+        check("[19] an empty box clears the target (no line left anywhere)", ns2.db.goldTarget == 0
+            and ns2.Gold.Target() == 0 and box:GetText() == "", tostring(ns2.db.goldTarget))
+        check("[19] ...saying so in chat",
+            table.concat(chat, "|"):find("gold target cleared", 1, true) ~= nil, table.concat(chat, "|"))
+
+        -- the card's other save path: focus loss, no Enter
+        box:SetText("150s")
+        box.__scripts.OnEditFocusLost(box)
+        check("[19] leaving the box (focus loss) saves 150s = 15000 copper, shown as '1g 50s'",
+            ns2.db.goldTarget == 15000 and box:GetText() == "1g 50s",
+            tostring(ns2.db.goldTarget) .. "/" .. tostring(box:GetText()))
+
+        -- a /reload: the saved key comes back as an ordinary read of the DB
+        local saved = 125000
+        enter("12g 50s")
+        saved = ns2.db.goldTarget
+        local ns3 = world(files)
+        ns3.db.goldTarget = saved                     -- QuartermasterDB after the reload
+        ns3.db.goldHistory = series(150000, 190000, 10)
+        ns3.Settings:Open("gold")
+        check("[19] after a reload: the box rebuilds as '12g 50s' and the reader still answers 125000",
+            _G.QuartermasterGoldTarget:GetText() == "12g 50s" and ns3.Gold.Target() == 125000,
+            tostring(_G.QuartermasterGoldTarget:GetText()) .. "/" .. tostring(ns3.Gold.Target()))
+        ns3.Tabs.Select("gold")
+        check("[19] ...and the chart comes up with the line already drawn",
+            #shownDashes(win()) == 108 and shownLabel(win()) ~= nil, #shownDashes(win()))
     end
 
     out((("\n%d passed, %d failure(s)"):format(passes, failures)))

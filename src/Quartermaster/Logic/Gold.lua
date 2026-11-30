@@ -121,6 +121,27 @@ function Gold.SetToonKeep(text)
     return copper
 end
 
+--- QM-048: the gold target drawn on the chart, in copper (0 = not set). It is a
+--- reference mark only -- no verdict, no routing, no mail rule and no keep rule
+--- reads it. nil / 0 / absent all mean "no target", never "a target of zero".
+function Gold.Target()
+    if type(ns.db) ~= "table" then return 0 end
+    local copper = tonumber(ns.db.goldTarget)
+    if copper and copper > 0 then return copper end
+    return 0
+end
+
+--- Set the chart target from a typed string ("12g 50s", "150s", "20"). Returns
+--- copper, or nil when the text could not be read. Empty or 0 clears it.
+function Gold.SetTarget(text)
+    local copper = Gold.ParseMoney(text)
+    if copper == nil then return nil end
+    if copper < 0 then copper = 0 end
+    if type(ns.db) ~= "table" then return nil end
+    ns.db.goldTarget = copper
+    return copper
+end
+
 --- What this character is carrying over the keep-amount.
 --- Returns excess, carried, keep (all copper).
 function Gold.Excess()

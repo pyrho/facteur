@@ -96,6 +96,18 @@ local MIN_BAR_H = 2                  -- the lowest bar is still a visible sliver
 local SWATCH = 8                     -- QM-044: the tooltip's colour chip, px
 local SLOT_MIN, SLOT_MAX = 6, 16     -- px per bar slot (bar + 1px gap)
 local MAX_BARS = math.floor(PLOT_W / SLOT_MIN)
+-- QM-048: the gold-target reference line. One dash is 2px on, 3px off (a 5px
+-- pitch), so the pool is one texture per pitch across the plot -- created once
+-- in BuildPage and only shown/hidden after that. A redraw never creates one.
+local DASH_ON, DASH_OFF = 2, 3
+local DASH_PITCH = DASH_ON + DASH_OFF
+local DASH_COUNT = math.ceil(PLOT_W / DASH_PITCH)
+local TARGET_FLIP = 12               -- px: closer than this to an edge, the label flips
+
+GoldGraph.DASH_ON, GoldGraph.DASH_OFF = DASH_ON, DASH_OFF
+GoldGraph.DASH_PITCH = DASH_PITCH
+GoldGraph.DASH_COUNT = DASH_COUNT
+GoldGraph.TARGET_FLIP = TARGET_FLIP
 
 GoldGraph.MAX_BARS = MAX_BARS
 GoldGraph.PLOT_H = PLOT_H
@@ -157,15 +169,55 @@ end
 --- A series with no span (every value equal, or every purse zero) would divide
 --- by zero, so the ceiling always ends at least one gold above its floor --
 --- in BOTH modes -- and Heights can divide without a second guard.
-function GoldGraph.Scale(lo, hi, mode)
+--- QM-048: `target` (copper, optional) raises the ceiling to max(hi, target)
+--- when the chart can show it, so the dotted reference line lands inside the
+--- plot. A target more than twice the data maximum is NOT followed (that would
+--- flatten the chart): the data ceiling stays and the line is pinned instead.
+function GoldGraph.Scale(lo, hi, mode, target)
     local axis = (mode == "zero") and "zero" or "min"
     lo, hi = tonumber(lo), tonumber(hi)
     if not lo or not hi then return 0, 0, axis end
     if hi < lo then lo, hi = hi, lo end
     local floor = (axis == "zero") and 0 or lo * (1 - GoldGraph.AXIS_PAD)
     local ceiling = hi * (1 + GoldGraph.AXIS_PAD)
+    target = tonumber(target) or 0
+    if target > 0 and not GoldGraph.TargetPinned(target, hi) then
+        ceiling = math.max(hi, target)
+    end
     if ceiling <= floor then ceiling = floor + GoldGraph.FLAT_PAD end
     return floor, ceiling, axis
+end
+
+--- QM-048: is the target so far above the data (more than twice the series
+--- maximum) that scaling the axis up to it would flatten the chart? Then the
+--- data scale stays and the line is pinned to the plot's top edge.
+function GoldGraph.TargetPinned(target, hi)
+    target, hi = tonumber(target), tonumber(hi)
+    if not target or not hi or target <= 0 then return false end
+    return target > 2 * hi
+end
+
+--- QM-048: where the target line sits, in px from the plot's bottom, from the
+--- SAME floor/ceiling pair the bars are drawn with (no second scale). A pinned
+--- target sits on the top edge. nil when there is no usable pair.
+function GoldGraph.TargetY(target, floor, ceiling, plotH, minH, pinned)
+    plotH = tonumber(plotH) or PLOT_H
+    minH = tonumber(minH) or MIN_BAR_H
+    if pinned then return plotH end
+    target, floor, ceiling = tonumber(target), tonumber(floor), tonumber(ceiling)
+    if not target or not floor or not ceiling or ceiling <= floor then return nil end
+    local frac = (target - floor) / (ceiling - floor)
+    if frac < 0 then frac = 0 elseif frac > 1 then frac = 1 end
+    return minH + frac * (plotH - minH)
+end
+
+--- QM-048: the line's label. "target 12g 50s" in scale; a pinned target says
+--- it is above the scale instead ("target 900g ↑" -- U+2191 is in EllesmereUI's
+--- default UI font, EUI Highway.ttf, verified from its cmap). nil = no line.
+function GoldGraph.TargetText(target, pinned)
+    target = tonumber(target) or 0
+    if target <= 0 then return nil end
+    return "target " .. ns.Gold.Coin(target) .. (pinned and " ↑" or "")
 end
 
 --- QM-043: does this bucket stand for a sample at all? A bucket that carries a
@@ -192,7 +244,7 @@ end
 --- still gets). QM-040: one floor/ceiling pair drives every bar, so switching
 --- MIN <-> 0 changes the whole plot and nothing else.
 --- Returns heights, lo, hi, floor, ceiling, mode.
-function GoldGraph.Heights(bars, plotH, minH, mode)
+function GoldGraph.Heights(bars, plotH, minH, mode, target)
     local out = {}
     plotH = tonumber(plotH) or PLOT_H
     minH = tonumber(minH) or MIN_BAR_H
@@ -210,7 +262,7 @@ function GoldGraph.Heights(bars, plotH, minH, mode)
         end
     end
     if not lo then return out, 0, 0, 0, 0, "min" end
-    local floor, ceiling, axis = GoldGraph.Scale(lo, hi, mode)
+    local floor, ceiling, axis = GoldGraph.Scale(lo, hi, mode, target)
     local span = ceiling - floor      -- > 0 by construction (Scale's FLAT_PAD)
     for i, b in ipairs(bars) do
         if not GoldGraph.HasSample(b) then
@@ -485,7 +537,19 @@ function GoldGraph.Model(range, now)
     local rows, stats = ns.Gold.History(range, now)
     local bars = ns.Gold.Bucket(rows, MAX_BARS)
     local axis = GoldGraph.Axis()
-    local heights, lo, hi, floor, ceiling = GoldGraph.Heights(bars, PLOT_H, MIN_BAR_H, axis)
+    -- QM-048: the saved target (0 = off). It goes into the SAME Scale the bars
+    -- use, so the line and the bars can never disagree about where a value is.
+    local target = 0
+    if type(ns.Gold.Target) == "function" then
+        local okT, v = pcall(ns.Gold.Target)
+        if okT and tonumber(v) then target = math.max(0, math.floor(tonumber(v))) end
+    end
+    local heights, lo, hi, floor, ceiling = GoldGraph.Heights(bars, PLOT_H, MIN_BAR_H, axis, target)
+    local pinned = target > 0 and GoldGraph.TargetPinned(target, hi) or false
+    local targetY
+    if target > 0 then
+        targetY = GoldGraph.TargetY(target, floor, ceiling, PLOT_H, MIN_BAR_H, pinned)
+    end
     -- QM-046: the live account, from the one read path (Gold.Snapshot). The
     -- details rows, the colour slots and the title band all come from it; a
     -- draw never falls back to a number QM remembered.
@@ -519,6 +583,9 @@ function GoldGraph.Model(range, now)
     return {
         range = range, rows = rows, stats = stats, bars = bars, heights = heights,
         lo = lo, hi = hi, floor = floor, ceiling = ceiling, axis = axis,
+        -- QM-048: the reference line (nil = the feature is off)
+        target = target > 0 and target or nil,
+        targetPinned = pinned, targetY = targetY,
         empty = stats.count < 2,
         now = now, span = ns.Gold.RANGES[range], at = {},
         ledger = snap.per, names = names, slots = slots,
@@ -738,6 +805,59 @@ local function DrawDetails(model)
 end
 GoldGraph.DrawDetails = DrawDetails
 
+--- QM-048: the target line. A 1px dotted rule across the plot at the target's
+--- own y (the SAME floor/ceiling pair the bars were measured with), plus a
+--- right-aligned label in the dim text step. The dashes are the pool BuildPage
+--- made; a redraw only moves/shows/hides them -- it never creates a texture.
+--- Nothing draws with no target, no history, or no source: the line is a
+--- reference mark, never a claim of data.
+local function DrawTarget(model)
+    local pool = S.dashes
+    if type(pool) == "table" then
+        for i = 1, #pool do pool[i]:Hide() end
+    end
+    S.dashShown = 0
+    if S.targetFS then S.targetFS:Hide() end
+    if type(model) ~= "table" or model.off or model.empty then return end
+    local target = tonumber(model.target)
+    local y = tonumber(model.targetY)
+    if not target or target <= 0 or not y then return end
+    if y < 0 then y = 0 elseif y > PLOT_H then y = PLOT_H end
+    -- a 1px rule on the plot's own top edge stays INSIDE it: one pixel down
+    local base = (y >= PLOT_H) and (PLOT_H - 1) or y
+    local alpha = TextAlpha("dim")
+    local n = type(pool) == "table" and #pool or 0
+    for i = 1, n do
+        local x = (i - 1) * DASH_PITCH
+        local w = DASH_ON
+        if x + w > PLOT_W then w = PLOT_W - x end
+        local tex = pool[i]
+        if w > 0 then
+            tex:ClearAllPoints()
+            tex:SetPoint("BOTTOMLEFT", S.plot, "BOTTOMLEFT", x, base)
+            tex:SetSize(w, 1)
+            ns.PaintTex(tex, C.textDim, alpha)
+            tex:Show()
+            S.dashShown = S.dashShown + 1
+        end
+    end
+    local fs = S.targetFS
+    if not fs then return end
+    fs:SetText(GoldGraph.TargetText(target, model.targetPinned))
+    fs:ClearAllPoints()
+    if y > PLOT_H - TARGET_FLIP then
+        -- near the top (or pinned there): the label hangs UNDER the line, so it
+        -- never sits on the ceiling label or runs off the plot
+        fs:SetPoint("TOPRIGHT", S.plot, "BOTTOMRIGHT", -6, math.floor(y) - 3)
+    else
+        -- over the line normally, and at the bottom where a label under it
+        -- would collide with the baseline/floor text
+        fs:SetPoint("BOTTOMRIGHT", S.plot, "BOTTOMRIGHT", -6, math.floor(y) + 3)
+    end
+    fs:Show()
+end
+GoldGraph.DrawTarget = DrawTarget
+
 --- Lay `model` out on the plot. Never throws on an empty model.
 local function Paint(model)
     local f = S.frame
@@ -746,6 +866,10 @@ local function Paint(model)
     local n = #bars
     S.draws = S.draws + 1
     S.model = model
+
+    -- QM-048: the reference line draws before the branches below, so the empty,
+    -- no-source and no-target states all take the same "hidden" path.
+    DrawTarget(model)
 
     -- QM-046: the band carries Syndicator's live account total. With no source
     -- it carries no number at all -- a 0 would read as an empty account, which
@@ -978,6 +1102,28 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     S.minFS:SetJustifyH("RIGHT")
     Tint(S.minFS, C.textDim)
 
+    -- QM-048: the target line's dash pool, created ONCE here (one texture per
+    -- 5px pitch, PLOT_W/5 rounded up) and only ever shown/hidden/moved after
+    -- that -- a redraw, a range click or an axis switch cannot grow it. They are
+    -- textures of S.plot, so the bars (child frames, higher level) and the axis
+    -- labels (fontstrings of the page) all draw in front of the line.
+    S.dashes = {}
+    for i = 1, DASH_COUNT do
+        local tex = Solid(S.plot, "ARTWORK", -1, C.textDim)
+        tex:SetSize(DASH_ON, 1)
+        tex:Hide()
+        S.dashes[i] = tex
+    end
+    -- the label: right-aligned inside the plot, dim, with an explicit height and
+    -- MIDDLE justification (a width with no height is the QM-042 clip pattern).
+    S.targetFS = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
+    S.targetFS:SetWidth(160)
+    S.targetFS:SetHeight(12)
+    S.targetFS:SetJustifyH("RIGHT")
+    S.targetFS:SetJustifyV("MIDDLE")
+    Tint(S.targetFS, C.textDim)
+    S.targetFS:Hide()
+
     S.emptyFS = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
     S.emptyFS:SetPoint("CENTER", S.plot, "CENTER", 0, 0)
     S.emptyFS:SetWidth(PLOT_W - 20)
@@ -1098,6 +1244,13 @@ function GoldGraph.Info()
         -- QM-044: which path the last hover took for its colour chips
         -- ("line" = anchored to the client's line, "no line" = text only).
         tipSwatch = S.tipSwatch,
+        -- QM-048: the last draw's reference line (nil = no target) and the
+        -- pool's size, so /qm debug and a suite can see both without guessing.
+        target = S.model and S.model.target,
+        targetPinned = S.model and S.model.targetPinned,
+        targetY = S.model and S.model.targetY,
+        dashes = S.dashes and #S.dashes or 0,
+        dashShown = S.dashShown or 0,
     }
 end
 

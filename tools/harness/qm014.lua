@@ -204,8 +204,32 @@ local function run(files)
     check("qm014 [6]: no Mail the extra button on the main window",
         hasText(mainWin, "Mail the extra") == nil, tostring(hasText(mainWin, "Mail the extra")))
     -- The user asked for the gold button to go: gold lives on the settings page.
+    -- QM-048: the settings page is a CHILD of this window and now carries a
+    -- "Gold target" label, so this pin is on BUTTONS, not on any text a page
+    -- happens to print -- plus a positive control that buttons are reachable.
+    local function buttonTexts(w, out, depth)
+        out = out or {}
+        depth = depth or 0
+        if depth > 6 then return out end
+        for _, kid in ipairs(rawget(w, "__children") or {}) do
+            if rawget(kid, "__kind") == "Button" then
+                local t = kid.GetText and kid:GetText()
+                if type(t) == "string" and t ~= "" then out[#out + 1] = t end
+            end
+            buttonTexts(kid, out, depth + 1)
+        end
+        return out
+    end
+    local function hasButton(w, needle)
+        for _, t in ipairs(buttonTexts(w)) do
+            if t:find(needle, 1, true) then return t end
+        end
+        return nil
+    end
     check("qm014 [6]: no Gold button on the main window",
-        hasText(mainWin, "Gold") == nil, tostring(hasText(mainWin, "Gold")))
+        hasButton(mainWin, "Gold") == nil, tostring(hasButton(mainWin, "Gold")))
+    check("qm014 [6]: ...the button walker reaches the settings page (Graph is there)",
+        hasButton(mainWin, "Graph") ~= nil, tostring(hasButton(mainWin, "Graph")))
 
     -- 7. Opening the main window scans: no button needed.
     ns.Judge.Verdicts, ns.Judge.FirstDeliveryFrom = realVerdicts, realFirst
