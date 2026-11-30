@@ -61,3 +61,6 @@ the code-review fixes). Notes for each card live in `notes/QM-*.md`.
 | Done | QM-039 gold stacked bars per character + details section | hard | deepseek-v4.1 | t_e6ad059d |
 | Done | QM-040 gold y-axis toggle MIN / 0 | hard | deepseek-v4.1 | t_d7247e12 |
 | Done | QM-041 BUG: no AH price while Auctionator has one | hard | deepseek-v4.1 | t_15fbcc66 |
+| Done | QM-042 BUG: FILL CTA label vertically clipped | hard | deepseek-v4.1 | t_d142108b |
+| Doing | QM-043 BUG: empty gold bucket draws a hole | hard | deepseek-v4.1 | t_aa1ba9bb |
+| Backlog | QM-044 gold bars: smallest-on-top, contrast palette, tooltip colours | hard | deepseek-v4.1 | t_21b75e1a |

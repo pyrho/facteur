@@ -4,7 +4,7 @@
 
 local _, ns = ...
 
-ns.version = "0.25.0"
+ns.version = "0.25.1"
 
 -- The account-wide save. TOC declares QuartermasterDB.
 ns.db = _G.QuartermasterDB or {}

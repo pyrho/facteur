@@ -53,7 +53,11 @@ M("SetPoint", "SetAllPoints", "ClearAllPoints", "SetSize", "SetWidth", "SetHeigh
     -- QM-037: FontString:SetSpacing(spacing) is real on 16001 -- SimpleFontStringAPI
     -- (wow_api_search flavor forever); the unit is PIXELS. It is the Fill CTA's
     -- letterspacing, and it is recorded so a suite can assert the value.
-    "SetSpacing")
+    -- QM-042: SimpleFontStringAPI also carries GetStringHeight() and
+    -- GetStringWidth() on 16001 (wow_api_search flavor forever, both -> uiUnit),
+    -- so the addon may MEASURE the string it is about to draw instead of
+    -- guessing a size. The stub answers them from the metric model below.
+    "SetSpacing", "GetStringHeight", "GetStringWidth")
 
 -- ---------------------------------------------------------------- fonts
 -- QM-033: what a template's fontstring carries, from Blizzard's own shipped
@@ -72,6 +76,40 @@ local FONT_TEMPLATES = {
     GameFontHighlightLarge = { FONT_PATH, 16, "" },
 }
 _G.STUB_TEMPLATE_FONT = FONT_PATH
+
+-- ------------------------------------------------------- font metrics (QM-042)
+-- What an offline stub can honestly say about type on 16001:
+--   * the LINE BOX of one line is the font size rounded up -- the engine lays
+--     text out on whole pixels, so the 10.5px CTA reserved a 11px line;
+--   * the GLYPHS the client draws are taller than that box: the outline flag
+--     adds a pixel above and below (EUI hands QM its own OUTLINE flag), so an
+--     outlined 10.5px string is 13px of ink in an 11px box -- the bottoms are
+--     what the player saw cut on the Fill CTA, and it reads "bolder" for the
+--     same reason (the same flag);
+--   * FontString:SetSpacing only ever WIDENS the run (it is the pixels between
+--     glyphs up to 16001's own doc), never the line box.
+-- A fontstring with NO explicit height therefore takes the line box, not the
+-- ink: GetStringHeight() (the ink) > GetHeight() (the box) is exactly the bug,
+-- and giving the label a box taller than its ink is exactly the fix. The suite's
+-- job is to pin the FIT RULE (box explicit, ink inside the box, box inside the
+-- button), not to reverse-engineer the client's font engine.
+local function FontOf(s)
+    local f = rawget(s, "__font")
+    if type(f) ~= "table" then return 10, "" end
+    return tonumber(f[2]) or 10, (type(f[3]) == "string" and f[3]) or ""
+end
+local function HasOutline(flags) return flags:find("OUTLINE", 1, true) ~= nil end
+local function LineBox(s) return math.ceil((FontOf(s))) end
+local function InkHeight(s)
+    local size, flags = FontOf(s)
+    return math.ceil(size) + (HasOutline(flags) and 2 or 0)
+end
+local function InkWidth(s)
+    local size = FontOf(s)
+    local spacing = tonumber(rawget(s, "__spacing")) or 0
+    local text = tostring(rawget(s, "__text") or "")
+    return #text * (size * 0.55 + spacing)
+end
 
 local function NewWidget(kind, name, parent)
     local w = {
@@ -150,6 +188,36 @@ local function NewWidget(kind, name, parent)
         if key == "SetSpacing" then
             return function(s, spacing) rawset(s, "__spacing", tonumber(spacing)) end
         end
+        -- QM-042: a region keeps the box it was given, and a fontstring can be
+        -- MEASURED. Without an explicit height a fontstring answers its line
+        -- box (the auto layout), which is what every un-sized label in this
+        -- addon gets today; a frame that was never sized answers nil, exactly
+        -- as before (Vendor.lua's "no geometry yet" path depends on it).
+        if key == "SetSize" then
+            return function(s, ww, hh) rawset(s, "__w", ww); rawset(s, "__h", hh) end
+        end
+        if key == "SetWidth" then return function(s, ww) rawset(s, "__w", ww) end end
+        if key == "SetHeight" then return function(s, hh) rawset(s, "__h", hh) end end
+        if key == "GetWidth" then
+            return function(s)
+                local w = rawget(s, "__w")
+                if w ~= nil then return w end
+                if rawget(s, "__kind") == "FontString" then return InkWidth(s) end
+                return nil
+            end
+        end
+        if key == "GetHeight" then
+            return function(s)
+                local h = rawget(s, "__h")
+                if h ~= nil then return h end
+                if rawget(s, "__kind") == "FontString" then return LineBox(s) end
+                return nil
+            end
+        end
+        if key == "GetStringHeight" then return function(s) return InkHeight(s) end end
+        if key == "GetStringWidth" then return function(s) return InkWidth(s) end end
+        if key == "SetJustifyV" then return function(s, v) rawset(s, "__justifyV", v) end end
+        if key == "SetJustifyH" then return function(s, v) rawset(s, "__justifyH", v) end end
         if key == "CreateTexture" then
             return function(s, n, layer, tmpl) return NewWidget("Texture", n, s) end
         end

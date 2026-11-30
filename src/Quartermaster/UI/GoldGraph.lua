@@ -86,6 +86,14 @@ local MAX_BARS = math.floor(PLOT_W / SLOT_MIN)
 
 GoldGraph.MAX_BARS = MAX_BARS
 GoldGraph.PLOT_H = PLOT_H
+-- QM-043: the geometry a suite may pin (the footnote clause must not grow it).
+GoldGraph.W = W
+GoldGraph.PLOT_W = PLOT_W
+GoldGraph.FOOT_H = FOOT_H
+GoldGraph.DET_H = DET_H
+GoldGraph.DET_NOTE_H = DET_NOTE_H
+GoldGraph.MIN_BAR_H = MIN_BAR_H
+GoldGraph.SLOT_MIN, GoldGraph.SLOT_MAX = SLOT_MIN, SLOT_MAX
 GoldGraph.EMPTY_TEXT = "Not enough history yet - one sample every 15 minutes."
 GoldGraph.EMPTY_NOTE = "History starts now; nothing earlier can be backfilled."
 
@@ -147,6 +155,23 @@ function GoldGraph.Scale(lo, hi, mode)
     return floor, ceiling, axis
 end
 
+--- QM-043: does this bucket stand for a sample at all? A bucket that carries a
+--- numeric total (or a per-character breakdown) is a sample -- even when that
+--- total is 0, which is "I had nothing", not "nothing was recorded". Anything
+--- else is a bucket the data layer could not fill: the chart marks it on the
+--- baseline instead of leaving an invisible slot where a bar should be.
+function GoldGraph.HasSample(bar)
+    if type(bar) ~= "table" then return false end
+    if tonumber(bar.total) ~= nil then return true end
+    local per = bar.per
+    if type(per) == "table" then
+        for _, copper in pairs(per) do
+            if tonumber(copper) ~= nil then return true end
+        end
+    end
+    return false
+end
+
 --- Bar heights (px) for `bars` ({ total = copper, ... }) in a plot `plotH`
 --- tall. Every bar's bottom sits on the plot's baseline, which IS the axis
 --- floor the mode chose; its height is its distance from that floor in the
@@ -162,18 +187,27 @@ function GoldGraph.Heights(bars, plotH, minH, mode)
     if minH > plotH then minH = plotH end
     local lo, hi
     for _, b in ipairs(bars or {}) do
-        local v = tonumber(b.total) or 0
-        if not lo or v < lo then lo = v end
-        if not hi or v > hi then hi = v end
+        -- QM-043: a bucket with no sample has no value to scale -- it is
+        -- marked on the baseline and must not drag the axis to 0 behind the
+        -- reader's back (a hole is not a zero).
+        if GoldGraph.HasSample(b) then
+            local v = tonumber(b.total) or 0
+            if not lo or v < lo then lo = v end
+            if not hi or v > hi then hi = v end
+        end
     end
     if not lo then return out, 0, 0, 0, 0, "min" end
     local floor, ceiling, axis = GoldGraph.Scale(lo, hi, mode)
     local span = ceiling - floor      -- > 0 by construction (Scale's FLAT_PAD)
     for i, b in ipairs(bars) do
-        local v = tonumber(b.total) or 0
-        local frac = (v - floor) / span
-        if frac < 0 then frac = 0 elseif frac > 1 then frac = 1 end
-        out[i] = minH + frac * (plotH - minH)
+        if not GoldGraph.HasSample(b) then
+            out[i] = 0                -- QM-043: no sample, no bar -- just the tick
+        else
+            local v = tonumber(b.total) or 0
+            local frac = (v - floor) / span
+            if frac < 0 then frac = 0 elseif frac > 1 then frac = 1 end
+            out[i] = minH + frac * (plotH - minH)
+        end
     end
     return out, lo, hi, floor, ceiling, axis
 end
@@ -302,16 +336,18 @@ function GoldGraph.Stack(bar, barH)
     end)
     local total = 0
     for _, name in ipairs(names) do total = total + (tonumber(per[name]) or 0) end
+    if total <= 0 then
+        -- QM-043: a sample whose purses sum to zero is still a SAMPLE. It keeps
+        -- the MIN_BAR_H sliver as ONE neutral band: a 2px bar cut into one band
+        -- per toon is sub-pixel mush and reads as no bar at all -- "I had
+        -- nothing" must not look like "nothing was recorded".
+        return { { name = nil, neutral = true, copper = 0, y = 0, h = barH } }
+    end
     local out, cum, prev = {}, 0, 0
-    for i, name in ipairs(names) do
+    for _, name in ipairs(names) do
         local copper = tonumber(per[name]) or 0
         cum = cum + copper
-        local top
-        if total > 0 then
-            top = barH * (cum / total)
-        else
-            top = barH * (i / #names)   -- every purse is zero: even bands, still summing to barH
-        end
+        local top = barH * (cum / total)
         local h = top - prev
         if h < 0 then h = 0 end
         out[#out + 1] = { name = name, copper = copper, y = prev, h = h }
@@ -374,6 +410,11 @@ function GoldGraph.SummaryText(model, total)
 end
 
 GoldGraph.NOTE = "account total is the sum of each character's last-known gold."
+-- QM-043: the legend has to say what the baseline tick means, or the reader
+-- reads a gap as broken spacing all over again. One short clause, same .41
+-- step, same 13px note row -- the footnote never grows.
+GoldGraph.GAP_NOTE = "· a dash marks a period with no sample."
+GoldGraph.FULL_NOTE = GoldGraph.NOTE .. " " .. GoldGraph.GAP_NOTE
 GoldGraph.WINDOW_TITLE = "by character"
 GoldGraph.DET_MAX = DET_MAX
 
@@ -449,6 +490,10 @@ local function BarAt(i)
     hit:EnableMouse(true)
     b = { hit = hit, segs = {}, paint = {} }
     hit:SetScript("OnEnter", function(self)
+        -- QM-043: a no-sample bucket is a tick, not a sample -- there is no time
+        -- to stamp and no breakdown to list, so it says nothing.
+        local bar = self.__bar
+        if type(bar) ~= "table" or bar.gap then return end
         -- the whole stack lights up white at its own steps: a hovered bar reads
         -- as one bar again instead of a stack of shades.
         for _, seg in ipairs(self.__segs or {}) do
@@ -593,6 +638,11 @@ local function Paint(model)
 
     local me = (ns.PlayerName and ns.PlayerName()) or ""
     local slot = math.max(SLOT_MIN, math.min(SLOT_MAX, math.floor(PLOT_W / n)))
+    -- QM-043: the one white step the no-sample tick wears. "section" is the
+    -- skin's dimmest text step (.41) and it still reads on the plot ground;
+    -- the zero-sample sliver below it is the neutral BAR step (.30), so a dash
+    -- (nothing recorded) and a sliver (0g recorded) are never the same mark.
+    local gapAlpha = TextAlpha("section")
     for i = 1, n do
         local b = BarAt(i)
         local hit = b.hit
@@ -601,8 +651,13 @@ local function Paint(model)
         hit:SetPoint("BOTTOMLEFT", S.plot, "BOTTOMLEFT", (i - 1) * slot, 0)
         hit:SetSize(slot, PLOT_H)
         local h = model.heights[i] or 0
+        -- QM-043: a bucket the data layer could not fill is MARKED, never left
+        -- as an invisible slot (an empty slot reads as broken spacing, which is
+        -- how the player reported it). A sample whose total is 0 is a different
+        -- thing: it keeps its MIN_BAR_H sliver (GoldGraph.Stack, neutral step).
+        local gap = not GoldGraph.HasSample(bars[i])
         -- QM-039: the bar is a stack, bottom-up, one band per character
-        local segs = GoldGraph.Stack(bars[i], h)
+        local segs = gap and {} or GoldGraph.Stack(bars[i], h)
         local paint = {}
         for k, seg in ipairs(segs) do
             local tex = SegAt(b, k)
@@ -610,6 +665,8 @@ local function Paint(model)
                 local at = type(model.at) == "table" and model.at[seg.name] or nil
                 local col, alpha = GoldGraph.SegColor(seg.name, model.slots, me, at, model.now, model.span)
                 tex:ClearAllPoints()
+                -- QM-043: a bar never leaves its own hit frame (its slot) and is
+                -- never wider than it -- one slot per bucket, a gap is a gap.
                 tex:SetPoint("BOTTOMLEFT", hit, "BOTTOMLEFT", 0, seg.y)
                 tex:SetSize(math.max(1, slot - 1), seg.h)
                 ns.PaintTex(tex, col, alpha)
@@ -624,6 +681,25 @@ local function Paint(model)
         for k = #segs + 1, #b.segs do
             b.segs[k]:Hide()
             paint[k] = { tex = b.segs[k], shown = false }
+        end
+        if gap then
+            -- QM-043 no-sample: a 2px tick on the baseline, the full slot width
+            -- minus the 1px gutter, in the .41 white step. It is a MARK, not a
+            -- bar: 2px whatever the axis does, and no tooltip (there is no
+            -- sample to describe).
+            local tex = b.gapTex
+            if not tex then
+                tex = Solid(hit, "ARTWORK", 0, C.text)
+                b.gapTex = tex
+            end
+            tex:ClearAllPoints()
+            tex:SetPoint("BOTTOMLEFT", hit, "BOTTOMLEFT", 0, 0)
+            tex:SetSize(math.max(1, slot - 1), MIN_BAR_H)
+            ns.PaintTex(tex, C.text, gapAlpha)
+            tex:Show()
+            paint[#paint + 1] = { tex = tex, col = C.text, alpha = gapAlpha, shown = true, gap = true }
+        elseif b.gapTex then
+            b.gapTex:Hide()      -- this bucket has a sample again
         end
         hit.__segs = paint
         hit:Show()
@@ -769,7 +845,7 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     S.detNote = ns.FontString(det, nil, "OVERLAY", "GameFontNormalSmall")
     S.detNote:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD, 0)
     S.detNote:SetJustifyH("LEFT")
-    S.detNote:SetText(GoldGraph.NOTE)
+    S.detNote:SetText(GoldGraph.FULL_NOTE)   -- QM-043: the gap clause rides here
     Tint(S.detNote, C.textSection)   -- the .41 step of the skin's white ramp
     S.detRows = {}
     for i = 1, DET_MAX do

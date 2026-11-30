@@ -778,8 +778,12 @@ local function run(files)
         local zeros = GG.Stack({ total = 0, per = { A = 0, B = 0 } }, 60)
         local zsum = 0
         for _, s in ipairs(zeros) do zsum = zsum + s.h end
-        check("[7] an all-zero sample still fills its bar (no divide by zero)",
-            #zeros == 2 and math.abs(zsum - 60) < 1e-6, zsum)
+        -- QM-043 re-pin: a zero-total sample used to be one band per toon; at
+        -- 2px of bar those bands are sub-pixel and the slot read as EMPTY. It is
+        -- now ONE neutral sliver, which still sums to the bar height.
+        check("[7] a zero-total sample is one neutral sliver, not sub-pixel bands (QM-043)",
+            #zeros == 1 and zeros[1].name == nil and math.abs(zsum - 60) < 1e-6,
+            #zeros .. "/" .. zsum)
         local legacy = GG.Stack({ t = 1, total = 500000 }, 120)
         check("[7] a sample written before QM-039 is exactly one neutral band",
             #legacy == 1 and legacy[1].name == nil and legacy[1].h == 120, #legacy)
@@ -886,8 +890,11 @@ local function run(files)
                 return table.concat(all, " | ")
             end)())
         local noteFS, noteText = findText(det, "account total is the sum")
-        check("[9] ...and the footnote says last-known gold", noteFS ~= nil
-            and noteText == GG.NOTE, tostring(noteText))
+        -- QM-043 re-pin: the footnote now carries the gap clause too, so the
+        -- exact string is FULL_NOTE (the base sentence + the one clause).
+        check("[9] ...the footnote says last-known gold and names the gap mark (QM-043)",
+            noteFS ~= nil and noteText == GG.FULL_NOTE
+            and noteText:find(GG.GAP_NOTE, 1, true) ~= nil, tostring(noteText))
         local noteCol = noteFS and rawget(noteFS, "__tc")
         check("[9] ...in the .41 white step of the skin ramp",
             noteCol ~= nil and math.abs(noteCol[4] - ns.Skin.T.textSection[4]) < 1e-9
@@ -1142,6 +1149,175 @@ local function run(files)
         local okM0 = #mBars == 10
         for _, b in ipairs(mBars) do if b.h ~= b.h or b.h <= 0 then okM0 = false end end
         check("[12] an all-zero series draws in both modes", okZ0 and okM0, #zBars .. "/" .. #mBars)
+    end
+
+    -- ===== [13] QM-043: a bucket that has no sample is MARKED, never a hole
+    do
+        local ns = world(files)
+        local GG = ns.GoldGraph
+        local now = clock
+        -- The data layer hands the chart buckets it could not fill. That is the
+        -- player's "hole between bars": not a zero sample, a MISSING one.
+        local realBucket = ns.Gold.Bucket
+        local holes = {}
+        ns.Gold.Bucket = function(rows, n)
+            local out = realBucket(rows, n)
+            for idx in pairs(holes) do
+                if out[idx] then out[idx] = { gap = true } end
+            end
+            return out
+        end
+        --- The bars in slot order (the x offset Paint gave each hit frame).
+        local function slots()
+            local list = {}
+            for _, b in ipairs(drawnBars()) do
+                local pt = rawget(b.hit, "__pt") or {}
+                list[#list + 1] = { x = tonumber(pt[4]) or 0, hit = b.hit, h = b.h }
+            end
+            table.sort(list, function(a, b) return a.x < b.x end)
+            return list
+        end
+        --- What Paint actually recorded for one bar: its shown bands.
+        local function bands(hit)
+            local out = {}
+            for _, s in ipairs(rawget(hit, "__segs") or {}) do
+                if s.shown then out[#out + 1] = s end
+            end
+            return out
+        end
+        local function sizeOf(tex) return rawget(tex, "__size") or {} end
+        local function vcOf(tex) return rawget(tex, "__vc") or {} end
+        local function xOf(tex)
+            local pt = rawget(tex, "__pt") or {}
+            return tonumber(pt[4]) or 0
+        end
+        local function redraw()
+            ns.Tabs.Select("items")
+            ns.Tabs.Select("gold")
+        end
+
+        seedUi(ns, now)                       -- 30 hourly rows -> 30 slots
+        holes[2] = true
+        ns.Settings:Open()
+        ns.Tabs.Select("gold")
+        local slot = math.max(GG.SLOT_MIN, math.min(GG.SLOT_MAX, math.floor(GG.PLOT_W / 30)))
+        local s = slots()
+        check("[13] a hole in the middle still draws one slot per bucket", #s == 30, #s)
+        check("[13] ...evenly spaced by the 16px clamp (slot 1 at 0, slot 2 at 16, slot 30 at 29*16)",
+            #s == 30 and s[1].x == 0 and s[2].x == slot and s[30].x == 29 * slot,
+            tostring(s[1] and s[1].x) .. "/" .. tostring(s[2] and s[2].x) .. "/" .. tostring(s[30] and s[30].x))
+
+        local gapBands = bands(s[2].hit)
+        local gtex = gapBands[1] and gapBands[1].tex
+        local gvc = gtex and vcOf(gtex)
+        local gapAlpha = gvc and gvc[4]
+        check("[13] a bucket with no sample draws the no-sample tick (the reported hole is filled)",
+            #gapBands == 1 and gapBands[1].gap == true and rawget(gtex, "__shown") ~= false,
+            #gapBands)
+        check("[13] ...2px high on the baseline, the full slot width minus the 1px gutter",
+            gtex ~= nil and sizeOf(gtex)[1] == slot - 1 and sizeOf(gtex)[2] == GG.MIN_BAR_H
+            and xOf(gtex) == 0,
+            tostring(sizeOf(gtex)[1]) .. "x" .. tostring(sizeOf(gtex)[2]) .. " @" .. tostring(gtex and xOf(gtex)))
+        check("[13] ...in the skin's dimmest text step (.41) on white, not a bar step",
+            gvc ~= nil and math.abs(gapAlpha - 0.41) < 1e-9
+            and math.abs(gapAlpha - ns.Skin.TextAlpha("section")) < 1e-9
+            and gvc[1] == 1 and gvc[2] == 1 and gvc[3] == 1,
+            tostring(gapAlpha) .. " rgb " .. tostring(gvc and gvc[1]) .. "/" .. tostring(gvc and gvc[2]) .. "/" .. tostring(gvc and gvc[3]))
+        local drewBars = 0
+        for i, bar in ipairs(s) do
+            if i ~= 2 and bar.h > GG.MIN_BAR_H then drewBars = drewBars + 1 end
+        end
+        check("[13] ...while slots 1 and 3..30 still draw real bars (the tick is the exception)",
+            drewBars == 29, drewBars)
+
+        -- zero is NOT missing: the same slot, a sample whose total is 0
+        -- (seedUi's row 1 is 20 days old and out of the 7d window, so in-window
+        -- rows start at index 2 -- bucket 2 is rows[3])
+        holes[2] = nil
+        local rows = seedUi(ns, now)
+        rows[3].total = 0
+        ns.db.goldHistory = rows
+        redraw()
+        local s2 = slots()
+        local zeroBands = bands(s2[2].hit)
+        local zvc = zeroBands[1] and vcOf(zeroBands[1].tex)
+        check("[13] a zero-total sample keeps its MIN_BAR_H sliver, never the gap tick",
+            #zeroBands == 1 and zeroBands[1].gap == nil and s2[2].h == GG.MIN_BAR_H,
+            #zeroBands .. "/" .. tostring(s2[2].h))
+        check("[13] ...in the neutral bar step (.30), so 'I had nothing' and 'nothing recorded' differ",
+            zvc ~= nil and math.abs(zvc[4] - GG.PALETTE[3]) < 1e-9
+            and gapAlpha ~= nil and math.abs(zvc[4] - gapAlpha) >= 0.10,
+            tostring(zvc and zvc[4]) .. " vs tick " .. tostring(gapAlpha))
+
+        -- empty FIRST and LAST buckets carry the tick too
+        holes[1] = true
+        holes[30] = true
+        seedUi(ns, now)
+        redraw()
+        local s3 = slots()
+        local firstBands, lastBands = bands(s3[1].hit), bands(s3[30].hit)
+        check("[13] an empty first and last bucket carry the same tick (a late start looks late)",
+            #firstBands == 1 and firstBands[1].gap == true
+            and #lastBands == 1 and lastBands[1].gap == true
+            and math.abs(vcOf(firstBands[1].tex)[4] - gapAlpha) < 1e-9
+            and math.abs(vcOf(lastBands[1].tex)[4] - gapAlpha) < 1e-9,
+            #firstBands .. "/" .. #lastBands)
+        holes[1] = nil
+        holes[30] = nil
+
+        -- a gap is a gap: no band leaves its own slot, and nothing is wider
+        seedUi(ns, now)
+        holes[2] = true
+        redraw()
+        local spread = 0
+        for _, bar in ipairs(slots()) do
+            for _, seg in ipairs(rawget(bar.hit, "__segs") or {}) do
+                if seg.shown then
+                    local w = tonumber(sizeOf(seg.tex)[1]) or 0
+                    if xOf(seg.tex) ~= 0 or w > slot - 1 then spread = spread + 1 end
+                end
+            end
+        end
+        check("[13] no band spans two slots (one bucket, one slot -- never interpolated)", spread == 0, spread)
+
+        -- the hole does not rescale the chart behind the reader's back
+        holes[2] = nil
+        redraw()
+        local loNoHole, hiNoHole = GG.Info().floor, GG.Info().ceiling
+        holes[2] = true
+        redraw()
+        check("[13] a no-sample bucket is not a zero: the axis ends do not move",
+            GG.Info().floor == loNoHole and GG.Info().ceiling == hiNoHole,
+            tostring(GG.Info().ceiling) .. " vs " .. tostring(hiNoHole))
+
+        -- the legend says what the mark means, and the layout did not grow
+        local det = _G.QuartermasterGoldDetail
+        local noteFS, noteText = findText(det, "no sample")
+        check("[13] the footnote names the gap mark", noteFS ~= nil and noteText == GG.FULL_NOTE,
+            tostring(noteText))
+        local ntc = noteFS and rawget(noteFS, "__tc")
+        check("[13] ...in the .41 text step, fitting one note row inside the section",
+            ntc ~= nil and math.abs(ntc[4] - 0.41) < 1e-9
+            and noteFS:GetStringWidth() <= GG.W - 2 * 10
+            and noteFS:GetStringHeight() <= GG.DET_NOTE_H,
+            tostring(noteFS and noteFS:GetStringWidth()) .. "px in " .. GG.W .. " (row " .. GG.DET_NOTE_H .. "px)")
+        check("[13] footer, details block and plot keep their numbers (no layout growth)",
+            GG.PLOT_W == 536 and GG.PLOT_H == 283 and GG.FOOT_H == 24
+            and GG.DET_H == 114 and GG.DET_NOTE_H == 13 and GG.MIN_BAR_H == 2,
+            GG.PLOT_W .. "x" .. GG.PLOT_H .. " foot " .. GG.FOOT_H .. " det " .. GG.DET_H)
+
+        -- and with no hole at all the chart is byte-for-byte the old shape
+        holes[2] = nil
+        seedUi(ns, now)
+        redraw()
+        local clean = slots()
+        local noTicks = true
+        for _, bar in ipairs(clean) do
+            for _, seg in ipairs(bands(bar.hit)) do
+                if seg.gap then noTicks = false end
+            end
+        end
+        check("[13] a history with no hole draws no tick (positive control)", #clean == 30 and noTicks, #clean)
     end
 
     out((("\n%d passed, %d failure(s)"):format(passes, failures)))

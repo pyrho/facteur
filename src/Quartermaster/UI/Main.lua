@@ -2103,6 +2103,55 @@ local function FillRow(widget, r, isMuted)
     -- (0.19.5).
 end
 
+--- QM-042: a button label must FIT its own box -- measured, never assumed.
+--- The label owns the button's inner height and is justified MIDDLE (build),
+--- so the box is fixed and the one free variable is the type size: start from
+--- the size the theme asked for and, when the string the client would actually
+--- draw is taller than the box or wider than the label, step it down in half
+--- points until it fits. That is what makes an OUTLINE face (EUI hands QM its
+--- flag) or a line-spacing that inflates the glyph box SHRINK the string
+--- instead of cutting its bottom off -- the bug the player saw on the 10.5px
+--- CTA. Steady state costs one measurement and no font churn: the current size
+--- is tested first, and only a string that does not fit is re-set.
+--- Returns the size the string is left wearing, or nil when this client cannot
+--- measure (no GetStringHeight/GetStringWidth) or the label has no box yet.
+function Main.FitLabel(fs, maxSize, minSize)
+    if type(fs) ~= "table" or type(fs.SetFont) ~= "function"
+        or type(fs.GetStringHeight) ~= "function" or type(fs.GetStringWidth) ~= "function"
+        or type(fs.GetFont) ~= "function" then
+        return nil
+    end
+    local h = tonumber(fs.GetHeight and fs:GetHeight()) or 0
+    local w = tonumber(fs.GetWidth and fs:GetWidth()) or 0
+    if h <= 0 or w <= 0 then return nil end          -- no box to fit into yet
+    local okFace, face, cur, flags = pcall(fs.GetFont, fs)
+    if not okFace or type(face) ~= "string" or face == "" then return nil end
+    flags = type(flags) == "string" and flags or ""
+
+    local function fits()
+        local okH, sh = pcall(fs.GetStringHeight, fs)
+        local okW, sw = pcall(fs.GetStringWidth, fs)
+        return okH and okW and (tonumber(sh) or 0) <= h and (tonumber(sw) or 0) <= w
+    end
+
+    cur = tonumber(cur)
+    local target = tonumber(maxSize) or cur
+    if target and cur ~= target then                 -- back to the theme's size first
+        fs:SetFont(face, target, flags)
+        cur = target
+    end
+    if cur and fits() then return cur end            -- it fits: touch nothing else
+    local floor = tonumber(minSize) or 8
+    local size = cur or floor
+    while size - 0.5 >= floor do
+        size = size - 0.5
+        fs:SetFont(face, size, flags)
+        if fits() then return size end
+    end
+    fs:SetFont(face, floor, flags)
+    return floor
+end
+
 --- The primary action (QM-037): `FILL . <n>` while there is a pile -- the count
 --- on the button states the effect -- painted as a filled accent rectangle with
 --- the accent's own near-black ink. With nothing due the accent leaves entirely
@@ -2121,6 +2170,9 @@ local function PaintMailButton(d)
     local live = count > 0
 
     mailButton.label:SetText(live and (("FILL %s %d"):format(DOT, count)) or "FILL MAIL")
+    -- QM-042: the label states the count, so the fit is re-run on every paint:
+    -- a wider string gets a smaller step, never a cut glyph.
+    Main.FitLabel(mailButton.label, act.size, 8)
     mailButton.__to = to
     mailButton.__count = count
     mailButton:SetEnabled(live)
@@ -2989,10 +3041,22 @@ function Main.BuildFooter(px)
         rawset(b, "bg", bg)
         rawset(b, "__primary", true)
 
+        -- QM-042: the label owns the button's inner box and is justified
+        -- MIDDLE. It used to carry a WIDTH and nothing else, so the box was
+        -- whatever the theme's line metric said while the glyphs the client
+        -- draws are taller than that (EUI hands QM its OUTLINE flag, +1px a
+        -- side) -- the bottoms were cut and the string read heavier than the
+        -- ghost beside it. The press nudge is capped by the margin the box
+        -- leaves, so the glyph box never leaves the button either.
+        local box = 32 - 2 * px
+        rawset(b, "pressY", -math.min(1, (32 - box) / 2))
+
         b.label = ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall")
         b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
         b.label:SetWidth(width - 14)
+        b.label:SetHeight(box)
         b.label:SetJustifyH("CENTER")
+        b.label:SetJustifyV("MIDDLE")
         b.label:SetWordWrap(false)
         if ns.Skin and type(ns.Skin.ActionFont) == "function" then
             ns.Skin.ActionFont(b.label, ACT.size)
@@ -3011,6 +3075,7 @@ function Main.BuildFooter(px)
         end
         ns.PaintText(b.label, C.onAccent or C.text)
         b.label:SetText("FILL MAIL")
+        Main.FitLabel(b.label, ACT.size, 8)   -- QM-042: the disabled string fits too
 
         b:SetScript("OnEnter", function(self)
             self.__step = "hover"
@@ -3021,7 +3086,7 @@ function Main.BuildFooter(px)
             ActionStep(self, "fill")
         end)
         b:SetScript("OnMouseDown", function(self)
-            self.label:SetPoint("CENTER", self, "CENTER", 0, -1)
+            self.label:SetPoint("CENTER", self, "CENTER", 0, rawget(self, "pressY") or 0)
             self.__step = "press"
             ActionStep(self, "press")
         end)
