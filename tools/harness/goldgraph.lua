@@ -97,32 +97,48 @@ end
 
 local frames = {}
 
+--- QM-044: the recorders a widget needs so the suite can read back what was
+--- drawn (colours, sizes, anchors, text colours). Applied to every frame the
+--- window builds AND to GameTooltip, whose colour chips are textures created
+--- on the tooltip frame (not on a frame CreateFrame made).
+local function wrapWidget(w)
+    if rawget(w, "__qmWrapped") then return w end
+    rawset(w, "__qmWrapped", true)
+    local ct = w.CreateTexture
+    w.CreateTexture = function(self, ...)
+        local t = ct(self, ...)
+        t.SetVertexColor = function(s, r, g, b, a) rawset(s, "__vc", { r, g, b, a }) end
+        t.SetColorTexture = function(s, r, g, b, a) rawset(s, "__vc", { r, g, b, a }) end
+        t.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+        -- QM-044: a chip's anchor is a claim (it must sit on ITS OWN line), so
+        -- the anchor target and the y offset are recorded, not just the point.
+        t.SetPoint = function(s, ...) rawset(s, "__pt", { ... }) end
+        t.ClearAllPoints = function(s) rawset(s, "__pt", nil) end
+        return t
+    end
+    -- QM-039: text colours (the footnote's .41 step) are read back too
+    local cfs = w.CreateFontString
+    w.CreateFontString = function(self, ...)
+        local fs = cfs(self, ...)
+        fs.SetTextColor = function(s, r, g, b, a) rawset(s, "__tc", { r, g, b, a }) end
+        return fs
+    end
+    w.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+    -- QM-040: the chip placement is a claim too (left of the range group)
+    w.SetPoint = function(s, ...) rawset(s, "__pt", { ... }) end
+    return w
+end
+
 --- Wrap CreateFrame BEFORE the load so every frame is visible to the suite and
 --- sizes are recorded (the strict stub forgets them).
 local function instrument()
     local base = _G.CreateFrame
     override("CreateFrame", function(kind, name, parent, template)
-        local w = base(kind, name, parent, template)
+        local w = wrapWidget(base(kind, name, parent, template))
         frames[#frames + 1] = w
-        local ct = w.CreateTexture
-        w.CreateTexture = function(self, ...)
-            local t = ct(self, ...)
-            t.SetVertexColor = function(s, r, g, b, a) rawset(s, "__vc", { r, g, b, a }) end
-            t.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
-            return t
-        end
-        -- QM-039: text colours (the footnote's .41 step) are read back too
-        local cfs = w.CreateFontString
-        w.CreateFontString = function(self, ...)
-            local fs = cfs(self, ...)
-            fs.SetTextColor = function(s, r, g, b, a) rawset(s, "__tc", { r, g, b, a }) end
-            return fs
-        end
-        w.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
-        -- QM-040: the chip placement is a claim too (left of the range group)
-        w.SetPoint = function(s, ...) rawset(s, "__pt", { ... }) end
         return w
     end)
+    wrapWidget(_G.GameTooltip)
 end
 
 local function loadFresh(files)
@@ -159,8 +175,23 @@ local function world(files, opts)
     override("GetMoney", function() return purse end)
     override("C_ChatInfo", { Print = function(t) chat[#chat + 1] = t end })
     local tip = _G.GameTooltip
-    rawset(tip, "SetOwner", function() tipCalls.owner = tipCalls.owner + 1 end)
-    rawset(tip, "AddLine", function(_, text) tipLines[#tipLines + 1] = text end)
+    -- QM-044: model the client's own line bookkeeping, which is what the chip
+    -- hangs on: AddLine fills line i, the line's FontString is
+    -- _G["GameTooltipTextLeft"..i] and NumLines() answers i. Both are how
+    -- working addons read tooltip lines on 16001 (EllesmereUI's tooltip skin,
+    -- EUI_BlizzardSkin_TooltipSkin.lua:705 over :NumLines(); DialogueUI/
+    -- API.lua:2659; CampingKit/Camping.lua:594 reads NumLines()).
+    local tipCount = 0
+    rawset(tip, "__children", {})        -- each world gets a clean tooltip
+    rawset(tip, "SetOwner", function() tipCalls.owner = tipCalls.owner + 1; tipCount = 0 end)
+    rawset(tip, "NumLines", function() return tipCount end)
+    rawset(tip, "AddLine", function(_, text)
+        tipLines[#tipLines + 1] = text
+        tipCount = tipCount + 1
+        local fs = tip:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        fs:SetText(text)
+        _G["GameTooltipTextLeft" .. tipCount] = fs
+    end)
     rawset(tip, "Show", function() tipCalls.show = tipCalls.show + 1 end)
     rawset(tip, "Hide", function() tipCalls.hide = tipCalls.hide + 1 end)
     local ns = loadFresh(files)
@@ -758,12 +789,16 @@ local function run(files)
         local segs = GG.Stack(bar, 200)
         local sum = 0
         for _, s in ipairs(segs) do sum = sum + s.h end
-        check("[7] one segment per character, bottom-up in alphabetical order",
-            #segs == 3 and segs[1].name == "A" and segs[2].name == "B" and segs[3].name == "C", #segs)
+        -- QM-044 re-pin: the stack is purse order, not alphabetical. B (2,000,000)
+        -- sits on the baseline, A (1,000,000) rides above it and the zero-copper
+        -- C is topmost (with no height of its own).
+        check("[7] one segment per character, biggest purse on the baseline (QM-044)",
+            #segs == 3 and segs[1].name == "B" and segs[2].name == "A" and segs[3].name == "C",
+            (segs[1] and segs[1].name) .. "/" .. (segs[2] and segs[2].name) .. "/" .. (segs[3] and segs[3].name))
         check("[7] the segment heights sum to the bar height within 1e-6",
             math.abs(sum - 200) < 1e-6, sum)
-        check("[7] ...in proportion to each toon's copper",
-            math.abs(segs[1].h - 200 / 3) < 1e-6 and math.abs(segs[2].h - 400 / 3) < 1e-6,
+        check("[7] ...in proportion to each toon's copper, from the bottom up",
+            math.abs(segs[1].h - 400 / 3) < 1e-6 and math.abs(segs[2].h - 200 / 3) < 1e-6,
             segs[1].h .. "/" .. segs[2].h)
         check("[7] a zero-copper toon gets no visible band", segs[3].h == 0, segs[3].h)
         check("[7] ...and the segments stack without overlapping",
@@ -775,6 +810,26 @@ local function run(files)
         for _, s in ipairs(odd) do oddSum = oddSum + s.h end
         check("[7] three equal purses still sum to an odd bar height exactly",
             math.abs(oddSum - 101) < 1e-6, oddSum)
+        -- QM-044: equal purses keep the alphabetical order, and a second call on
+        -- the same sample answers the same geometry (a redraw cannot swap them).
+        local ties = GG.Stack({ total = 12, per = { Bravo = 5, Alpha = 5, Charlie = 2 } }, 60)
+        local ties2 = GG.Stack({ total = 12, per = { Charlie = 2, Alpha = 5, Bravo = 5 } }, 60)
+        local stable = #ties == 3 and #ties2 == 3
+            and ties[1].name == "Alpha" and ties[2].name == "Bravo" and ties[3].name == "Charlie"
+        for k = 1, #ties do
+            if not ties2[k] or ties2[k].name ~= ties[k].name
+                or ties2[k].y ~= ties[k].y or ties2[k].h ~= ties[k].h then stable = false end
+        end
+        check("[7] equal purses keep the alphabetical order, and a second call answers the same geometry",
+            stable, tostring(ties[1] and ties[1].name) .. "/" .. tostring(ties[2] and ties[2].name))
+        -- QM-044: the order is per BAR, not one global toon order -- the same
+        -- toon is topmost where it is the smallest purse and at the baseline
+        -- where it is the biggest.
+        local b1 = GG.Stack({ total = 100, per = { Me = 10, Other = 90 } }, 100)
+        local b2 = GG.Stack({ total = 100, per = { Me = 90, Other = 10 } }, 100)
+        check("[7] the order is per BAR: the same toon tops one bar and floors the next",
+            b1[2].name == "Me" and b1[2].y > 0 and b2[1].name == "Me" and b2[1].y == 0,
+            b1[2].name .. "@" .. b1[2].y .. " / " .. b2[1].name .. "@" .. b2[1].y)
         local zeros = GG.Stack({ total = 0, per = { A = 0, B = 0 } }, 60)
         local zsum = 0
         for _, s in ipairs(zeros) do zsum = zsum + s.h end
@@ -824,18 +879,22 @@ local function run(files)
         for _, s in ipairs(b.segs) do if s.shown then segSum = segSum + s.h end end
         check("[8] ...and the drawn segments sum to the bar's own height",
             math.abs(segSum - b.h) < 1e-6 and b.h > 0, segSum .. "/" .. b.h)
-        -- palette: alphabetical slots Brigid=1 .55, Ghost=2 .42, Mara=3 .30,
-        -- Nocturne=4 -> the accent (this is you)
+        -- palette (QM-044 re-pin): the stack is PURSE order now, so segment 1 is
+        -- the richest toon -- Nocturne (600g), which is also YOU -- and 2..4 are
+        -- Brigid / Mara / Ghost. The alphabetical SLOTS did not move: Brigid=1,
+        -- Ghost=2, Mara=3, Nocturne=4 (accent, not a step). Steps are read from
+        -- GG.PALETTE so moving the ramp again does not need a new literal here.
         local ar, ag, ab = ns.Skin.Accent()
-        check("[8] the first toon wears palette step 1 (.55)",
-            b.segs[1].vc and math.abs(b.segs[1].vc[4] - 0.55) < 1e-9, b.segs[1].vc and b.segs[1].vc[4])
-        check("[8] a toon not seen in the 7d window draws at HALF its step (.30 -> .15)",
-            b.segs[3].vc and math.abs(b.segs[3].vc[4] - 0.15) < 1e-9, b.segs[3].vc and b.segs[3].vc[4])
+        check("[8] the slot-1 toon wears palette step 1 (read from PALETTE)",
+            b.segs[2].vc and math.abs(b.segs[2].vc[4] - GG.PALETTE[1]) < 1e-9, b.segs[2].vc and b.segs[2].vc[4])
+        check("[8] a toon not seen in the 7d window draws at HALF its step (PALETTE[3] -> half)",
+            b.segs[3].vc and math.abs(b.segs[3].vc[4] - GG.PALETTE[3] / 2) < 1e-9,
+            b.segs[3].vc and b.segs[3].vc[4])
         check("[8] the character you are on takes the accent, at the primary text alpha",
-            b.segs[4].vc ~= nil and math.abs(b.segs[4].vc[1] - ar) < 1e-6
-            and math.abs(b.segs[4].vc[2] - ag) < 1e-6 and math.abs(b.segs[4].vc[3] - ab) < 1e-6
-            and math.abs(b.segs[4].vc[4] - ns.Skin.TextAlpha("primary")) < 1e-9,
-            b.segs[4].vc and (b.segs[4].vc[1] .. "/" .. b.segs[4].vc[4]))
+            b.segs[1].vc ~= nil and math.abs(b.segs[1].vc[1] - ar) < 1e-6
+            and math.abs(b.segs[1].vc[2] - ag) < 1e-6 and math.abs(b.segs[1].vc[3] - ab) < 1e-6
+            and math.abs(b.segs[1].vc[4] - ns.Skin.TextAlpha("primary")) < 1e-9,
+            b.segs[1].vc and (b.segs[1].vc[1] .. "/" .. b.segs[1].vc[4]))
         -- the ORDER is stable across a redraw (colour slots do not jump)
         local before = {}
         for k, s in ipairs(b.segs) do before[k] = s.vc and s.vc[4] end
@@ -1318,6 +1377,266 @@ local function run(files)
             end
         end
         check("[13] a history with no hole draws no tick (positive control)", #clean == 30 and noTicks, #clean)
+    end
+
+    -- ============ [14] QM-044: purse order, the contrast ramp, the tip chips
+    do
+        local ns = world(files)
+        local GG = ns.GoldGraph
+        local now = clock
+        purse = 100
+        ns.db.gold = {
+            Nocturne = { copper = 100, at = now },               -- you, the SMALLEST purse
+            Brigid = { copper = 5000, at = now - 2 * HOUR },
+            Mara = { copper = 1000000, at = now - 20 * DAY },    -- cold in 7d
+            Ghost = { copper = 0 },
+        }
+        local perA = { Nocturne = 100, Brigid = 5000, Mara = 1000000, Ghost = 0 }
+        local perB = { Brigid = 5000, Demetrius = 700 }
+        ns.db.goldHistory = {
+            { t = now - 3 * HOUR, total = 1005100, chars = 4, per = perA },
+            { t = now - 2 * HOUR, total = 5700, chars = 2, per = perB },
+            { t = now - HOUR, total = 1005100, chars = 4, per = perA },  -- newest: details source
+        }
+        ns.Settings:Open()
+        ns.Tabs.Select("gold")
+        local function redraw()
+            ns.Tabs.Select("items")
+            ns.Tabs.Select("gold")
+        end
+
+        -- ---- order: the card's own three numbers, then the drawn geometry
+        local three = GG.Stack({ total = 14500, per = { Low = 500, Mid = 2000, High = 12000 } }, 100)
+        check("[14] order: 12,000 is on the baseline, 2,000 above it, 500 topmost",
+            #three == 3 and three[1].name == "High" and three[1].y == 0
+            and three[2].name == "Mid" and three[2].y > 0
+            and three[3].name == "Low" and three[3].y > three[2].y,
+            tostring(three[1] and three[1].name) .. "@" .. tostring(three[1] and three[1].y) .. " / "
+            .. tostring(three[2] and three[2].name) .. "@" .. tostring(three[2] and three[2].y) .. " / "
+            .. tostring(three[3] and three[3].name) .. "@" .. tostring(three[3] and three[3].y))
+        check("[14] ...the smallest ends exactly at the bar height, and heights fall bottom-up",
+            math.abs(three[3].y + three[3].h - 100) < 1e-6
+            and three[1].h > three[2].h and three[2].h > three[3].h,
+            three[1].h .. " > " .. three[2].h .. " > " .. three[3].h)
+
+        local bars = drawnBars()
+        check("[14] three samples draw three bars", #bars == 3, #bars)
+        local b = bars[1]
+        local bar = b.hit.__bar
+        local st = GG.Stack(bar, b.h)
+        local segMap = {}
+        for k, seg in ipairs(st) do
+            local vc = b.segs[k] and rawget(b.segs[k].tex, "__vc")
+            if (seg.h or 0) > 0 and vc then segMap[seg.name] = vc end
+        end
+        check("[14] the drawn stack is purse order: Mara (1,000,000) floored, Ghost (0c) topmost",
+            st[1].name == "Mara" and st[2].name == "Brigid" and st[3].name == "Nocturne"
+            and st[4].name == "Ghost" and st[3].h > 0 and st[4].h == 0,
+            tostring(st[1].name) .. "/" .. tostring(st[2].name) .. "/" .. tostring(st[3].name)
+            .. "/" .. tostring(st[4].name))
+        local yOk, yDetail = true, {}
+        for k, seg in ipairs(st) do
+            if (seg.h or 0) > 0 then
+                local pt = b.segs[k] and rawget(b.segs[k].tex, "__pt") or {}
+                local drawnY = tonumber(pt[5])
+                if not drawnY or math.abs(drawnY - seg.y) > 1e-6 then
+                    yOk = false
+                    yDetail[#yDetail + 1] = ("%s drawn %s want %.1f"):format(seg.name, tostring(drawnY), seg.y)
+                end
+            end
+        end
+        check("[14] ...asserted on the DRAWN y of each band (not on the list order)", yOk and b.h > 0,
+            table.concat(yDetail, "; "))
+
+        -- ---- stability: a redraw answers identical positions
+        local first = {}
+        for k, seg in ipairs(st) do
+            local size = b.segs[k] and rawget(b.segs[k].tex, "__size") or {}
+            first[k] = tostring(seg.name) .. ":" .. tostring(seg.y) .. ":" .. tostring(size[2])
+        end
+        redraw()
+        local b2 = drawnBars()[1]
+        local st2 = GG.Stack(b2.hit.__bar, b2.h)
+        local same = #st2 == #st
+        for k = 1, #st do
+            local size = b2.segs[k] and rawget(b2.segs[k].tex, "__size") or {}
+            local sig = tostring(st2[k].name) .. ":" .. tostring(st2[k].y) .. ":" .. tostring(size[2])
+            if sig ~= first[k] then same = false end
+        end
+        check("[14] two consecutive redraws produce identical segment positions", same,
+            table.concat(first, " "))
+
+        -- ---- the ramp: six steps, >= .15 apart, read from the shipped table
+        local P = GG.PALETTE
+        local minDelta, atPos = 99, 0
+        for i = 2, #P do
+            local d = math.abs(P[i] - P[i - 1])
+            if d < minDelta then minDelta, atPos = d, i end
+        end
+        check("[14] the ramp is six steps, brightest .90 down to dimmest .10",
+            #P == 6 and math.abs(P[1] - 0.90) < 1e-9 and math.abs(P[#P] - 0.10) < 1e-9,
+            table.concat(P, " / "))
+        check("[14] every adjacent slot differs by at least .15 alpha (measured minimum)",
+            minDelta >= GG.MIN_STEP_DELTA - 1e-9,
+            ("min delta %.2f between slots %d and %d"):format(minDelta, atPos - 1, atPos))
+        local six = { "Anna", "Bela", "Cleo", "Dora", "Elin", "Fenn" }
+        local slots6 = GG.Slots(six)
+        local assigned, ramped = {}, true
+        for i, name in ipairs(six) do
+            local _, alpha = GG.SegColor(name, slots6, "", nil, nil, nil)
+            assigned[i] = alpha
+            if math.abs(alpha - P[i]) > 1e-9 then ramped = false end
+        end
+        for i = 2, #six do
+            if math.abs(assigned[i] - assigned[i - 1]) < GG.MIN_STEP_DELTA - 1e-9 then ramped = false end
+        end
+        check("[14] the six assigned slots walk the ramp in order and stay >= .15 apart",
+            ramped and #assigned == 6, table.concat(assigned, " / "))
+        local accentInRamp = false
+        for _, v in ipairs(P) do
+            if math.abs(v - ns.Skin.TextAlpha("primary")) < 1e-9 then accentInRamp = true end
+        end
+        check("[14] the accent is NOT one of the six steps (the logged-in toon keeps its own mark)",
+            not accentInRamp, ns.Skin.TextAlpha("primary"))
+        local ar, ag, ab = ns.Skin.Accent()
+        local topName, topY, accentName = nil, nil, nil
+        for k, seg in ipairs(st) do
+            local vc = segMap[seg.name]
+            if (seg.h or 0) > 0 and vc then
+                if not topY or seg.y > topY then topY, topName = seg.y, seg.name end
+                if math.abs(vc[1] - ar) < 1e-6 and math.abs(vc[2] - ag) < 1e-6
+                    and math.abs(vc[3] - ab) < 1e-6 then accentName = seg.name end
+            end
+        end
+        check("[14] the logged-in toon rides on top AND wears the accent (the order rule applies to you)",
+            topName == "Nocturne" and accentName == "Nocturne",
+            tostring(topName) .. " / accent " .. tostring(accentName))
+
+        -- ---- the per-bar tooltip, its chips, and the details swatches
+        local det = _G.QuartermasterGoldDetail
+        --- name -> the colour its details row swatch wears (a texture immediately
+        --- followed by that row's name fontstring, the order BuildPage made them).
+        local function detailSwatches()
+            local map, pending, names = {}, nil, {}
+            for _, n in ipairs({ "Nocturne", "Brigid", "Mara", "Ghost" }) do names[n] = true end
+            for _, kid in ipairs(rawget(det, "__children") or {}) do
+                local kind = rawget(kid, "__kind")
+                if kind == "Texture" and rawget(kid, "__shown") ~= false then
+                    pending = kid
+                elseif kind == "FontString" and pending then
+                    local txt = kid:GetText()
+                    if type(txt) == "string" and names[txt] then
+                        map[txt] = rawget(pending, "__vc")
+                        pending = nil
+                    end
+                end
+            end
+            return map
+        end
+        local detMap = detailSwatches()
+        local detOk, detDetail = true, {}
+        for _, name in ipairs({ "Mara", "Brigid", "Nocturne", "Ghost" }) do
+            local seg, detCol = segMap[name] or detMap[name], detMap[name]
+            if not seg or not detCol or math.abs((seg[4] or -1) - (detCol[4] or -2)) > 1e-9
+                or math.abs((seg[1] or -1) - (detCol[1] or -3)) > 1e-6 then
+                detOk = false
+                detDetail[#detDetail + 1] = name .. " " .. tostring(detCol and detCol[4]) .. " vs "
+                    .. tostring(seg and seg[4])
+            end
+        end
+        check("[14] the details rows' swatches answer with the same colours as the segments",
+            detOk, table.concat(detDetail, "; "))
+
+        local function clearTip() for i in pairs(tipLines) do tipLines[i] = nil end end
+        --- the chip on tooltip line i: a tooltip texture anchored LEFT of THAT
+        --- line's FontString (the client's own GameTooltipTextLeft<i>).
+        local function chipOnLine(i)
+            local fs = _G["GameTooltipTextLeft" .. i]
+            for _, kid in ipairs(rawget(_G.GameTooltip, "__children") or {}) do
+                local pt = rawget(kid, "__pt")
+                if rawget(kid, "__kind") == "Texture" and type(pt) == "table"
+                    and pt[1] == "LEFT" and fs ~= nil and pt[2] == fs then
+                    return kid
+                end
+            end
+        end
+        local function shownChips()
+            local n = 0
+            for _, kid in ipairs(rawget(_G.GameTooltip, "__children") or {}) do
+                if rawget(kid, "__kind") == "Texture" and rawget(kid, "__shown") ~= false then
+                    n = n + 1
+                end
+            end
+            return n
+        end
+
+        local framesBefore = #frames
+        clearTip()
+        local hitA = drawnBars()[1].hit
+        hitA.__scripts.OnEnter(hitA)
+        check("[14] hovering bar A says the sample: time · total · 4 characters",
+            has(tipLines[1], ns.Gold.Coin(1005100)) and has(tipLines[1], " · 4 characters"),
+            tostring(tipLines[1]))
+        check("[14] ...one line per character of THAT sample, richest first",
+            #tipLines == 5 and has(tipLines[2], "Mara") and has(tipLines[3], "Brigid")
+            and has(tipLines[4], "Nocturne") and has(tipLines[5], "Ghost"), #tipLines)
+        check("[14] ...each line carries that toon's gold and its share of the sample",
+            has(tipLines[2], "99.5%") and has(tipLines[3], "0.5%") and has(tipLines[4], "0.0%")
+            and has(tipLines[5], "0c"), table.concat(tipLines, " | "))
+        check("[14] ...and the character you are on is flagged", has(tipLines[4], "(you)"),
+            tostring(tipLines[4]))
+        local chipsOk, chipsDetail, chipCount = true, {}, 0
+        for k, name in ipairs({ "Mara", "Brigid", "Nocturne", "Ghost" }) do
+            local chip = chipOnLine(k + 1)
+            local want = segMap[name] or detMap[name]
+            if not chip or not want then
+                chipsOk = false
+                chipsDetail[#chipsDetail + 1] = name .. (chip and " no colour" or " no chip")
+            else
+                chipCount = chipCount + 1
+                local vc = rawget(chip, "__vc") or {}
+                if math.abs((vc[4] or -1) - want[4]) > 1e-9
+                    or math.abs((vc[1] or -1) - want[1]) > 1e-6 then
+                    chipsOk = false
+                    chipsDetail[#chipsDetail + 1] = ("%s chip %.2f vs segment %.2f")
+                        :format(name, vc[4] or -1, want[4])
+                end
+            end
+        end
+        check("[14] every character line carries a chip painted from the segment's own answer",
+            chipsOk and chipCount == 4, table.concat(chipsDetail, "; "))
+
+        -- ---- bar B: a different set, and no chip left from bar A
+        clearTip()
+        local hitB = drawnBars()[2].hit
+        hitB.__scripts.OnEnter(hitB)
+        check("[14] hovering bar B lists B's own set (Brigid, Demetrius), not A's",
+            #tipLines == 3 and has(tipLines[2], "Brigid") and has(tipLines[3], "Demetrius")
+            and not has(tipLines[2], "Mara") and not has(tipLines[3], "Ghost"),
+            table.concat(tipLines, " | "))
+        local bSegs = {}
+        local barsB = drawnBars()[2]
+        local stB = GG.Stack(barsB.hit.__bar, barsB.h)
+        for k, seg in ipairs(stB) do
+            local vc = barsB.segs[k] and rawget(barsB.segs[k].tex, "__vc")
+            if (seg.h or 0) > 0 and vc then bSegs[seg.name] = vc end
+        end
+        local demoChip = chipOnLine(3)
+        local demoVc = demoChip and rawget(demoChip, "__vc") or {}
+        local demoSeg = bSegs["Demetrius"]
+        check("[14] ...its chip is anchored on Demetrius's line and wears that segment's colour",
+            demoSeg ~= nil and math.abs((demoVc[4] or -1) - demoSeg[4]) < 1e-9
+            and math.abs((demoVc[1] or -1) - demoSeg[1]) < 1e-6,
+            tostring(demoVc[4]) .. " vs " .. tostring(demoSeg and demoSeg[4]))
+        check("[14] ...and bar A's extra chips are hidden (a quick sweep leaves no ghost chip)",
+            shownChips() == 2 and chipOnLine(4) ~= nil
+            and rawget(chipOnLine(4), "__shown") == false, shownChips())
+        check("[14] hovering built no frame at all (chips ride the shared tooltip, no new window)",
+            #frames == framesBefore, #frames .. " vs " .. framesBefore)
+        check("[14] ...and the chip path really ran (not the text-only degrade path)",
+            GG.Info().tipSwatch == "line", tostring(GG.Info().tipSwatch))
+        hitB.__scripts.OnLeave(hitB)
+        check("[14] leaving the bar hides every chip with the tooltip", shownChips() == 0, shownChips())
     end
 
     out((("\n%d passed, %d failure(s)"):format(passes, failures)))

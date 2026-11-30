@@ -33,6 +33,14 @@
 -- A flat series (min == max, or every purse zero) still gets a span: the
 -- scale pads the ceiling by a gold above its floor instead of dividing by 0.
 --
+-- QM-044: inside one bar the segments stack by PURSE -- the biggest on the
+-- baseline, the smallest on top -- and that order is per bar (two bars may
+-- stack the same toon in different places). The white ramp is six steps spread
+-- .90 .. .10 (.16 apart, so adjacent slots are told apart at slot width), and
+-- hovering a bar lists THAT sample's characters: colour chip, name, gold and
+-- share of the sample. Chip, segment and detail-row swatch all come from the
+-- one resolver (SegColor), never from a second palette table.
+--
 -- CreateFrame is a global, not a frame method.
 
 local _, ns = ...
@@ -81,6 +89,7 @@ local PLOT_BOTTOM = FOOT_H + 6 + DET_H + 8   -- from the window bottom
 local PLOT_W = W - PLOT_L - PLOT_R   -- 536
 local PLOT_H = H - PLOT_TOP - PLOT_BOTTOM
 local MIN_BAR_H = 2                  -- the lowest bar is still a visible sliver
+local SWATCH = 8                     -- QM-044: the tooltip's colour chip, px
 local SLOT_MIN, SLOT_MAX = 6, 16     -- px per bar slot (bar + 1px gap)
 local MAX_BARS = math.floor(PLOT_W / SLOT_MIN)
 
@@ -241,7 +250,13 @@ end
 --- The fixed white-alpha steps a character's segment wears. A fixed step per
 --- slot (assigned alphabetically, see Slots), so the same toon is the same
 --- shade on every redraw. The accent -- not a step -- marks the toon you are on.
-GoldGraph.PALETTE = { 0.55, 0.42, 0.30, 0.20, 0.14, 0.10 }
+--- QM-044: the old ramp {.55,.42,.30,.20,.14,.10} put four of its six steps in
+--- the dark end, so neighbouring bars were indistinguishable at slot width.
+--- Six steps spread evenly from .90 to .10: RULE -- adjacent slots must differ
+--- by at least MIN_STEP_DELTA alpha (six slots wrap; slot 1 is the brightest,
+--- slot 6 the dimmest), so a redraw can never move a toon's shade.
+GoldGraph.MIN_STEP_DELTA = 0.15
+GoldGraph.PALETTE = { 0.90, 0.74, 0.58, 0.42, 0.26, 0.10 }
 
 --- One step of the skin's white ramp (Skin.TextAlpha), with the fallback the
 --- skin itself uses when EllesmereUI is not there. "primary" is the accent's
@@ -306,10 +321,13 @@ function GoldGraph.SegColor(name, slots, me, seenAt, now, span)
     return col, alpha
 end
 
---- One bar's stack: one segment per character, bottom-up, ALPHABETICAL so the
---- order never moves between redraws -- heights proportional to that toon's
---- copper and summing EXACTLY to `barH` (each height is a difference of
---- cumulative fractions, so no rounding is left over).
+--- One bar's stack: one segment per character, bottom-up, ordered by PURSE --
+--- the biggest on the baseline and the smallest on top (QM-044; equal purses
+--- keep the alphabetical order, so a redraw never swaps two equals). That is
+--- a per-bar order: the same toon sits wherever its purse puts it in each bar.
+--- Heights are proportional to that toon's copper and sum EXACTLY to `barH`
+--- (each height is a difference of cumulative fractions, so no rounding is
+--- left over).
 --- A sample with no `per` (written before QM-039) is one neutral band.
 --- Returns a list of { name, copper, y, h }; `y` is the offset from the bar
 --- bottom and a zero-copper toon's `h` is 0 (it gets no visible band).
@@ -329,10 +347,16 @@ function GoldGraph.Stack(bar, barH)
         local total = type(bar) == "table" and tonumber(bar.total) or 0
         return { { name = nil, legacy = true, copper = total or 0, y = 0, h = barH } }
     end
+    -- QM-044: richest first -- segment 1 sits on the baseline and the smallest
+    -- purse rides on top of the stack. Value only; ties alphabetical.
     table.sort(names, function(a, b)
-        local la, lb = a:lower(), b:lower()
-        if la == lb then return a < b end
-        return la < lb
+        local ca, cb = tonumber(per[a]) or 0, tonumber(per[b]) or 0
+        if ca == cb then
+            local la, lb = a:lower(), b:lower()
+            if la == lb then return a < b end
+            return la < lb
+        end
+        return ca > cb
     end)
     local total = 0
     for _, name in ipairs(names) do total = total + (tonumber(per[name]) or 0) end
@@ -354,6 +378,38 @@ function GoldGraph.Stack(bar, barH)
         prev = top
     end
     return out
+end
+
+--- The rows a bar's tooltip lists: one per character of THAT sample, richest
+--- first, each carrying the colour `SegColor` gives its own segment (same slot
+--- map, same seen ledger, same window, so a cold toon is cold in both), its
+--- copper and its share OF THE SAMPLE. `you` flags the logged-in character.
+--- A sample with no breakdown (history before QM-039) has no rows.
+function GoldGraph.TipRows(bar, model)
+    model = type(model) == "table" and model or {}
+    local per = type(bar) == "table" and bar.per or nil
+    if type(per) ~= "table" then return {} end
+    local me = (ns.PlayerName and ns.PlayerName()) or ""
+    local at = type(model.at) == "table" and model.at or {}
+    local rows, total = {}, 0
+    for name, copper in pairs(per) do
+        local v = tonumber(copper)
+        if type(name) == "string" and name ~= "" and v then
+            rows[#rows + 1] = { name = name, copper = v }
+            total = total + v
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a.copper == b.copper then return a.name < b.name end
+        return a.copper > b.copper
+    end)
+    for _, row in ipairs(rows) do
+        row.share = total > 0 and (row.copper / total * 100) or 0
+        row.you = type(me) == "string" and me ~= "" and ns.SameToon(row.name, me) or false
+        row.col, row.alpha = GoldGraph.SegColor(row.name, model.slots, me,
+            at[row.name], model.now, model.span)
+    end
+    return rows
 end
 
 --- The details section's rows: one per character of the NEWEST sample that
@@ -480,6 +536,54 @@ local function InCombat()
     return ok and v and true or false
 end
 
+--- QM-044: hide every tooltip chip. Called before a bar builds its list and
+--- when the mouse leaves it, so a fast sweep across bars never leaves a chip
+--- from the previous sample hanging under the new lines.
+local function TipHide()
+    local pool = S.swatch
+    if type(pool) ~= "table" then return end
+    -- pairs, not ipairs: the pool is keyed by TOOLTIP LINE NUMBER, so slot 1 is
+    -- usually empty and ipairs would stop before it saw a single chip.
+    for _, tex in pairs(pool) do tex:Hide() end
+end
+
+--- QM-044: the colour chip beside tooltip line `i`. A real texture on the
+--- GameTooltip frame -- the tooltip hides its children with itself, so a chip
+--- cannot outlive the tip -- anchored LEFT of that line's own FontString, so a
+--- re-fonted or wrapped line keeps its chip beside its text. The line comes
+--- from the client's own naming, _G["GameTooltipTextLeft"..i], which is how
+--- EllesmereUI's tooltip skin reads lines on 16001
+--- (EUI_BlizzardSkin_TooltipSkin.lua:705, over :NumLines()). If the line is
+--- missing, or its text is not the text this call just added, NO chip is drawn
+--- (the list still names every toon) and Info().tipSwatch says which path ran.
+local function TipSwatch(i, text, col, alpha)
+    local pool = S.swatch
+    if not pool then pool = {}; S.swatch = pool end
+    local tex = pool[i]
+    if not tex then
+        tex = GameTooltip:CreateTexture(nil, "ARTWORK")
+        tex:SetTexture(WHITE8X8)
+        pool[i] = tex
+    end
+    local fs = _G["GameTooltipTextLeft" .. tostring(i)]
+    local ok, got = false, nil
+    if type(fs) == "table" and type(fs.GetText) == "function" then
+        ok, got = pcall(fs.GetText, fs)
+    end
+    if not ok or got ~= text then
+        S.tipSwatch = "no line"
+        tex:Hide()
+        return nil
+    end
+    tex:ClearAllPoints()
+    tex:SetPoint("LEFT", fs, "LEFT", 0, 0)
+    tex:SetSize(SWATCH, SWATCH)
+    ns.PaintTex(tex, col, alpha)
+    tex:Show()
+    S.tipSwatch = "line"
+    return tex
+end
+
 --- The hit frame for bar slot `i` (made once, reused) plus its segment pool.
 --- QM-039: a bar is a STACK -- one texture per character -- so the pool grows
 --- as new toons appear and shrinks by hiding, never by destroying.
@@ -501,21 +605,32 @@ local function BarAt(i)
         end
         local line, more = GoldGraph.TipText(self.__bar)
         if line == "" then return end
+        TipHide()
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine(line, 1, 1, 1)
-        if more then GameTooltip:AddLine(more, 0.6, 0.6, 0.65) end
-        local per = type(self.__bar) == "table" and self.__bar.per or nil
-        if type(per) == "table" then
-            local names = {}
-            for name in pairs(per) do names[#names + 1] = name end
-            table.sort(names, function(x, y) return (per[x] or 0) > (per[y] or 0) end)
-            for k = 1, math.min(#names, 4) do
-                GameTooltip:AddLine(("%s  %s"):format(names[k], ns.Gold.Coin(per[names[k]])),
-                    1, 1, 1, true)
-            end
-            if #names > 4 then
-                GameTooltip:AddLine(("+%d more"):format(#names - 4), 0.6, 0.6, 0.65)
-            end
+        -- QM-044: the index of the line just added comes from the client's own
+        -- counter (NumLines is real on 16001 -- CampingKit/Camping.lua:594); a
+        -- client without it falls back to 1, which is where SetOwner leaves us.
+        local n = 1
+        if type(GameTooltip.NumLines) == "function" then
+            local okCount, count = pcall(GameTooltip.NumLines, GameTooltip)
+            if okCount and tonumber(count) then n = tonumber(count) end
+        end
+        if more then
+            GameTooltip:AddLine(more, 0.6, 0.6, 0.65)
+            n = n + 1
+        end
+        -- QM-044: one line per character OF THIS SAMPLE -- chip, name, gold,
+        -- share -- the chip painted from the SAME answer the segment got (a
+        -- toon last seen outside the window is as cold in the tip as in the
+        -- bar). A zero-copper toon is listed too: it owns a colour, not a band.
+        for _, row in ipairs(GoldGraph.TipRows(self.__bar, S.model)) do
+            local label = row.you and (row.name .. " (you)") or row.name
+            local text = ("    %s   %s   %s"):format(label, ns.Gold.Coin(row.copper),
+                ("%.1f%%"):format(row.share))
+            GameTooltip:AddLine(text, 1, 1, 1)
+            n = n + 1
+            TipSwatch(n, text, row.col, row.alpha)
         end
         GameTooltip:Show()
     end)
@@ -523,6 +638,7 @@ local function BarAt(i)
         for _, seg in ipairs(self.__segs or {}) do
             if seg.shown then ns.PaintTex(seg.tex, seg.col, seg.alpha) end
         end
+        TipHide()
         GameTooltip:Hide()
     end)
     S.bars[i] = b
@@ -640,8 +756,9 @@ local function Paint(model)
     local slot = math.max(SLOT_MIN, math.min(SLOT_MAX, math.floor(PLOT_W / n)))
     -- QM-043: the one white step the no-sample tick wears. "section" is the
     -- skin's dimmest text step (.41) and it still reads on the plot ground;
-    -- the zero-sample sliver below it is the neutral BAR step (.30), so a dash
-    -- (nothing recorded) and a sliver (0g recorded) are never the same mark.
+    -- the zero-sample sliver below it is the neutral BAR step (the middle of
+    -- the QM-044 ramp), so a dash (nothing recorded) and a sliver (0g
+    -- recorded) are never the same mark.
     local gapAlpha = TextAlpha("section")
     for i = 1, n do
         local b = BarAt(i)
@@ -925,6 +1042,9 @@ function GoldGraph.Info()
         range = S.range, axis = GoldGraph.Axis(), draws = S.draws, error = S.lastError,
         floor = S.model and S.model.floor, ceiling = S.model and S.model.ceiling,
         bars = S.model and #S.model.bars or 0,
+        -- QM-044: which path the last hover took for its colour chips
+        -- ("line" = anchored to the client's line, "no line" = text only).
+        tipSwatch = S.tipSwatch,
     }
 end
 

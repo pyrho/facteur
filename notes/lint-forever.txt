@@ -63,12 +63,12 @@ Eui.lua: no issues found (WoW Forever (Camelot), 154 lines, 51 calls checked).
 ===== Quartermaster/UI/GoldGraph.lua =====
 GoldGraph.lua  [WoW Forever (Camelot)]
 
-  750:15  info    global-frame-name
+  867:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  833:17  info    global-frame-name
+  950:17  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 2 note(s) across 994 lines.
+0 error(s), 0 warning(s), 2 note(s) across 1114 lines.
 
 ===== Quartermaster/UI/Main.lua =====
 Main.lua  [WoW Forever (Camelot)]
