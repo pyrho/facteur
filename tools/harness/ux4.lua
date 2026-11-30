@@ -18,6 +18,9 @@
 --       name falls back to "item <id>"
 --   [9] the prompt is NOT in UISpecialFrames; hiding the window hides it
 --  [10] the whole thing still works with UI/Skin.lua not loaded
+--  [11] QM-020f: Ctrl+A while the floor prompt is up does not select the rows
+--       (also in [7]: the hint names at most 3 characters; in [8]: '+1 more' at
+--       exactly one floor past the rows).
 --
 -- Every check reads what a widget drew or what Judge stored after driving the
 -- real handler (OnEnterPressed, OnEscapePressed, OnClick, OnMouseUp).
@@ -478,6 +481,26 @@ local function run(files)
     end
 
     do
+        -- QM-020f: the row hint names at most THREE characters and counts the
+        -- rest (C4: the cap moved to four). The 46-character clip above hides
+        -- the cut, so read the unclipped line Main.FloorHint builds.
+        local ns = openWindow(files, BAGS, { roles = ROLES, synd = {
+            rows = { person("Amelia", 5), person("Coppergate", 50) },
+            chars = { "Amelia-Test", "Brinwen-Test", "Coppergate-Test", "Demetrius-Test", "Nocturne-Test" } } })
+        ns.Judge:SetMinimum(2318, 20)
+        check("[7] four short: the unclipped hint names three and counts the fourth",
+            ns.Main.FloorHint(2318) == "everyone needs 20 " .. DOT .. " short: Brinwen, Demetrius, Nocturne +1",
+            tostring(ns.Main.FloorHint(2318)))
+        local ns3 = openWindow(files, BAGS, { roles = ROLES, synd = {
+            rows = { person("Amelia", 5), person("Coppergate", 50) },
+            chars = { "Amelia-Test", "Brinwen-Test", "Coppergate-Test", "Demetrius-Test" } } })
+        ns3.Judge:SetMinimum(2318, 20)
+        check("[7] exactly three short: all three named, no '+N' tail",
+            ns3.Main.FloorHint(2318) == "everyone needs 20 " .. DOT .. " short: Brinwen, Demetrius, Amelia",
+            tostring(ns3.Main.FloorHint(2318)))
+    end
+
+    do
         -- QM-020b's own `floorHint` (set when a floored STACK is mailed away)
         -- is the more specific line: it wins over the generic floor hint.
         -- Linen Cloth is a 6-stack; a floor of 2 mails 4, so the scan sets it.
@@ -560,6 +583,14 @@ local function run(files)
         check("[8] ...and Clear all is gone", buttonShown("Clear all") == nil)
 
         -- More floors than rows: a "+N more" line, nothing lost.
+        -- QM-020f: the edge first. Exactly one floor more than there are rows
+        -- must already say '+1 more' (C6: the test moved to rows + 1).
+        for i = 1, 4 do ns.Judge:SetMinimum(2318 + i, i) end
+        ns.Settings:Open()
+        check("[8] four floors: three rows and '+1 more'", textShown("+1 more"), "")
+        for i = 1, 4 do ns.Judge:ClearMinimum(2318 + i) end
+        ns.Settings:Open()
+        check("[8] ...cleared again: no '+N more' left", not textShown("more -"), "")
         for i = 1, 5 do ns.Judge:SetMinimum(2318 + i, i) end
         ns.Settings:Open()
         check("[8] five floors: three rows and '+2 more'", textShown("+2 more"), "")
@@ -598,6 +629,41 @@ local function run(files)
         local win = _G.QuartermasterFrame
         win.__scripts.OnHide(win)
         check("[9] the window's OnHide hides the prompt itself", p:IsShown() == false)
+    end
+
+    -- ================================================== 11 typing in the prompt
+    -- QM-020f: Ctrl+A in the floor prompt is the player selecting the text in
+    -- the box, not "select every row" (C7: the prompt dropped out of the
+    -- window's `typing` test). With GetCurrentKeyBoardFocus nil, the prompt
+    -- being SHOWN is the only thing that tells the window to keep out.
+    do
+        local ns = openWindow(files, BAGS, { roles = ROLES })
+        local win = _G.QuartermasterFrame
+        win.SetPropagateKeyboardInput = function(s, v) rawset(s, "__prop", v) end
+        local ctrl = false
+        override("IsControlKeyDown", function() return ctrl end)
+        local function ctrlA()
+            ctrl = true
+            win.__scripts.OnKeyDown(win, "A")
+            ctrl = false
+        end
+        local function selected() return #ns.Main.SelectedIDs() end
+
+        ctrlA()
+        check("[11] control: Ctrl+A with no prompt selects every visible row (4)", selected() == 4, selected())
+        check("[11] ...and swallows the key", win.__prop == false, tostring(win.__prop))
+        ns.Main.ClearSelection()
+
+        menuButton(rowFor("Light Leather"), "Everyone needs at least...") :Click()
+        local p = _G.QuartermasterMinPrompt
+        check("[11] the floor prompt is up", p ~= nil and p:IsShown() == true)
+        ctrlA()
+        check("[11] Ctrl+A with the floor prompt up selects nothing", selected() == 0, selected())
+        check("[11] ...and lets the key through to the box", win.__prop == true, tostring(win.__prop))
+
+        p:Hide()
+        ctrlA()
+        check("[11] prompt closed again: Ctrl+A selects the rows once more", selected() == 4, selected())
     end
 
     -- ================================================== 10 no Skin

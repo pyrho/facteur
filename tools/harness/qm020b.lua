@@ -21,6 +21,8 @@
 --   [7] the keep cap keeps its own destination (the bank alt) -- routing is
 --       floor-only.
 --   [8] one chat line per fill plan, not one per row and not one per rescan.
+--   [9] QM-020f: no bank alt set -- a short character still gets its stack.
+--  [10] QM-020f: a throwing Syndicator API reads "nobody checked", not "nobody short".
 
 unpack = unpack or table.unpack
 
@@ -165,6 +167,18 @@ local function unitsByTo(rows)
         end
     end
     return out2
+end
+
+--- Run fn and report whether the ns.Call counters (errors and misses) moved
+--- (same helper as qm020a.lua; QM-020f block [10] needs it).
+local function quietRun(ns, fn)
+    local before = ns.CallStats()
+    local e0, m0 = before.errors, before.missing
+    local ok, err = pcall(fn)
+    local after = ns.CallStats()
+    local dE, dM = after.errors - e0, after.missing - m0
+    return dE == 0 and dM == 0 and ok, ("%+d errors %+d misses%s"):format(dE, dM,
+        ok and "" or (" (threw: " .. tostring(err) .. ")"))
 end
 
 -- ------------------------------------------------------------------- cases
@@ -387,7 +401,13 @@ local function run(files)
         local ns = loadFresh(files)
         ns.Alts:Set("bank", "Coppergate")
         ns.Judge:SetKeepCount(2589, 6)
-        local rows = clothRows(ns.Judge:Verdicts())
+        -- QM-020f: a cap row that reaches RouteFloorSends without the
+        -- `row.floor` guard made Verdicts() THROW (B6), which ended the suite
+        -- with a RUN error and no named FAIL. Catch it by name.
+        local okV, verdicts = pcall(ns.Judge.Verdicts, ns.Judge)
+        check("[7] a cap row is never handed to the floor router (Verdicts does not throw)",
+            okV == true, tostring(verdicts))
+        local rows = clothRows(okV and verdicts or {})
         check("[7] the cap's surplus still goes to the bank alt",
             rows[2] and rows[2].to == "Coppergate" and rows[2].sendCount == 6,
             rows[2] and tostring(rows[2].to))
@@ -423,6 +443,64 @@ local function run(files)
         ns.Judge:Verdicts()
         local third = countOf(chat, function(line) return has(line, "Fill goes to") end)
         check("[8] a changed plan is announced again", third == 2, third)
+    end
+
+    -- ================================================================== 9
+    -- QM-020f: NO bank alt set. The floor pass must still run (B5: an early
+    -- return on "no bank alt" skipped it), so a short character still gets
+    -- its stack; once the roster is used up the rest stays here, with the
+    -- reason saying why nothing is on its way.
+    reset()
+    do
+        local chat = {}
+        buildWorld({
+            [1] = { id = 2589, count = 6 }, [2] = { id = 2589, count = 6 },
+            [3] = { id = 2589, count = 6 },
+        }, chat)
+        plantSyndicator(function() return spread({ person("Amelia", 0, 0, 0) }) end,
+            { chars = { "Amelia-Forever-Test" } })
+        local ns = loadFresh(files)
+        check("[9] the fixture really has no bank alt", ns.Alts:Bank() == nil, tostring(ns.Alts:Bank()))
+        ns.Judge:SetMinimum(2589, 6)
+        local rows = clothRows(ns.Judge:Verdicts())
+        check("[9] the first stack fills the floor here", rows[1] and rows[1].verdict == "keep",
+            rows[1] and tostring(rows[1].verdict))
+        check("[9] the 2nd stack goes to the short character (Amelia) with no bank alt set",
+            rows[2] and rows[2].verdict == "mail" and rows[2].to == "Amelia",
+            rows[2] and (tostring(rows[2].verdict) .. "/" .. tostring(rows[2].to)))
+        check("[9] the 3rd stack has nowhere to go: it stays, and the reason says '(no bank alt set)'",
+            rows[3] and rows[3].verdict == "keep" and rows[3].to == nil and rows[3].sendCount == nil
+            and has(rows[3].reason, "(no bank alt set)"),
+            rows[3] and (tostring(rows[3].verdict) .. "/" .. tostring(rows[3].reason)))
+        check("[9] the fill line names Amelia", has(chat[#chat], "Fill goes to Amelia"),
+            tostring(chat[#chat]))
+    end
+
+    -- ================================================================== 10
+    -- QM-020f: Syndicator's API THROWS: that is "nobody checked", not "nobody
+    -- is short" -- the surplus still goes to the bank alt, with the line that
+    -- says nobody looked (A6: Short returning {} reads as "everyone has 6").
+    reset()
+    do
+        local chat = {}
+        buildWorld({ [1] = { id = 2589, count = 6 }, [2] = { id = 2589, count = 6 } }, chat)
+        plantSyndicator(function() return spread({}) end,
+            { throws = true, chars = { "Amelia-Forever-Test" } })
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        ns.Judge:SetMinimum(2589, 6)
+        local list, why
+        local quiet, detail = quietRun(ns, function() list, why = ns.Synd.Short(2589, 6) end)
+        check("[10] a throwing API: Short() is nil + reason, not {}",
+            list == nil and why == "syndicator off", type(list) .. "/" .. tostring(why))
+        check("[10] ...no ns.Call counter moves", quiet, detail)
+        local rows = clothRows(ns.Judge:Verdicts())
+        check("[10] the surplus goes to the bank alt",
+            rows[2] and rows[2].verdict == "mail" and rows[2].to == "Coppergate",
+            rows[2] and (tostring(rows[2].verdict) .. "/" .. tostring(rows[2].to)))
+        check("[10] ...with the exact \"nobody checked\" hint, not \"everyone has\"",
+            rows[2] and rows[2].floorHint == "everyone needs 6 (nobody checked: syndicator off)",
+            rows[2] and tostring(rows[2].floorHint))
     end
 
     out(("\n%d passed, %d failed"):format(passes, failures))

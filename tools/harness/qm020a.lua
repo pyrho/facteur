@@ -28,6 +28,8 @@
 --  [11] QM-020e: a floor never routes a soulbound row, a quest row or a row the
 --       player classified -- and still routes the ordinary row beside them.
 --  [12] QM-020e: the same guard holds for the keep cap, which had the same hole.
+--  [13] QM-020f: the straddle boundary -- stack edge ON the floor and ONE past it.
+--  [14] QM-020f: a THROWING Syndicator API: Short() is nil + reason, never {}.
 
 unpack = unpack or table.unpack
 
@@ -348,7 +350,11 @@ local function run(files)
             notices == 1 and #chat >= before, ("%d notices, %d new lines"):format(notices, #chat - before))
         -- A cap-only row must not look like a floor row to the next card.
         ns.Judge:ClearMinimum(2589)
-        local capOnly = clothRows(ns.Judge:Verdicts())
+        -- QM-020f: B6 (the floor router handed a cap-only row) throws here;
+        -- say so by name instead of ending the suite with a RUN error.
+        local okCap, capVerdicts = pcall(ns.Judge.Verdicts, ns.Judge)
+        check("[5] judging a cap-only list does not throw", okCap == true, tostring(capVerdicts))
+        local capOnly = clothRows(okCap and capVerdicts or {})
         check("[5] a cap-only row carries no floor value",
             capOnly[1] and capOnly[1].floor == nil and capOnly[1].verdict == "mail"
             and capOnly[1].reason == "Keep 6, mail 41",
@@ -580,7 +586,11 @@ local function run(files)
         ns.Alts:Set("bank", "Coppergate")
         ns.db.overrides = { [2770] = { verdict = "vendor" } }
         for _, id in ipairs({ 2589, 2000, 2770, 765 }) do ns.Judge:SetKeepCount(id, 1) end
-        local rows = ns.Judge:Verdicts()
+        -- QM-020f: a throw here (B6: the floor router handed a cap row) must be
+        -- a named FAIL, not a RUN error that ends the whole suite.
+        local okV, verdicts = pcall(ns.Judge.Verdicts, ns.Judge)
+        check("[12] judging a list with a keep cap does not throw", okV == true, tostring(verdicts))
+        local rows = okV and verdicts or {}
         local bound, quest, over, control = byItem(rows, 2589), byItem(rows, 2000),
             byItem(rows, 2770), byItem(rows, 765)
         check("[12] a soulbound row survives a keep cap",
@@ -601,6 +611,78 @@ local function run(files)
             and control.sendCount == 2 and control.keepCount == 1
             and control.reason == "Keep 1, mail 2",
             control and (tostring(control.verdict) .. "/" .. tostring(control.reason)))
+    end
+
+    -- ================================================================== 13
+    -- QM-020f: the straddle boundary. [3] and [4] only used stacks whose edge
+    -- sat 6 or 27 units away from the floor, so `already + count > floor`
+    -- could drift by one (A1: `> floor + 1`) and stay green. These cases put
+    -- the stack edge ON the floor and ONE past it.
+    reset()
+    do
+        local chat = {}
+        buildWorld({ [1] = { id = 2589, count = 7 } }, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        ns.Judge:SetMinimum(2589, 6)
+        local rows = clothRows(ns.Judge:Verdicts())
+        check("[13] one 7-stack, floor 6: keep 6 here, mail exactly 1 (floor + 1)",
+            rows[1] and rows[1].verdict == "mail" and rows[1].sendCount == 1
+            and rows[1].keepCount == 6 and rows[1].to == "Coppergate",
+            rows[1] and ("%s/%s/%s"):format(tostring(rows[1].verdict), tostring(rows[1].sendCount),
+                tostring(rows[1].keepCount)))
+        check("[13] ...and its reason says 'you keep 6'",
+            rows[1] and rows[1].reason == "Everyone needs 6 (you keep 6)",
+            rows[1] and tostring(rows[1].reason))
+    end
+    reset()
+    do
+        local chat = {}
+        buildWorld({ [1] = { id = 2589, count = 4 }, [2] = { id = 2589, count = 3 } }, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        ns.Judge:SetMinimum(2589, 6)
+        local rows = clothRows(ns.Judge:Verdicts())
+        check("[13] stacks 4+3, floor 6: the first stays whole",
+            rows[1] and rows[1].verdict == "keep" and rows[1].sendCount == nil,
+            rows[1] and tostring(rows[1].verdict))
+        check("[13] ...the second keeps 2 and mails exactly 1 (the straddle is off by one if this is 0)",
+            rows[2] and rows[2].verdict == "mail" and rows[2].sendCount == 1
+            and rows[2].keepCount == 2,
+            rows[2] and ("%s/%s/%s"):format(tostring(rows[2].verdict), tostring(rows[2].sendCount),
+                tostring(rows[2].keepCount)))
+    end
+    reset()
+    do
+        local chat = {}
+        buildWorld({ [1] = { id = 2589, count = 4 }, [2] = { id = 2589, count = 2 } }, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        ns.Judge:SetMinimum(2589, 6)
+        local rows = clothRows(ns.Judge:Verdicts())
+        check("[13] stacks 4+2, floor 6 (holding exactly X): nothing is mailed",
+            rows[1] and rows[2] and rows[1].verdict == "keep" and rows[2].verdict == "keep"
+            and rows[1].sendCount == nil and rows[2].sendCount == nil,
+            rows[2] and (tostring(rows[2].verdict) .. "/" .. tostring(rows[2].sendCount)))
+    end
+
+    -- ================================================================== 14
+    -- QM-020f: Syndicator's API THROWS. [7] only covered the API being absent;
+    -- Short() must give the same answer for a broken one: nil + the reason,
+    -- never {} (which would read "nobody is short" and route the lot to the
+    -- bank as if somebody had checked), and still no counter moves.
+    reset()
+    do
+        local chat = {}
+        buildWorld({ [1] = { id = 2589, count = 6 } }, chat)
+        plantSyndicator(function() return spread({}) end,
+            { throws = true, chars = { "Amelia-Forever-Test" } })
+        local ns = loadFresh(files)
+        local list, why
+        local quiet, detail = quietRun(ns, function() list, why = ns.Synd.Short(2589, 6) end)
+        check("[14] a throwing API: Short() is nil, not an empty table", list == nil, type(list))
+        check("[14] ...and says why: \"syndicator off\"", why == "syndicator off", tostring(why))
+        check("[14] ...and the throw moves no ns.Call error or miss", quiet, detail)
     end
 
     out(("\n%d passed, %d failed"):format(passes, failures))

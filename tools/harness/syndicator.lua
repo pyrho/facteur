@@ -17,6 +17,8 @@
 --       ONE summary line whose counts come from the fill: "2 attached for
 --       Coppergate: 2 stacks (x12 Linen Cloth)".
 --   [6] Mail:FillSummary itself: names, aggregation, "+N more", nil when empty.
+--   [7] QM-020f: Held = bags + bank + mail (equipped/auctions/void excluded),
+--       through Held(), Short() and the stocked hint.
 
 unpack = unpack or table.unpack
 
@@ -430,6 +432,40 @@ local function run(files)
             tostring(ns.Mail:FillSummary({})))
         check("[6] a nil step list -> nil", ns.Mail:FillSummary(nil) == nil,
             tostring(ns.Mail:FillSummary(nil)))
+    end
+
+    -- ================================================================== 7
+    -- QM-020f: what counts as "held". [4] only ever planted bags, so dropping
+    -- the mail term from Held (A5) stayed green in this suite. A record with a
+    -- different number in EVERY field pins the sum: bags + bank + mail, and
+    -- equipped / auctions / void left out. Both readers are checked: the
+    -- hint's Held(), and the QM-020a Short() shortfall.
+    reset()
+    do
+        local function record(toon)
+            return { characters = {
+                { character = toon, realmNormalized = "Realm", className = "PALADIN", race = "Human",
+                  sex = 2, bags = 3, bank = 4, mail = 5, equipped = 100, auctions = 200, void = 400 },
+            }, guilds = {}, warband = { 0 } }
+        end
+        plantSyndicator(function() return record("Coppergate") end)
+        buildMailWorld({ [1] = { id = 2589, count = 6 } }, {})
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        check("[7] Held = bags 3 + bank 4 + mail 5 = 12 (equipped/auctions/void left out)",
+            ns.Synd.Held("Coppergate", 2589) == 12, tostring(ns.Synd.Held("Coppergate", 2589)))
+        local list, why = ns.Synd.Short(2589, 20)
+        local bank
+        for _, e in ipairs(type(list) == "table" and list or {}) do
+            if e.name == "Coppergate" then bank = e end
+        end
+        check("[7] Short(): the same toon is 8 short of 20 (held 12, not 7 or 112)",
+            bank ~= nil and bank.held == 12 and bank.short == 8,
+            bank and (tostring(bank.held) .. "/" .. tostring(bank.short)) or tostring(why))
+        local rows = ns.Judge:Verdicts()
+        check("[7] a 6-stack mailed to it is hinted: 12 held is exactly 2x the 6 sent",
+            rows[1] and has(rows[1].stockHint, "has 12 [already stocked]"),
+            rows[1] and tostring(rows[1].stockHint))
     end
 
     out(("\n%d passed, %d failed"):format(passes, failures))

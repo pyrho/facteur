@@ -3,8 +3,8 @@ set -u
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
 export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
 H=/c/Users/black/wow-addons/quartermaster/tools/harness
-R=C:/Users/black/wow-addons/quartermaster/src/Quartermaster
-OUT=/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/gate.txt
+R="${1:-C:/Users/black/wow-addons/quartermaster/src/Quartermaster}"
+OUT="${2:-/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/gate.txt}"
 : > "$OUT"
 cd "$H" || exit 2
 total_p=0; total_f=0
