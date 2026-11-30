@@ -144,7 +144,8 @@ end
 local SECTION_HEADERS = {
     "client     :", "player     :", "zone       :", "roles      :", "keep       :",
     "minimums   :", "scan       :", "verdicts   :", "sections   :", "prices     :", "mail       :",
-    "vendor     :", "money      :", "gold       :", "goldgraph  :", "frames     :", "overrides  :", "errors     :",
+    "vendor     :", "money      :", "gold       :", "goldgraph  :", "tooltip    :",
+    "frames     :", "overrides  :", "errors     :",
 }
 
 --- Every header present, in the card's order, between the opening and closing line.

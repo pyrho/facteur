@@ -27,6 +27,7 @@ const files = [
   'UI/Main.lua',
   'UI/GoldGraph.lua',
   'UI/Minimap.lua',
+  'UI/Tooltip.lua',
 ].map((rel) => ({
   name: rel,
   code: fs.readFileSync(path.join(addonDir, rel), 'utf8'),

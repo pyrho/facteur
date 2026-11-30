@@ -622,6 +622,112 @@ local function BuildFloors(top)
     floorUI.more = more
 end
 
+-- ------------------------------------------------- the item tooltip switch
+
+--- QM-049: one square switch, in the page's own vocabulary (WHITE8X8 + the
+--- border token) instead of a CheckButton template: that template draws its own
+--- rounded glyph, and EllesmereUI's skin would put a second layer on it. The
+--- whole row is the click target.
+local tooltipSwitch
+
+local function OutlineSquare(target, col)
+    local function edge(where)
+        local t = target:CreateTexture(nil, "BORDER", nil, 7)
+        t:SetTexture(WHITE8X8)
+        ns.PaintTex(t, col, col[4] or 0.30)
+        if where == "top" then
+            t:SetPoint("TOPLEFT", 0, 0)
+            t:SetPoint("TOPRIGHT", 0, 0)
+            t:SetHeight(1)
+        elseif where == "bottom" then
+            t:SetPoint("BOTTOMLEFT", 0, 0)
+            t:SetPoint("BOTTOMRIGHT", 0, 0)
+            t:SetHeight(1)
+        elseif where == "left" then
+            t:SetPoint("TOPLEFT", 0, 0)
+            t:SetPoint("BOTTOMLEFT", 0, 0)
+            t:SetWidth(1)
+        else
+            t:SetPoint("TOPRIGHT", 0, 0)
+            t:SetPoint("BOTTOMRIGHT", 0, 0)
+            t:SetWidth(1)
+        end
+    end
+    edge("top")
+    edge("bottom")
+    edge("left")
+    edge("right")
+end
+
+--- ON paints the accent square, OFF leaves it hollow. Reads the live answer, so
+--- a value written anywhere else repaints from here.
+local function PaintTooltipSwitch()
+    if not tooltipSwitch or not tooltipSwitch.fill then return end
+    local mod = ns.Tooltip
+    local on = type(mod) == "table" and type(mod.Enabled) == "function" and mod.Enabled() or false
+    tooltipSwitch.on = on and true or false
+    tooltipSwitch.fill:SetShown(on and true or false)
+end
+Settings.PaintTooltipSwitch = PaintTooltipSwitch
+
+local function BuildTooltipSwitch(top)
+    local skinT = ns.Skin and ns.Skin.T
+    local ground = (skinT and skinT.panelAlt) or { 0.182, 0.190, 0.202, 1.00 }
+    local accent = (skinT and skinT.accent) or { 0.310, 0.545, 0.741, 0.90 }
+    local border = (skinT and skinT.borderControl) or { 1.000, 1.000, 1.000, 0.30 }
+    local hover = (skinT and skinT.hover) or { 1.000, 1.000, 1.000, 0.07 }
+
+    local sw = CreateFrame("Button", "QuartermasterTooltipToggle", frame)
+    sw:SetSize(280, 20)
+    sw:SetPoint("TOPLEFT", 20, -top)
+
+    local box = CreateFrame("Frame", "QuartermasterTooltipToggleBox", sw)
+    box:SetSize(16, 16)
+    box:SetPoint("TOPLEFT", 0, -2)
+    local bg = box:CreateTexture(nil, "BACKGROUND", nil, -4)
+    bg:SetTexture(WHITE8X8)
+    bg:SetAllPoints(box)
+    ns.PaintTex(bg, ground, ground[4] or 1)
+    OutlineSquare(box, border)
+    local fill = box:CreateTexture(nil, "ARTWORK", nil, 1)
+    fill:SetTexture(WHITE8X8)
+    fill:SetPoint("TOPLEFT", 4, -4)
+    fill:SetPoint("BOTTOMRIGHT", -4, 4)
+    ns.PaintTex(fill, accent, accent[4] or 0.9)
+    sw.fill = fill
+
+    local label = ns.FontString(sw, nil, "OVERLAY", "GameFontNormalSmall")
+    label:SetPoint("LEFT", box, "RIGHT", 8, 0)
+    label:SetText("Item tooltip")
+    ns.PaintText(label, ns.Ink("text"))
+
+    local hl = sw:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE8X8)
+    hl:SetAllPoints(sw)
+    ns.PaintTex(hl, hover, hover[4] or 0.07)
+
+    sw:SetScript("OnClick", function()
+        local mod = ns.Tooltip
+        if type(mod) ~= "table" or type(mod.Set) ~= "function" then
+            ns.Print("tooltip module not loaded (UI/Tooltip.lua)")
+            return
+        end
+        local on = not mod.Enabled()
+        mod.Set(on)
+        PaintTooltipSwitch()
+        ns.Print(on and "item tooltip: on" or "item tooltip: off")
+    end)
+
+    -- The hint is the .53 grey (textDim): it explains the switch, it is not a tag.
+    local hint = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    hint:SetPoint("TOPLEFT", 20, -(top + 20))
+    hint:SetText("show the decision on item tooltips")
+    ns.PaintText(hint, ns.Ink("textDim"))
+
+    tooltipSwitch = sw
+    PaintTooltipSwitch()
+end
+
 --- Open the page. QM-032: that is the window's SETTINGS tab -- Tabs.Show builds
 --- and shows the window, selects the tab and repaints it. `where == "gold"`
 --- (/gold) puts the eye on the Gold column: the layout is fixed, so nothing
@@ -651,6 +757,7 @@ function Settings.RefreshPage()
     if not frame then return false end
     RefreshGold()
     RefreshFloors()
+    PaintTooltipSwitch()
     if frame.RefreshChips then frame.RefreshChips() end
     return true
 end
@@ -842,6 +949,9 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     -- rows end at chipTop + 120), clear of the button row.
     BuildFloors(chipTop + 130)
     RefreshFloors()
+    -- QM-049: the tooltip switch sits in the free band under the floors list
+    -- (three rows end at 370, the footer band starts at 433).
+    BuildTooltipSwitch(392)
 
     local foot = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
     foot:SetPoint("BOTTOM", 0, 10)

@@ -494,6 +494,18 @@ local function Frames()
         Shown("QuartermasterFrame"), Shown("QuartermasterSettings"), tostring(tab), minimap, esc) }
 end
 
+--- QM-049: the item tooltip block -- the setting, the hook and its counters, so
+--- "nothing shows on hover" can be told apart from "the hook never installed".
+local function TooltipState()
+    local mod = ns.Tooltip
+    if type(mod) ~= "table" or type(mod.State) ~= "function" then
+        return { "module missing (UI/Tooltip.lua)" }
+    end
+    local ok, line = pcall(mod.State)
+    if not ok then return { "<state failed: " .. T(line, 120) .. ">" } end
+    return { T(line) }
+end
+
 local function Overrides()
     local ov = Db().overrides
     local ids = {}
@@ -718,7 +730,7 @@ local SECTIONS = {
     { "keep", Keep }, { "minimums", Minimums }, { "scan", Scan }, { "verdicts", Verdicts }, { "sections", Sections },
     { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "money", Money },
     { "gold", GoldSource }, { "goldgraph", GoldGraphLine },
-    { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },
+    { "tooltip", TooltipState }, { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },
 }
 
 local function Label(name)

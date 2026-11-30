@@ -4,7 +4,12 @@
 
 local _, ns = ...
 
-ns.version = "0.25.4"
+ns.version = "0.25.5"
+
+--- QM-049: what the addon calls itself where the toc ## Title is not read --
+--- the item tooltip's block header. ONE constant: the rename card changes this
+--- line and no other file has to know the name.
+ns.DisplayName = "Facteur"
 
 -- The account-wide save. TOC declares QuartermasterDB.
 ns.db = _G.QuartermasterDB or {}

@@ -18,6 +18,7 @@ local _, ns = ...
 local Scan = {}
 
 local BAGS = { 0, 1, 2, 3, 4 }          -- backpack + the four bag slots
+local QUEST_CLASS = 12                  -- GetItemInfo's classID for quest items
 -- The 5th slot (the profession/reagent bag) is bag index 5 on this client; it
 -- is easy to forget and its contents then never get a verdict.
 if Enum and Enum.BagIndex and Enum.BagIndex.ReagentBag then
@@ -55,6 +56,7 @@ local function Info(itemID)
     if type(name) == "string" and name ~= "" then
         info.cached = true
         info.name = name
+        info.link = type(link) == "string" and link or nil
         info.quality = tonumber(quality)
         info.iLvl = tonumber(iLvl)
         info.reqLevel = tonumber(reqLevel)
@@ -101,7 +103,7 @@ function Scan.ReadSlot(bag, slot)
     -- Quest items: the container info carries a questID when the bag item is
     -- a quest item; item class 12 is the Quest class outright.
     local quest = data.questID ~= nil or data.isQuestItem == true
-        or classID == 12
+        or classID == QUEST_CLASS
 
     -- Soulbound: the container flag is authoritative; the item's bindType
     -- (1 = binds on pickup) only covers what the flag misses.
@@ -131,6 +133,37 @@ function Scan.ReadSlot(bag, slot)
         quest = quest and "item" or nil,
         noValue = noValue,
         locked = data.isLocked == true or data.locked == true,
+        infoCached = info.cached,
+    }
+end
+
+--- The entry for one item id that is NOT in the bags (an item link in chat, the
+--- worn piece): the same shape ReadSlot builds, from the item cache alone. QM-049
+--- needs it for the tooltip's single-item evaluation; it never reads a bag slot.
+--- Colon-called on the module (ns.Scan:Entry), like Judge's own readers.
+function Scan:Entry(itemID, link, count)
+    local id = tonumber(itemID)
+    if not id then return nil end
+    local info = Info(id)
+    local quest = info.classID == QUEST_CLASS
+    local bound = info.bindType ~= nil and info.bindType == 1 or false
+    local noValue = info.sellPrice ~= nil and info.sellPrice == 0 or false
+    return {
+        itemID = id,
+        link = (type(link) == "string" and link) or info.link,
+        name = info.name,
+        count = math.max(1, math.floor(tonumber(count) or 1)),
+        quality = info.quality,
+        iLvl = info.iLvl,
+        reqLevel = info.reqLevel,
+        icon = info.icon,
+        classID = info.classID,
+        subclassID = info.subclassID,
+        equipLoc = info.equipLoc,
+        sellPrice = info.sellPrice,
+        bound = bound,
+        quest = quest and "item" or nil,
+        noValue = noValue,
         infoCached = info.cached,
     }
 end

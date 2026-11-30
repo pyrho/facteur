@@ -148,6 +148,18 @@ local function NewWidget(kind, name, parent)
             end
         end
         if key == "IsShown" or key == "IsVisible" then return function(s) return s.__shown end end
+        -- QM-049: SetShown(shown) IS on 16001 and Blizzard's own shipped Lua uses
+        -- it (Blizzard_AccountStore/Blizzard_AccountStore.lua:53,
+        -- Blizzard_AccountStoreCardTemplates.lua:141). The strict stub used to
+        -- swallow it, so "the fill is hidden when off" was unobservable.
+        if key == "SetShown" then
+            return function(s, v)
+                -- fengari quirk: `s.Show()` (a FIELD call through __index) passes
+                -- nil as the method's self; only `s:Show()` carries it.
+                if v then return s:Show() end
+                return s:Hide()
+            end
+        end
         if key == "SetText" then return function(s, t) s.__text = t end end
         if key == "GetText" then return function(s) return s.__text end end
         if key == "SetScript" then

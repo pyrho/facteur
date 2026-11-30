@@ -106,6 +106,12 @@ local TAG = {
     vendor  = "VEND",
     look    = "LOOK",
 }
+
+--- QM-049: the chip's word for a verdict, so the item tooltip labels a decision
+--- with exactly what the row shows. One source (TAG above).
+function Main.VerdictTag(verdict)
+    return TAG[verdict] or TAG.look
+end
 local FALLBACK_ICON = 134400        -- INV_Misc_QuestionMark
 
 -- Non-ASCII bytes are written as escapes so this file stays plain ASCII.

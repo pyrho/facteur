@@ -612,7 +612,12 @@ local function run(files)
                     elseif rawget(f, "__qmDropBox") and (listed(f.__qmDropBox.edges) or f.__qmDropBox.wash == k) then
                         owner = "drop target"
                     elseif rawget(f, "__qmPress") == k then owner = "pressed wash"
-                    elseif listed(rawget(f, "selBorder")) then owner = "selected row" end
+                    elseif listed(rawget(f, "selBorder")) then owner = "selected row"
+                    -- QM-049: the Item tooltip switch paints its ON square in the
+                    -- accent -- a fourth accent job (an on-state control), so the
+                    -- audit names it instead of calling it stray.
+                    elseif rawget(f, "__name") == "QuartermasterTooltipToggleBox" then
+                        owner = "tooltip switch on-state" end
                     if owner == "?" then
                         stray[#stray + 1] = (rawget(f, "__name") or rawget(f, "__kind") or "?") .. "@"
                             .. fmt(vc)
@@ -626,6 +631,16 @@ local function run(files)
             #stray == 0, table.concat(stray, " | "))
         check("[2] ...and the audit saw them (positive control: tab, Fill, chip, rows)",
             allowed >= 12, allowed)
+        -- QM-049: the switch's filled square is a deliberate accent on-state.
+        local swBox = _G.QuartermasterTooltipToggleBox
+        local swFill
+        if swBox then
+            for _, k in ipairs(kids(swBox)) do
+                if sameRGB(rawget(k, "__vc"), { 1, 0, 0 }) then swFill = k end
+            end
+        end
+        check("[2] the Item tooltip switch's on-square is the accent (an on-state)",
+            swBox ~= nil and swFill ~= nil, swBox and fmt(swFill and rawget(swFill, "__vc")))
     end
 
     -- ========================================== [3] OnLooksChanged, window built
