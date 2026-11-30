@@ -160,7 +160,7 @@ local function buildWorld(w, chat)
         GetInventoryInfoByItemID = function()
             local rows = {}
             for name, held in pairs(w.held) do rows[#rows + 1] = person(name, held) end
-            return { characters = rows, guilds = {}, warband = { 0 } }
+            return { characters = rows, guilds = {} }
         end,
         GetAllCharacters = function()
             local list = {}

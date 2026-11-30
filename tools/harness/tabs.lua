@@ -134,13 +134,21 @@ local function world(files, mid)
     chat = {}
     instrument()
     override("C_ChatInfo", { Print = function(t) chat[#chat + 1] = t end })
+    -- QM-046: the gold page reads its amounts from Syndicator now, so the world
+    -- carries its read-only API (no QM-side ledger any more).
+    override("SYNDICATOR_DATA", {
+        Characters = {
+            ["Nocturne-Forever"] = { money = 12345600 },
+            ["Brigid-Forever"] = { money = 5000000 },
+        },
+    })
+    override("Syndicator", { API = {
+        GetAllCharacters = function() return { "Brigid-Forever", "Nocturne-Forever" } end,
+        GetByCharacterFullName = function(n) return _G.SYNDICATOR_DATA.Characters[n] end,
+    } })
     local ns = loadFresh(files)
     ns.db.roles = { bank = "Coppergate" }
     ns.db.known = { Brigid = true, Mara = true }
-    ns.db.gold = {
-        Nocturne = { copper = 12345600, at = 1 },
-        Brigid = { copper = 5000000, at = 1 },
-    }
     if mid then mid(ns) end
     return ns
 end

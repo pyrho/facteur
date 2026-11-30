@@ -57,7 +57,7 @@ local function run(files)
     ns.db.gold, ns.db.goldKeep, ns.db.goldKeepToon = nil, nil, nil
     ns.Alts:Set("bank", "Amelia Bankerson")
     ns.Gold.SetKeep("100")
-    ns.Gold.Record()
+    -- QM-046: no ledger write any more; the filler only needs the live purse.
 
     local say = {}
     local realPrint = ns.Print
@@ -131,10 +131,15 @@ local function run(files)
     -- readout (per-character ledger, account total, surplus sentence) is the
     -- GOLD tab's now, so this block proves the page is clean AND that the
     -- display was moved, not deleted: the graph page still names the purses.
-    ns.db.gold = {
-        ["Amelia Bankerson"] = { copper = 1787050 },
-        ["Nocturne"] = { copper = 2500000 },
+    -- QM-046: the per-character amounts live in Syndicator now (QM keeps no
+    -- ledger), so the fixture plants its read-only API with the same numbers.
+    _G.SYNDICATOR_DATA = {
+        Characters = { ["Amelia-Forever"] = { money = 1787050 } },
     }
+    _G.Syndicator = { API = {
+        GetAllCharacters = function() return { "Amelia-Forever" } end,
+        GetByCharacterFullName = function(n) return _G.SYNDICATOR_DATA.Characters[n] end,
+    } }
     ns.db.goldKeep, ns.db.goldKeepToon = 1000000, nil
     ns.Settings:Open("gold")
     local win = _G.QuartermasterSettings

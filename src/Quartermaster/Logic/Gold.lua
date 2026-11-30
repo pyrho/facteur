@@ -1,11 +1,23 @@
 -- Logic/Gold.lua
 -- Gold across the account, and the "keep X on each toon" rule.
 --
--- Every character records its own purse when it logs in and whenever its money
--- changes (PLAYER_MONEY). The ledger is account wide, keyed by the character's
--- full name, so it survives logging around. Nothing here moves money by
--- itself: the excess is only ever written into the Send Mail fields for the
--- bank alt, and the player presses Send.
+-- QM-046: gold AMOUNTS come from Syndicator, and only from Syndicator. This
+-- file keeps no purse of its own, writes no SavedVariables amount and never
+-- remembers a number between sessions: the per-toon ledger QM-026 built (and
+-- the login / money / logout hooks that fed it) is gone on purpose. Every
+-- read goes through the installed Syndicator's own read-only API
+-- (AddOns/Syndicator/API/Main.lua: GetAllCharacters / GetByCharacterFullName)
+-- plus a live GetMoney() for the character you are on. With
+-- Syndicator absent there is NO amount at all -- an honest absence beats a
+-- guess (Gold.Snapshot answers source = "off" and the gold tab says so).
+-- QM-050: characters are the WHOLE account here. Forever has no account-bank
+-- purse, so none is read, counted or shown.
+--
+-- The keep rule stays a rule, not tracking: keep on each toon / keep on this
+-- toon are read back from ns.db.goldKeep / ns.db.goldKeepToon and nothing
+-- writes a purse anywhere. Nothing here moves money by itself either: the
+-- excess is only ever written into the Send Mail fields for the bank alt, and
+-- the player presses Send.
 
 local _, ns = ...
 
@@ -51,54 +63,6 @@ function Gold.BoxMoney(copper)
         return ("%ds %dc"):format(s, c)
     end
     return ("%dc"):format(c)
-end
-
---- Write this character's purse into the ledger. Returns the copper read.
---- `copper` lets a caller that already read the purse hand it over instead of
---- asking GetMoney twice (QM-039's sampler does).
----
---- QM-039: ns.db.gold IS the per-toon ledger the gold chart stacks: one
---- last-known purse + the epoch it was seen, per character name, never pruned
---- (a toon seen once keeps its band forever). No second ledger was added: a
---- parallel copy would drift from the one the keep rule and the who-is-who
---- boxes already read.
-function Gold.Record(copper)
-    local name = (ns.PlayerName and ns.PlayerName()) or ""
-    if name == "" then return nil end
-    local money = tonumber(copper)
-    if not money then money = tonumber(ns.Call("GetMoney")) end
-    -- An unreadable purse writes nothing: a made-up 0 would put a character in
-    -- the ledger with no gold and no way to tell it apart from a real empty one.
-    if not money then return nil end
-    money = math.floor(money)
-    if type(ns.db.gold) ~= "table" then ns.db.gold = {} end
-    ns.db.gold[name] = {
-        copper = money,
-        at = (type(time) == "function") and time() or true,
-    }
-    return money
-end
-
---- Every known character, richest first. Returns rows, totalCopper.
-function Gold.Ledger()
-    local rows, total = {}, 0
-    local me = (ns.PlayerName and ns.PlayerName()) or ""
-    if type(ns.db.gold) == "table" then
-        for name, record in pairs(ns.db.gold) do
-            local copper = tonumber(type(record) == "table" and record.copper) or 0
-            total = total + copper
-            rows[#rows + 1] = {
-                name = name, copper = copper,
-                at = type(record) == "table" and record.at or nil,
-                isMe = ns.SameToon(name, me),
-            }
-        end
-    end
-    table.sort(rows, function(a, b)
-        if a.copper == b.copper then return a.name:lower() < b.name:lower() end
-        return a.copper > b.copper
-    end)
-    return rows, total
 end
 
 --- The account-wide keep-amount, in copper (0 = not set).
@@ -246,9 +210,8 @@ function Gold.FillMailMoney(to, second)
 end
 
 -- ---------------------------------------------------------------------------
--- QM-026: account gold history. `ns.db.gold` stays what it was -- one purse
--- snapshot per character. `ns.db.goldHistory` is the new part: one row per
--- sample, { t = <epoch>, total = <copper>, chars = <n> }, oldest first.
+-- QM-026: account gold history. `ns.db.goldHistory` holds one row per sample,
+-- { t = <epoch>, total = <copper>, chars = <n> }, oldest first.
 --
 -- Sample math (the numbers the card fixed, and why):
 --   * 15 min between samples (SAMPLE_GAP): PLAYER_MONEY fires on every loot and
@@ -259,14 +222,16 @@ end
 --     row keeps the hour's LAST value (the closing balance).
 --   * 720 rows (HISTORY_MAX): 720 hourly rows = exactly 30 days, so the "30d"
 --     chip is the full store and "all" is 30 days at most.
--- No backfill is possible: the ledger only knows what each toon last reported.
+-- No backfill is possible: Syndicator only knows what each toon last reported.
 --
--- QM-039: every row also carries `per` = { [toonName] = copper }, the breakdown
--- the chart stacks -- this toon refreshed from the live purse, every other one
--- from the ledger. `total` is exactly the sum of `per` (Gold.SumPer), so the
--- stacked bar and the number above it are the same quantity. Rows written
--- before 0.25.0 have no `per`: they keep their own `total` and draw as one
--- neutral band, and nothing ever rewrites them.
+-- QM-039/QM-046: every row also carries `per` = { [toonName] = copper }, the
+-- breakdown the chart stacks. Since QM-046 every `per` value is read from
+-- Syndicator AT SAMPLE TIME (the logged-in character from GetMoney()), and the
+-- row carries `source` = "syndicator" | "live" so a chart never has to guess
+-- where its numbers came from. `total` is exactly the sum of `per`
+-- (Gold.SumPer), so the stacked bar and the number above it are one quantity.
+-- Rows written before 0.25.0 have no `per`: they keep their own `total` and
+-- draw as one neutral band, and nothing ever rewrites them.
 -- ---------------------------------------------------------------------------
 
 Gold.SAMPLE_GAP = 15 * 60          -- seconds between two samples
@@ -289,25 +254,119 @@ local function Epoch()
     return (type(time) == "function") and time() or 0
 end
 
---- QM-039: one sample's per-character breakdown, name -> copper.
---- The ledger (ns.db.gold) read as a flat map, with THIS character refreshed
---- from the purse it carries right now -- the client can only read the money of
---- the character that is logged in, so every other toon's number is the last
---- one it reported. A toon the ledger never saw has NO key (not a zero).
-function Gold.Per(charCopper)
-    local per = {}
-    if type(ns.db) == "table" and type(ns.db.gold) == "table" then
-        for name, record in pairs(ns.db.gold) do
-            local copper = type(record) == "table" and tonumber(record.copper) or nil
-            if type(name) == "string" and name ~= "" and copper then
-                per[name] = math.floor(copper)
+-- ------------------------------------------------------------------ QM-046
+-- Where gold comes from: Syndicator's own read-only API, plus a live GetMoney()
+-- for the character you are on. Nothing in this section writes a number.
+-- ---------------------------------------------------------------------------
+
+--- The Syndicator API table gold needs, or nil when it is not on this client
+--- (or has not loaded yet -- Quartermaster loads first, alphabetically).
+--- Read through rawget and never through ns.Call: a rawget walk costs nothing,
+--- so an absent Syndicator does not leave a "missing API" mark in the counters
+--- /qm debug reports.
+local function MoneyAPI()
+    local synd = rawget(_G, "Syndicator")
+    local api = type(synd) == "table" and synd.API or nil
+    if type(api) ~= "table" then return nil end
+    if type(api.GetAllCharacters) ~= "function" then return nil end
+    if type(api.GetByCharacterFullName) ~= "function" then return nil end
+    return api
+end
+
+--- One character's recorded gold, from Syndicator's character record.
+--- Every failure -- no record, a record whose `money` is nil, an API that
+--- throws -- is nil ("no amount for that character"), never a 0: a made-up 0
+--- reads as a real empty purse and cannot be told apart from one.
+local function RecordMoney(api, fullName)
+    if type(fullName) ~= "string" or fullName == "" then return nil end
+    local ok, record = ns.Silent(api.GetByCharacterFullName, fullName)
+    if not ok or type(record) ~= "table" then return nil end
+    local money = tonumber(record.money)
+    if not money then return nil end
+    return math.floor(money)
+end
+
+--- QM-046: the account's gold, read fresh from Syndicator every call. One read
+--- path for the chart, the detail rows, /qm gold and /qm debug, so no two
+--- surfaces can disagree.
+---
+--- Returns a table (never nil, never throws):
+---   ok       true when at least one amount was read
+---   source   "syndicator" | "live" | "off"
+---                syndicator = at least one character record answered
+---                live       = only this character's purse could be read
+---                off        = nothing answered: Syndicator is absent
+---   rows     { { name, fullName, copper, live } }, richest first; `live` is
+---            true for the character you are on (a GetMoney read)
+---   per      { [name] = copper }, exactly the characters -- no synthetic key
+---   total    copper, exactly the sum of `per`
+---   chars    characters counted
+function Gold.Snapshot()
+    local snap = { ok = false, source = "off", rows = {}, per = {}, total = 0, chars = 0 }
+    local me = (ns.PlayerName and ns.PlayerName()) or ""
+    local purse = tonumber(ns.Call("GetMoney"))
+    local api = MoneyAPI()
+    if not api then
+        -- QM-046: no Syndicator, no amounts. There is deliberately NO fallback
+        -- to a number QM remembers -- a guess is worse than an honest absence.
+        return snap
+    end
+    local okList, names = ns.Silent(api.GetAllCharacters)
+    if not okList or type(names) ~= "table" then names = {} end
+    local live, records, seen = 0, 0, {}
+    for _, fullName in ipairs(names) do
+        if type(fullName) == "string" and fullName ~= "" then
+            -- GetByCharacterFullName keys are "Name-NormalizedRealm"; the
+            -- character name is the part before the first dash.
+            local name = fullName:match("^([^%-]+)") or fullName
+            local key = name:lower()
+            if name ~= "" and not seen[key] then
+                seen[key] = true
+                local isMe = me ~= "" and ns.SameToon(name, me) or false
+                local copper
+                if isMe and purse then
+                    copper = math.floor(purse)
+                    live = live + 1
+                else
+                    copper = RecordMoney(api, fullName)
+                    if copper then records = records + 1 end
+                end
+                if copper then
+                    snap.per[name] = copper
+                    snap.rows[#snap.rows + 1] = {
+                        name = name, fullName = fullName,
+                        copper = copper, live = isMe and purse ~= nil or false,
+                    }
+                end
             end
         end
     end
-    local me = (ns.PlayerName and ns.PlayerName()) or ""
-    local mine = tonumber(charCopper)
-    if me ~= "" and mine then per[me] = math.floor(mine) end
-    return per
+    -- Syndicator with no record for the character you are on is not a reason to
+    -- invent one, but the purse IS readable: a live row, flagged as such.
+    if me ~= "" and purse and not seen[me:lower()] then
+        live = live + 1
+        snap.per[me] = math.floor(purse)
+        snap.rows[#snap.rows + 1] = { name = me, copper = math.floor(purse), live = true }
+    end
+    local total = 0
+    for _, copper in pairs(snap.per) do total = total + copper end
+    snap.total = total
+    snap.chars = #snap.rows
+    if records > 0 then
+        snap.source = "syndicator"
+    elseif live > 0 then
+        snap.source = "live"
+    end
+    snap.ok = (records + live) > 0
+    table.sort(snap.rows, function(a, b)
+        if a.copper == b.copper then
+            local la, lb = a.name:lower(), b.name:lower()
+            if la == lb then return a.name < b.name end
+            return la < lb
+        end
+        return a.copper > b.copper
+    end)
+    return snap
 end
 
 --- The copper total and the number of characters behind a `per` map. Every
@@ -324,60 +383,20 @@ function Gold.SumPer(per)
     return total, chars
 end
 
---- The ledger read for drawing: the character names ALPHABETICALLY (a stable
---- order, so a toon keeps its colour slot between redraws), each one's
---- last-seen epoch, and each one's last-known copper.
---- Returns list, at, copper.
-function Gold.Seen()
-    local list, at, copper = {}, {}, {}
-    if type(ns.db) == "table" and type(ns.db.gold) == "table" then
-        for name, record in pairs(ns.db.gold) do
-            if type(name) == "string" and name ~= "" then
-                list[#list + 1] = name
-                if type(record) == "table" then
-                    at[name] = tonumber(record.at)
-                    copper[name] = tonumber(record.copper)
-                end
-            end
-        end
-        table.sort(list, function(a, b)
-            local la, lb = a:lower(), b:lower()
-            if la == lb then return a < b end
-            return la < lb
-        end)
-    end
-    return list, at, copper
-end
-
---- "just now" / "5m ago" / "2h ago" / "3d ago", and "never" when the toon was
---- never seen (no timestamp at all).
-function Gold.Ago(t, now)
-    t = tonumber(t)
-    if not t then return "never" end
-    now = tonumber(now) or Epoch()
-    local d = now - t
-    if d < 0 then d = 0 end
-    if d < 60 then return "just now" end
-    if d < 3600 then return ("%dm ago"):format(math.floor(d / 60)) end
-    if d < 86400 then return ("%dh ago"):format(math.floor(d / 3600)) end
-    return ("%dd ago"):format(math.floor(d / 86400))
-end
-
---- The account total in copper and how many characters contributed.
---- QM-039: this is now the sum of the same `per` map a sample carries --
---- each character's last-known purse plus the live one of the toon you are on.
---- The number the chart stacks and the number in the title band are one number.
---- A record without a numeric copper (or a character with no record at all)
---- adds 0 and does not count.
+--- The account total in copper and how many characters back it -- Syndicator's
+--- view, the same numbers Gold.Snapshot hands the chart (QM-046).
 function Gold.Total()
-    return Gold.SumPer(Gold.Per(tonumber(ns.Call("GetMoney"))))
+    local snap = Gold.Snapshot()
+    return snap.total, snap.chars
 end
 
 --- Take one sample of the account total. Dot-declared like the rest of this
 --- table: a colon call (`ns.Gold:Sample(now)`) lands the module in `now`, so a
 --- table there is read as "the real argument is the second one".
 --- Returns the row and "new" / "rolled", or nil and why it did not sample:
---- "combat", "rate" (inside the 15 minutes), "empty" (no purse known yet).
+--- "combat", "rate" (inside the 15 minutes), "empty" (no amount known yet) or
+--- "no syndicator" (the source itself is missing -- QM-046 never samples a
+--- number it cannot source).
 function Gold.Sample(now, second)
     if type(now) == "table" then now = second end
     now = tonumber(now) or Epoch()
@@ -387,16 +406,16 @@ function Gold.Sample(now, second)
         info.combat, info.last, Gold.pendingCombat = info.combat + 1, "combat", true
         return nil, "combat"
     end
-    -- QM-039: the ledger takes this character's live purse on every tick, then
-    -- the sample's `per` is built from it. `total` is the exact sum of `per`.
-    local money = tonumber(ns.Call("GetMoney"))
-    if money then Gold.Record(money) end
-    local per = Gold.Per(money)
-    local total, chars = Gold.SumPer(per)
-    if chars == 0 then
-        info.empty, info.last = info.empty + 1, "empty"
-        return nil, "empty"
+    -- QM-046: every `per` value is read from Syndicator at sample time (the
+    -- logged-in character from the live purse). Nothing is remembered, so a
+    -- sample can only ever hold what the source said at that moment.
+    local snap = Gold.Snapshot()
+    if not snap.ok then
+        local why = snap.source == "off" and "no syndicator" or "empty"
+        info.empty, info.last = info.empty + 1, why
+        return nil, why
     end
+    local per, total, chars = snap.per, snap.total, snap.chars
     if type(ns.db.goldHistory) ~= "table" then ns.db.goldHistory = {} end
     local hist = ns.db.goldHistory
     local lastRow = hist[#hist]
@@ -406,7 +425,7 @@ function Gold.Sample(now, second)
         return nil, "rate"
     end
     Gold.pendingCombat = false
-    local row = { t = now, total = total, chars = chars, per = per }
+    local row = { t = now, total = total, chars = chars, per = per, source = snap.source }
     local how = "new"
     if lastT and math.floor(now / Gold.ROLLUP) == math.floor(lastT / Gold.ROLLUP) then
         hist[#hist] = row            -- same clock hour: replace, never append

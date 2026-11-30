@@ -665,11 +665,13 @@ local function GoldGraphLine()
     end
     local cap = type(ns.Gold) == "table" and ns.Gold.HISTORY_MAX or 0
     local newest = hist[n]
-    -- QM-039: the ledger behind the stacked bars, and the newest sample's own
-    -- breakdown (`total` above IS the sum of `per`, by construction).
-    local seen = 0
-    local ledger = Db().gold
-    if type(ledger) == "table" then seen = Count(ledger) end
+    -- QM-046: how many characters the source knows right now (the newest
+    -- sample's `total` above IS the sum of its `per`, by construction).
+    local toons = 0
+    if type(ns.Gold) == "table" and type(ns.Gold.Snapshot) == "function" then
+        local okS, snap = Quiet(ns.Gold.Snapshot)
+        if okS and type(snap) == "table" then toons = Floor(snap.chars) end
+    end
     local perText = "-"
     if n > 0 and type(newest) == "table" and type(newest.per) == "table" then
         local parts = {}
@@ -687,21 +689,35 @@ local function GoldGraphLine()
         if #parts > 5 then out[#out + 1] = ("+%d"):format(#parts - 5) end
         if #out > 0 then perText = table.concat(out, ",") end
     end
-    local line = ("samples=%d/%d oldest=%s ago newest=%s ago total=%s | taken=%d rolled=%d rate=%d combat=%d empty=%d last=%s | window built=%s shown=%s range=%s bars=%d draws=%d | total=sum(per) seen=%d per=%s")
+    local line = ("samples=%d/%d oldest=%s ago newest=%s ago total=%s | taken=%d rolled=%d rate=%d combat=%d empty=%d last=%s | window built=%s shown=%s range=%s bars=%d draws=%d | total=sum(per) toons=%d per=%s")
         :format(n, Floor(cap), n > 0 and ago(hist[1]) or "-", n > 0 and ago(newest) or "-",
             n > 0 and T(type(newest) == "table" and newest.total) or "-",
             Floor(info.taken), Floor(info.rolled), Floor(info.limited), Floor(info.combat),
             Floor(info.empty), T(info.last), B(win.built), B(win.shown), T(win.range),
-            Floor(win.bars), Floor(win.draws), Floor(seen), perText)
+            Floor(win.bars), Floor(win.draws), Floor(toons), perText)
     if win.error then line = line .. " error=" .. T(win.error, 80) end
     return { line }, ("samples=%d oldest=%s ago"):format(n, n > 0 and ago(hist[1]) or "-")
+end
+
+--- QM-046: where the gold amounts come from. One line: the source and how
+--- many characters it answered for. QM-050: characters are the whole account.
+--- READ-ONLY: Gold.Snapshot only reads Syndicator and the purse.
+local function GoldSource()
+    local snap = {}
+    if type(ns.Gold) == "table" and type(ns.Gold.Snapshot) == "function" then
+        local okS, got = Quiet(ns.Gold.Snapshot)
+        if okS and type(got) == "table" then snap = got end
+    end
+    local source = T(snap.source or "off")
+    local line = ("source=%s toons=%d"):format(source, Floor(snap.chars))
+    return { line }, line
 end
 
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
     { "keep", Keep }, { "minimums", Minimums }, { "scan", Scan }, { "verdicts", Verdicts }, { "sections", Sections },
     { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "money", Money },
-    { "goldgraph", GoldGraphLine },
+    { "gold", GoldSource }, { "goldgraph", GoldGraphLine },
     { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },
 }
 
@@ -824,7 +840,7 @@ end
 
 --- The dump as one multi-line string. Never throws; section order is fixed:
 --- client, player, zone, roles, keep, minimums, scan, verdicts, sections,
---- prices, mail, money, frames, overrides, errors.
+--- prices, mail, money, gold, goldgraph, frames, overrides, errors.
 function Debug.Build(arg)
     local ok, text = pcall(function() return Join(Collect(arg)) end)
     if ok and type(text) == "string" then return text end

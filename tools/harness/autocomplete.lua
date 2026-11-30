@@ -257,9 +257,15 @@ local function run(files)
         ns.Gold.ParseMoney("150s"))
     check("junk money rejected", ns.Gold.ParseMoney("lots") == nil)
 
-    ns.Gold.Record()
-    local rows, total = ns.Gold:Ledger()
-    check("ledger records this character", #rows == 1 and total == 2500000, #rows .. "/" .. total)
+    -- QM-046: there is no per-toon ledger any more -- gold amounts come from
+    -- Syndicator, and with it absent there is no amount at all (not a guess).
+    check("no gold ledger: the module keeps no amount of its own",
+        ns.Gold.Record == nil and ns.Gold.Ledger == nil,
+        tostring(ns.Gold.Record) .. "/" .. tostring(ns.Gold.Ledger))
+    local snap = ns.Gold.Snapshot()
+    check("no source, no amount: Snapshot says so instead of guessing",
+        snap.ok == false and snap.source == "off" and snap.total == 0
+        and next(snap.per) == nil, tostring(snap.source) .. "/" .. tostring(snap.total))
 
     check("keep amount saved", ns.Gold.SetKeep("100") == 1000000, tostring(ns.db.goldKeep))
     local excess, carried, keep = ns.Gold.Excess()
@@ -475,6 +481,15 @@ local function run(files)
         end
         return out
     end
+    -- QM-046: the amounts live in Syndicator. Plant its read-only API so the
+    -- GOLD tab has a source to draw (with none it says "gold needs Syndicator").
+    _G.SYNDICATOR_DATA = {
+        Characters = { ["Nocturne-Forever"] = { money = 2500000 } },
+    }
+    _G.Syndicator = { API = {
+        GetAllCharacters = function() return { "Nocturne-Forever" } end,
+        GetByCharacterFullName = function(n) return _G.SYNDICATOR_DATA.Characters[n] end,
+    } }
     ns.Tabs.Select("gold")
     local graphWin = _G.QuartermasterGoldGraph
     local foundPurse
@@ -483,7 +498,16 @@ local function run(files)
             if t:find("Nocturne", 1, true) then foundPurse = t end
         end
     end
-    check("QM-038: the GOLD tab draws this character's ledger row", foundPurse ~= nil, tostring(foundPurse))
+    check("QM-038: the GOLD tab draws this character's amount (from Syndicator)", foundPurse ~= nil,
+        tostring(foundPurse))
+    check("QM-038: ...and the purse itself, read live",
+        graphWin ~= nil and ns.Gold.Coin(2500000) ~= nil and (function()
+            for _, t in ipairs(textsUnder(graphWin)) do
+                if t == ns.Gold.Coin(2500000) then return true end
+            end
+            return false
+        end)(), tostring(ns.Gold.Coin(2500000)))
+    _G.Syndicator, _G.SYNDICATOR_DATA = nil, nil
     ns.Tabs.Select("settings")
     goldWin:Hide()
 

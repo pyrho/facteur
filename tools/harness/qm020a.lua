@@ -130,7 +130,7 @@ local function person(name, bags, bank, mail, equipped)
         equipped = equipped or 0, auctions = 0, void = 0 }
 end
 
-local function spread(rows) return { characters = rows or {}, guilds = {}, warband = { 0 } } end
+local function spread(rows) return { characters = rows or {}, guilds = {} } end
 
 --- A live bag world: `slots` is { [slot] = { id = , count = } } in bag 0.
 local function buildWorld(slots, chat)
@@ -493,15 +493,18 @@ local function run(files)
         local ns = loadFresh(files)
         ns.Alts:Set("bank", "Coppergate")          -- ns.db.roles
         ns.db.known = { Brinwen = true }           -- ns.db.known
-        ns.db.gold = { Demetrius = { copper = 500 } }   -- ns.db.gold
+        -- QM-046: a leftover db.gold key is NOT a name source any more (the
+        -- gold ledger is gone). It is kept here on purpose, to prove it is
+        -- ignored rather than resurrected.
+        ns.db.gold = { Demetrius = { copper = 500 } }
         local list, why = ns.Synd.Short(2589, 5)
         check("[9] the fallback list still answers", type(list) == "table" and why == nil,
             tostring(why))
-        check("[9] known + roles + gold names, deduped", #list == 3, #list)
-        check("[9] ordering: the two at zero by name, then the one holding 3",
-            list[1] and list[1].name == "Brinwen" and list[2] and list[2].name == "Demetrius"
-            and list[3] and list[3].name == "Coppergate" and list[3].short == 2,
-            list[3] and ("%s/%s"):format(tostring(list[3].name), tostring(list[3].short)))
+        check("[9] known + roles answer, and the stale gold key does not", #list == 2, #list)
+        check("[9] ordering: the one at zero by name, then the one holding 3",
+            list[1] and list[1].name == "Brinwen" and list[2] and list[2].name == "Coppergate"
+            and list[2].short == 2,
+            list[2] and ("%s/%s"):format(tostring(list[2].name), tostring(list[2].short)))
     end
 
     -- ================================================================== 10

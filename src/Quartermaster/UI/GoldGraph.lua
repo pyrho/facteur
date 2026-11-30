@@ -16,9 +16,13 @@
 -- QM-039: a bar is a STACK of one segment per character (GoldGraph.Stack), in
 -- alphabetical order so a toon's shade never moves, and the details section
 -- under the plot lists every character: swatch, name, gold, share of the
--- account, last seen. Only the character that is logged in can be read live --
--- every other band is that character's LAST KNOWN purse, which is what the
--- footnote and the "last seen" column say out loud.
+-- account, provenance. QM-046: every amount here comes from Syndicator
+-- (ns.Gold.Snapshot reads it fresh on each draw, the logged-in character from
+-- a live GetMoney()); QM keeps no purse of its own, so a row can only ever
+-- show what the source says now. With Syndicator absent the page says
+-- "gold needs Syndicator" and draws no chart and no numbers at all. QM-050:
+-- the characters ARE the account -- no account-bank row, no account-bank figure,
+-- because Forever has none.
 --
 -- Same shape as UI/Vendor.lua and UI/DebugMenu.lua: its own event frame and NO
 -- hunk in UI/Main.lua (so no upvalue risk there). It redraws when the tab is
@@ -412,60 +416,55 @@ function GoldGraph.TipRows(bar, model)
     return rows
 end
 
---- The details section's rows: one per character of the NEWEST sample that
---- carries a breakdown (`per`), or -- for history that predates QM-039 -- the
---- ledger itself. Richest first, with the share of the account.
---- Returns rows ({ name, copper, share, at }), the account total and the count.
+--- The details section's rows: one per character of the CURRENT Syndicator
+--- snapshot. Richest first, with the share of the account and where that
+--- number came from (`live` = this character's own purse, read with
+--- GetMoney(); otherwise Syndicator's record). QM-050: nothing but characters
+--- -- the account total is exactly the sum of these rows.
+--- Returns rows ({ name, copper, share, live }), the account total.
 function GoldGraph.DetailRows(model)
-    model = model or {}
-    local bars = model.bars or {}
-    local per
-    for i = #bars, 1, -1 do
-        local bar = bars[i]
-        if type(bar) == "table" and type(bar.per) == "table" and next(bar.per) then
-            per = bar.per
-            break
+    model = type(model) == "table" and model or {}
+    local snap = type(model.snapshot) == "table" and model.snapshot or {}
+    local list, total = {}, 0
+    for _, row in ipairs(type(snap.rows) == "table" and snap.rows or {}) do
+        local copper = tonumber(row.copper)
+        if type(row.name) == "string" and row.name ~= "" and copper then
+            list[#list + 1] = { name = row.name, copper = copper, live = row.live and true or false }
+            total = total + copper
         end
     end
-    local copper, total, rows = {}, 0, {}
-    if per then
-        for name, c in pairs(per) do
-            local v = tonumber(c) or 0
-            copper[#copper + 1] = { name = name, copper = v }
-            total = total + v
+    table.sort(list, function(a, b)
+        if a.copper == b.copper then
+            local la, lb = a.name:lower(), b.name:lower()
+            if la == lb then return a.name < b.name end
+            return la < lb
         end
-    else
-        local ledger = type(model.ledger) == "table" and model.ledger or {}
-        for _, name in ipairs(model.names or {}) do
-            local v = tonumber(ledger[name]) or 0
-            copper[#copper + 1] = { name = name, copper = v }
-            total = total + v
-        end
-    end
-    table.sort(copper, function(a, b)
-        if a.copper == b.copper then return a.name < b.name end
         return a.copper > b.copper
     end)
-    local at = type(model.at) == "table" and model.at or {}
-    for i, entry in ipairs(copper) do
-        rows[i] = {
-            name = entry.name, copper = entry.copper,
+    for i, entry in ipairs(list) do
+        list[i] = {
+            name = entry.name, copper = entry.copper, live = entry.live,
             share = total > 0 and (entry.copper / total * 100) or 0,
-            at = at[entry.name],
         }
     end
-    return rows, total
+    return list, total
 end
 
---- The details summary line: "account 1,734g 56s · 30 samples · 7d".
+--- The details summary line: "account 1,734g 56s · 30 samples · 7d · as of
+--- Syndicator". The provenance is part of the line on purpose (QM-046): the
+--- reader never has to guess whose numbers these are.
 function GoldGraph.SummaryText(model, total)
     model = model or {}
     local n = tonumber(type(model.stats) == "table" and model.stats.count) or 0
-    return ("account %s · %d sample%s · %s"):format(
+    return ("account %s · %d sample%s · %s · as of Syndicator"):format(
         ns.Gold.Coin(total or 0), n, n == 1 and "" or "s", tostring(model.range or "all"))
 end
 
-GoldGraph.NOTE = "account total is the sum of each character's last-known gold."
+-- QM-046: the footnote says what is now true. There is no "last-known" age any
+-- more (Syndicator's character record carries no per-money timestamp, and an
+-- age QM made up would be a lie). QM-050: the account is the characters, so the
+-- footnote names characters and nothing else.
+GoldGraph.NOTE = "figures from Syndicator; one row per character, summed."
 -- QM-043: the legend has to say what the baseline tick means, or the reader
 -- reads a gap as broken spacing all over again. One short clause, same .41
 -- step, same 13px note row -- the footnote never grows.
@@ -473,34 +472,57 @@ GoldGraph.GAP_NOTE = "· a dash marks a period with no sample."
 GoldGraph.FULL_NOTE = GoldGraph.NOTE .. " " .. GoldGraph.GAP_NOTE
 GoldGraph.WINDOW_TITLE = "by character"
 GoldGraph.DET_MAX = DET_MAX
+-- QM-046: no source, no numbers. The one state where the page refuses to draw
+-- anything at all rather than show a QM-side guess.
+GoldGraph.NO_SYND_TEXT = "gold needs Syndicator"
+GoldGraph.NO_SYND_NOTE = "install and enable Syndicator - Quartermaster keeps no gold of its own."
+GoldGraph.NO_SOURCE_FOOTER = "no source"
 
---- Everything one draw needs, from the saved history and nothing else.
+--- Everything one draw needs, from the saved history for the series and from
+--- Syndicator for the account as it stands now. Never throws on an empty model.
 function GoldGraph.Model(range, now)
     now = tonumber(now) or ((type(time) == "function") and time() or 0)
     local rows, stats = ns.Gold.History(range, now)
     local bars = ns.Gold.Bucket(rows, MAX_BARS)
     local axis = GoldGraph.Axis()
     local heights, lo, hi, floor, ceiling = GoldGraph.Heights(bars, PLOT_H, MIN_BAR_H, axis)
-    -- the ledger: who was seen when (a cold toon keeps its band), and the
-    -- alphabetical union of every toon the chart can meet -- the slot source.
-    local names, at, ledger = ns.Gold.Seen()
-    local union, seen = {}, {}
-    for _, name in ipairs(names or {}) do
-        if not seen[name] then seen[name] = true; union[#union + 1] = name end
+    -- QM-046: the live account, from the one read path (Gold.Snapshot). The
+    -- details rows, the colour slots and the title band all come from it; a
+    -- draw never falls back to a number QM remembered.
+    local snap = { ok = false, source = "off", rows = {}, per = {}, total = 0, chars = 0 }
+    if type(ns.Gold.Snapshot) == "function" then
+        local ok, got = pcall(ns.Gold.Snapshot)
+        if ok and type(got) == "table" then snap = got end
     end
+    -- the alphabetical union of every toon the chart can meet (the snapshot's
+    -- characters and every name a recorded sample still carries): that is the
+    -- slot source, so a toon keeps its shade between redraws. QM-050: the
+    -- characters are the whole set -- no synthetic name joins them.
+    local names, seen = {}, {}
+    local function add(name)
+        if type(name) ~= "string" or name == "" or seen[name] then return end
+        seen[name] = true
+        names[#names + 1] = name
+    end
+    for _, row in ipairs(type(snap.rows) == "table" and snap.rows or {}) do add(row.name) end
     for _, bar in ipairs(bars) do
         if type(bar.per) == "table" then
-            for name in pairs(bar.per) do
-                if not seen[name] then seen[name] = true; union[#union + 1] = name end
-            end
+            for name in pairs(bar.per) do add(name) end
         end
     end
+    table.sort(names, function(a, b)
+        local la, lb = a:lower(), b:lower()
+        if la == lb then return a < b end
+        return la < lb
+    end)
+    local slots = GoldGraph.Slots(names)
     return {
         range = range, rows = rows, stats = stats, bars = bars, heights = heights,
         lo = lo, hi = hi, floor = floor, ceiling = ceiling, axis = axis,
         empty = stats.count < 2,
-        now = now, span = ns.Gold.RANGES[range], at = at, ledger = ledger,
-        names = names, slots = GoldGraph.Slots(union),
+        now = now, span = ns.Gold.RANGES[range], at = {},
+        ledger = snap.per, names = names, slots = slots,
+        snapshot = snap, off = not snap.ok, total = tonumber(snap.total) or 0,
     }
 end
 
@@ -655,11 +677,24 @@ local function SegAt(b, k)
 end
 
 --- QM-039: the details section -- one row per character (swatch · name · gold ·
---- share of the account · last seen), then the summary line and the footnote.
+--- share of the account · provenance), then the summary line and the footnote.
 --- Reads the SAME model the bars do, so the swatch and the band are one colour.
+--- QM-046: with no source (Syndicator absent) the section draws NO numbers at
+--- all -- the page's own message is the whole state.
 local function DrawDetails(model)
     local det = S.det
     if not det then return end
+    if model.off then
+        S.detSummary:Hide()
+        S.detNote:Hide()
+        for i = 1, DET_MAX do
+            local r = S.detRows[i]
+            if not r then break end
+            r.swatch:Hide()
+            r.name:Hide() ; r.gold:Hide() ; r.share:Hide() ; r.seen:Hide()
+        end
+        return
+    end
     local rows, total = GoldGraph.DetailRows(model)
     local me = (ns.PlayerName and ns.PlayerName()) or ""
     S.detSummary:SetText(GoldGraph.SummaryText(model, total))
@@ -675,7 +710,7 @@ local function DrawDetails(model)
         if not r then break end
         if i <= shown then
             local row = rows[i]
-            local col, alpha = GoldGraph.SegColor(row.name, model.slots, me, row.at, model.now, model.span)
+            local col, alpha = GoldGraph.SegColor(row.name, model.slots, me, nil, model.now, model.span)
             ns.PaintTex(r.swatch, col, alpha)
             r.swatch:Show()
             r.name:SetText(row.name)
@@ -684,7 +719,9 @@ local function DrawDetails(model)
             r.gold:Show()
             r.share:SetText(("%.1f%%"):format(row.share))
             r.share:Show()
-            r.seen:SetText(ns.Gold.Ago(row.at, model.now))
+            -- QM-046: where the number came from, never how old it is (the
+            -- Syndicator record carries no per-money timestamp).
+            r.seen:SetText(row.live and "live" or "syndicator")
             r.seen:Show()
         elseif overflow > 0 and i == shown + 1 then
             r.swatch:Hide()
@@ -710,9 +747,11 @@ local function Paint(model)
     S.draws = S.draws + 1
     S.model = model
 
-    local total = ns.Gold.Total()
-    S.current:SetText(ns.Gold.Coin(total))
-    S.footer:SetText(GoldGraph.FooterText(model.stats))
+    -- QM-046: the band carries Syndicator's live account total. With no source
+    -- it carries no number at all -- a 0 would read as an empty account, which
+    -- is exactly the kind of QM-side guess this card deleted.
+    S.current:SetText(model.off and "-" or ns.Gold.Coin(model.total or 0))
+    S.footer:SetText(model.off and GoldGraph.NO_SOURCE_FOOTER or GoldGraph.FooterText(model.stats))
 
     for _, key in ipairs(ns.Gold.RANGE_ORDER) do
         local chip = S.chips[key]
@@ -732,10 +771,21 @@ local function Paint(model)
         end
     end
 
-    -- the details describe the ledger, so they draw even when there is not
-    -- enough history for bars (that is the one place a player still sees who
-    -- has what and when it was last seen).
+    -- the details describe the source's current view, so they draw even when
+    -- there is not enough history for bars (that is the one place a player
+    -- still sees who has what) -- and draw nothing at all with no source.
     DrawDetails(model)
+
+    -- QM-046: no Syndicator, no chart: one honest line instead of bars drawn
+    -- from a number QM would have had to remember.
+    if model.off then
+        S.emptyFS:SetText(GoldGraph.NO_SYND_TEXT .. "\n" .. GoldGraph.NO_SYND_NOTE)
+        S.emptyFS:Show()
+        S.maxFS:SetText("")
+        S.minFS:SetText("")
+        for _, b in pairs(S.bars) do b.hit:Hide() end
+        return
+    end
 
     if model.empty then
         S.emptyFS:SetText(GoldGraph.EMPTY_TEXT .. "\n" .. GoldGraph.EMPTY_NOTE)
@@ -825,10 +875,9 @@ local function Paint(model)
 end
 
 function GoldGraph.Draw()
-    -- QM-039: revealing the page is one of the moments this character is
-    -- positively known to be online, so the ledger takes its purse first and
-    -- every band (and the "last seen" column) is as fresh as it can be.
-    if type(ns.Gold.Record) == "function" then pcall(ns.Gold.Record) end
+    -- QM-046: nothing is remembered before a draw -- the model reads the source
+    -- (Gold.Snapshot) itself, so revealing the page shows Syndicator as it
+    -- stands right now.
     return Paint(GoldGraph.Model(S.range))
 end
 
@@ -1037,11 +1086,15 @@ end
 
 --- Read-only state for /qm debug. Never builds, draws or samples.
 function GoldGraph.Info()
+    local snap = S.model and S.model.snapshot
     return {
         built = S.frame ~= nil, shown = S.frame ~= nil and S.frame:IsShown() or false,
         range = S.range, axis = GoldGraph.Axis(), draws = S.draws, error = S.lastError,
         floor = S.model and S.model.floor, ceiling = S.model and S.model.ceiling,
         bars = S.model and #S.model.bars or 0,
+        -- QM-046: which source the last draw read, and what it saw.
+        source = type(snap) == "table" and snap.source or nil,
+        toons = type(snap) == "table" and snap.chars or nil,
         -- QM-044: which path the last hover took for its colour chips
         -- ("line" = anchored to the client's line, "no line" = text only).
         tipSwatch = S.tipSwatch,
@@ -1050,11 +1103,10 @@ end
 
 -- ------------------------------------------------------- sampling + events
 
---- One sample, with this character's purse written into the ledger first: the
---- ledger is only as fresh as the last Gold.Record, and Main's own PLAYER_MONEY
---- handler may run before OR after this one.
+--- One sample. QM-046: Gold.Sample reads Syndicator itself, so no purse has to
+--- be written anywhere first and the order of the event handlers no longer
+--- matters.
 function GoldGraph.Take()
-    if type(ns.Gold.Record) == "function" then pcall(ns.Gold.Record) end
     local ok, row, how = pcall(ns.Gold.Sample)
     if ok and row and S.frame and S.frame:IsShown() then pcall(GoldGraph.Draw) end
     return ok and row or nil, how
@@ -1065,20 +1117,19 @@ local boot = CreateFrame("Frame")
 GoldGraph.boot = boot
 boot:RegisterEvent("PLAYER_LOGIN")
 boot:RegisterEvent("PLAYER_MONEY")
-pcall(boot.RegisterEvent, boot, "PLAYER_LOGOUT")
 pcall(boot.RegisterEvent, boot, "PLAYER_REGEN_ENABLED")
+-- QM-046: PLAYER_LOGOUT is NOT registered any more. It was there only to write
+-- this character's purse into QM's ledger, and QM keeps no purse at all: the
+-- next login reads Syndicator's record plus the live purse instead.
 boot:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_REGEN_ENABLED" then
         -- a sample the fight refused is taken now, not lost
         if ns.Gold.pendingCombat and not InCombat() then GoldGraph.Take() end
         return
     end
-    if event == "PLAYER_LOGOUT" then
-        -- QM-039: the last moment the purse is readable; no sample (there is no
-        -- point appending a row on the way out), just the ledger.
-        if type(ns.Gold.Record) == "function" then pcall(ns.Gold.Record) end
-        return
-    end
+    -- A no-op on purpose: some client paths (and every suite) can still deliver
+    -- this event, and the last thing a logout may do is append a sample.
+    if event == "PLAYER_LOGOUT" then return end
     GoldGraph.Take()
 end)
 

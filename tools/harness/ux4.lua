@@ -154,7 +154,7 @@ end
 local function plantSyndicator(rows, chars)
     override("Syndicator", { API = {
         GetInventoryInfoByItemID = function()
-            return { characters = rows, guilds = {}, warband = { 0 } }
+            return { characters = rows, guilds = {} }
         end,
         GetAllCharacters = function() return chars end,
         IsReady = function() return true end,

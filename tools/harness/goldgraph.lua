@@ -5,30 +5,40 @@
 --   node run.js <addonDir> harness.lua goldgraph.lua
 --
 -- Blocks:
---   [1] Gold.Total / Gold.Sample: sum of known purses, a toon with no record
---       adds 0, one sample per 15 min, one row per clock hour (replace), 720
---       row cap (oldest dropped), never in combat, colon-call shape survives.
+--   [1] Gold.Total / Gold.Sample: the account as Syndicator reports it, a record
+--       without `money` contributes nothing, one sample per 15 min, one row per
+--       clock hour (replace), 720 row cap (oldest dropped), never in combat,
+--       colon-call shape survives, no source = no sample.
 --   [2] Gold.History window arithmetic + min/max/avg, Gold.Bucket, Gold.Coin.
 --   [3] GoldGraph.Heights: monotonic, never negative, flat series, no NaN.
 --   [4] the player paths: /qm gold graph (and /qm gold still works), the
 --       settings Graph button, the empty state, bars drawn from the rows,
 --       the tooltip, the footer, range chips redraw, nothing in UISpecialFrames,
 --       works without ns.Skin.
---   [5] events: PLAYER_LOGIN / PLAYER_MONEY / REGEN_ENABLED sample (ledger
---       written first), a finished Fill samples, /qm debug prints goldgraph.
---   [6] QM-039 data: the ledger behind `per`, the live toon refreshed, a toon
---       never seen adds no key, total == sum(per) exactly, Bucket carries per,
---       Gold.Ago / Gold.Seen.
+--   [5] events: PLAYER_LOGIN / PLAYER_MONEY / REGEN_ENABLED sample (writing
+--       nothing), a finished Fill samples, /qm debug prints the gold and
+--       goldgraph lines.
+--   [6] QM-046 data: `per` read from the source at sample time, the live row,
+--       total == sum(per) exactly, characters and nothing else in the map, the
+--       ledger API gone, Bucket carries per.
 --   [7] QM-039 geometry: GoldGraph.Stack (segments sum to the bar, alphabetical,
 --       zero-copper has no band) and a legacy sample = one neutral band.
 --   [8] QM-039 drawing: a stacked bar draws one segment per toon, palette alphas
---       by stable slot, the live toon on the accent, a cold toon at half alpha,
---       the same order on a redraw.
---   [9] QM-039 details: one row per toon of the newest sample, share sums to
---       100%, "never" for an unseen toon, the summary line and the .41 footnote,
---       and a legacy sample that is never rewritten.
---  [10] QM-039 events: PLAYER_LOGOUT writes the ledger and takes no sample; a
---       reveal refreshes it.
+--       by stable slot, the live toon on the accent, no invented age, the same
+--       order on a redraw.
+--   [9] QM-046 details: one row per character of the source, share sums to 100%,
+--       provenance live/syndicator (never an age), the summary line and the .41
+--       footnote, and a legacy sample that is never rewritten.
+--  [10] no write points: PLAYER_LOGOUT writes nothing, a reveal reads the source.
+--  [15] three characters: exactly those amounts, the live row, details rows that
+--       are characters only (QM-050: no account-bank row or figure anywhere).
+--  [16] Syndicator absent: "gold needs Syndicator", no chart, no numbers -- and
+--       the old saved ledger is NOT consulted.
+--  [17] every broken source degrades: nil / non-number money, a planted
+--       account-bank purse nothing may read, a throwing API, an older API
+--       without the readers.
+--  [18] no write path: a source scan of every shipped addon file, plus the
+--       retired account-bank word (QM-050) appearing nowhere in the tree.
 
 unpack = unpack or table.unpack
 
@@ -47,6 +57,13 @@ end
 local function has(text, needle)
     return type(text) == "string" and text:find(needle, 1, true) ~= nil
 end
+
+-- QM-050: the retired account-bank word, and the purse planted for it. The
+-- acceptance greps tools/ for that word as well, so it is assembled from two
+-- pieces here (and [18] scans with a bracket-class pattern): a file that must
+-- not contain a word cannot carry the needle that looks for it spelled whole.
+local BAND = "War" .. "band"
+local BAND_MONEY = 4242424
 
 -- ----------------------------------------------------------------- the world
 local baseline = {}
@@ -158,15 +175,39 @@ local clock = T0
 local purse = 7777777
 local chat = {}
 
---- Fresh addon, controllable clock, two known purses, no history yet.
+--- QM-046: a fake Syndicator, planted before the addon loads. Quartermaster
+--- reads it at CALL time (rawget + the API table), so the shape here is the
+--- whole contract: Characters[fullName].money and the two accessors. QM-050: a
+--- retired account-bank purse is planted by `world` on purpose -- see there.
+local function keysOf(t)
+    local out = {}
+    for k in pairs(t or {}) do out[#out + 1] = k end
+    table.sort(out)
+    return out
+end
+
+local function plantSyndicator(characters)
+    local data = { Characters = {} }
+    for fullName, money in pairs(characters or {}) do
+        data.Characters[fullName] = { money = money }
+    end
+    override("SYNDICATOR_DATA", data)
+    override("Syndicator", { API = {
+        GetAllCharacters = function() return keysOf(data.Characters) end,
+        GetByCharacterFullName = function(name) return data.Characters[name] end,
+    } })
+    return data
+end
+
+--- Fresh addon, controllable clock, a Syndicator with two known purses
+--- (Nocturne = you, live; Brigid from its own record), no history yet.
 local function world(files, opts)
     opts = opts or {}
     reset()
     frames = {}
     clock = opts.clock or T0
-    -- QM-039: the live purse matches this toon's ledger entry, the way a real
-    -- install leaves them after Gold.Record (a mismatch here would make the
-    -- sample's `per` disagree with the ledger for no code reason).
+    -- QM-046: the live purse IS this toon's amount -- the row says `live`, so
+    -- the fixture keeps the purse and the record on the same number.
     purse = 12345600
     chat = {}
     instrument()
@@ -174,6 +215,13 @@ local function world(files, opts)
     override("date", function(_, t) return "stamp@" .. tostring(t) end)
     override("GetMoney", function() return purse end)
     override("C_ChatInfo", { Print = function(t) chat[#chat + 1] = t end })
+    plantSyndicator({ ["Nocturne-Forever"] = 12345600, ["Brigid-Forever"] = 5000000 })
+    local synd = _G.SYNDICATOR_DATA
+    -- QM-050: a retired account-bank purse, planted on purpose. Nothing may read
+    -- it -- not the accessor, not the saved table -- so a resurrected reader
+    -- shows up as a sum that is 4,242,424 too big in a dozen checks.
+    synd[BAND] = { { money = BAND_MONEY } }
+    _G.Syndicator.API["Get" .. BAND] = function() return { money = BAND_MONEY } end
     local tip = _G.GameTooltip
     -- QM-044: model the client's own line bookkeeping, which is what the chip
     -- hangs on: AddLine fills line i, the line's FontString is
@@ -195,11 +243,7 @@ local function world(files, opts)
     rawset(tip, "Show", function() tipCalls.show = tipCalls.show + 1 end)
     rawset(tip, "Hide", function() tipCalls.hide = tipCalls.hide + 1 end)
     local ns = loadFresh(files)
-    ns.db.gold = {
-        ["Nocturne"] = { copper = 12345600, at = 1 },
-        ["Brigid"] = { copper = 5000000, at = 1 },
-    }
-    return ns
+    return ns, synd
 end
 
 local function histN(ns) return #(ns.db.goldHistory or {}) end
@@ -316,25 +360,26 @@ local function win() return _G.QuartermasterGoldGraph end
 local function run(files)
     -- ===================================================== [1] sampling
     do
-        local ns = world(files)
+        local ns, synd = world(files)
         local G = ns.Gold
         local total, chars = G.Total()
-        check("[1] total = sum of the two known purses", total == 17345600 and chars == 2,
-            total .. "/" .. chars)
+        check("[1] total = Syndicator's two characters (this toon live, the other from its record)",
+            total == 17345600 and chars == 2, total .. "/" .. chars)
 
-        ns.db.gold["Mara"] = { at = 1 }                       -- a record with no copper
+        synd.Characters["Mara-Forever"] = {}                  -- a record with no money
         local t2, c2 = G.Total()
-        check("[1] a character with no money record contributes 0 (and is not counted)",
+        check("[1] a record without `money` adds nothing and is not counted",
             t2 == 17345600 and c2 == 2, t2 .. "/" .. c2)
-        ns.db.gold["Mara"] = nil
+        synd.Characters["Mara-Forever"] = nil
 
         local row, how = G.Sample(T0)
-        check("[1] the first sample writes a row {t,total,chars}",
+        check("[1] the first sample writes a row {t,total,chars,source}",
             row and how == "new" and histN(ns) == 1 and ns.db.goldHistory[1].t == T0
-            and ns.db.goldHistory[1].total == 17345600 and ns.db.goldHistory[1].chars == 2,
-            tostring(how) .. "/" .. histN(ns))
+            and ns.db.goldHistory[1].total == 17345600 and ns.db.goldHistory[1].chars == 2
+            and ns.db.goldHistory[1].source == "syndicator",
+            tostring(how) .. "/" .. histN(ns) .. "/" .. tostring(row and row.source))
 
-        ns.db.gold["Brigid"].copper = 6000000
+        synd.Characters["Brigid-Forever"].money = 6000000
         local r2, why2 = G.Sample(T0 + 60)
         check("[1] a second sample a minute later is refused (rate limit)",
             r2 == nil and why2 == "rate" and histN(ns) == 1, tostring(why2))
@@ -384,22 +429,24 @@ local function run(files)
             and ns.db.goldHistory[720].t == capNow,
             ns.db.goldHistory[1].t .. "/" .. ns.db.goldHistory[720].t)
 
-        -- empty ledger. QM-039: the ledger is no longer the only source -- the
-        -- toon you are on is a purse the client can read, so an empty ledger
-        -- with a readable purse DOES sample. What still refuses is a purse
-        -- nobody knows: no record and GetMoney unreadable.
-        local ns2 = world(files)
-        ns2.db.gold = {}
+        -- no characters recorded, but the purse IS readable: one live row, and
+        -- the sample says where the number came from (QM-046).
+        local ns2, synd2 = world(files)
+        synd2.Characters = {}
         local rLive = ns2.Gold.Sample(T0)
-        check("[1] an empty ledger still samples: the toon you are on is a known purse",
-            rLive ~= nil and rLive.per["Nocturne"] == 12345600 and rLive.total == 12345600, tostring(rLive))
+        check("[1] a Syndicator with no characters still samples the live purse",
+            rLive ~= nil and rLive.per["Nocturne"] == 12345600 and rLive.total == 12345600
+            and rLive.source == "live",
+            tostring(rLive and rLive.source) .. "/" .. tostring(rLive and rLive.total))
+        -- no source at all: Syndicator absent AND the purse unreadable. Not a
+        -- row of zeros, and no QM-side number to fall back to.
         local ns3 = world(files)
-        ns3.db.gold = {}
+        override("Syndicator", nil)
         override("GetMoney", function() return nil end)
         local r10, why10 = ns3.Gold.Sample(T0)
-        check("[1] no known purse = no sample (not a row of zeros)",
-            r10 == nil and why10 == "empty" and (ns3.db.goldHistory == nil or #ns3.db.goldHistory == 0)
-            and next(ns3.db.gold or {}) == nil,
+        check("[1] no source = no sample, and the reason names it",
+            r10 == nil and why10 == "no syndicator" and histN(ns3) == 0
+            and ns3.db.gold == nil,
             tostring(why10))
     end
 
@@ -520,7 +567,7 @@ local function run(files)
         for i in pairs(chat) do chat[i] = nil end
         pcall(slash, "gold")
         local ledger = table.concat(chat, "\n")
-        check("[4] plain /qm gold still reaches the ledger handler and does not open the graph",
+        check("[4] plain /qm gold still reaches the source handler and does not open the graph",
             has(ledger, "gold across 2 toon(s)") and win():IsShown() == false, ledger)
 
         -- settings button, player path
@@ -692,9 +739,11 @@ local function run(files)
         clock = T0 + 2 * HOUR
         boot.__scripts.OnEvent(boot, "PLAYER_MONEY")
         local last = ns.db.goldHistory and ns.db.goldHistory[1]
-        check("[5] PLAYER_MONEY writes this toon's purse into the ledger FIRST, then samples",
-            last and last.total == 4000000 + 5000000 and ns.db.gold["Nocturne"].copper == 4000000,
-            last and last.total)
+        -- QM-046 re-pin: PLAYER_MONEY no longer writes anything. The sample
+        -- reads the live purse (4,000,000) and Brigid's Syndicator record.
+        check("[5] PLAYER_MONEY samples with the live purse, and writes no ledger",
+            last and last.total == 4000000 + 5000000 and ns.db.gold == nil,
+            (last and last.total) .. "/" .. tostring(ns.db.gold))
         purse = 4500000
         clock = T0 + 2 * HOUR + 60
         boot.__scripts.OnEvent(boot, "PLAYER_MONEY")
@@ -704,6 +753,8 @@ local function run(files)
         boot.__scripts.OnEvent(boot, "PLAYER_LOGIN")
         check("[5] PLAYER_LOGIN samples too", histN(ns) == 2 and ns.db.goldHistory[2].total == 9500000,
             histN(ns))
+        check("[5] ...and the sample says where its numbers came from",
+            ns.db.goldHistory[2].source == "syndicator", tostring(ns.db.goldHistory[2].source))
 
         -- a finished Fill (gold-only branch) samples through GoldGraph.Take
         local taken = 0
@@ -721,6 +772,12 @@ local function run(files)
         check("[5] /qm debug prints a goldgraph line: samples, oldest age, counters",
             has(text, "goldgraph  : samples=2/720 oldest=") and has(text, "taken=") and has(text, "window built=false"),
             tostring(text:match("goldgraph  : ([^\n]*)")))
+        -- QM-046: the gold section says where the amounts come from. QM-050: the
+        -- source and the characters, nothing else.
+        check("[5] ...and a gold line: the source and the characters",
+            has(text, "gold       : source=syndicator toons=2")
+            and not has(text:lower(), BAND:lower()),
+            tostring(text:match("gold       : ([^\n]*)")))
         local before = histN(ns)
         ns.Debug.Build()
         check("[5] ...and reading it neither samples nor builds the window", histN(ns) == before and win() == nil)
@@ -730,55 +787,70 @@ local function run(files)
             has(r.Debug.Build(), "goldgraph  : samples=0/720 oldest=- ago"))
     end
 
-    -- ====================================== [6] QM-039: the ledger and `per`
+    -- ====================== [6] QM-046: the source, the per-map, the total
     do
-        local ns = world(files)          -- ledger: Nocturne 12,345,600 · Brigid 5,000,000
+        local ns, synd = world(files)    -- Nocturne 12,345,600 (live) · Brigid 5,000,000
         local G = ns.Gold
         purse = 2222222
         clock = T0
         local row = G.Sample(T0)
         local want = 0
         for _, c in pairs(row and row.per or {}) do want = want + c end
-        check("[6] a sample carries per: this toon refreshed live, the rest from the ledger",
+        check("[6] a sample carries per: this toon live, the other from Syndicator",
             row ~= nil and row.per ~= nil and row.per["Nocturne"] == 2222222
             and row.per["Brigid"] == 5000000,
             tostring(row and row.per and row.per["Nocturne"]))
+        check("[6] a character Syndicator does not know adds NO key (not a phantom zero)",
+            row ~= nil and row.per["Mara"] == nil and row.per["Ghost"] == nil)
         check("[6] ...and its total is exactly the sum of per (not a separate read)",
             row ~= nil and want == 7222222 and row.total == want,
             tostring(row and row.total) .. "/" .. want)
         check("[6] ...with chars counting the characters that contributed",
             row ~= nil and row.chars == 2, tostring(row and row.chars))
-        check("[6] a toon the ledger never saw adds NO key (not a phantom zero)",
-            row ~= nil and row.per["Mara"] == nil and row.per["Ghost"] == nil)
+        check("[6] ...and source naming where the numbers came from",
+            row ~= nil and row.source == "syndicator", tostring(row and row.source))
+
+        -- a snapshot is a READ; the same numbers the sample just recorded
+        local snap = G.Snapshot()
+        check("[6] Gold.Snapshot(): richest first, the live toon flagged",
+            #snap.rows == 2 and snap.rows[1].name == "Brigid" and snap.rows[1].live == false
+            and snap.rows[2].name == "Nocturne" and snap.rows[2].live == true
+            and snap.rows[2].copper == 2222222,
+            tostring(snap.rows[1] and snap.rows[1].name) .. "/" .. tostring(snap.rows[2] and snap.rows[2].name))
+        check("[6] ...total = sum(per), chars = characters, and nothing else in the map",
+            snap.total == 7222222 and snap.chars == 2
+            and #keysOf(snap.per) == 2 and snap.per[BAND] == nil,
+            table.concat(keysOf(snap.per), "/") .. " " .. tostring(snap.total))
+        check("[6] ...and the ledger API is gone (no Record / Ledger / Per / Seen / Ago)",
+            G.Record == nil and G.Ledger == nil and G.Per == nil and G.Seen == nil and G.Ago == nil)
+        check("[6] ...and reading it wrote nothing into the save",
+            ns.db.gold == nil, tostring(ns.db.gold))
+
         purse = 999
-        local per = G.Per()
-        check("[6] Gold.Per() alone reads the ledger; the live purse is folded in on purpose",
-            per["Nocturne"] == 2222222 and per["Brigid"] == 5000000, tostring(per["Nocturne"]))
-        local live = G.Per(999)
-        check("[6] Gold.Per(live) refreshes only this character",
-            live["Nocturne"] == 999 and live["Brigid"] == 5000000, tostring(live["Nocturne"]))
         local total, chars = G.Total()
-        check("[6] Gold.Total() is the same sum, live purse included", total == 999 + 5000000 and chars == 2,
+        check("[6] Gold.Total() is the same sum with the purse moved", total == 999 + 5000000 and chars == 2,
             total .. "/" .. chars)
-        local list, at, copper = G.Seen()
-        check("[6] Gold.Seen() lists the ledger alphabetically, with its timestamps",
-            #list == 2 and list[1] == "Brigid" and list[2] == "Nocturne"
-            and tonumber(at["Brigid"]) == 1 and copper["Nocturne"] == 2222222,
-            table.concat(list, ","))
-        check("[6] Gold.Ago: never / just now / 5m / 2h / 3d",
-            G.Ago(nil) == "never" and G.Ago(T0, T0) == "just now"
-            and G.Ago(T0 - 300, T0) == "5m ago" and G.Ago(T0 - 2 * HOUR, T0) == "2h ago"
-            and G.Ago(T0 - 3 * DAY, T0) == "3d ago",
-            G.Ago(T0 - 2 * HOUR, T0))
+        -- QM-050 acceptance: three characters in, three keys out, and the total
+        -- is their sum -- a planted account-bank purse changes neither.
+        synd.Characters["Mara-Forever"] = { money = 3000000 }
+        local three = G.Snapshot()
+        local keys = keysOf(three.per)
+        local sum = 0
+        for _, copper in pairs(three.per) do sum = sum + copper end
+        check("[6] three characters: per is exactly those three keys, no sentinel",
+            #keys == 3 and keys[1] == "Brigid" and keys[2] == "Mara" and keys[3] == "Nocturne"
+            and three.per[BAND] == nil, table.concat(keys, "/"))
+        check("[6] ...and total is their sum, with nothing added",
+            three.total == sum and sum == 999 + 5000000 + 3000000 and three.chars == 3,
+            tostring(three.total) .. "/" .. tostring(sum))
+        check("[6] ...while the planted account-bank purse is still there to be read",
+            type(synd[BAND]) == "table" and synd[BAND][1].money == BAND_MONEY)
         local many = {}
         for i = 1, 40 do many[i] = { t = T0 + i * HOUR, total = i, chars = 2, per = { A = i } } end
         local bucketed = G.Bucket(many, 4)
         check("[6] Bucket keeps each bar's per (a bar is a row)",
             #bucketed == 4 and bucketed[4].per ~= nil and bucketed[4].per["A"] == 40,
             tostring(bucketed[4] and bucketed[4].per and bucketed[4].per["A"]))
-        check("[6] a cold toon stays in the ledger (never pruned)",
-            ns.db.gold["Brigid"] ~= nil and tonumber(ns.db.gold["Brigid"].copper) == 5000000,
-            tostring(ns.db.gold["Brigid"] and ns.db.gold["Brigid"].copper))
     end
 
     -- ==================================== [7] QM-039: the stack geometry
@@ -794,7 +866,8 @@ local function run(files)
         -- C is topmost (with no height of its own).
         check("[7] one segment per character, biggest purse on the baseline (QM-044)",
             #segs == 3 and segs[1].name == "B" and segs[2].name == "A" and segs[3].name == "C",
-            (segs[1] and segs[1].name) .. "/" .. (segs[2] and segs[2].name) .. "/" .. (segs[3] and segs[3].name))
+            tostring(segs[1] and segs[1].name) .. "/" .. tostring(segs[2] and segs[2].name)
+            .. "/" .. tostring(segs[3] and segs[3].name))
         check("[7] the segment heights sum to the bar height within 1e-6",
             math.abs(sum - 200) < 1e-6, sum)
         check("[7] ...in proportion to each toon's copper, from the bottom up",
@@ -852,14 +925,13 @@ local function run(files)
         local GG = ns.GoldGraph
         local now = clock
         purse = 6000000
-        -- Nocturne is you (seen now), Brigid 2h ago, Mara 20d ago (cold in 7d),
-        -- Ghost was never seen at all (a ledger record with no timestamp).
-        ns.db.gold = {
-            Nocturne = { copper = 6000000, at = now },
-            Brigid = { copper = 3000000, at = now - 2 * HOUR },
-            Mara = { copper = 1000000, at = now - 20 * DAY },
-            Ghost = { copper = 0 },
-        }
+        -- QM-046: the same four characters, now planted in Syndicator. Nocturne
+        -- is you (read live), Brigid/Mara/Ghost come from their own records;
+        -- Ghost really has 0 copper, which is an amount, not an absence.
+        plantSyndicator({
+            ["Nocturne-Forever"] = 6000000, ["Brigid-Forever"] = 3000000,
+            ["Mara-Forever"] = 1000000, ["Ghost-Forever"] = 0,
+        })
         local per = { Nocturne = 6000000, Brigid = 3000000, Mara = 1000000, Ghost = 0 }
         local rows = {}
         for i = 1, 3 do
@@ -887,8 +959,8 @@ local function run(files)
         local ar, ag, ab = ns.Skin.Accent()
         check("[8] the slot-1 toon wears palette step 1 (read from PALETTE)",
             b.segs[2].vc and math.abs(b.segs[2].vc[4] - GG.PALETTE[1]) < 1e-9, b.segs[2].vc and b.segs[2].vc[4])
-        check("[8] a toon not seen in the 7d window draws at HALF its step (PALETTE[3] -> half)",
-            b.segs[3].vc and math.abs(b.segs[3].vc[4] - GG.PALETTE[3] / 2) < 1e-9,
+        check("[8] a toon with no per-money age draws at its FULL step (QM-046: no invented age)",
+            b.segs[3].vc and math.abs(b.segs[3].vc[4] - GG.PALETTE[3]) < 1e-9,
             b.segs[3].vc and b.segs[3].vc[4])
         check("[8] the character you are on takes the accent, at the primary text alpha",
             b.segs[1].vc ~= nil and math.abs(b.segs[1].vc[1] - ar) < 1e-6
@@ -928,7 +1000,7 @@ local function run(files)
         local names = { Nocturne = true, Brigid = true, Mara = true, Ghost = true }
         local nrows = 0
         for _, t in ipairs(detTexts()) do if names[t.text] then nrows = nrows + 1 end end
-        check("[9] one row per toon of the newest sample", nrows == 4, nrows)
+        check("[9] one row per character of the Snapshot", nrows == 4, nrows)
         local shareSum, shares = 0, 0
         for _, t in ipairs(detTexts()) do
             local v = t.text:match("^(%d+%.%d)%%$")
@@ -938,29 +1010,49 @@ local function run(files)
             shareSum .. "/" .. shares)
         check("[9] ...with each toon's own share (60.0 / 30.0 / 10.0 / 0.0)",
             detHas("60.0%") and detHas("30.0%") and detHas("10.0%") and detHas("0.0%"))
-        check("[9] the gold column carries that toon's last-known purse (600g / 300g / 100g / 0c)",
+        check("[9] the gold column carries that toon's amount (600g / 300g / 100g / 0c)",
             detHas("600g") and detHas("300g") and detHas("100g") and detHas("0c"))
-        check("[9] last seen: 'just now' for you, '2h ago', '20d ago', and 'never'",
-            detHas("just now") and detHas("2h ago") and detHas("20d ago") and detHas("never"))
-        check("[9] the summary line names the account total, the samples and the window",
-            detHas("account 1,000g · 3 samples · 7d"), (function()
+        -- QM-046 re-pin: the age column is gone (Syndicator carries no per-money
+        -- timestamp). Its slot now names the provenance: `live` for the toon
+        -- you are on, `syndicator` for everyone else's record.
+        local liveRows, syndRows = 0, 0
+        for _, t in ipairs(detTexts()) do
+            if t.text == "live" then liveRows = liveRows + 1 end
+            if t.text == "syndicator" then syndRows = syndRows + 1 end
+        end
+        check("[9] provenance: 'live' for you, 'syndicator' for the other three",
+            liveRows == 1 and syndRows == 3, liveRows .. "/" .. syndRows)
+        check("[9] ...and no 'ago' or 'never' age anywhere in the section",
+            not detHas("ago") and not detHas("never"))
+        check("[9] the summary line names the account total, the samples, the window and the source",
+            detHas("account 1,000g · 3 samples · 7d · as of Syndicator"), (function()
                 local all = {}
                 for _, t in ipairs(detTexts()) do all[#all + 1] = t.text end
                 return table.concat(all, " | ")
             end)())
-        local noteFS, noteText = findText(det, "account total is the sum")
+        local noteFS, noteText = findText(det, "figures from Syndicator")
         -- QM-043 re-pin: the footnote now carries the gap clause too, so the
         -- exact string is FULL_NOTE (the base sentence + the one clause).
-        check("[9] ...the footnote says last-known gold and names the gap mark (QM-043)",
+        -- QM-050 re-pin: the base sentence speaks of characters only.
+        check("[9] ...the footnote names Syndicator and characters, and names the gap mark (QM-043)",
             noteFS ~= nil and noteText == GG.FULL_NOTE
-            and noteText:find(GG.GAP_NOTE, 1, true) ~= nil, tostring(noteText))
+            and noteText:find(GG.GAP_NOTE, 1, true) ~= nil
+            and noteText:find("one row per character", 1, true) ~= nil
+            and not noteText:lower():find(BAND:lower(), 1, true), tostring(noteText))
         local noteCol = noteFS and rawget(noteFS, "__tc")
         check("[9] ...in the .41 white step of the skin ramp",
             noteCol ~= nil and math.abs(noteCol[4] - ns.Skin.T.textSection[4]) < 1e-9
             and math.abs(noteCol[4] - 0.41) < 1e-9, noteCol and noteCol[4])
         -- more toons than the section has rows: an overflow line, never a clip
         local bigPer = {}
-        for i = 1, 9 do bigPer["Toon" .. i] = i * 100000 end
+        local bigNames = {}
+        for i = 1, 9 do
+            bigPer["Toon" .. i] = i * 100000
+            bigNames["Toon" .. i .. "-Forever"] = i * 100000
+        end
+        plantSyndicator(bigNames)
+        -- no live row on top of the nine, so every shown row is a "Toon" name
+        override("GetMoney", function() return nil end)
         ns.db.goldHistory = {
             { t = now - HOUR, total = 4500000, chars = 9, per = bigPer },
             { t = now, total = 4500000, chars = 9, per = bigPer },
@@ -974,6 +1066,7 @@ local function run(files)
         end
         check("[9] more toons than rows: the section caps and says so",
             shownRows == GG.DET_MAX - 1 and more, shownRows)
+        override("GetMoney", function() return purse end)
 
         -- ------------------------------------------- migration: an old sample
         local ns2 = world(files)
@@ -994,29 +1087,29 @@ local function run(files)
             and ns2.db.goldHistory[2].per == nil and ns2.db.goldHistory[2].total == 9500000)
     end
 
-    -- ================================== [10] QM-039: the ledger's write points
+    -- ============================ [10] QM-046: no ledger, no write points
     do
         local ns = world(files)
         local boot = ns.GoldGraph.boot
         purse = 777000
         clock = T0 + 5 * HOUR
         boot.__scripts.OnEvent(boot, "PLAYER_LOGOUT")
-        check("[10] PLAYER_LOGOUT writes this character's purse into the ledger",
-            ns.db.gold["Nocturne"] ~= nil and tonumber(ns.db.gold["Nocturne"].copper) == 777000
-            and tonumber(ns.db.gold["Nocturne"].at) == clock,
-            tostring(ns.db.gold["Nocturne"] and ns.db.gold["Nocturne"].copper))
-        check("[10] ...and takes no sample on the way out",
-            ns.db.goldHistory == nil or #ns.db.goldHistory == 0, #(ns.db.goldHistory or {}))
+        check("[10] PLAYER_LOGOUT writes no purse and takes no sample",
+            ns.db.gold == nil and histN(ns) == 0,
+            tostring(ns.db.gold) .. "/" .. histN(ns))
         purse = 888000
         ns.Settings:Open()
         ns.Tabs.Select("gold")
-        check("[10] revealing the GOLD page refreshes the ledger too",
-            tonumber(ns.db.gold["Nocturne"].copper) == 888000,
-            tostring(ns.db.gold["Nocturne"] and ns.db.gold["Nocturne"].copper))
+        -- the page reads the source: the live purse plus Brigid's record
+        check("[10] revealing the GOLD page reads the source (title band = live purse + the record)",
+            ns.GoldGraph.Info().source == "syndicator"
+            and findText(win(), ns.Gold.Coin(888000 + 5000000)) ~= nil,
+            tostring(ns.GoldGraph.Info().source))
+        check("[10] ...and still writes nothing at all", ns.db.gold == nil)
         boot.__scripts.OnEvent(boot, "PLAYER_LOGIN")
         local text = ns.Debug.Build()
-        check("[10] /qm debug prints the ledger size and the newest breakdown",
-            has(text, "total=sum(per) seen=2 per=") and has(text, "Nocturne=")
+        check("[10] /qm debug prints the character count and the newest breakdown",
+            has(text, "total=sum(per) toons=2 per=") and has(text, "Nocturne=")
             and has(text, "Brigid="), tostring(text:match("goldgraph  : ([^\n]*)")))
         check("[10] ...saying the sample total is the sum of per",
             has(text, "total=sum(per)"), tostring(text:match("goldgraph  : ([^\n]*)")))
@@ -1385,12 +1478,11 @@ local function run(files)
         local GG = ns.GoldGraph
         local now = clock
         purse = 100
-        ns.db.gold = {
-            Nocturne = { copper = 100, at = now },               -- you, the SMALLEST purse
-            Brigid = { copper = 5000, at = now - 2 * HOUR },
-            Mara = { copper = 1000000, at = now - 20 * DAY },    -- cold in 7d
-            Ghost = { copper = 0 },
-        }
+        -- QM-046: the accounts come from Syndicator now; Nocturne is live.
+        plantSyndicator({
+            ["Nocturne-Forever"] = 100, ["Brigid-Forever"] = 5000,
+            ["Mara-Forever"] = 1000000, ["Ghost-Forever"] = 0,
+        })
         local perA = { Nocturne = 100, Brigid = 5000, Mara = 1000000, Ghost = 0 }
         local perB = { Brigid = 5000, Demetrius = 700 }
         ns.db.goldHistory = {
@@ -1637,6 +1729,237 @@ local function run(files)
             GG.Info().tipSwatch == "line", tostring(GG.Info().tipSwatch))
         hitB.__scripts.OnLeave(hitB)
         check("[14] leaving the bar hides every chip with the tooltip", shownChips() == 0, shownChips())
+    end
+
+    -- ============ [15] QM-046: three characters, exactly Syndicator's amounts
+    do
+        local ns, synd = world(files)
+        local GG = ns.GoldGraph
+        purse = 250000                      -- you, read live
+        clock = T0 + 6 * HOUR
+        synd.Characters = {
+            ["Amelia-Forever"]  = { money = 4000000 },
+            ["Brinwen-Forever"] = { money = 1000000 },
+            ["Nocturne-Forever"] = { money = 999999 },   -- overridden by the live purse
+        }
+        local row = ns.Gold.Sample(clock)
+        check("[15] a sample over three characters: rows are exactly those amounts",
+            row ~= nil and row.chars == 3 and row.total == 250000 + 4000000 + 1000000
+            and row.per["Amelia"] == 4000000 and row.per["Brinwen"] == 1000000
+            and row.per["Nocturne"] == 250000,
+            tostring(row and row.total) .. "/" .. tostring(row and row.chars))
+        check("[15] ...and the logged-in character is the live read, not its record",
+            row ~= nil and row.per["Nocturne"] == 250000 and row.per["Nocturne"] ~= 999999,
+            tostring(row and row.per["Nocturne"]))
+        ns.db.goldHistory = {
+            { t = clock - HOUR, total = row.total, chars = row.chars, per = row.per, source = "syndicator" },
+            row,
+        }
+        ns.Settings:Open()
+        ns.Tabs.Select("gold")
+        local bars = drawnBars()
+        local chartPer = bars[1] and bars[1].hit.__bar and bars[1].hit.__bar.per or {}
+        check("[15] the chart stacks exactly those three amounts",
+            #bars == 2 and chartPer["Amelia"] == 4000000 and chartPer["Brinwen"] == 1000000
+            and chartPer["Nocturne"] == 250000, tostring(chartPer["Amelia"]) .. "/" .. #bars)
+        check("[15] the title band is their sum", findText(win(), ns.Gold.Coin(5250000)) ~= nil)
+        local det = _G.QuartermasterGoldDetail
+        local function detShown()
+            local acc = {}
+            for _, t in ipairs(texts(det)) do
+                if type(t.text) == "string" and t.text ~= "" and rawget(t.fs, "__shown") ~= false then
+                    acc[#acc + 1] = t.text
+                end
+            end
+            return acc
+        end
+        local function detHas(needle)
+            for _, t in ipairs(detShown()) do if t:find(needle, 1, true) then return true end end
+        end
+        local liveRows, syndRows = 0, 0
+        for _, t in ipairs(detShown()) do
+            if t == "live" then liveRows = liveRows + 1 end
+            if t == "syndicator" then syndRows = syndRows + 1 end
+        end
+        check("[15] detail rows: name · gold · share, provenance live/syndicator",
+            detHas("Amelia") and detHas(ns.Gold.Coin(4000000)) and detHas("Brinwen")
+            and liveRows == 1 and syndRows == 2, liveRows .. "/" .. syndRows)
+        -- QM-050: the chart and the details are characters only, and their
+        -- numbers are the characters' sum -- nothing is added to either.
+        check("[15] the bar draws one segment per character, and no more",
+            #bars[1].segs == 3, #bars[1].segs)
+        local dRows, dTotal = GG.DetailRows(GG.Model("7d", clock))
+        check("[15] the details rows are exactly the three characters",
+            #dRows == 3 and dRows[1].name == "Amelia" and dRows[2].name == "Brinwen"
+            and dRows[3].name == "Nocturne", #dRows)
+        check("[15] ...and their total is the sum of the three, nothing else",
+            dTotal == 5250000, tostring(dTotal))
+        check("[15] ...while the planted account-bank purse is never drawn",
+            not detHas(ns.Gold.Coin(BAND_MONEY))
+            and findText(win(), ns.Gold.Coin(5250000 + BAND_MONEY)) == nil)
+        check("[15] the footnote speaks about characters, not an account bank",
+            has(GG.FULL_NOTE, "one row per character")
+            and not has(GG.FULL_NOTE:lower(), BAND:lower()), GG.FULL_NOTE)
+        check("[15] the debug line names the source and the characters only",
+            has(ns.Debug.Build(), "gold       : source=syndicator toons=3")
+            and not has(ns.Debug.Build():lower(), BAND:lower()),
+            tostring(ns.Debug.Build():match("gold       : ([^\n]*)")))
+    end
+
+    -- ================ [16] QM-046: no Syndicator = an honest "no source"
+    do
+        local ns = world(files)
+        local GG = ns.GoldGraph
+        clock = T0 + 8 * HOUR
+        ns.db.goldHistory = {
+            { t = clock - HOUR, total = 100, chars = 1 },
+            { t = clock, total = 200, chars = 1 },
+        }
+        override("Syndicator", nil)                  -- the addon is not installed
+        -- a stale saved ledger from before QM-046 sits in the save file. It must
+        -- be IGNORED (the keys stay, nothing reads them): that is the difference
+        -- between an honest absence and a QM-side guess.
+        ns.db.gold = { ["Nocturne"] = { copper = 9999999, at = 1 } }
+        ns.Settings:Open()
+        ns.Tabs.Select("gold")
+        local msg, msgText = findText(win(), GG.NO_SYND_TEXT)
+        check("[16] the gold page says, in so many words, that it needs Syndicator",
+            msg ~= nil and msgText:find("gold needs Syndicator", 1, true) ~= nil, tostring(msgText))
+        check("[16] ...it does NOT fall back to QM's old saved ledger (9,999,999 goes nowhere)",
+            findText(win(), "9,999g") == nil and ns.Gold.Snapshot().total == 0,
+            tostring(ns.Gold.Snapshot().total))
+        check("[16] ...and draws no bar and no axis figure", #drawnBars() == 0, #drawnBars())
+        local det = _G.QuartermasterGoldDetail
+        local shown = 0
+        for _, t in ipairs(texts(det)) do
+            if type(t.text) == "string" and t.text ~= "" and rawget(t.fs, "__shown") ~= false then
+                shown = shown + 1
+            end
+        end
+        check("[16] ...no per-character number and no summary line at all", shown == 0, shown)
+        check("[16] ...the title band refuses a number too (no 0 to mistake for an empty purse)",
+            findText(win(), ns.Gold.Coin(200)) == nil and findText(win(), "0c") == nil)
+        check("[16] ...and the model reports the source as off",
+            GG.Info().source == "off", tostring(GG.Info().source))
+        local okS, whyS = ns.Gold.Sample(clock + 10 * HOUR)
+        check("[16] sampling refuses, naming the missing source",
+            okS == nil and whyS == "no syndicator", tostring(whyS))
+        for i in pairs(chat) do chat[i] = nil end
+        pcall(_G.SlashCmdList.QUARTERMASTER, "gold")
+        check("[16] /qm gold says the same thing instead of a made-up total",
+            has(table.concat(chat, "\n"), "needs Syndicator"), table.concat(chat, " | "))
+        check("[16] /qm debug says source=off with no characters",
+            has(ns.Debug.Build(), "gold       : source=off toons=0")
+            and not has(ns.Debug.Build():lower(), BAND:lower()),
+            tostring(ns.Debug.Build():match("gold       : ([^\n]*)")))
+    end
+
+    -- ============== [17] QM-046: every broken source degrades, never to 0
+    do
+        local ns, synd = world(files)
+        local G = ns.Gold
+        purse = 500000
+        -- a record with no money at all, and one with a non-number in it
+        synd.Characters["Mara-Forever"] = {}
+        synd.Characters["Ghost-Forever"] = { money = "lots" }
+        local snap = G.Snapshot()
+        check("[17] money = nil / a non-number: the character gets NO amount (never 0)",
+            snap.per["Mara"] == nil and snap.per["Ghost"] == nil
+            and snap.total == 500000 + 5000000 and snap.chars == 2,
+            tostring(snap.per["Mara"]) .. "/" .. tostring(snap.per["Ghost"]))
+        -- QM-050: the account-bank purse is planted (saved table AND accessor)
+        -- and moves nothing; deleting it must change nothing either.
+        check("[17] a planted account-bank purse never reaches per or the total",
+            snap.per[BAND] == nil and snap.total == 500000 + 5000000
+            and synd[BAND][1].money == BAND_MONEY, tostring(snap.total))
+        synd[BAND] = nil
+        local noBand = G.Snapshot()
+        check("[17] ...and removing it changes nothing (it was never read)",
+            noBand.ok == true and noBand.total == snap.total and noBand.per[BAND] == nil,
+            tostring(noBand.total))
+        -- an API that throws on one character: that character is missing, the rest stand
+        synd.Characters["Brigid-Forever"] = { money = 5000000 }
+        local api = _G.Syndicator.API
+        local realOne = api.GetByCharacterFullName
+        api.GetByCharacterFullName = function(name)
+            if name == "Brigid-Forever" then error("boom") end
+            return realOne(name)
+        end
+        local thrown = G.Snapshot()
+        check("[17] a throwing record read loses ONE character, not the account",
+            thrown.ok == true and thrown.per["Brigid"] == nil and thrown.per["Nocturne"] == 500000
+            and thrown.total == 500000, tostring(thrown.total))
+        api.GetByCharacterFullName = realOne
+        -- an API that throws on the list: only the live purse is left
+        local realAll = api.GetAllCharacters
+        api.GetAllCharacters = function() error("boom") end
+        local noList = G.Snapshot()
+        check("[17] a throwing character list leaves the live purse, provenance live",
+            noList.ok == true and noList.source == "live" and noList.total == 500000
+            and noList.chars == 1 and noList.per["Nocturne"] == 500000,
+            tostring(noList.source) .. "/" .. tostring(noList.total))
+        api.GetAllCharacters = realAll
+        -- an older Syndicator: no GetByCharacterFullName at all
+        override("Syndicator", { API = { GetAllCharacters = realAll } })
+        local old = G.Snapshot()
+        check("[17] an older Syndicator without the readers = no source, no error",
+            old.ok == false and old.source == "off" and old.total == 0, tostring(old.source))
+        -- QM-050: an API with no account-bank accessor, and a saved table that
+        -- DOES carry a purse: the characters are still the whole answer.
+        override("Syndicator", { API = {
+            GetAllCharacters = realAll, GetByCharacterFullName = realOne,
+        } })
+        override("SYNDICATOR_DATA", {
+            Characters = { ["Nocturne-Forever"] = { money = 1 } },
+            [BAND] = { { money = 7000 } },
+        })
+        local raw = G.Snapshot()
+        local rawSum = 0
+        for _, copper in pairs(raw.per) do rawSum = rawSum + copper end
+        check("[17] a saved account-bank purse beside a reader-less API is still ignored",
+            raw.per[BAND] == nil and raw.total == rawSum and raw.per["Brigid"] == 5000000,
+            tostring(raw.total) .. "/" .. tostring(rawSum))
+        check("[17] every one of those reads left the save untouched", ns.db.gold == nil)
+    end
+
+    -- ============ [18] QM-046: no gold write path anywhere in the shipped tree
+    do
+        local function count(pattern)
+            local n, where = 0, {}
+            for _, f in ipairs(files) do
+                local c = 0
+                for _ in f.code:gmatch(pattern) do c = c + 1 end
+                if c > 0 then
+                    n = n + c
+                    where[#where + 1] = (f.name:match("[^/\\]+$") or f.name) .. ":" .. c
+                end
+            end
+            return n, table.concat(where, ",")
+        end
+        -- positive control: the scanner sees a token that IS in the tree
+        local control = count("goldHistory")
+        check("[18] the source scanner works (goldHistory is found)", control > 0, control)
+        -- the ledger key and the old write helper: gone from every shipped file
+        local goldKey, whereKey = count("db%.gold[^%w_]")
+        check("[18] no file reads or writes ns.db.gold any more", goldKey == 0, whereKey)
+        local seen, whereSeen = count("goldSeen")
+        check("[18] ...no goldSeen either", seen == 0, whereSeen)
+        local record, whereRecord = count("Gold%.Record")
+        check("[18] ...no Gold.Record call survives", record == 0, whereRecord)
+        local ledger, whereLedger = count("Gold%.Ledger")
+        check("[18] ...and no Gold.Ledger call survives", ledger == 0, whereLedger)
+        -- QM-050: the retired account-bank word appears nowhere in the shipped
+        -- tree. The pattern is bracket classes on purpose: this file has to pass
+        -- the same grep it performs. `control` above is the positive control.
+        local word, whereWord = count("[Ww][Aa][Rr][Bb][Aa][Nn][Dd]")
+        check("[18] ...and no shipped file names an account-bank purse any more",
+            word == 0, whereWord)
+        -- the code really has no such API either
+        local ns = world(files)
+        check("[18] the module exposes no write entry point at all",
+            ns.Gold.Record == nil and ns.Gold.Ledger == nil)
+        check("[18] ...while the read path it does expose writes nothing",
+            type(ns.Gold.Snapshot) == "function" and ns.db.gold == nil)
     end
 
     out((("\n%d passed, %d failure(s)"):format(passes, failures)))

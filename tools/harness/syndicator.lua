@@ -116,7 +116,7 @@ local function holds(toon, bags, bank, mail)
         { character = toon, realmNormalized = "Realm", className = "PALADIN", race = "Human",
           sex = 2, bags = bags or 0, bank = bank or 0, mail = mail or 0,
           equipped = 0, void = 0, auctions = 0 },
-    }, guilds = {}, warband = { 0 } }
+    }, guilds = {} }
 end
 
 --- A small live bag + cursor + Send Mail page, modelled on the calls Mail:Fill
@@ -479,7 +479,7 @@ local function run(files)
             return { characters = {
                 { character = toon, realmNormalized = "Realm", className = "PALADIN", race = "Human",
                   sex = 2, bags = 3, bank = 4, mail = 5, equipped = 100, auctions = 200, void = 400 },
-            }, guilds = {}, warband = { 0 } }
+            }, guilds = {} }
         end
         plantSyndicator(function() return record("Coppergate") end)
         buildMailWorld({ [1] = { id = 2589, count = 6 } }, {})

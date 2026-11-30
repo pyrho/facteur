@@ -135,7 +135,6 @@ local function KnownNames()
     -- QM-031: only the bank alt is a role any more. Older saves still carry the
     -- profession keys; they are dead and must not enter the shortfall roster.
     if type(db.roles) == "table" then add(db.roles.bank) end
-    if type(db.gold) == "table" then for n in pairs(db.gold) do add(n) end end
     return names
 end
 

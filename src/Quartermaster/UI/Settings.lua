@@ -869,10 +869,10 @@ function Settings:DebugReport()
         if type(t) == "table" then for _ in pairs(t) do n = n + 1 end end
         return n
     end
-    out[#out + 1] = ("db: bound=%s same=%s keys=%d roles=%d known=%d overrides=%d gold=%d"):format(
+    out[#out + 1] = ("db: bound=%s same=%s keys=%d roles=%d known=%d overrides=%d"):format(
         tostring(type(ns.db) == "table"), tostring(saved == ns.db),
         count(saved), count(ns.db.roles), count(ns.db.known),
-        count(ns.db.overrides), count(ns.db.gold))
+        count(ns.db.overrides))
     out[#out + 1] = ("you: UnitName=%s | PlayerName=%s"):format(
         tostring(ns.Call({ "UnitName" }, "player")),
         tostring(ns.PlayerName and ns.PlayerName()))

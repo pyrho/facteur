@@ -63,5 +63,9 @@ the code-review fixes). Notes for each card live in `notes/QM-*.md`.
 | Done | QM-041 BUG: no AH price while Auctionator has one | hard | deepseek-v4.1 | t_15fbcc66 |
 | Done | QM-042 BUG: FILL CTA label vertically clipped | hard | deepseek-v4.1 | t_d142108b |
 | Done | QM-043 BUG: empty gold bucket draws a hole | hard | deepseek-v4.1 | t_aa1ba9bb |
-| Backlog | QM-044 gold bars: smallest-on-top, contrast palette, tooltip colours | hard | deepseek-v4.1 | t_21b75e1a |
+| Done | QM-044 gold bars: smallest-on-top, contrast palette, tooltip colours | hard | deepseek-v4.1 | t_21b75e1a |
 | Backlog | QM-045 gold reads Syndicator money + warband bank | hard | deepseek-v4.1 | t_5b4a2d4d |
+| Backlog | QM-047 rename to Facteur 0.26.0 | hard | deepseek-v4.1 | t_37133f91 |
+| Backlog | QM-048 gold target setting + dotted line on the chart | hard | deepseek-v4.1 | t_65d7d7ec |
+| Backlog | QM-049 item tooltip Facteur section with the decision | hard | deepseek-v4.1 | t_50cc9728 |
+| Done | QM-046 gold comes from Syndicator only | hard | deepseek-v4.1 | t_57fcdc99 |

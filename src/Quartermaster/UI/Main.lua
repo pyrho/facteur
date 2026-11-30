@@ -3302,10 +3302,18 @@ SlashCmdList.QUARTERMASTER = function(msg)
             if not ok then ns.Print(why or "couldn't fill the mail") end
             return
         end
-        local rows, total = ns.Gold:Ledger()
-        ns.Print(("gold across %d toon(s): %s total"):format(#rows, ns.Prices.Money(total)))
-        for _, r in ipairs(rows) do
-            ns.Print(("  %-22s %s%s"):format(r.name, ns.Prices.Money(r.copper), r.isMe and "  (you)" or ""))
+        -- QM-046: the amounts come from Syndicator; Quartermaster keeps none of
+        -- its own, so there is nothing to fall back to when it is absent.
+        local snap = ns.Gold.Snapshot()
+        if not snap.ok then
+            ns.Print("gold across toons needs Syndicator - Quartermaster keeps no amount of its own")
+            return
+        end
+        ns.Print((("gold across %d toon(s): %s total (Syndicator)"):format(
+            snap.chars, ns.Prices.Money(snap.total))))
+        for _, r in ipairs(snap.rows) do
+            ns.Print((("  %-22s %s%s"):format(r.name, ns.Prices.Money(r.copper),
+                r.live and "  (live)" or "")))
         end
         local keep = ns.Gold:Keep()
         if keep > 0 then
@@ -3464,8 +3472,8 @@ boot:SetScript("OnEvent", function(_, event)
         return
     end
     if event == "PLAYER_MONEY" then
-        pcall(ns.Gold.Record)
-        -- QM-014: the settings Gold column shows purses, so it follows the purse.
+        -- QM-046: QM records nothing; the settings Gold column only refills its
+        -- two keep boxes.
         if ns.Settings and ns.Settings.RefreshGold then ns.Settings:RefreshGold() end
         return
     end

@@ -44,10 +44,13 @@ STACK_LEGACY = """    if #names == 0 then
 
 STALE = "    if span and seenAt and now and (now - seenAt) > span then alpha = alpha / 2 end\n"
 
-ROW = "    local row = { t = now, total = total, chars = chars, per = per }\n"
+# QM-046: the sample line carries the source now.
+ROW = "    local row = { t = now, total = total, chars = chars, per = per, source = snap.source }\n"
 
-DRAW_RECORD = """    if type(ns.Gold.Record) == "function" then pcall(ns.Gold.Record) end
-    return Paint(GoldGraph.Model(S.range))
+# QM-046: the draw reads the source itself (no ledger write before it).
+DRAW_SOURCE = """        local ok, got = pcall(ns.Gold.Snapshot)
+        if ok and type(got) == "table" then snap = got end
+    end
 """
 
 # (name, file, original, replacement, expected FAIL text, what it breaks)
@@ -61,27 +64,28 @@ MUTANTS = [
      "[7] one segment per character",
      "the stacked bars collapse back to one band per bar"),
     ("ii segments-do-not-sum", GRAPH,
-     "            top = barH * (cum / total)\n",
-     "            top = barH * 0.9 * (cum / total)   -- MUTANT: 10% of the bar goes missing\n",
+     "        local top = barH * (cum / total)\n",
+     "        local top = barH * 0.9 * (cum / total)   -- MUTANT: 10% of the bar goes missing\n",
      "[7] the segment heights sum to the bar height within 1e-6",
      "the stacked bands leave a gap at the top of every bar"),
+    # QM-046 re-pin: there is no per-money age any more, so the defect this
+    # breaks is the inverse -- inventing a cold toon when no age is known.
     ("iii stale-at-full-alpha", GRAPH,
      STALE,
-     "    -- MUTANT: the half-alpha for a cold toon is gone\n",
-     "[8] a toon not seen in the 7d window draws at HALF its step",
-     "a toon that has not been seen this week still reads as live"),
+     "    if not seenAt then alpha = alpha / 2 end   -- MUTANT: no age counts as cold\n",
+     "[8] a toon with no per-money age draws at its FULL step",
+     "a toon with no known age is drawn as if it were stale"),
     ("iv total-not-the-sum", GOLD,
      ROW,
      "    local row = { t = now, total = tonumber(ns.Call(\"GetMoney\")) or total,\n"
-     "        chars = chars, per = per }   -- MUTANT: the old character-money total\n",
+     "        chars = chars, per = per, source = snap.source }   -- MUTANT: a separate read\n",
      "[6] ...and its total is exactly the sum of per",
      "the number above the bars stops being the sum of the bands"),
-    ("v reveal-does-not-record", GRAPH,
-     DRAW_RECORD,
-     "    -- MUTANT: opening the page no longer refreshes the ledger\n"
-     "    return Paint(GoldGraph.Model(S.range))\n",
-     "[10] revealing the GOLD page refreshes the ledger too",
-     "a toon's purse only moves when the sampler ticks, not on open"),
+    ("v draw-ignores-source", GRAPH,
+     DRAW_SOURCE,
+     "    end   -- MUTANT: the draw never reads the source\n",
+     "[4] one sample = the empty state",
+     "the page draws whatever it last had instead of reading Syndicator"),
 ]
 
 

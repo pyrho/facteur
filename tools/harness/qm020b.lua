@@ -125,7 +125,7 @@ local function person(name, bags, bank, mail, equipped)
         equipped = equipped or 0, auctions = 0, void = 0 }
 end
 
-local function spread(rows) return { characters = rows or {}, guilds = {}, warband = { 0 } } end
+local function spread(rows) return { characters = rows or {}, guilds = {} } end
 
 --- A live bag world: `slots` is { [slot] = { id = , count = } } in bag 0.
 local function buildWorld(slots, chat)
