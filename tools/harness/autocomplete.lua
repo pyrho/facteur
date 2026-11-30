@@ -170,7 +170,13 @@ local function run(files)
         check("menu offers the AH category", hasAH, table.concat(labels, " | "))
         check("menu offers the Vendor category", hasVendor, table.concat(labels, " | "))
         check("menu offers Automatic (only once overridden)", hasAutomatic == false)
-        check("ESC closes the menu before the window", seenAfter["QuartermasterMenu"] == true)
+        -- 0.19.5: UISpecialFrames is not a stack -- CloseSpecialWindows() hides
+        -- EVERY listed frame, so registering the menu made one ESC close the menu
+        -- AND the window with its selection. The window's OnHide hides the popups.
+        check("ESC never lists a popup (one ESC must not kill the window)",
+            seenAfter["QuartermasterMenu"] == nil
+            and seenAfter["QuartermasterKeepPrompt"] == nil
+            and seenAfter["QuartermasterBulkMailMenu"] == nil)
 
         -- "Keep N here" opens a prompt and stores a cap for that item.
         local keepRowBtn

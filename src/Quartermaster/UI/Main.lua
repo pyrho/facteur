@@ -47,6 +47,10 @@ local C = {
     thumb     = { 1.000, 1.000, 1.000, 0.22 }, -- resting scrollbar thumb
     thumbHi   = { 1.000, 1.000, 1.000, 0.35 }, -- hovered scrollbar thumb
     accent    = { 0.310, 0.545, 0.741, 0.90 }, -- #4F8BBD selected 1px border
+    -- The title-band rule: Skin.T carries it, but the fallback table must build the
+    -- window on its own too (0.19.5: this key was missing and Build aborted on a
+    -- nil colour when Skin.lua was absent).
+    accentRule = { 0.310, 0.545, 0.741, 0.55 },
     selBg     = { 1.000, 1.000, 1.000, 0.08 }, -- selected row lighter wash
 }
 if ns.Skin and ns.Skin.T then
@@ -824,13 +828,23 @@ local function Analyze(rows)
     local all = ShownRows(rows)
     rows = GroupRows(all)
     local d = { rows = rows, total = #rows, value = 0,
-        counts = { keep = 0, mail = 0, auction = 0, vendor = 0, look = 0 } }
+        counts = { keep = 0, mail = 0, auction = 0, vendor = 0, look = 0, muted = 0 } }
+    -- 0.19.5: a muted verdict's rows are drawn under "Muted", so they count under
+    -- "Muted" and not under their own verdict, and they are not mail targets. The
+    -- summary bar, the mail button, the section badges and the list all read this
+    -- one pass, so they can no longer disagree.
+    local counted = {}
     for _, r in ipairs(rows) do
         local v = VerdictOf(r)
-        d.counts[v] = d.counts[v] + 1
+        if mutedVerdict[v] then
+            d.counts.muted = d.counts.muted + 1
+        else
+            d.counts[v] = d.counts[v] + 1
+            counted[#counted + 1] = r
+        end
     end
     d.value = PileValue(all)
-    d.targets, d.targetCount = MailTargets(rows)
+    d.targets, d.targetCount = MailTargets(counted)
     return d
 end
 
@@ -855,6 +869,9 @@ local function SummaryText(d)
         ("vendor %d"):format(d.counts.vendor),
         ("look %d"):format(d.counts.look),
     }
+    if (d.counts.muted or 0) > 0 then
+        out[#out + 1] = ("muted %d"):format(d.counts.muted)
+    end
     if d.value > 0 and ns.Prices and ns.Prices.Money then
         out[#out + 1] = "~" .. ns.Prices.Money(d.value)
     end
@@ -946,8 +963,10 @@ local function EnsureMenu()
     AddBorder(menu, C.border, Pixel(menu))
 
     menu:Hide()
-    -- Registered after the window, so ESC closes the menu before the window.
-    ns.EscClose("QuartermasterMenu")
+    -- No UISpecialFrames entry on purpose: CloseSpecialWindows() hides EVERY
+    -- listed frame, so registering the menu (or the keep prompt, or the bulk-mail
+    -- list) made one ESC close the popup AND the window with its selection. The
+    -- window's own OnHide hides all of them (0.19.5).
     return menu
 end
 
@@ -1048,7 +1067,6 @@ OpenKeepPrompt = function(row)
             keepPrompt:Hide()
         end)
         keepPrompt:Hide()
-        ns.EscClose("QuartermasterKeepPrompt")
     end
 
     keepPrompt.__entry = entry
@@ -1385,7 +1403,6 @@ local function OpenBulkMailMenu()
         bg:SetAllPoints(bulkMailMenu)
         AddBorder(bulkMailMenu, C.border, Pixel(bulkMailMenu))
         bulkMailMenu:Hide()
-        ns.EscClose("QuartermasterBulkMailMenu")
     end
     local bank = Alts and Alts:Bank()
     for i, name in ipairs(cands) do
@@ -1878,11 +1895,10 @@ local function FillRow(widget, r, isMuted)
     end
     PaintChip(widget.chip, v)
     PaintRowSelection(widget, e.itemID ~= nil and selected[e.itemID] == true)
-    if widget.chip then
-        local inCombat = InCombat()
-        if widget.chip.SetEnabled then widget.chip:SetEnabled(not inCombat) end
-        widget.chip:SetAlpha(inCombat and 0.45 or 1)
-    end
+    -- The chip's combat state is SyncCombatState()'s job: it runs once per Render
+    -- over every pooled row, including rows this pass did not draw. Doing it again
+    -- per row cost a pcall + two widget calls on every keystroke in the filter box
+    -- (0.19.5).
 end
 
 --- "Amelia Bankerson" is too long for a button label: first word, then trim.
@@ -2083,7 +2099,6 @@ function Main.FillMail()
         end
         return nil, nil
     end
-    local goldOnly = false  -- set true on the gold-only path (informational)
     if not items then
         local bank = (ns.Alts and ns.Alts.Bank) and ns.Alts:Bank() or nil
         if not bank or bank == "" then
@@ -2099,7 +2114,7 @@ function Main.FillMail()
             ns.Print("Nothing to mail right now.")
             return
         end
-        to, items, goldOnly = bank, {}, true
+        to, items = bank, {}
     else
         money, moneyHint = MoneyFor(to)
     end
@@ -2127,8 +2142,14 @@ end
 
 function Main:Toggle()
     if not frame then Main:Build() end
-    if frame:IsShown() then frame:Hide() else frame:Show() end
-    Refresh()
+    if frame:IsShown() then
+        frame:Hide()
+    else
+        -- OnShow already refreshes (a full scan + redraw); the extra Refresh() here
+        -- ran the whole pipeline twice per open, three times from the mailbox
+        -- (0.19.5).
+        frame:Show()
+    end
 end
 
 -- Strip UIPanelScrollFrameTemplate's bulky arrows and track while keeping
@@ -2475,6 +2496,12 @@ function Main.BuildFilterRow(px)
         chip:SetScript("OnClick", function()
             if mutedVerdict[v] then mutedVerdict[v] = nil else mutedVerdict[v] = true end
             PaintFilterChips()
+            -- Re-analyse the scan already in hand: a mute moves rows between
+            -- sections, and the summary bar and the Fill-mail button read the
+            -- counts, so a bare Render() kept advertising the pre-mute numbers for
+            -- a section that is no longer drawn (0.19.5).
+            local lastRows = Judge and Judge.last and Judge.last.rows
+            if type(lastRows) == "table" then data = Analyze(lastRows) end
             Render()
         end)
         ChipTip(chip, { ("%s: click to mute"):format(TAG[v]),
@@ -2852,7 +2879,8 @@ end
 -- Slash commands.
 SLASH_QUARTERMASTER1, SLASH_QUARTERMASTER2 = "/qm", "/quartermaster"
 SlashCmdList.QUARTERMASTER = function(msg)
-    msg = (msg or ""):lower()
+    local raw = msg or ""        -- keeps the case of a typed name (/qm who Bob)
+    msg = raw:lower()
     if msg:match("^mail") then
         Main.FillMail()
         return
@@ -2897,8 +2925,11 @@ SlashCmdList.QUARTERMASTER = function(msg)
         if ns.Settings and ns.Settings.Open then ns.Settings:Open() end
         return
     end
-    -- /qm who <Name>  -- teach the settings autocomplete a toon it has not seen
-    local who = msg:match("^who%s+(.+)$")
+    -- /qm who <Name>  -- teach the settings autocomplete a toon it has not seen.
+    -- Matched against the RAW text: the whole message is lower-cased for the
+    -- command words, and storing "bob" for "Bob" leaked into the autocomplete and
+    -- the mail-target list (0.19.5).
+    local who = raw:match("^[Ww][Hh][Oo]%s+(.+)$")
     if who then
         who = who:match("^%s*(.-)%s*$"):gsub("%s+", " ")
         if who ~= "" then
@@ -2935,8 +2966,12 @@ SlashCmdList.QUARTERMASTER = function(msg)
     end
     -- /qm clear -- drop every manual classification
     if msg:match("^clear") then
+        -- Both manual layers: the per-item verdicts AND the "Keep N here" caps.
+        -- Clearing only the first let the caps keep mailing the surplus away after
+        -- the player believed everything was reset (0.19.5).
         ns.db.overrides = {}
-        ns.Print("manual classifications cleared")
+        ns.db.keepCounts = {}
+        ns.Print("manual classifications cleared (verdicts and keep counts)")
         Refresh()
         return
     end
@@ -2989,7 +3024,6 @@ boot:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_LOGIN" then
         local name = (ns.PlayerName and ns.PlayerName())
             or ns.Call({ "UnitName" }, "player") or ""
-        ns.db.playerName = name
         if name ~= "" then
             if type(ns.db.known) ~= "table" then ns.db.known = {} end
             ns.db.known[name] = (type(time) == "function") and time() or true

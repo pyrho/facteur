@@ -615,7 +615,12 @@ local function run(files)
             and rawget(chips.keep, "__alpha") == 1)
         check("[4] the Muted header says MUTED",
             has(text(headerFor("muted").chip.label), "MUTED") and text(headerFor("muted").label) == "Muted")
-        check("[4] the summary still counts a muted verdict", has(ns.Main.LayoutInfo().summary, "AH 1"))
+        -- 0.19.5: the bar files a muted verdict under "muted" instead of under its
+        -- own name, so it can never advertise a section that is not drawn (the old
+        -- check pinned the opposite: "AH 1" while no AH section existed).
+        local mutedSummary = ns.Main.LayoutInfo().summary
+        check("[4] the summary files a muted verdict under muted, not under AH",
+            has(mutedSummary, "muted 1") and not has(mutedSummary, "AH 1"), mutedSummary)
         chips.auction.__scripts.OnClick(chips.auction, "LeftButton")
         check("[4] un-muting puts them back", sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Zephyrine=1 auction=1 vendor=1"
             and rawget(rowFor("Linen Cloth"), "__alpha") == 1, sectionKeys(ns))
@@ -721,13 +726,13 @@ local function run(files)
         local esc = {}
         for _, n in ipairs(UISpecialFrames) do esc[n] = true end
         check("[6] ESC still closes the window", esc["QuartermasterFrame"] == true)
-        check("[6] ESC closes the menu first (registered after the window)", (function()
-            local iw, im
-            for i, n in ipairs(UISpecialFrames) do
-                if n == "QuartermasterFrame" then iw = i end
-                if n == "QuartermasterMenu" then im = i end
-            end
-            return iw and im and im > iw
+        -- 0.19.5: UISpecialFrames is not a stack -- CloseSpecialWindows() hides
+        -- EVERY listed frame, so one ESC used to close the menu AND the window
+        -- (with its selection). Popups are hidden by the window's OnHide instead.
+        check("[6] ESC closes the window only (no popup in UISpecialFrames)", (function()
+            return esc["QuartermasterMenu"] == nil
+                and esc["QuartermasterKeepPrompt"] == nil
+                and esc["QuartermasterBulkMailMenu"] == nil
         end)())
         check("[6] the scroll frame keeps its name",
             _G.QuartermasterScrollFrame ~= nil and _G.QuartermasterScrollContent ~= nil)

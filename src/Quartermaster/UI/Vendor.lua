@@ -101,7 +101,7 @@ local function VendorOpen(strict)
     if strict then
         -- The buyback tab is not a selling screen: the client refuses there too.
         local tab = mf.selectedTab
-        if tab == 2 then return false end
+        if tab == 2 then return false, "buyback" end
     end
     return true
 end
@@ -519,9 +519,17 @@ function Vendor:SellRow(row)
         ns.Print("Not while in combat.")
         return false
     end
-    if not VendorOpen(true) then
-        state.lastBlock = "vendor probe failed"
-        ns.Print("No vendor open.")
+    local open, whyNot = VendorOpen(true)
+    if not open then
+        -- The strict probe refuses the buyback tab too; blaming a closed vendor
+        -- sent every report in the wrong direction (0.19.5).
+        if whyNot == "buyback" then
+            state.lastBlock = "the buyback tab"
+            ns.Print("Switch off the buyback tab to sell.")
+        else
+            state.lastBlock = "vendor probe failed"
+            ns.Print("No vendor open.")
+        end
         return false
     end
     -- A cursor already holding something would be swapped, not sold.
@@ -568,7 +576,9 @@ function Vendor:SellRow(row)
         return false
     end
     state.sold = (state.sold or 0) + count
-    Vendor.Draw()
+    state.lastBlock = nil          -- this attempt worked: no stale block to report
+    -- No Draw() here: the sale fires BAG_UPDATE, whose queued refresh redraws the
+    -- list. Drawing inline re-ran the whole scan a second time (0.19.5).
     return true
 end
 

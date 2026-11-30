@@ -643,6 +643,12 @@ function Mail:Fill(delivery)
                     step.splitTries = tries
                     step.result = ("split did not settle in bag %d slot %d (got %s x%s)")
                         :format(toBag, toSlot, tostring(gotID), tostring(gotCount))
+                    -- The split-off stack is sitting in that bag slot, so free the
+                    -- reservation for the next stack -- and SAY so: this used to
+                    -- drop the stack silently while the summary read as if the mail
+                    -- were complete (0.19.5).
+                    reserved[toBag .. ":" .. toSlot] = nil
+                    ns.Print((("Skipped %s: %s.")):format(tostring(item.link), step.result))
                     C_Timer.After(ATTACH_STEP, Guard(Step))
                     return
                 end

@@ -99,11 +99,11 @@ end
 -- ------------------------------------------------------- the in-window list
 
 local list, listRows
-local activeBox, activeRole, activeLabel, activeRowY
+local activeBox, activeRole, activeLabel
 
 local function HideList()
     if list then list:Hide() end
-    activeBox, activeRole, activeLabel, activeRowY = nil, nil, nil, nil
+    activeBox, activeRole, activeLabel = nil, nil, nil
 end
 
 local function EnsureList()
@@ -167,7 +167,7 @@ local function ShowList(box, role, label, rowY)
         hint = "no toons known - type a name, or /qm who <Name>"
     end
     local l = EnsureList()
-    activeBox, activeRole, activeLabel, activeRowY = box, role, label, rowY
+    activeBox, activeRole, activeLabel = box, role, label
 
     local count = hint and 1 or #matches
     local h = count * LIST_ROW_H + 6
@@ -807,8 +807,12 @@ function Settings:DebugOpen(roleKey)
     if not box then return { "no box for " .. tostring(roleKey) } end
     local handler = box.GetScript and box:GetScript("OnEditFocusGained")
     if not handler then return { "box has no OnEditFocusGained handler" } end
+    -- The probe must not damage the page: this used to blank the box for good, and
+    -- the next Enter applied the empty text, silently unassigning the role (0.19.5).
+    local before = box:GetText()
     box:SetText("")
     local ok, err = pcall(handler, box)
+    box:SetText(before or "")
     local panel = _G.QuartermasterAutoComplete
     local out = {
         ("handler ran=%s%s"):format(tostring(ok), ok and "" or (" :: " .. tostring(err))),

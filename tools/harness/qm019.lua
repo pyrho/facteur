@@ -275,6 +275,16 @@ local function click(row)
     if h then return h(row, "LeftButton") end
 end
 
+--- A sale empties a bag slot, so the CLIENT fires BAG_UPDATE and the panel redraws
+--- on that event. 0.19.5 removed the inline Vendor.Draw() (it re-ran the whole
+--- scan); this models the event the client actually sends.
+local function clickAndRefresh(row)
+    local r = click(row)
+    fireEvent("BAG_UPDATE")
+    if _G.RUN_TIMERS then _G.RUN_TIMERS() end
+    return r
+end
+
 -- ---------------------------------------------------------------------- RUN
 local function run(files)
     -- =========================================== 1 VENDOR_SHOW -> the panel
@@ -372,7 +382,7 @@ local function run(files)
     do
         local ns, contents = openVendor(files)
         local rag = rowFor(7001)
-        click(rag)
+        clickAndRefresh(rag)
         check("[4] one click = one sale call", #sells == 1, #sells)
         check("[4] ...on the first stack of that item (bag 0, slot 2)",
             sells[1] and sells[1].bag == 0 and sells[1].slot == 2,
@@ -388,10 +398,10 @@ local function run(files)
             ns.VendorPanel.Info().lastSale and ns.VendorPanel.Info().lastSale.count == 5
             and ns.VendorPanel.Info().sold == 5, ns.VendorPanel.Info().sold)
 
-        click(rowFor(7001))
+        clickAndRefresh(rowFor(7001))
         check("[4] a second click sells the next stack only", #sells == 2 and ns.VendorPanel.Info().sold == 10,
             #sells)
-        click(rowFor(7001))
+        clickAndRefresh(rowFor(7001))
         check("[4] the third click sells the last rag stack", #sells == 3 and rowFor(7001) == nil, #sells)
         check("[4] ...and the panel keeps the other vendor row", rowFor(3322) ~= nil
             and #vendorRows() == 1, #vendorRows())
@@ -400,7 +410,7 @@ local function run(files)
         check("[4] the plate is untouched until it is clicked",
             #vendorRows() == 1 and rowFor(3322) ~= nil)
         -- Clicking it sells its own one stack and the panel empties.
-        click(rowFor(3322))
+        clickAndRefresh(rowFor(3322))
         check("[4] the last vend row sells and the list is empty",
             #sells == 4 and #vendorRows() == 0, #vendorRows())
         check("[4] ...and the header says 0 items",
@@ -481,7 +491,7 @@ local function run(files)
     -- ============================================= 8 /qm debug evidence
     do
         local ns = openVendor(files)
-        click(rowFor(7001))
+        clickAndRefresh(rowFor(7001))
         local text = ns.Debug and ns.Debug.Build and ns.Debug.Build() or ""
         check("[8] the dump has a vendor line", has(text, "vendor     :"), type(text))
         check("[8] ...saying the panel is up, which side, and how many rows",
