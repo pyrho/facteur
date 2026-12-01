@@ -174,7 +174,9 @@ local lastDrop = "none"             -- what the last drop did (or why it did not
 local data                          -- the last Analyze() result (what Render draws)
 local layout                        -- what the last Render() drew (tests + /fac debug)
 local warnedNoMail = false          -- the "no mail target" notice is said once
-local mailAutoOpened = false        -- the mailbox put the window up (QM-010): MAIL_CLOSED takes it down
+local mailAutoOpened = false        -- the mailbox put the window up (QM-010): what we put up, we mark
+local mailboxBound = false          -- QM-088: the window is up WITH a mailbox; its session end takes it down
+local foldsPending = false          -- QM-088: the next draw applies the open-state fold default
 
 local function Pixel(region)
     local util = rawget(_G, "PixelUtil")
@@ -1019,6 +1021,31 @@ local function BuildSections(d)
         end
     end
     return out
+end
+
+--- QM-088: every OPEN starts folded except LOOK -- "all headers except LOOK
+--- should be collapsed on open" (the player). The keys come from the model
+--- (BuildSections) and never from a list written here, so a section added later
+--- is collapsed by the same rule; `look` is the one header left open, and it
+--- answers expanded even on a pass where LOOK has no rows, because a fold is a
+--- default and not a measure of content. Called from the draw ONCE per open
+--- (OnShow latches `foldsPending`), never per build: a player who expanded KEEP
+--- and closes the window gets the default back the next time it opens.
+local function ResetFolds(sections)
+    collapsed = {}
+    for _, s in ipairs(sections or {}) do
+        if s.key ~= "look" then collapsed[s.key] = true end
+    end
+end
+
+--- The draw asks this once, before it reads a single fold: it consumes the
+--- latch OnShow set. One helper, so the draw keeps one upvalue for the whole
+--- open-state rule (UI/Main.lua's Render sits at the client's 60-upvalue cap's
+--- neighbourhood -- QM-009 round 2 refused the file once already).
+local function ApplyPendingFolds(sections)
+    if not foldsPending then return end
+    foldsPending = false
+    ResetFolds(sections)
 end
 
 -- --------------------------------------------------------------------- menu
@@ -2357,6 +2384,9 @@ Render = function()
     if not frame or not frame:IsShown() then return end
     local d = data or Analyze({})
     local sections = BuildSections(d)
+    -- QM-088: an OPEN resets the folds (OnShow latched it) -- before anything
+    -- reads the fold state below, and from THIS pass's own section keys.
+    ApplyPendingFolds(sections)
 
     -- The selection only ever names items that are still in the list AND pass
     -- the filter: a bag refresh drops what left the bags, typing in the filter
@@ -2806,6 +2836,12 @@ function Main:Build()
     if ns.Skin then ns.Skin.HeaderBar(frame, HEAD_H, px) end
 
     frame:SetScript("OnShow", function(self)
+        -- QM-088: an open is a fresh start for the folds (every header folded
+        -- except LOOK) and, if a mailbox is up, this window is BOUND to that
+        -- mailbox session whoever opened it -- MAIL_CLOSED (or walking out of
+        -- range) takes it back down.
+        foldsPending = true
+        mailboxBound = MailboxOpen()
         ns.Eui.PaintShell(frame)
         if not InCombat() then
             pcall(self.EnableKeyboard, self, true)
@@ -2830,8 +2866,11 @@ function Main:Build()
         -- next time the window opened (0.19.4).
         Main.Drop.seen, Main.Drop.armed = nil, false
         -- Whoever put it up last, it is closed now: the mailbox no longer owns
-        -- the window, so reopening it by hand stays the player's (QM-010).
+        -- the window. QM-088: reopening it by hand is the player's call again --
+        -- and if a mailbox is up, the next open BINDS it to that session anew.
         mailAutoOpened = false
+        -- QM-088: a closed window is bound to nothing.
+        mailboxBound = false
     end)
 
     -- The rest of the window is built by the parts below, in the order the old single function
@@ -3730,6 +3769,21 @@ local function HarvestSenders()
 end
 Main.HarvestSenders = HarvestSenders
 
+--- QM-088: the mailbox session is over -- take the BOUND window down. `askLive`
+--- is for the movement backstop, the one caller that must re-ask the client
+--- whether a mailbox is still up (a client can drop the frame on range without
+--- firing MAIL_CLOSED); a MAIL_CLOSED caller already knows. A window opened
+--- away from any mailbox was never bound, so this never touches it -- QM-010's
+--- useful half stays where it was.
+local function EndMailboxSession(askLive)
+    if not mailboxBound then return false end
+    if askLive and MailboxOpen() then return false end
+    mailboxBound = false
+    mailAutoOpened = false
+    if frame and frame:IsShown() then frame:Hide() end
+    return true
+end
+
 -- Boot: keep the current toon's name fresh (and remember it, so the settings
 -- autocomplete learns every character you log in on) and reflect bag changes.
 local boot = CreateFrame("Frame")
@@ -3739,6 +3793,9 @@ boot:RegisterEvent("BAG_UPDATE")
 boot:RegisterEvent("MAIL_SHOW")
 -- The Fill mail button and the empty state both read "is a mailbox open".
 pcall(boot.RegisterEvent, boot, "MAIL_CLOSED")
+-- QM-088: the range-exit backstop. Confirmed on 16001 (wow_api_event_search,
+-- flavor forever: PLAYER_STARTED_MOVING, system Unit, no payload), and cheap.
+pcall(boot.RegisterEvent, boot, "PLAYER_STARTED_MOVING")
 pcall(boot.RegisterEvent, boot, "PLAYER_REGEN_DISABLED")
 pcall(boot.RegisterEvent, boot, "PLAYER_REGEN_ENABLED")
 boot:RegisterEvent("PLAYER_MONEY")
@@ -3770,24 +3827,32 @@ boot:SetScript("OnEvent", function(_, event)
     end
     if event == "MAIL_SHOW" then
         pcall(HarvestSenders)
-        -- QM-010: the window follows the mailbox. A window the player already
-        -- had open stays theirs -- MAIL_CLOSED only takes down what the
-        -- mailbox put up (mailAutoOpened). Combat: never steal the screen.
+        -- QM-010/QM-088: the window follows the mailbox. Combat still never
+        -- steals the screen (QM-010, unchanged), but ANY window that is up with
+        -- a mailbox is BOUND to that session now -- the player's own included --
+        -- so MAIL_CLOSED takes it down whoever opened it (QM-088).
         if not InCombat() then
             if not frame then Main:Build() end
             if frame and not frame:IsShown() then
                 mailAutoOpened = true
-                frame:Show()
+                frame:Show()                 -- OnShow binds it: the mailbox is up
             end
         end
-        if frame and frame:IsShown() then QueueRefresh() end
+        if frame and frame:IsShown() then
+            mailboxBound = MailboxOpen()
+            QueueRefresh()
+        end
         return
     end
     if event == "MAIL_CLOSED" then
-        if mailAutoOpened then
-            mailAutoOpened = false
-            if frame and frame:IsShown() then frame:Hide() end
-        end
+        EndMailboxSession(false)
+        return
+    end
+    if event == "PLAYER_STARTED_MOVING" then
+        -- QM-088 belt and braces: a client that drops the mailbox on range
+        -- without firing MAIL_CLOSED. Only asks while the window is bound, and
+        -- a player moving with the mailbox still up keeps the window.
+        EndMailboxSession(true)
         return
     end
     if event == "PLAYER_MONEY" then

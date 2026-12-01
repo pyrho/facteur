@@ -1,0 +1,242 @@
+#!/bin/bash
+# mutations.sh -- QM-084: every mutation script must APPLY and be CAUGHT.
+#
+# The defect this closes: a later card rewrote the code a mutant's `old_string`
+# matched. The mutant could not be applied, the script printed INVALID and exited
+# 0, and a reader saw `survived=0` and believed the behaviour was proven. It was
+# not -- it was untested, and the number of working mutants had silently fallen
+# from 5 to 1 (QM-070), and from 4 to 3 (QM-077).
+#
+# So an unappliable mutant is a RED GATE, exactly like `TOTAL ok=0` is a tooling
+# failure rather than a pass. This sweep fails on ANY of:
+#
+#   invalid > 0     a pattern moved, or the suite never ran -- nothing was proven
+#   survived > 0    the mutant applied and the suite still passed -- vacuous check
+#   no summary      the script crashed; a crash must not read as a skip
+#   ANCHOR MISSING  a symbol the mutants target is gone -- named BEFORE applying
+#   exit != 0 with a clean summary -- an inconsistent script
+#
+# Usage:
+#   bash tools/harness/mutations.sh                        # the whole sweep
+#   bash tools/harness/mutations.sh mutate-qm070.py ...    # just these
+#   bash tools/harness/mutations.sh --list                 # what is in the sweep
+#
+# Anchors: every script in the sweep carries one or more header lines
+#
+#       -- anchors: <file under src/Facteur>: <symbol>[, <symbol>...]
+#
+# naming the code its mutants patch. The sweep greps each symbol first, so a
+# rewrite that moves the code reads as `ANCHOR MISSING -- script :: file: symbol`
+# instead of a pile of APPLY FAILED lines. Cheap to read; cheaper than a diff.
+#
+# Dialects: the canonical final line is
+#       caught=N survived=M invalid=K of T
+# Three live scripts (pricesgate, upgrade, upgrade-pawn) still end with the older
+# `caught N of M`; the sweep accepts it and derives survived/invalid from their
+# own SURVIVED / INVALID lines. Anything else is NO SUMMARY and fails.
+set -u
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+HERE_W="$(cygpath -m "$HERE")"        # python3 is a native exe: no /c/... paths
+REPO="$(cd "$HERE/../.." && pwd)"
+SRC="$REPO/src/Facteur"
+
+# The sweep. Every mutation script that guards shipped behaviour goes here; the
+# UNREGISTERED check below fails a canonical-summary script that is missing.
+SCRIPTS=(
+    mutate-goldaxis.py
+    mutate-goldfoot.py
+    mutate-goldcarry.py
+    mutate-goldcredit.py
+    mutate-goldgraphgeom.py
+    mutate-goldledger.py
+    mutate-goldprojection.py
+    mutate-pricesgate.py
+    mutate-qm062.py
+    mutate-qm063.py
+    mutate-qm064.py
+    mutate-qm069.py
+    mutate-qm070.py
+    mutate-qm071.py
+    mutate-qm075.py
+    mutate-orders.py
+    mutate-orders-auctionator.py
+    mutate-orders-recipe.py
+    mutate-upgrade.py
+    mutate-upgrade-pawn.py
+    mutate-vendorpad.py
+)
+
+if [ "${1:-}" = "--list" ]; then
+    printf '%s\n' "${SCRIPTS[@]}"
+    exit 0
+fi
+
+if [ $# -gt 0 ]; then
+    RUN=("$@")
+elif [ -n "${MUTATIONS_SCRIPTS:-}" ]; then
+    # Debug/iteration only: a narrowed sweep says so in its last line, so it can
+    # never be mistaken for the release gate.
+    read -r -a RUN <<< "$MUTATIONS_SCRIPTS"
+else
+    RUN=("${SCRIPTS[@]}")
+fi
+
+[ -d "$SRC" ] || { echo "FAIL no tree at $SRC"; exit 2; }
+
+# Every script copies src/ into a scratch tree per mutant. Give the sweep its own
+# root: two runs sharing scratch/qm-mut delete each other's copies mid-run, and
+# the storm of APPLY FAILED that follows reads as a red gate that is nobody's
+# fault (it happened here: a concurrent run turned 42 of 105 mutants INVALID).
+# The newest scripts already honour QM_MUT; this card brought the rest in line.
+export QM_MUT="$REPO/scratch/qm-mut-sweep-$$"
+mkdir -p "$QM_MUT"
+cleanup() { case "$QM_MUT" in "$REPO"/scratch/qm-mut-sweep-*) rm -rf -- "$QM_MUT" ;; esac; }
+trap cleanup EXIT INT TERM
+
+# ---------------------------------------------------------------- anchors first
+# Prints one FAIL line per missing symbol; returns 1 when anything is missing.
+check_anchors() {
+    local script="$1" line file syms sym n=0 bad=0 oldifs pat
+    while IFS= read -r line; do
+        n=$((n + 1))
+        file="${line%%:*}"
+        syms="${line#*:}"
+        file="$(printf '%s' "$file" | tr -d ' \t')"
+        if [ ! -f "$SRC/$file" ]; then
+            printf 'FAIL  ANCHOR MISSING  %s :: %s (no such file under src/Facteur)\n' "$script" "$file"
+            bad=1
+            continue
+        fi
+        oldifs="$IFS"; IFS=','
+        for sym in $syms; do
+            IFS="$oldifs"
+            sym="$(printf '%s' "$sym" | tr -d ' \t')"
+            [ -n "$sym" ] || { IFS=','; continue; }
+            # WORD boundaries, not a substring: renaming PaintActionBorder to
+            # PaintActionBorderX must read as ANCHOR MISSING, not as a hit. Dots
+            # are escaped so `GoldGraph.Scale` cannot match `GoldGraphXScale`.
+            pat="$(printf '%s' "$sym" | sed 's/[.]/\\./g')"
+            if ! grep -qE "\\b${pat}\\b" "$SRC/$file"; then
+                printf 'FAIL  ANCHOR MISSING  %s :: %s: %s (the symbol the mutants patch is gone)\n' \
+                    "$script" "$file" "$sym"
+                bad=1
+            fi
+            IFS=','
+        done
+        IFS="$oldifs"
+    done < <(sed -n 's/^-- anchors:[[:space:]]*//p' "$HERE/$script")
+    if [ "$n" = 0 ]; then
+        printf 'FAIL  ANCHOR HEADER MISSING  %s :: add "-- anchors: <file>: <symbol>" to its header\n' "$script"
+        bad=1
+    fi
+    return "$bad"
+}
+
+# ------------------------------------------------------------- summary parsing
+# echoes "caught survived invalid total"; returns 1 when there is no summary.
+parse_summary() {
+    local out="$1" summ leg c t s i tri
+    summ="$(printf '%s\n' "$out" | sed -n \
+        's/.*caught=\([0-9][0-9]*\) survived=\([0-9][0-9]*\) invalid=\([0-9][0-9]*\) of \([0-9][0-9]*\).*/\1 \2 \3 \4/p' \
+        | tail -1)"
+    if [ -n "$summ" ]; then printf '%s\n' "$summ"; return 0; fi
+    leg="$(printf '%s\n' "$out" | sed -n 's/^caught \([0-9][0-9]*\) of \([0-9][0-9]*\).*/\1 \2/p' | tail -1)"
+    if [ -n "$leg" ]; then
+        c="${leg%% *}"; t="${leg##* }"
+        # QM-083's dialect names both counts itself:
+        #     caught 8 of 8, invalid 0, not-caught 0
+        tri="$(printf '%s\n' "$out" | sed -n \
+            's/.*invalid \([0-9][0-9]*\), *not-caught \([0-9][0-9]*\).*/\1 \2/p' | tail -1)"
+        if [ -n "$tri" ]; then
+            i="${tri%% *}"; s="${tri##* }"
+        else
+            s="$(printf '%s\n' "$out" | grep -cE '(^|[[:space:]])SURVIVED')"
+            i="$(printf '%s\n' "$out" | grep -cE '(^|[[:space:]])(INVALID|APPLY FAILED|SUITE-DID-NOT-RUN|RUN-ERROR)([[:space:]:]|$)')"
+        fi
+        printf '%s %s %s %s\n' "$c" "$s" "$i" "$t"
+        return 0
+    fi
+    return 1
+}
+
+fail=0
+nscripts=0
+tcaught=0
+tsurv=0
+tinvalid=0
+
+# ------------------------------------------------ no canonical script left out
+# A new script that prints the canonical line must be in SCRIPTS, or the sweep
+# would quietly stop covering it. Legacy scripts (their own dialect) are counted
+# and reported, never silently dropped.
+skipped=0
+for f in "$HERE"/mutate-*.py; do
+    [ -e "$f" ] || continue
+    base="$(basename "$f")"
+    in_list=0
+    for s in "${SCRIPTS[@]}"; do [ "$s" = "$base" ] && in_list=1; done
+    [ "$in_list" = 1 ] && continue
+    if grep -q 'caught=%d survived=%d invalid=%d of %d' "$f"; then
+        printf 'FAIL  UNREGISTERED  %s prints the canonical summary but is not in this sweep -- add it to SCRIPTS\n' "$base"
+        fail=1
+    else
+        skipped=$((skipped + 1))
+    fi
+done
+
+for script in "${RUN[@]}"; do
+    nscripts=$((nscripts + 1))
+    if ! check_anchors "$script"; then
+        fail=1
+        printf 'skip  %-26s not run: the anchor guard fired first\n' "$script"
+        continue
+    fi
+    out="$(python3 "$HERE_W/$script" 2>&1)"; rc=$?
+    if ! nums="$(parse_summary "$out")"; then
+        fail=1
+        printf 'FAIL  NO SUMMARY  %s (exit=%s) -- a crash must not read as a skip\n' "$script" "$rc"
+        printf '%s\n' "$out" | tail -4 | sed 's/^/      /'
+        continue
+    fi
+    set -- $nums
+    c="$1"; s="$2"; i="$3"; t="$4"
+    tcaught=$((tcaught + c)); tsurv=$((tsurv + s)); tinvalid=$((tinvalid + i))
+    printf 'ok    %-26s caught=%s survived=%s invalid=%s of %s\n' "$script" "$c" "$s" "$i" "$t"
+
+    if [ "$i" -gt 0 ]; then
+        fail=1
+        printf 'FAIL  INVALID MUTANT  %s -- %s of %s could not be applied or run (nothing proven by them):\n' \
+            "$script" "$i" "$t"
+        printf '%s\n' "$out" | grep -E 'INVALID|APPLY FAILED|SUITE-DID-NOT-RUN|RUN-ERROR' | head -8 | sed 's/^/      /'
+    fi
+    if [ "$s" -gt 0 ]; then
+        fail=1
+        printf 'FAIL  SURVIVED  %s -- %s mutant(s) applied and the suite still passed (vacuous check):\n' "$script" "$s"
+        printf '%s\n' "$out" | grep '^SURVIVED' | head -8 | sed 's/^/      /'
+    fi
+    if [ $((c + s + i)) -ne "$t" ]; then
+        fail=1
+        printf 'FAIL  INCONSISTENT  %s -- caught+survived+invalid=%s but the summary says of %s\n' \
+            "$script" "$((c + s + i))" "$t"
+    fi
+    if [ "$rc" -ne 0 ] && [ "$i" = 0 ] && [ "$s" = 0 ]; then
+        fail=1
+        printf 'FAIL  BAD EXIT  %s -- exited %s while its summary reads clean\n' "$script" "$rc"
+    fi
+done
+
+if [ "$fail" != 0 ]; then
+    printf 'mutations: %s scripts, caught=%s, survived=%s, invalid=%s -- FAIL\n' \
+        "$nscripts" "$tcaught" "$tsurv" "$tinvalid"
+    exit 1
+fi
+
+if [ "$skipped" -gt 0 ]; then
+    printf 'note: %s legacy mutation scripts are outside this sweep (pre-QM-062 summary dialect, not release evidence)\n' "$skipped"
+fi
+# A run of a subset is not the release gate, and it says so on its last line.
+subset=""
+[ "$nscripts" = "${#SCRIPTS[@]}" ] || subset=" (SUBSET of ${#SCRIPTS[@]}: not the release gate)"
+printf 'mutations: %s scripts%s, caught=%s, survived=0, invalid=0\n' "$nscripts" "$subset" "$tcaught"
+exit 0

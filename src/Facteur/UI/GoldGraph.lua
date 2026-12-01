@@ -292,6 +292,16 @@ GoldGraph.FLAT_PAD = 10000     -- 1 gold of span when the whole series is zero
 -- QM-057: the target switch's key (it is a view switch, not a range: its label
 -- is a word, so it lives outside AXIS_LABEL and its own width applies).
 GoldGraph.TARGET_LABEL = "TARGET"
+-- QM-089: the projection switch. Same view-switch language as TARGET, its own
+-- width (four glyphs do not fit 38 units at GameFontNormalSmall -- QM-042's
+-- clipped-label bug class).
+GoldGraph.PROJ_LABEL = "PROJ"
+local PROJ_W = 42
+-- QM-089: how far the x-domain may grow when the switch is on: 4x the selected
+-- range, and never past 366 days. Past either, the axis stops at the cap and the
+-- line falls back to QM-072's clip + arrowhead (and the sentence says so).
+local PROJ_CAP_MULT, PROJ_CAP_DAYS = 4, 366
+GoldGraph.PROJ_CAP_MULT, GoldGraph.PROJ_CAP_DAYS = PROJ_CAP_MULT, PROJ_CAP_DAYS
 
 --- The saved mode. "zero" only when the save says exactly so; anything else
 --- (no key, an older save, a typo) is "min", which is today's look.
@@ -330,6 +340,26 @@ function GoldGraph.SetShowTarget(on)
     local cfg = ns.db.goldGraph
     if type(cfg) ~= "table" then cfg = {}; ns.db.goldGraph = cfg end
     cfg.showTargetScale = on and true or false
+    if S.frame and S.frame:IsShown() then GoldGraph.Draw() end
+    return true
+end
+
+--- QM-089: does the x-axis grow to the projection's crossing? Same shape as
+--- ShowTarget: only an explicit `true` says yes, so no key / an older save /
+--- a typo is OFF -- today's page, where the axis belongs to the samples.
+function GoldGraph.ShowProjection()
+    local cfg = type(ns.db) == "table" and ns.db.goldGraph or nil
+    return type(cfg) == "table" and cfg.showProjection == true or false
+end
+
+--- QM-089: store the PROJ switch and redraw in place (no rebuild, no range
+--- change, nothing drawn while the page is away) -- the same one path SetAxis
+--- and SetShowTarget take.
+function GoldGraph.SetShowProjection(on)
+    if type(ns.db) ~= "table" then return false end
+    local cfg = ns.db.goldGraph
+    if type(cfg) ~= "table" then cfg = {}; ns.db.goldGraph = cfg end
+    cfg.showProjection = on and true or false
     if S.frame and S.frame:IsShown() then GoldGraph.Draw() end
     return true
 end
@@ -523,6 +553,50 @@ local function SpanText(hours)
     return ("%dh"):format(math.floor(hours + 0.5))
 end
 
+--- QM-089: how wide the plot's x-domain is when the PROJ switch is on.
+---   `history`     the drawn bar count (the axis' own window)
+---   `perBar`      one bar's duration in seconds (`merged` rows * ROLLUP)
+---   `eta`         the fit's seconds to the target
+---   `spanSeconds` the selected range in seconds, nil for "all"
+---
+--- Returns { history, extra, buckets, capped, want, capExtra, capSeconds,
+--- capText } or nil when there is nothing to expand (no bar, no ETA).
+---
+--- * `extra` is the ETA in BARS (`ceil(eta / perBar)`), not in hours: the QM-072
+---   card's `ceil(eta/ROLLUP)` is the same number only when one bar is one hour
+---   (a 7d window is downsampled to 2-hour bars, and an hour count there would
+---   expand the axis by half the distance the line actually runs).
+--- * the cap is 4x the selected range and never past PROJ_CAP_DAYS: an unbounded
+---   axis turns a 7d chart into a 400-bucket sliver of bars. Past it the axis
+---   stops at the cap and the line falls back to QM-072's clip + arrowhead.
+--- * `capText` is what the sentence's "(runs past 28d)" clause states -- the
+---   CAP's own duration, spelled with the sentence's own SpanText.
+function GoldGraph.ProjectionDomain(history, perBar, eta, spanSeconds)
+    history = math.floor(tonumber(history) or 0)
+    perBar = tonumber(perBar) or 0
+    eta = tonumber(eta) or 0
+    if history < 1 or perBar <= 0 or eta <= 0 then return nil end
+    local want = math.ceil(eta / perBar)
+    if want < 1 then want = 1 end
+    -- The 4x cap is measured against the range the reader picked; "all" has no
+    -- pick, so its own drawn window is the base.
+    local base = tonumber(spanSeconds)
+    if not base or base <= 0 then base = history * perBar end
+    local capSeconds = base * PROJ_CAP_MULT
+    local yearSeconds = PROJ_CAP_DAYS * 86400
+    if capSeconds > yearSeconds then capSeconds = yearSeconds end
+    local capExtra = math.floor((capSeconds - base) / perBar)
+    if capExtra < 1 then capExtra = 1 end       -- a capped axis still shows the divider
+    local capped = want > capExtra
+    local extra = capped and capExtra or want
+    return {
+        history = history, extra = extra, buckets = history + extra,
+        capped = capped, want = want,
+        capExtra = capExtra, capSeconds = base + capExtra * perBar,
+        capText = SpanText((base + capExtra * perBar) / 3600),
+    }
+end
+
 --- QM-063: the one line the GOLD page shows under the chart, from what
 --- Gold.Projection answered. Returns a string, or nil when there is no target
 --- (the caller then hides the string entirely).
@@ -534,7 +608,10 @@ end
 --- is further out than the plotted window). The sentence then trails off after
 --- the ETA -- "~25 days …" -- because the line it describes ends at the edge and
 --- the reader must not read that edge as the crossing point.
-function GoldGraph.ProjectionText(proj, target, clipped)
+--- QM-089: `capText` names the expanded axis' cap ("28d") when the switch is on
+--- and the fit runs past it: "~400 days … (runs past 28d)". The dash is only
+--- honest when the reader can see WHY it is there.
+function GoldGraph.ProjectionText(proj, target, clipped, capText)
     target = tonumber(target)
     if not target or target <= 0 then return nil end          -- no target, no line
     if type(proj) ~= "table" then return nil end
@@ -574,7 +651,13 @@ function GoldGraph.ProjectionText(proj, target, clipped)
     local rough = n < 5 and "rough, " or ""
     -- QM-072: the line ends at the plot's right edge, not at the crossing: the
     -- ellipsis is the reader's warning that the ETA is off the drawn window.
-    local trail = clipped and " …" or ""
+    -- QM-089: with the switch on, the ellipsis says how far the axis was allowed
+    -- to grow before it stopped.
+    local trail = ""
+    if clipped then
+        trail = (type(capText) == "string" and capText ~= "")
+            and (" … (runs past " .. capText .. ")") or " …"
+    end
     return (("%s%s%s%s  ·  +%s/day  (%slinear, %d sample%s%s over %s)"):format(
         head, tilde, when, trail, ns.Gold.Coin(rate), rough,
         n, n == 1 and "" or "s", carryText, SpanText(proj.spanHours)))
@@ -803,6 +886,12 @@ end
 ---   * an ETA past the plot's last column is CLIPPED (`clipped = true`): the
 ---     segment ends on the right edge, with the y the straight line has there.
 ---     The axis is never rescaled to fit a forecast -- it belongs to the samples.
+--- QM-089: unless the PROJ switch is ON, in which case the axis HAS been expanded
+--- (`model.domain`, built by `ProjectionDomain`) and the crossing is inside the
+--- plot: then `x1` is the expanded plot's right edge minus PAD, `y1` is exactly
+--- the target's own y, `clipped` is false and `expanded` is true. A CAPPED
+--- expansion (`domain.capped`) falls back to the clip above and says so in the
+--- sentence: the axis stopped at 4x the range, and the arrowhead points past it.
 --- nil for every state that has no crossing to draw: insufficient / flat /
 --- falling (a line for a refusal would be a lie: the sentence carries the
 --- reason), reached (nothing to cross), no target, no measured bar.
@@ -839,6 +928,23 @@ function GoldGraph.ProjectionLine(model, layout)
     local rollup = (type(ns.Gold) == "table" and tonumber(ns.Gold.ROLLUP)) or 3600
     local perBar = (tonumber(bars[index].merged) or 1) * rollup
     if perBar <= 0 then return nil end
+    -- QM-089: the switch is on and the axis was expanded to the crossing -- the
+    -- line is drawn WHOLE: it ends on the target's own level at the expanded
+    -- plot's right edge (PAD in from the edge, so it never touches the frame),
+    -- and there is nothing to clip and nothing to point at.
+    local dom = model.domain
+    if type(dom) == "table" and not dom.capped then
+        local edge = PLOT_W - PAD
+        local yEnd = (targetY >= PLOT_H) and (PLOT_H - 1) or targetY
+        if yEnd < 0 then yEnd = 0 end
+        local xEnd = edge
+        if xEnd < x0 then xEnd = x0 end
+        return {
+            x0 = x0, y0 = y0, x1 = xEnd, y1 = yEnd,
+            clipped = false, expanded = true, index = index,
+            slot = pitch, merged = perBar / rollup,
+        }
+    end
     local dx = (eta / perBar) * pitch
     local y1 = (targetY >= PLOT_H) and (PLOT_H - 1) or targetY
     if y1 < 0 then y1 = 0 end
@@ -1335,13 +1441,50 @@ function GoldGraph.Model(range, now)
         local okT, v = pcall(ns.Gold.Target)
         if okT and tonumber(v) then target = math.max(0, math.floor(tonumber(v))) end
     end
-    local heights, lo, hi, floor, ceiling = GoldGraph.Heights(bars, PLOT_H, MIN_BAR_H, axis, target, showScale)
+    -- QM-063: the time-to-target projection, computed from THIS range's series
+    -- on every draw -- a range click, a new sample or a re-scale all come down
+    -- to Paint, so nothing here is ever carried across ranges.
+    -- QM-089: it is read BEFORE the heights now, because the PROJ switch decides
+    -- whether the y-axis has to carry the target for this draw.
+    local proj = nil
+    if type(ns.Gold.Projection) == "function" then
+        local okP, got = pcall(ns.Gold.Projection, range, now)
+        if okP and type(got) == "table" then proj = got end
+    end
+    -- QM-089: the PROJ switch. OFF is today's page (QM-072: the axis belongs to
+    -- the samples). ON *and* a ready fit grows the x-domain to where the fit
+    -- crosses the target, so the whole dashed line is drawn; every refusal state
+    -- still draws nothing and still says why, and an ETA past the cap keeps the
+    -- capped axis and the clip + arrowhead.
+    local showProj = GoldGraph.ShowProjection()
+    local projReady = type(proj) == "table" and proj.state == "ready"
+    local domain
+    if showProj and projReady and target > 0 then
+        local newest
+        for i = #bars, 1, -1 do
+            local bar = bars[i]
+            if type(bar) == "table" and not bar.carried and GoldGraph.HasSample(bar) then
+                newest = i
+                break
+            end
+        end
+        local rollup = (type(ns.Gold) == "table" and tonumber(ns.Gold.ROLLUP)) or 3600
+        local perBar = newest and ((tonumber(bars[newest].merged) or 1) * rollup) or rollup
+        local rsp = type(ns.Gold.RANGES) == "table" and ns.Gold.RANGES[range] or nil
+        domain = GoldGraph.ProjectionDomain(#bars, perBar, proj.etaSeconds, rsp)
+    end
+    -- QM-089: with the switch on and a line to draw, the ceiling must contain the
+    -- target or the line has nowhere to end -- the same rule the TARGET switch
+    -- applies, applied implicitly here WITHOUT touching that switch's stored
+    -- state (the chip keeps reading `showScale`, above).
+    local carryTarget = showScale or (domain ~= nil)
+    local heights, lo, hi, floor, ceiling = GoldGraph.Heights(bars, PLOT_H, MIN_BAR_H, axis, target, carryTarget)
     -- QM-057: the switch decides which rule runs. With it on, the ceiling
     -- already carries the target, so nothing is pinned: the line is at its true
     -- height. With it off, a target past 2x the data stays pinned AND the header
     -- says "off chart" (TargetNote) -- the two answers to the same question.
     local pinned = false
-    if target > 0 and not showScale then pinned = GoldGraph.TargetPinned(target, hi) end
+    if target > 0 and not carryTarget then pinned = GoldGraph.TargetPinned(target, hi) end
     local targetY
     if target > 0 then
         targetY = GoldGraph.TargetY(target, floor, ceiling, PLOT_H, MIN_BAR_H, pinned)
@@ -1354,6 +1497,10 @@ function GoldGraph.Model(range, now)
         local ok, got = pcall(ns.Gold.Snapshot)
         if ok and type(got) == "table" then snap = got end
     end
+    -- QM-089: a page with no chart at all (no purse source) does not widen its
+    -- axis -- the empty message owns the plot, and a divider there would mark a
+    -- boundary between two kinds of nothing.
+    if not snap.ok then domain = nil end
     -- QM-058: no alphabetical slot map any more. A segment's colour is its
     -- POSITION in the stack (purse order), resolved per draw by SegColor from
     -- the live accent -- so a theme change repaints without a rebuild and the
@@ -1363,14 +1510,6 @@ function GoldGraph.Model(range, now)
     -- or a debug line can say how much of the number is a purse and how much is
     -- a mail the account believes arrived. Nothing is drawn for it: the stack is
     -- the characters, and a credit belongs to one of them.
-    -- QM-063: the time-to-target projection, computed from THIS range's series
-    -- on every draw -- a range click, a new sample or a re-scale all come down
-    -- to Paint, so nothing here is ever carried across ranges.
-    local proj = nil
-    if type(ns.Gold.Projection) == "function" then
-        local okP, got = pcall(ns.Gold.Projection, range, now)
-        if okP and type(got) == "table" then proj = got end
-    end
     return {
         range = range, rows = rows, stats = stats, bars = bars, heights = heights,
         -- QM-065: the drawn grid and how much of it is inference (the same
@@ -1382,10 +1521,17 @@ function GoldGraph.Model(range, now)
         targetPinned = pinned, targetY = targetY,
         -- QM-063: the projection, or nil when the module is not loaded
         projection = proj,
+        -- QM-089: the x-domain the switch asked for -- nil while it is off or
+        -- while the fit has no crossing to draw, so "expanded" is one fact the
+        -- layout, the line and the divider all read (never three guesses).
+        domain = domain,
         -- QM-057: the switch in force and whether the line it explains is off
         -- the chart (the header note's one condition).
         showTarget = (showScale and target > 0) or false,
         targetOffChart = pinned,
+        -- QM-089: the PROJ switch as this draw saw it (the chip's active box and
+        -- the /fac debug line read THIS, never the db a second time).
+        showProjection = showProj,
         empty = stats.count < 2,
         now = now, span = ns.Gold.RANGES[range], at = {},
         -- QM-066: `total` is the account as the player reads it (purses plus the
@@ -1869,18 +2015,25 @@ local function DrawProjection(model)
     local dots, arrow = S.projDots, S.projArrow
     HideAll(dots)
     HideAll(arrow)
+    -- QM-089: the measured / predicted divider and its one label. Hidden on every
+    -- path first, so a range click or a refusal can never leave one behind.
+    if S.nowDiv then S.nowDiv:Hide() end
+    if S.nowFS then S.nowFS:Hide() end
+    S.nowShown, S.nowX = 0, nil
     S.projDotsShown, S.projArrowShown, S.projLine = 0, 0, nil
-    local line
+    local line, dom
     if type(model) == "table" and not model.off and not model.empty then
         -- QM-073: the row Paint laid out THIS draw -- the same table the bars
         -- were drawn from, never a pitch re-derived here.
+        dom = model.domain
         line = GoldGraph.ProjectionLine(model, S.layout)
     end
     local fs = S.projFS
     local text
     if type(model) == "table" and not model.off then
         text = GoldGraph.ProjectionText(model.projection, model.target,
-            line ~= nil and line.clipped or false)
+            line ~= nil and line.clipped or false,
+            (type(dom) == "table" and dom.capped and dom.capText) or nil)
     end
     if fs then
         if type(text) == "string" and text ~= "" then
@@ -1888,6 +2041,30 @@ local function DrawProjection(model)
             fs:Show()
         else
             fs:Hide()
+        end
+    end
+    -- QM-089: ONE device px between the measured hours and the predicted ones,
+    -- at the boundary the expanded row laid out -- read off the layout's own
+    -- arithmetic (QM-073), never a second derivation of the pitch. In the skin's
+    -- divider step, and labelled once ("now") at the foot of the line.
+    local L = S.layout
+    if type(dom) == "table" and S.plot and type(L) == "table" then
+        local x = (L.startDev + dom.history * L.slotDev) * L.devUi
+        if x > PLOT_W - 1 then x = PLOT_W - 1 end
+        if x < 0 then x = 0 end
+        S.nowX = x
+        if S.nowDiv then
+            S.nowDiv:ClearAllPoints()
+            S.nowDiv:SetPoint("BOTTOMLEFT", S.plot, "BOTTOMLEFT", x, 0)
+            S.nowDiv:SetSize(L.devUi, PLOT_H)      -- 1 DEVICE px wide, at every scale
+            ns.PaintTex(S.nowDiv, C.divider, nil)   -- the token's OWN alpha (the divider step)
+            S.nowDiv:Show()
+            S.nowShown = 1
+        end
+        if S.nowFS then
+            S.nowFS:ClearAllPoints()
+            S.nowFS:SetPoint("BOTTOMLEFT", S.plot, "BOTTOMLEFT", x + 2 * L.devUi, 0)
+            S.nowFS:Show()
         end
     end
     if not line or not S.plot then return end
@@ -1945,7 +2122,12 @@ local function Paint(model)
     -- alternating 1 px / 2 px gaps -- the player's report. The draw calls run
     -- before the bar loop, so a pitch read off hit.__slot would be the PREVIOUS
     -- draw's on a range change.
-    local L = GoldGraph.RowLayout(n, GoldGraph.UIScale())
+    -- QM-089: with the PROJ switch on the row is laid out across the EXPANDED
+    -- domain (history + the ETA's bars), so the real bars keep their width and
+    -- sit at the left of it, under the measured hours, and nothing is stretched
+    -- to fill the forecast. The bar loop below still runs over the real buckets
+    -- only: a future bucket has no bar, no hit frame and no tooltip.
+    local L = GoldGraph.RowLayout((model.domain and model.domain.buckets) or n, GoldGraph.UIScale())
     S.layout = L
     S.slot = L.pitch
 
@@ -2002,6 +2184,17 @@ local function Paint(model)
         if chartable then
             Skin("ChipActive", targetChip, model.showTarget == true)
             Tint(targetChip.label, model.showTarget and C.text or C.textMuted)
+        end
+    end
+    -- QM-089: and the PROJ switch, in the same language, on the same condition
+    -- (a target and a drawn chart): its accent box says the x-axis is currently
+    -- stretched to the crossing.
+    local projChip = S.projChip
+    if projChip then
+        projChip:SetShown(chartable and true or false)
+        if chartable then
+            Skin("ChipActive", projChip, model.showProjection == true)
+            Tint(projChip.label, model.showProjection and C.text or C.textMuted)
         end
     end
     -- QM-057: and the header says where a target the scale left behind went.
@@ -2588,12 +2781,22 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
         C.borderControl, TARGET_W)
     S.targetChip = targetChip
     targetChip:Hide()
+    -- QM-089: the PROJ switch sits one chip further out (left of TARGET), in the
+    -- same language and on the same visibility rule: it only means something
+    -- when there is a target and a chart. Off by default, so the axis does not
+    -- jump the first time the tab is opened.
+    local projChip = MakeChip(f, GoldGraph.PROJ_LABEL,
+        -(axBase + #GoldGraph.AXIS_ORDER * (CHIP_W + CHIP_GAP) + TARGET_W + CHIP_GAP),
+        function() GoldGraph.SetShowProjection(not GoldGraph.ShowProjection()) end,
+        C.borderControl, PROJ_W)
+    S.projChip = projChip
+    projChip:Hide()
     -- the note that explains an off-chart target, right-aligned against the
-    -- switch so "[target 90g - off chart] [TARGET] [MIN][0]" reads as one
-    -- cluster. Explicit height + MIDDLE (a width with no height is the QM-042
-    -- clip pattern); never wraps -- it is one short line.
+    -- switch cluster so "[target 90g - off chart] [PROJ][TARGET] [MIN][0]" reads
+    -- as one group. Explicit height + MIDDLE (a width with no height is the
+    -- QM-042 clip pattern); never wraps -- it is one short line.
     local targetNote = FS(f, "GameFontNormalSmall", "meta")
-    targetNote:SetPoint("RIGHT", targetChip, "LEFT", -8, 0)
+    targetNote:SetPoint("RIGHT", projChip, "LEFT", -8, 0)
     targetNote:SetWidth(240)
     Box(targetNote, "meta")
     targetNote:SetJustifyH("RIGHT")
@@ -2682,6 +2885,20 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
         tex:Hide()
         S.projArrow[i] = tex
     end
+    -- QM-089: the "now" divider -- ONE texture, built here (a redraw moves and
+    -- paints it, it never creates one: QM-048's rule), and the one label at its
+    -- foot. Both are hidden until the PROJ switch expands the domain.
+    S.nowDiv = Solid(S.plot, "ARTWORK", -2, C.divider, nil, "FacteurGoldNowDivider")
+    S.nowDiv:SetSize(1, PLOT_H)
+    S.nowDiv:Hide()
+    S.nowFS = FS(f, "GameFontNormalSmall", "meta", "FacteurGoldNowLabel")
+    S.nowFS:SetText("now")
+    S.nowFS:SetJustifyH("LEFT")
+    S.nowFS:SetJustifyV("BOTTOM")
+    S.nowFS:SetWidth(40)
+    Box(S.nowFS, "meta")
+    Tint(S.nowFS, C.textMuted)
+    S.nowFS:Hide()
     -- the label: right-aligned inside the plot, dim, with an explicit height and
     -- MIDDLE justification (a width with no height is the QM-042 clip pattern).
     S.targetFS = FS(f, "GameFontNormalSmall", "meta")
@@ -2883,6 +3100,19 @@ function GoldGraph.Info()
         projArrow = S.projArrow and #S.projArrow or 0,
         projArrowShown = S.projArrowShown or 0,
         projSlot = S.slot,
+        -- QM-089: the PROJ switch as the last draw saw it, the domain it asked
+        -- for (nil while off / not ready) and the divider that marks the
+        -- measured/predicted boundary. `domainBuckets` is the plot's x-domain
+        -- either way, so "the axis did not move" is one number to read.
+        showProjection = S.model and S.model.showProjection == true or GoldGraph.ShowProjection(),
+        projSwitch = S.projChip ~= nil and S.projChip:IsShown() or false,
+        domainBuckets = (S.model and S.model.domain and S.model.domain.buckets)
+            or (S.model and #S.model.bars) or 0,
+        projExtra = S.model and S.model.domain and S.model.domain.extra or 0,
+        projCapped = S.model and S.model.domain and S.model.domain.capped == true or false,
+        projCapText = S.model and S.model.domain and S.model.domain.capText or nil,
+        nowShown = S.nowShown or 0,
+        nowX = S.nowX,
         -- QM-074: the graded y-axis as the last draw chose it -- the step in
         -- copper, the pool's size and how many marks it showed. 0 shown is a
         -- real answer (an empty page, or a span with no round gold inside it).
