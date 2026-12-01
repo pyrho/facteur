@@ -134,19 +134,14 @@ local function world(files, mid)
     chat = {}
     instrument()
     override("C_ChatInfo", { Print = function(t) chat[#chat + 1] = t end })
-    -- QM-046: the gold page reads its amounts from Syndicator now, so the world
-    -- carries its read-only API (no QM-side ledger any more).
-    override("SYNDICATOR_DATA", {
-        Characters = {
-            ["Nocturne-Forever"] = { money = 12345600 },
-            ["Brigid-Forever"] = { money = 5000000 },
-        },
-    })
-    override("Syndicator", { API = {
-        GetAllCharacters = function() return { "Brigid-Forever", "Nocturne-Forever" } end,
-        GetByCharacterFullName = function(n) return _G.SYNDICATOR_DATA.Characters[n] end,
-    } })
+    -- QM-067: the gold page reads its amounts from Facteur's own purse ledger
+    -- (one live read for the character you are on), so the world carries the
+    -- saved readings a real account would already hold.
     local ns = loadFresh(files)
+    ns.db.purses = {
+        nocturne = { name = "Nocturne", copper = 12345600, at = 1796000000, src = "live" },
+        brigid = { name = "Brigid", copper = 5000000, at = 1796000000, src = "live" },
+    }
     ns.db.roles = { bank = "Coppergate" }
     ns.db.known = { Brigid = true, Mara = true }
     if mid then mid(ns) end

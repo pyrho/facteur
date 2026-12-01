@@ -131,15 +131,12 @@ local function run(files)
     -- readout (per-character ledger, account total, surplus sentence) is the
     -- GOLD tab's now, so this block proves the page is clean AND that the
     -- display was moved, not deleted: the graph page still names the purses.
-    -- QM-046: the per-character amounts live in Syndicator now (QM keeps no
-    -- ledger), so the fixture plants its read-only API with the same numbers.
-    _G.SYNDICATOR_DATA = {
-        Characters = { ["Amelia-Forever"] = { money = 1787050 } },
+    -- QM-067: the per-character amounts are Facteur's own purse ledger now, so
+    -- the fixture plants the readings a real login would have written.
+    ns.db.purses = {
+        amelia = { name = "Amelia", copper = 1787050, at = ((type(time) == "function") and time() or 0), src = "live" },
+        nocturne = { name = "Nocturne", copper = 2500000, at = ((type(time) == "function") and time() or 0), src = "live" },
     }
-    _G.Syndicator = { API = {
-        GetAllCharacters = function() return { "Amelia-Forever" } end,
-        GetByCharacterFullName = function(n) return _G.SYNDICATOR_DATA.Characters[n] end,
-    } }
     ns.db.goldKeep, ns.db.goldKeepToon = 1000000, nil
     ns.Settings:Open("gold")
     local win = _G.FacteurSettings

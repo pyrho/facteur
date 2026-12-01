@@ -141,24 +141,18 @@ local function loadFresh(files)
     return ns
 end
 
-local function keysOf(t)
-    local o = {}
-    for k in pairs(t or {}) do o[#o + 1] = k end
-    table.sort(o)
-    return o
-end
-
-local function plantSyndicator(characters)
-    local data = { Characters = {} }
-    for fullName, money in pairs(characters or {}) do
-        data.Characters[fullName] = { money = money }
+--- QM-067: the purses a real account already holds, written into the saved
+--- ledger in the shape Gold.PurseRead leaves behind.
+local function seedPurses(ns, purses)
+    ns.db.purses = ns.db.purses or {}
+    for fullName, copper in pairs(purses or {}) do
+        local short = type(fullName) == "string" and (fullName:match("^([^%-]+)") or fullName) or ""
+        local key = short ~= "" and short:lower() or nil
+        if key then
+            ns.db.purses[key] = { name = short, copper = copper, at = clock, src = "live" }
+        end
     end
-    override("SYNDICATOR_DATA", data)
-    override("Syndicator", { API = {
-        GetAllCharacters = function() return keysOf(data.Characters) end,
-        GetByCharacterFullName = function(n) return data.Characters[n] end,
-    } })
-    return data
+    return ns.db.purses
 end
 
 local function world(files)
@@ -170,9 +164,6 @@ local function world(files)
     override("date", function(_, t) return "stamp@" .. tostring(t) end)
     override("GetMoney", function() return 300000 end)
     override("C_ChatInfo", { Print = function() end })
-    plantSyndicator({
-        ["Nocturne-Forever"] = 300000, ["Aaa-Forever"] = 100000, ["Zzz-Forever"] = 900000,
-    })
     local tip = _G.GameTooltip
     local tipCount = 0
     rawset(tip, "__children", {})
@@ -188,6 +179,9 @@ local function world(files)
     rawset(tip, "Show", function() end)
     rawset(tip, "Hide", function() end)
     local ns = loadFresh(files)
+    seedPurses(ns, {
+        ["Nocturne-Forever"] = 300000, ["Aaa-Forever"] = 100000, ["Zzz-Forever"] = 900000,
+    })
     BAR_BG = type(ns.Skin) == "table" and type(ns.Skin.T) == "table" and ns.Skin.T.bg or nil
     return ns
 end
@@ -475,38 +469,15 @@ local function run(files)
             chipsOK and screens == 3, table.concat(chipsDetail, "; "))
         b.hit.__scripts.OnLeave(b.hit)
 
-        -- the in-transit cap still has NO swatch (QM-060): with money in transit,
-        -- the cap's line is one MORE line than the character rows and it carries
-        -- no chip.
-        ns.Transfers = ns.Transfers or {}
-        local realInTransit = ns.Transfers.InTransit
-        ns.Transfers.InTransit = function() return 5000 end
-        ns.db.goldHistory[2].inTransit = 5000
-        ns.db.goldHistory[2].known = 1295000
-        ns.Tabs.Select("items")
-        ns.Tabs.Select("gold")
-        local bars2 = drawnBars()
-        local b2 = bars2[#bars2]
-        clearTip()
-        b2.hit.__scripts.OnEnter(b2.hit)
-        local transitLine, transitAt
-        for i, line in ipairs(tipLines) do
-            if type(line) == "string" and line:find("in transit", 1, true) then
-                transitLine, transitAt = line, i
-            end
-        end
-        local rows2 = GG.TipRows(b2.bar, GG.Model("7d", clock))
-        local chipCount = 0
-        for i = 1, #tipLines do
-            if chipOnLine(i) then chipCount = chipCount + 1 end
-        end
-        check("[3] an in-transit line is drawn and has NO swatch (QM-060 kept)", transitLine ~= nil
-            and transitAt ~= nil and chipOnLine(transitAt) == nil,
-            tostring(transitLine) .. " at " .. tostring(transitAt))
-        check("[3] ...and the chips number exactly the character rows (no cap chip)",
-            chipCount == #rows2, chipCount .. " chips vs " .. #rows2 .. " rows")
-        b2.hit.__scripts.OnLeave(b2.hit)
-        if ns.Transfers then ns.Transfers.InTransit = realInTransit end
+        -- QM-066: a credit adds NO tooltip line and NO chip -- the money is
+        -- already counted on a character's row, so the hover is the sample's
+        -- characters and nothing else (the QM-060 cap and its "in transit" line
+        -- went with the transfer ledger).
+        local bar3 = { t = clock, total = 1000, known = 1000, credit = 5000,
+            per = { Brinwen = 400, Amelia = 600 } }
+        local rows3 = GG.TipRows(bar3, GG.Model("7d", clock))
+        check("[3] a credited sample's tooltip is its characters, never a credit row",
+            #rows3 == 2, #rows3)
     end
 
     -- ============================== [4] n bands -> n-1 ground separators

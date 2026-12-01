@@ -175,28 +175,23 @@ local clock = T0
 local purse = 0
 local chat = {}
 
-local function keysOf(t)
-    local list = {}
-    for k in pairs(t or {}) do list[#list + 1] = k end
-    table.sort(list)
-    return list
-end
-
-local function plantSyndicator(characters)
-    local data = { Characters = {} }
-    for fullName, money in pairs(characters or {}) do
-        data.Characters[fullName] = { money = money }
+--- QM-067: the purses a real account already holds, written into the saved
+--- ledger in the shape Gold.PurseRead leaves behind.
+local function seedPurses(ns, purses)
+    ns.db.purses = ns.db.purses or {}
+    for fullName, copper in pairs(purses or {}) do
+        local short = type(fullName) == "string" and (fullName:match("^([^%-]+)") or fullName) or ""
+        local key = short ~= "" and short:lower() or nil
+        if key then
+            ns.db.purses[key] = { name = short, copper = copper, at = clock, src = "live" }
+        end
     end
-    override("SYNDICATOR_DATA", data)
-    override("Syndicator", { API = {
-        GetAllCharacters = function() return keysOf(data.Characters) end,
-        GetByCharacterFullName = function(name) return data.Characters[name] end,
-    } })
-    return data
+    return ns.db.purses
 end
 
---- `opts.nosource` = Syndicator is not installed: the page must draw no line at
---- all (QM-046's rule, and QM-063 inherits it).
+--- `opts.nosource` = nothing has ever been read (an empty ledger and no
+--- GetMoney): the page must draw no line at all (QM-067, inheriting QM-046's
+--- "never a guess" rule).
 local function world(files, purses, opts)
     opts = opts or {}
     reset()
@@ -213,13 +208,6 @@ local function world(files, purses, opts)
         if unit == "player" then return "Brinwen", "Stonecursed" end
         return nil
     end)
-    local data
-    if not opts.nosource then
-        data = plantSyndicator(purses or {
-            ["Brinwen-Forever"] = 172800, ["Amelia-Forever"] = 3801,
-            ["Nocturne-Forever"] = 41100,
-        })
-    end
     local tip = _G.GameTooltip
     local tipCount = 0
     rawset(tip, "__children", {})
@@ -235,7 +223,17 @@ local function world(files, purses, opts)
     rawset(tip, "Show", function() tipCalls.show = tipCalls.show + 1 end)
     rawset(tip, "Hide", function() tipCalls.hide = tipCalls.hide + 1 end)
     local ns = loadFresh(files)
-    return ns, data
+    local book
+    if not opts.nosource then
+        book = seedPurses(ns, purses or {
+            ["Brinwen-Forever"] = 172800, ["Amelia-Forever"] = 3801,
+            ["Nocturne-Forever"] = 41100,
+        })
+    else
+        ns.db.purses = {}
+        override("GetMoney", function() return nil end)
+    end
+    return ns, book
 end
 
 -- ------------------------------------------------------------------ fixtures
@@ -686,7 +684,7 @@ do
         footFS and projFS and (footFS:GetStringWidth() + projFS:GetStringWidth() + 12) <= (GG.W - 20),
         tostring(footFS and footFS:GetStringWidth()) .. "+" .. tostring(projFS and projFS:GetStringWidth()))
 
-    -- ---- no Syndicator: no chart, so no projection either
+    -- ---- no readings at all: no chart, so no projection either
     local ns2 = world(files, nil, { nosource = true })
     ns2.db.goldHistory = rows({ { -2 * DAY, G10 }, { -1 * DAY, G11 }, { 0, G12 } }, 1)
     ns2.db.goldTarget = G20

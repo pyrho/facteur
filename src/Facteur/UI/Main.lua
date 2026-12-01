@@ -3475,18 +3475,18 @@ SlashCmdList.FACTEUR = function(msg)
             if not ok then ns.Print(why or "couldn't fill the mail") end
             return
         end
-        -- QM-046: the amounts come from Syndicator; Facteur keeps none of
-        -- its own, so there is nothing to fall back to when it is absent.
+        -- QM-067: the amounts come from Facteur's own purse ledger; an empty
+        -- ledger is a state, not a missing addon, so say what to do about it.
         local snap = ns.Gold.Snapshot()
         if not snap.ok then
-            ns.Print("gold across toons needs Syndicator - Facteur keeps no amount of its own")
+            ns.Print("gold across toons: no readings yet - log in on a character and Facteur reads its purse")
             return
         end
-        ns.Print((("gold across %d toon(s): %s total (Syndicator)"):format(
+        ns.Print((("gold across %d toon(s): %s total (your own readings)"):format(
             snap.chars, ns.Prices.Money(snap.total))))
         for _, r in ipairs(snap.rows) do
             ns.Print((("  %-22s %s%s"):format(r.name, ns.Prices.Money(r.copper),
-                r.live and "  (live)" or "")))
+                r.live and "  (live)" or ("  (" .. ns.Gold.AgeText(r.at) .. ")"))))
         end
         local keep = ns.Gold:Keep()
         if keep > 0 then

@@ -61,15 +61,14 @@ run from the repo. Nothing here touches the game install.
   suite every text file (`SRC_TEXT`) and the texture bytes as hex (`MEDIA_HEX`).  `mutate-qm056.py`
   breaks one thing per copy (4 mutants: old ICON, ring shown again, missing .tga, a Media line in the
   toc); all 4 must be caught.
-- `ctafit.lua` / `goldtransfers.lua`: QM-042/061's Fill-CTA fit and QM-060/062's gold guards (each replaces
-  RUN, run on its own). `ctafit` runs FIVE scales -- 0.5 / 0.64 / 0.75 / 1.0 / 1.25 -- because the player runs
+- `ctafit.lua`: QM-042/061's Fill-CTA fit (each replaces RUN, run on its own). `ctafit` runs FIVE
+  scales -- 0.5 / 0.64 / 0.75 / 1.0 / 1.25 -- because the player runs
   3840x1600 and tried 0.5 and 0.75 before settling on 0.64, and pins QM-062's outline headroom per label:
   `box >= ceil(PhysPx(px)) + (outlined and 2 or 0)` and `GetStringHeight <= box - (outlined and 2 or 0)`;
   the same block asserts which scales CATCH a box authored at 1.0-scale height (0.5/0.64/0.75 do, 1.0/1.25
-  do not -- that is the card's "it may pass at 1.0" kept as a fixture fact). `goldtransfers` block [8] pins
-  the VERSION PAIR (`## Version:` in the toc == `ns.version`, both `x.y.z`), never a literal: a suite that
-  hardcodes the version goes red on every release AFTER the one that shipped it (0.26.4 shipped with a
-  `0.26.3` literal failing the gate). `python tools/harness/mutate-qm062.py` proves both guards: a toc-only
+  do not -- that is the card's "it may pass at 1.0" kept as a fixture fact). The VERSION PAIR guard
+  (`## Version:` in the toc == `ns.version`, both `x.y.z`, never a literal) now lives in `harness.lua`
+  itself, where every suite runs it; `python tools/harness/mutate-qm062.py` proves both guards: a toc-only
   and a core-only bump must FAIL, both bumped together must stay GREEN, the ink model losing its `+2` must
   FAIL at all five scales, and a CTA box frozen at the 1.0-scale height must FAIL at 0.5/0.64/0.75 only.
   That script reads the version out of Core.lua, so it does not rot at the next ship.
@@ -140,5 +139,47 @@ run from the repo. Nothing here touches the game install.
   `python tools/harness/mutate-goldcarry.py` proves it: 6 mutants (the fit eating the carried hours, the
   chart drawing the sampled rows again, carry seeded from before the window, the carried flag never
   set, the debug count removed, the tooltip going silent), all caught.
+- `goldcredit.lua`: mailing yourself is a CREDIT, not a dip (QM-066; replaces RUN, run it on its own):
+  `node run.js <repo>/src/Facteur harness.lua goldcredit.lua`. [1] `Logic/Credits.lua` keeps ONE
+  accumulator per toon (`ns.db.credits[firstWord] = { to, copper, at, base }`): two sends to the same
+  alt stack into one entry, two spellings of one name are one entry, a half-written row is not money.
+  [2] the capture: `MAIL_SEND_SUCCESS` credits the stashed amount (the client zeroes the money field on
+  success), a live field is read too, self-sends / empty amounts / strangers are skipped and named in
+  `/fac debug`, and the stash is spent by the send that used it. [3] the player's real case -- Brinwen
+  17g 28s, Amelia stale at 38s 1c, Nocturne 4g 11s, a 14g 50s send: the account total is **21g 77s 1c
+  before and after** (`known` 7g 27s 1c + `credit` 14g 50s), Amelia's details row owns the credit
+  (`+14g 50s mail`), the rows still sum to the account total, the newest bucket is not a drop, and the
+  PLAYER_MONEY-before-MAIL_SEND_SUCCESS race is repaired in place by `Gold.Refresh`. [4] settle: only
+  the DESTINATION's own reading clears a credit (an unmoved record leaves it, a moved one clears it, a
+  live `GetMoney()` read always supersedes it), the sender's purse is never evidence, and a cleared
+  credit never moves the total. [5] 30 days: dropped once, one chat line, and the total stops carrying
+  it. [6] a stranger is never credited (a toon the account has seen is). [7] the chart has NO cap and
+  no "in transit" tooltip line -- the credited hour is the same stack, taller, three states only.
+  [8] the toc/run.js wiring, and the card's grep (`Transfers` / `InTransit`) over all of `src/` comes
+  back empty.
+  `python tools/harness/mutate-goldcredit.py` proves it: 6 mutants (the total ignoring the credit, the
+  chart adding it twice, expiry never firing, clearing on the sender's purse, a stranger credited, a
+  live read not superseding the guess), all caught.
+- `goldledger.lua`: Facteur owns the purse ledger (QM-067; replaces RUN, run it on its own):
+  `node run.js <repo>/src/Facteur harness.lua goldledger.lua`. The player's call -- "drop the
+  Syndicator dependency entirely and keep track of everything within Facteur" -- with NO seed: there
+  is no `pursesSeeded`, no `src = "seed"` and no Syndicator call anywhere in the gold path. [1] the
+  ledger (`ns.db.purses[firstWord] = { name, copper, at, src }`) is written ONLY by `GetMoney` on the
+  character being played: an unreadable purse writes nothing (never a 0c row) and a toon never played
+  is absent. [2] a fresh db with Syndicator installed and three toons it knows shows `no readings
+  yet`; logging in as Brinwen with 17g 28s adds ONE live entry and the account total is 17g 28s, not
+  the addon's 9,000g. [3] a second character is a second entry (their sum), and no alt is invented.
+  [4] the three triggers: the sample tick (before its rate gate, so a refused row still records the
+  purse), PLAYER_MONEY, and a PURE read everywhere else -- a draw never invents or refreshes a
+  reading. [5] the age is honest: a 3-day-old reading says `as of 3d ago`, the toon you are on says
+  `live`, and the formatter is 3d/5h/12m/40s. [6] with Syndicator absent the addon loads, the page
+  works, nothing reaches for a missing API (`missing-api calls` stays 0) and the item hints degrade
+  to "off". [7] the item/inventory hints still answer THROUGH Syndicator (`Synd.Held`/`Synd.Short`)
+  -- that feature was deliberately left alone. [8] a history row written before this card keeps its
+  per-character split, so old hours still stack. [9] the card's grep: no shipped file calls
+  `GetByCharacterFullName`, and the gold module names neither reader.
+  `python tools/harness/mutate-goldledger.py` proves it: 5 mutants (a Syndicator call back in the
+  gold path, a zero entry for an unreadable purse, the bucket dropping `per`, the empty state as an
+  error, a stale reading with no age), all caught.
 - fengari runs 5.3, WoW runs 5.1: number formatting differs (`100` vs `100.0`), so UI text must
   not rely on `tostring(float)`.

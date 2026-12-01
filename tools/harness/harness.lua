@@ -412,6 +412,33 @@ local function run(files)
     check("modules wired", type(ns.Scan) == "table" and type(ns.Judge) == "table"
         and type(ns.Mail) == "table" and type(ns.Alts) == "table")
 
+    -- QM-062/QM-066: the release invariant. The deploy script reads
+    -- `## Version:` out of the toc; the addon prints `ns.version` in its own
+    -- header and version chip. Those two drifting apart is the hazard, and a
+    -- literal version string here was a red gate on every release AFTER the one
+    -- that shipped it (0.26.3 froze it, 0.26.4 failed it). So the check is the
+    -- AGREEMENT, never a snapshot -- and it lives here, in the suite that
+    -- protects the tree, not in a feature suite (QM-066 deleted the gold
+    -- transfer suite this check used to ride in).
+    do
+        local function srcText(name)
+            for _, f in ipairs(type(SRC_TEXT) == "table" and SRC_TEXT or {}) do
+                if f.name == name then return f.code end
+            end
+        end
+        local toc = srcText("Facteur.toc") or ""
+        local tocVersion = toc:match("## Version:%s*([^\r\n]*)")
+        tocVersion = tocVersion and tocVersion:match("^%s*(.-)%s*$") or nil
+        local function semver(v)
+            return type(v) == "string" and v:match("^%d+%.%d+%.%d+$") ~= nil
+        end
+        check("the toc states a version that parses as x.y.z", semver(tocVersion), tostring(tocVersion))
+        check("...and ns.version parses as x.y.z too", semver(ns.version), tostring(ns.version))
+        check("toc and ns.version agree (the deploy reads one, the addon prints the other)",
+            tocVersion ~= nil and tocVersion == ns.version,
+            ("toc=%s core=%s"):format(tostring(tocVersion), tostring(ns.version)))
+    end
+
     -- Roles. QM-031: the bank alt is the only role the page offers, and a
     -- profession key must be REFUSED (Alts:Set gates on Professions.ROLES), not
     -- quietly stored for some future reader.

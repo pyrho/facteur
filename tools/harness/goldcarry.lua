@@ -11,7 +11,7 @@
 --       the most recent total (`carried`); a bucket BEFORE the first reading has
 --       no total at all. No carried point ever precedes the first reading, the
 --       series is account-wide (one total per point), and a carried point keeps
---       the row it repeats (`per`, `known`, `inTransit`, `chars`, `sampleT`).
+--       the row it repeats (`per`, `known`, `credit`, `chars`, `sampleT`).
 --   [2] The edges: no history, one reading, two rows in the same clock hour, a
 --       reading outside the window is NOT a carry origin, `all` opens at the
 --       oldest reading, and Series writes nothing to the saved db.
@@ -154,24 +154,19 @@ local DAY, HOUR = 86400, 3600
 local T0 = math.floor(1796000000 / HOUR) * HOUR      -- an hour boundary
 local clock = T0
 
-local function keysOf(t)
-    local list = {}
-    for k in pairs(t or {}) do list[#list + 1] = k end
-    table.sort(list)
-    return list
-end
-
-local function plantSyndicator(characters)
-    local data = { Characters = {} }
-    for fullName, money in pairs(characters or {}) do
-        data.Characters[fullName] = { money = money }
+--- QM-067: the purses a real account already holds, written into the saved
+--- ledger in the shape Gold.PurseRead leaves behind (one entry per toon, keyed
+--- by the first word of its name). Seeded AFTER the addon loads.
+local function seedPurses(ns, purses)
+    ns.db.purses = ns.db.purses or {}
+    for fullName, copper in pairs(purses or {}) do
+        local short = type(fullName) == "string" and (fullName:match("^([^%-]+)") or fullName) or ""
+        local key = short ~= "" and short:lower() or nil
+        if key then
+            ns.db.purses[key] = { name = short, copper = copper, at = clock, src = "live" }
+        end
     end
-    override("SYNDICATOR_DATA", data)
-    override("Syndicator", { API = {
-        GetAllCharacters = function() return keysOf(data.Characters) end,
-        GetByCharacterFullName = function(name) return data.Characters[name] end,
-    } })
-    return data
+    return ns.db.purses
 end
 
 local function world(files, purses)
@@ -187,7 +182,6 @@ local function world(files, purses)
         if unit == "player" then return "Amelia", "" end
         return nil
     end)
-    plantSyndicator(purses or { ["Amelia-Forever"] = 100000, ["Brinwen-Forever"] = 40000 })
     local tip = _G.GameTooltip
     local tipCount = 0
     rawset(tip, "__children", {})
@@ -212,7 +206,9 @@ local function world(files, purses)
     end)
     rawset(tip, "Show", function() end)
     rawset(tip, "Hide", function() end)
-    return loadFresh(files)
+    local ns = loadFresh(files)
+    seedPurses(ns, purses or { ["Amelia-Forever"] = 100000, ["Brinwen-Forever"] = 40000 })
+    return ns
 end
 
 -- ------------------------------------------------------------------ fixtures
@@ -414,8 +410,8 @@ do
         at11.sampleT == T0 - 8 * HOUR and at13.sampleT == T0 - 8 * HOUR
         and at15.sampleT == T0 - 4 * HOUR and at10.sampleT == T0 - 8 * HOUR,
         tostring(at11.sampleT) .. "/" .. tostring(T0 - 8 * HOUR))
-    check("[1] a carried point keeps the reading's own numbers (known + inTransit + per)",
-        at11.known == nil and at11.inTransit == nil, "no split on this fixture")
+    check("[1] a carried point keeps the reading's own numbers (known + credit + per)",
+        at11.known == nil and at11.credit == nil, "no split on this fixture")
     local carried, points = G.SeriesInfo("7d", T0)
     check("[1] SeriesInfo counts the same grid (7 carried of 169)",
         carried == 7 and points == 169, carried .. "/" .. points)

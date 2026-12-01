@@ -742,9 +742,11 @@ local function GoldGraphLine()
     return { line }, ("samples=%d oldest=%s ago"):format(n, n > 0 and ago(hist[1]) or "-")
 end
 
---- QM-046: where the gold amounts come from. One line: the source and how
---- many characters it answered for. QM-050: characters are the whole account.
---- READ-ONLY: Gold.Snapshot only reads Syndicator and the purse.
+--- QM-067: where the gold amounts come from -- Facteur's own purse ledger -- and
+--- how many characters it holds copper for. `known` is the purses alone, so the
+--- credit on the next line is never mistaken for a purse.
+--- QM-050: characters are the whole account.
+--- READ-ONLY: Gold.Snapshot only reads the ledger and this character's purse.
 local function GoldSource()
     local snap = {}
     if type(ns.Gold) == "table" and type(ns.Gold.Snapshot) == "function" then
@@ -752,16 +754,23 @@ local function GoldSource()
         if okS and type(got) == "table" then snap = got end
     end
     local source = T(snap.source or "off")
-    local line = ("source=%s toons=%d"):format(source, Floor(snap.chars))
-    -- QM-060: the transfer ledger on its own line -- an entry that never clears
-    -- locally (a mail that came back, a toon deleted) must be visible instead of
-    -- quietly inflating the account total for a month.
-    local transfers = "transfers: module missing"
-    if type(ns.Transfers) == "table" and type(ns.Transfers.Line) == "function" then
-        local okT, text = Quiet(ns.Transfers.Line)
-        transfers = okT and T(text) or "transfers: <line failed>"
+    local known = tonumber(snap.known) or 0
+    local knownText = tostring(known)
+    if type(ns.Gold) == "table" and type(ns.Gold.Coin) == "function" then
+        local okK, text = Quiet(ns.Gold.Coin, known)
+        if okK and type(text) == "string" then knownText = text end
     end
-    return { line, transfers }, line
+    local line = ("source=%s toons=%d known=%s"):format(source, Floor(snap.chars), knownText)
+    -- QM-066: the optimistic credit on its own line -- money the account mailed
+    -- to one of its own toons and has not read back yet. It is part of the
+    -- account total, so the line must say how much of that number is optimism
+    -- instead of leaving it to be discovered.
+    local credits = "credit: module missing"
+    if type(ns.Credits) == "table" and type(ns.Credits.Line) == "function" then
+        local okC, text = Quiet(ns.Credits.Line)
+        credits = okC and T(text, 120) or "credit: <line failed>"
+    end
+    return { line, credits }, line
 end
 
 local SECTIONS = {

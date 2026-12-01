@@ -12,7 +12,7 @@ const files = [
   'Data/Prices.lua',
   'Logic/Alts.lua',
   'Logic/Gold.lua',
-  'Logic/Transfers.lua',
+  'Logic/Credits.lua',
   'Logic/Scan.lua',
   'Logic/Disenchant.lua',
   'Logic/Judge.lua',

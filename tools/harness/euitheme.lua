@@ -604,18 +604,13 @@ local function run(files)
         local NOW = 1796000000
         override("time", function() return NOW end)
         override("GetMoney", function() return 400000 end)
-        override("SYNDICATOR_DATA", { Characters = {} })
-        local syncData = _G.SYNDICATOR_DATA
-        local function putChar(full, money) syncData.Characters[full] = { money = money } end
-        putChar("Nocturne-Forever", 400000)      -- you, read live
-        putChar("Bram-Forever", 900000)
-        putChar("Cora-Forever", 120000)
-        override("Syndicator", { API = {
-            GetAllCharacters = function()
-                return { "Bram-Forever", "Cora-Forever", "Nocturne-Forever" }
-            end,
-            GetByCharacterFullName = function(n) return syncData.Characters[n] end,
-        } })
+        -- QM-067: the amounts are Facteur's own purse ledger now. Nocturne is the
+        -- character being played (read live here), the other two are readings.
+        ns.db.purses = {
+            bram = { name = "Bram", copper = 900000, at = NOW - 3600, src = "live" },
+            cora = { name = "Cora", copper = 120000, at = NOW - 3600, src = "live" },
+        }
+        ns.Gold.PurseRead(NOW)
         local rampPer = { Bram = 900000, Nocturne = 400000, Cora = 120000 }
         ns.db.goldHistory = {
             { t = NOW - 3600, total = 1420000, chars = 3, per = rampPer },

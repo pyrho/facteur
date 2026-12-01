@@ -257,15 +257,26 @@ local function run(files)
         ns.Gold.ParseMoney("150s"))
     check("junk money rejected", ns.Gold.ParseMoney("lots") == nil)
 
-    -- QM-046: there is no per-toon ledger any more -- gold amounts come from
-    -- Syndicator, and with it absent there is no amount at all (not a guess).
-    check("no gold ledger: the module keeps no amount of its own",
-        ns.Gold.Record == nil and ns.Gold.Ledger == nil,
+    -- QM-067: gold amounts are Facteur's OWN purse ledger now (one live read for
+    -- the character you are on, refreshed on every snapshot). A toon that has
+    -- never been read is absent -- not 0, not an error.
+    check("the purse ledger is the only amount (no QM-046-era names back)",
+        ns.Gold.Record == nil and ns.Gold.Ledger == nil and type(ns.Gold.Purse) == "function",
         tostring(ns.Gold.Record) .. "/" .. tostring(ns.Gold.Ledger))
+    ns.Gold.PurseRead()
     local snap = ns.Gold.Snapshot()
-    check("no source, no amount: Snapshot says so instead of guessing",
-        snap.ok == false and snap.source == "off" and snap.total == 0
-        and next(snap.per) == nil, tostring(snap.source) .. "/" .. tostring(snap.total))
+    check("the live purse is the reading: one character, 250g, source ledger",
+        snap.ok == true and snap.source == "ledger" and snap.total == 2500000
+        and snap.per["Nocturne"] == 2500000 and snap.chars == 1,
+        tostring(snap.source) .. "/" .. tostring(snap.total))
+    _G.GetMoney = nil
+    ns.db.purses = {}
+    local noRead = ns.Gold.Snapshot()
+    check("no readings and no purse: Snapshot says so instead of guessing",
+        noRead.ok == false and noRead.source == "off" and noRead.total == 0
+        and next(noRead.per) == nil, tostring(noRead.source) .. "/" .. tostring(noRead.total))
+    _G.GetMoney = function() return 2500000 end          -- 250g
+    ns.Gold.PurseRead()                                   -- the ledger holds it again
 
     check("keep amount saved", ns.Gold.SetKeep("100") == 1000000, tostring(ns.db.goldKeep))
     local excess, carried, keep = ns.Gold.Excess()

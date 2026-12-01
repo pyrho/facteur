@@ -16,13 +16,13 @@
 -- QM-039: a bar is a STACK of one segment per character (GoldGraph.Stack), in
 -- alphabetical order so a toon's shade never moves, and the details section
 -- under the plot lists every character: swatch, name, gold, share of the
--- account, provenance. QM-046: every amount here comes from Syndicator
--- (ns.Gold.Snapshot reads it fresh on each draw, the logged-in character from
--- a live GetMoney()); QM keeps no purse of its own, so a row can only ever
--- show what the source says now. With Syndicator absent the page says
--- "gold needs Syndicator" and draws no chart and no numbers at all. QM-050:
--- the characters ARE the account -- no account-bank row, no account-bank figure,
--- because Forever has none.
+-- account, provenance. QM-067: every amount comes from Facteur's own purse
+-- ledger (ns.Gold.Snapshot reads it on each draw and refreshes the character
+-- you are on from GetMoney()); no other addon is consulted for gold, so a row
+-- can only ever show a reading Facteur actually took. A purse that is not the
+-- toon you are on says its age (`as of 2d ago`) instead of pretending to be
+-- live. QM-050: the characters ARE the account -- no account-bank row, no
+-- account-bank figure, because Forever has none.
 --
 -- Same shape as UI/Vendor.lua and UI/DebugMenu.lua: its own event frame and NO
 -- hunk in UI/Main.lua (so no upvalue risk there). It redraws when the tab is
@@ -73,14 +73,12 @@
 -- still readable while hovered, and the tooltip chips keep the base colour
 -- (TipRows never reads the hover state).
 --
--- QM-060: a transfer between your own characters is not a loss. The bucket's
--- total already carries the money in transit (Gold.Sample adds it), so the
--- solid stack is the purses and a hollow CAP sits on top of it for the copper
--- that has left one purse and not landed in another yet -- accent at alpha .10
--- with a 1px accent outline, one accent wash plus a 1px top rule when the cap
--- would be under 4px tall. The footer's account line says the number in words
--- ("account 21g 77s (incl. 14g 50s in transit)") and the cap's tooltip names the
--- destination. It is not a character: no segment, no swatch, no legend entry.
+-- QM-066: money mailed between your own characters is a CREDIT to the
+-- destination, not a loss: the bucket's total already carries it (Gold.Sample
+-- writes Gold.Snapshot's total), so the bar is the same stack, slightly taller,
+-- and the credited character's details row names the mail. Nothing is drawn for
+-- it -- no cap, no separate band, no legend entry -- because the money is
+-- already counted where it is going.
 --
 -- CreateFrame is a global, not a frame method.
 
@@ -143,11 +141,6 @@ local DASH_ON, DASH_OFF = 2, 3
 local DASH_PITCH = DASH_ON + DASH_OFF
 local DASH_COUNT = math.ceil(PLOT_W / DASH_PITCH)
 local TARGET_FLIP = 12               -- px: closer than this to an edge, the label flips
--- QM-060: the in-transit cap. Under CAP_MIN_H px an outline is four textures of
--- noise, so the cap becomes one accent wash plus a 1px rule on its top edge.
-local CAP_MIN_H = 4
-local CAP_FILL_ALPHA = 0.10          -- the outline branch's barely-there fill
-local CAP_SOLID_ALPHA = 0.22         -- the sub-4px branch's wash
 
 GoldGraph.DASH_ON, GoldGraph.DASH_OFF = DASH_ON, DASH_OFF
 GoldGraph.DASH_PITCH = DASH_PITCH
@@ -163,9 +156,6 @@ GoldGraph.FOOT_H = FOOT_H
 GoldGraph.DET_H = DET_H
 GoldGraph.DET_NOTE_H = DET_NOTE_H
 GoldGraph.MIN_BAR_H = MIN_BAR_H
--- QM-060: the cap's geometry, pinned by the suite (both height branches).
-GoldGraph.CAP_MIN_H = CAP_MIN_H
-GoldGraph.CAP_FILL_ALPHA, GoldGraph.CAP_SOLID_ALPHA = CAP_FILL_ALPHA, CAP_SOLID_ALPHA
 GoldGraph.SLOT_MIN, GoldGraph.SLOT_MAX = SLOT_MIN, SLOT_MAX
 GoldGraph.CHIP_W, GoldGraph.CHIP_GAP = CHIP_W, CHIP_GAP
 GoldGraph.TARGET_W = TARGET_W
@@ -329,9 +319,8 @@ function GoldGraph.HasSample(bar)
 end
 
 --- Where one value sits in px above the plot's baseline, from ONE floor/ceiling
---- pair (`minH` is the sliver a value on the floor still gets). Heights uses it
---- for a whole series and QM-060 uses it for the solid part of a bar whose top is
---- money in transit, so the stack and its cap are measured by the same formula.
+--- pair (`minH` is the sliver a value on the floor still gets). Heights measures
+--- every bar with it, so the stack and the axis can never disagree.
 function GoldGraph.HeightOf(value, floor, ceiling, plotH, minH)
     plotH = tonumber(plotH) or PLOT_H
     minH = tonumber(minH) or MIN_BAR_H
@@ -401,35 +390,6 @@ function GoldGraph.TipText(bar)
         more = ("closing value of %d samples"):format(samples)
     end
     return line, more
-end
-
---- QM-060: the cap's one line -- "in transit · 14g 50s → Amelia Bankerson". The
---- destination is named only when the ledger's open set is exactly this
---- bucket's amount: an older bucket keeps the bare number rather than borrowing
---- today's names. nil when the bucket carries nothing in transit.
-function GoldGraph.TransitText(bar)
-    if type(bar) ~= "table" then return nil end
-    local transit = tonumber(bar.inTransit) or 0
-    -- a settled transfer is not in transit any more (see Paint): the tooltip
-    -- follows the same clip, so the line never outlives the cap
-    local live = 0
-    if type(ns.Gold.InTransit) == "function" then
-        local okT, v = pcall(ns.Gold.InTransit)
-        if okT then live = math.max(0, math.floor(tonumber(v) or 0)) end
-    end
-    if transit > live then transit = live end
-    if transit <= 0 then return nil end
-    local names, total
-    local transfers = ns.Transfers
-    if type(transfers) == "table" and type(transfers.Destinations) == "function" then
-        local ok, list, sum = pcall(transfers.Destinations)
-        if ok then names, total = list, tonumber(sum) end
-    end
-    local tail = ""
-    if type(names) == "table" and #names > 0 and total == transit then
-        tail = " → " .. table.concat(names, ", ")
-    end
-    return ("in transit · %s%s"):format(ns.Gold.Coin(transit), tail)
 end
 
 --- The footer: "min X · max Y · avg Z · N samples".
@@ -805,12 +765,18 @@ function GoldGraph.TipRows(bar, model)
     return rows
 end
 
---- The details section's rows: one per character of the CURRENT Syndicator
---- snapshot. Richest first, with the share of the account and where that
---- number came from (`live` = this character's own purse, read with
---- GetMoney(); otherwise Syndicator's record). QM-050: nothing but characters
---- -- the account total is exactly the sum of these rows.
---- Returns rows ({ name, copper, share, live }), the account total.
+--- The details section's rows: one per character in the purse ledger, richest
+--- first, with the share of the account and where that number came from:
+--- `live` for the character you are on (its purse was just read with
+--- GetMoney()), `as of <age> ago` for every other reading (QM-067 -- a purse is
+--- a reading, and the row says when it was taken). QM-050: nothing but
+--- characters -- the account total is exactly the sum of these rows.
+--- QM-066: a row that owns an optimistic credit counts the credit as part of
+--- its number (`copper` stays the purse that was actually read; `credit` is the
+--- mail the account believes arrived, and `value` is the two added). The rows
+--- still sum to the account total -- that is the point of putting the credit on
+--- the row instead of over the bar.
+--- Returns rows ({ name, copper, credit, value, share, live, at }), the account total.
 function GoldGraph.DetailRows(model)
     model = type(model) == "table" and model or {}
     local snap = type(model.snapshot) == "table" and model.snapshot or {}
@@ -818,50 +784,84 @@ function GoldGraph.DetailRows(model)
     for _, row in ipairs(type(snap.rows) == "table" and snap.rows or {}) do
         local copper = tonumber(row.copper)
         if type(row.name) == "string" and row.name ~= "" and copper then
-            list[#list + 1] = { name = row.name, copper = copper, live = row.live and true or false }
-            total = total + copper
+            local credit = math.max(0, math.floor(tonumber(row.credit) or 0))
+            list[#list + 1] = {
+                name = row.name, copper = copper, credit = credit,
+                value = copper + credit, live = row.live and true or false,
+                at = tonumber(row.at),
+            }
+            total = total + copper + credit
         end
     end
     table.sort(list, function(a, b)
-        if a.copper == b.copper then
+        if a.value == b.value then
             local la, lb = a.name:lower(), b.name:lower()
             if la == lb then return a.name < b.name end
             return la < lb
         end
-        return a.copper > b.copper
+        return a.value > b.value
     end)
     for i, entry in ipairs(list) do
         list[i] = {
-            name = entry.name, copper = entry.copper, live = entry.live,
-            share = total > 0 and (entry.copper / total * 100) or 0,
+            name = entry.name, copper = entry.copper, credit = entry.credit,
+            value = entry.value, live = entry.live, at = entry.at,
+            share = total > 0 and (entry.value / total * 100) or 0,
         }
     end
     return list, total
 end
 
---- The details summary line: "account 1,734g 56s · 30 samples · 7d · as of
---- Syndicator". The provenance is part of the line on purpose (QM-046): the
---- reader never has to guess whose numbers these are.
+--- The details summary line: "account 1,734g 56s · 30 samples · 7d · your own
+--- readings". QM-067: the provenance is Facteur's own purse ledger, and it says
+--- so -- the reader never has to guess whose numbers these are.
+--- QM-066: `total` is already the account total (the rows carry their own
+--- credits), so nothing is added here and no "incl." suffix is needed -- the
+--- credited row says so in its own provenance column.
 function GoldGraph.SummaryText(model, total)
     model = model or {}
     local n = tonumber(type(model.stats) == "table" and model.stats.count) or 0
-    -- QM-060: the account number is the purses PLUS the money in transit, and
-    -- the addition is spelled out instead of folded in -- the rows above stay
-    -- each character's own purse, so the difference has to be readable.
-    local transit = tonumber(model.inTransit) or 0
-    local money = ns.Gold.Coin((tonumber(total) or 0) + transit)
-    if transit > 0 then
-        money = ("%s (incl. %s in transit)"):format(money, ns.Gold.Coin(transit))
-    end
-    return ("account %s · %d sample%s · %s · as of Syndicator"):format(
+    local money = ns.Gold.Coin(tonumber(total) or 0)
+    return ("account %s · %d sample%s · %s · your own readings"):format(
         money, n, n == 1 and "" or "s", tostring(model.range or "all"))
 end
 
--- QM-046: the footnote says what is now true. There is no "last-known" age any
--- more (Syndicator's character record carries no per-money timestamp, and an
--- age QM made up would be a lie). QM-050: the account is the characters, so the
--- footnote names characters and nothing else.
-GoldGraph.NOTE = "figures from Syndicator; one row per character, summed."
+--- QM-067: how old one purse reading is, in the shortest honest form: "3d",
+--- "5h", "12m", "40s". The age is the whole point of the ledger -- a purse is
+--- a reading, and the row that shows it must not imply it is live. The
+--- formatter itself lives in Logic/Gold.lua so /fac gold and the page cannot
+--- word the same age two ways.
+function GoldGraph.Age(seconds)
+    if type(ns.Gold) == "table" and type(ns.Gold.Age) == "function" then
+        return ns.Gold.Age(seconds)
+    end
+    seconds = tonumber(seconds)
+    if not seconds then return nil end
+    if seconds < 0 then seconds = 0 end
+    if seconds < 60 then return ("%ds"):format(math.floor(seconds)) end
+    if seconds < 3600 then return ("%dm"):format(math.floor(seconds / 60)) end
+    if seconds < 86400 then return ("%dh"):format(math.floor(seconds / 3600)) end
+    return ("%dd"):format(math.floor(seconds / 86400))
+end
+
+--- QM-067: "as of 3d ago" for a purse that is not the character you are on.
+--- The toon being played never asks for this (its purse was read on the draw,
+--- so it is `live`), and a reading with no timestamp says so rather than
+--- guessing an age.
+function GoldGraph.AgeText(at, now)
+    if type(ns.Gold) == "table" and type(ns.Gold.AgeText) == "function" then
+        return ns.Gold.AgeText(at, now)
+    end
+    at = tonumber(at)
+    if not at then return "age unknown" end
+    now = tonumber(now) or ((type(time) == "function") and time() or 0)
+    local age = GoldGraph.Age(now - at)
+    return "as of " .. tostring(age or "?") .. " ago"
+end
+
+-- QM-067: the footnote says what is now true. Every number is a purse reading
+-- Facteur took itself; the age column on each row says when. QM-050: the
+-- account is the characters, so the footnote names characters and nothing else.
+GoldGraph.NOTE = "figures read from your own purses; one row per character, summed."
 -- QM-043: the legend has to say what the baseline tick means, or the reader
 -- reads a gap as broken spacing all over again. One short clause, same .41
 -- step, same 13px note row -- the footnote never grows.
@@ -869,14 +869,16 @@ GoldGraph.GAP_NOTE = "· a dash marks a period with no sample."
 GoldGraph.FULL_NOTE = GoldGraph.NOTE .. " " .. GoldGraph.GAP_NOTE
 GoldGraph.WINDOW_TITLE = "by character"
 GoldGraph.DET_MAX = DET_MAX
--- QM-046: no source, no numbers. The one state where the page refuses to draw
--- anything at all rather than show a QM-side guess.
-GoldGraph.NO_SYND_TEXT = "gold needs Syndicator"
-GoldGraph.NO_SYND_NOTE = "install and enable Syndicator - Facteur keeps no gold of its own."
-GoldGraph.NO_SOURCE_FOOTER = "no source"
+-- QM-067: an empty ledger is not an error and not a missing addon -- it is the
+-- honest state of an account Facteur has not seen a purse on yet. One plain
+-- line, no fix-it instruction beyond "log in", no throw.
+GoldGraph.NO_READINGS_TEXT = "no readings yet"
+GoldGraph.NO_READINGS_NOTE = "log in on a character and Facteur reads its purse - no other addon needed."
+GoldGraph.NO_SOURCE_FOOTER = "no readings yet"
 
 --- Everything one draw needs, from the saved history for the series and from
---- Syndicator for the account as it stands now. Never throws on an empty model.
+--- the purse ledger for the account as it stands now. Never throws on an empty
+--- model.
 function GoldGraph.Model(range, now)
     now = tonumber(now) or ((type(time) == "function") and time() or 0)
     local rows, stats = ns.Gold.History(range, now)
@@ -932,14 +934,11 @@ function GoldGraph.Model(range, now)
     -- POSITION in the stack (purse order), resolved per draw by SegColor from
     -- the live accent -- so a theme change repaints without a rebuild and the
     -- chart never keeps a stale palette.
-    -- QM-060: money the account has mailed to itself and not collected. The
-    -- header number and the details summary carry it; the per-character rows do
-    -- not (each purse is still exactly what the source says).
-    local inTransit = 0
-    if type(ns.Gold.InTransit) == "function" then
-        local okT, v = pcall(ns.Gold.InTransit)
-        if okT then inTransit = math.max(0, math.floor(tonumber(v) or 0)) end
-    end
+    -- QM-066: the account total already includes the optimistic per-toon credit
+    -- (Gold.Snapshot's `total`); `known` and `credit` are the split, so a header
+    -- or a debug line can say how much of the number is a purse and how much is
+    -- a mail the account believes arrived. Nothing is drawn for it: the stack is
+    -- the characters, and a credit belongs to one of them.
     -- QM-063: the time-to-target projection, computed from THIS range's series
     -- on every draw -- a range click, a new sample or a re-scale all come down
     -- to Paint, so nothing here is ever carried across ranges.
@@ -965,12 +964,13 @@ function GoldGraph.Model(range, now)
         targetOffChart = pinned,
         empty = stats.count < 2,
         now = now, span = ns.Gold.RANGES[range], at = {},
-        -- QM-060: `total` is the account as a reader understands it (purses plus
-        -- transit); `known` is the purses alone, exactly what Gold.Snapshot said.
+        -- QM-066: `total` is the account as the player reads it (purses plus the
+        -- optimistic credits); `known` is the purses alone, exactly what the
+        -- Snapshot summed, and `credit` is the difference.
         snapshot = snap, off = not snap.ok,
-        known = tonumber(snap.total) or 0,
-        inTransit = inTransit,
-        total = (tonumber(snap.total) or 0) + inTransit,
+        known = tonumber(snap.known) or 0,
+        credit = tonumber(snap.credit) or 0,
+        total = tonumber(snap.total) or 0,
     }
 end
 
@@ -1180,13 +1180,6 @@ local function BarAt(i)
             GameTooltip:AddLine(more, 0.6, 0.6, 0.65)
             n = n + 1
         end
-        -- QM-060: the cap explains itself on the same hover, with NO swatch: it
-        -- is money on its way, not a character with a share.
-        local transitLine = GoldGraph.TransitText(self.__bar)
-        if transitLine then
-            GameTooltip:AddLine(transitLine, 1, 1, 1)
-            n = n + 1
-        end
         -- QM-044: one line per character OF THIS SAMPLE -- chip, name, gold,
         -- share -- the chip painted from the SAME answer the segment got (a
         -- toon last seen outside the window is as cold in the tip as in the
@@ -1225,77 +1218,11 @@ local function SegAt(b, k)
     return tex
 end
 
---- QM-060: the in-transit cap's own frame inside bar `b`, made once and reused.
---- A frame rather than a loose pile of textures because the outline is the
---- file's existing border idiom -- Skin("Border", cap, ...), the same helper the
---- axis chips use -- and that helper hangs four 1px edges on a target. It never
---- takes the mouse (no EnableMouse), so a bar's own hover still owns the slot.
-local function CapAt(b)
-    local cap = b.cap
-    if cap then return cap end
-    local frame = CreateFrame("Frame", nil, b.hit)
-    cap = {
-        frame = frame,
-        fill = Solid(frame, "ARTWORK", 0, C.accent),
-        rule = Solid(frame, "OVERLAY", 1, C.accent),
-    }
-    cap.edges = Skin("Border", frame, C.accent, 1)
-    if type(cap.edges) ~= "table" then cap.edges = nil end
-    b.cap = cap
-    return cap
-end
-
-local function HideCap(b)
-    local cap = b.cap
-    if cap and cap.frame then cap.frame:Hide() end
-end
-
---- Draw the cap over bar `b` from `y` (the top of the solid stack) `height` px
---- tall, in the live accent (SegRamp()[1] IS the accent, at its own alpha).
---- Two shapes, one meaning:
----   height >= CAP_MIN_H  a hollow box: accent wash at .10 + the 1px outline
----   height <  CAP_MIN_H  four edges at 1px are noise, so: accent wash at .22
----                        and a single 1px accent rule along the top edge.
---- Returns true when something was drawn.
-local function DrawCap(b, y, height, slot)
-    if not b or not (height and height > 0) then return false end
-    local cap = CapAt(b)
-    local frame = cap.frame
-    frame:ClearAllPoints()
-    frame:SetPoint("BOTTOMLEFT", b.hit, "BOTTOMLEFT", 0, y)
-    frame:SetSize(math.max(1, slot - 1), height)
-    local accent = GoldGraph.SegRamp()[1]
-    local solid = height < CAP_MIN_H
-    ns.PaintTex(cap.fill, accent, solid and CAP_SOLID_ALPHA or CAP_FILL_ALPHA)
-    if solid then
-        if cap.edges then
-            for _, edge in ipairs(cap.edges) do edge:Hide() end
-        end
-        cap.rule:ClearAllPoints()
-        cap.rule:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
-        cap.rule:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
-        cap.rule:SetHeight(1)
-        ns.PaintTex(cap.rule, accent, accent[4] or 1)
-        cap.rule:Show()
-    else
-        cap.rule:Hide()
-        if cap.edges then
-            for _, edge in ipairs(cap.edges) do
-                ns.PaintTex(edge, accent, accent[4] or 1)
-                edge:Show()
-            end
-        end
-    end
-    frame:Show()
-    return true
-end
-GoldGraph.DrawCap = DrawCap
-
 --- QM-039: the details section -- one row per character (swatch · name · gold ·
 --- share of the account · provenance), then the summary line and the footnote.
 --- Reads the SAME model the bars do, so the swatch and the band are one colour.
---- QM-046: with no source (Syndicator absent) the section draws NO numbers at
---- all -- the page's own message is the whole state.
+--- QM-067: with no readings at all (an empty purse ledger) the section draws NO
+--- numbers at all -- the page's own message is the whole state.
 local function DrawDetails(model)
     local det = S.det
     if not det then return end
@@ -1331,13 +1258,27 @@ local function DrawDetails(model)
             r.swatch:Show()
             r.name:SetText(row.name)
             r.name:Show()
-            r.gold:SetText(ns.Gold.Coin(row.copper))
+            r.gold:SetText(ns.Gold.Coin(row.value or row.copper))
             r.gold:Show()
             r.share:SetText(("%.1f%%"):format(row.share))
             r.share:Show()
-            -- QM-046: where the number came from, never how old it is (the
-            -- Syndicator record carries no per-money timestamp).
-            r.seen:SetText(row.live and "live" or "syndicator")
+            -- QM-067: `live` only for the character you are on -- its purse was
+            -- read on THIS draw. Everyone else shows the age of their last
+            -- reading: a purse is a reading, and QM-046's "never an age" rule
+            -- existed only because the source had no timestamp to show.
+            -- QM-066: a row that owns an optimistic credit says so here, in the
+            -- same 150px column -- the row's number includes mail that has been
+            -- credited but not read back.
+            local from
+            if row.live then
+                from = "live"
+            else
+                from = GoldGraph.AgeText(row.at, model.now)
+            end
+            if (tonumber(row.credit) or 0) > 0 then
+                from = from .. " +" .. ns.Gold.Coin(row.credit) .. " mail"
+            end
+            r.seen:SetText(from)
             r.seen:Show()
         elseif overflow > 0 and i == shown + 1 then
             r.swatch:Hide()
@@ -1434,7 +1375,6 @@ local function Paint(model)
     local bars = model.bars
     local n = #bars
     S.draws = S.draws + 1
-    S.caps = 0
     S.model = model
 
     -- QM-048: the reference line draws before the branches below, so the empty,
@@ -1444,9 +1384,10 @@ local function Paint(model)
     -- model -- one draw path for the chart and its footnote.
     DrawProjection(model)
 
-    -- QM-046: the band carries Syndicator's live account total. With no source
-    -- it carries no number at all -- a 0 would read as an empty account, which
-    -- is exactly the kind of QM-side guess this card deleted.
+    -- QM-067: the band carries the account total from the purse ledger. With an
+    -- empty ledger it carries no number at all -- a 0 would read as an empty
+    -- account, which is exactly the kind of guess QM-046 deleted and QM-067
+    -- keeps out.
     S.current:SetText(model.off and "-" or ns.Gold.Coin(model.total or 0))
     S.footer:SetText(model.off and GoldGraph.NO_SOURCE_FOOTER or GoldGraph.FooterText(model.stats))
 
@@ -1497,10 +1438,11 @@ local function Paint(model)
     -- still sees who has what) -- and draw nothing at all with no source.
     DrawDetails(model)
 
-    -- QM-046: no Syndicator, no chart: one honest line instead of bars drawn
-    -- from a number QM would have had to remember.
+    -- QM-067: an empty ledger draws one honest line instead of a chart: there
+    -- is nothing to plot, nothing to sum, and nothing wrong -- Facteur has just
+    -- never seen a purse on this account yet.
     if model.off then
-        S.emptyFS:SetText(GoldGraph.NO_SYND_TEXT .. "\n" .. GoldGraph.NO_SYND_NOTE)
+        S.emptyFS:SetText(GoldGraph.NO_READINGS_TEXT .. "\n" .. GoldGraph.NO_READINGS_NOTE)
         S.emptyFS:Show()
         S.maxFS:SetText("")
         S.minFS:SetText("")
@@ -1549,29 +1491,13 @@ local function Paint(model)
         -- how the player reported it). A sample whose total is 0 is a different
         -- thing: it keeps its MIN_BAR_H sliver (GoldGraph.Stack, neutral step).
         local gap = not GoldGraph.HasSample(bars[i])
-        -- QM-060: a bucket that carries an open transfer has its height in two
-        -- parts: the solid stack is the purses (exactly what Stack draws) and
-        -- the cap above it is the money in transit, so stack + cap = the
-        -- bucket's total and the scale (built from that total) already carries
-        -- both -- the cap can never clip at the ceiling.
-        -- The cap is clipped by what the ledger holds NOW: once the destination's
-        -- purse has been read and covers the transfer, the money is no longer on
-        -- its way and no bucket keeps a ghost cap -- that bucket draws exactly as
-        -- it did before this card.
-        local rowTransit = tonumber(bars[i] and bars[i].inTransit) or 0
-        local transit = rowTransit
-        local live = tonumber(model.inTransit) or 0
-        if transit > live then transit = live end
-        local solidH = h
-        if transit > 0 and not gap then
-            local known = tonumber(bars[i].known)
-            if not known then known = (tonumber(bars[i].total) or 0) - transit end
-            solidH = GoldGraph.HeightOf(known, model.floor, model.ceiling, PLOT_H, MIN_BAR_H)
-            if solidH > h then solidH = h elseif solidH < 0 then solidH = 0 end
-        end
         -- QM-058: the bar is a stack, bottom-up, one band per character; the
         -- band's colour is its POSITION in that stack (1 = the accent).
-        local segs = gap and {} or GoldGraph.Stack(bars[i], solidH)
+        -- QM-066: the bar's height is the bucket's total, which already carries
+        -- its optimistic credit, and Stack scales the characters to the bar --
+        -- so a credited hour is the same stack, slightly taller, with no extra
+        -- mark. There is nothing to draw for money the account believes arrived.
+        local segs = gap and {} or GoldGraph.Stack(bars[i], h)
         local paint = {}
         for k, seg in ipairs(segs) do
             local tex = SegAt(b, k)
@@ -1626,13 +1552,6 @@ local function Paint(model)
             end
         end
         for k = hairShown + 1, #b.hair do b.hair[k]:Hide() end
-        -- QM-060: the cap over the solid stack. Only a bucket that carries an
-        -- open transfer gets one; every other bucket is drawn exactly as before.
-        local capShown = false
-        if not gap and transit > 0 and (h - solidH) > 0 then
-            capShown = DrawCap(b, solidH, h - solidH, slot)
-        end
-        if not capShown then HideCap(b) else S.caps = S.caps + 1 end
         if gap then
             -- QM-043 no-sample: a 2px tick on the baseline, the full slot width
             -- minus the 1px gutter, in the .41 white step. It is a MARK, not a
@@ -1659,9 +1578,9 @@ local function Paint(model)
 end
 
 function GoldGraph.Draw()
-    -- QM-046: nothing is remembered before a draw -- the model reads the source
-    -- (Gold.Snapshot) itself, so revealing the page shows Syndicator as it
-    -- stands right now.
+    -- QM-067: nothing is remembered before a draw -- the model reads the purse
+    -- ledger (Gold.Snapshot) itself, so revealing the page shows every purse as
+    -- it stands right now, with the character you are on read live.
     return Paint(GoldGraph.Model(S.range))
 end
 
@@ -1975,19 +1894,18 @@ function GoldGraph.Info()
         showTarget = GoldGraph.ShowTarget(),
         targetSwitch = S.targetChip ~= nil and S.targetChip:IsShown() or false,
         targetOffChart = S.model and S.model.targetOffChart or false,
-        -- QM-060: money in transit as the last draw saw it -- the copper, the
-        -- purses it sits on top of, and how many caps the plot actually drew.
-        inTransit = S.model and S.model.inTransit or 0,
+        -- QM-066: the optimistic credit as the last draw saw it -- copper the
+        -- account believes arrived in a mail, and the purses it sits on top of.
+        credit = S.model and S.model.credit or 0,
         known = S.model and S.model.known,
-        caps = S.caps or 0,
     }
 end
 
 -- ------------------------------------------------------- sampling + events
 
---- One sample. QM-046: Gold.Sample reads Syndicator itself, so no purse has to
---- be written anywhere first and the order of the event handlers no longer
---- matters.
+--- One sample. QM-067: Gold.Sample reads the purse ledger itself (and refreshes
+--- this character from GetMoney), so no purse has to be written anywhere first
+--- and the order of the event handlers no longer matters.
 function GoldGraph.Take()
     local ok, row, how = pcall(ns.Gold.Sample)
     if ok and row and S.frame and S.frame:IsShown() then pcall(GoldGraph.Draw) end
@@ -2009,40 +1927,41 @@ pcall(boot.RegisterEvent, boot, "MAIL_SEND_INFO_UPDATE")
 pcall(boot.RegisterEvent, boot, "MAIL_SHOW")
 pcall(boot.RegisterEvent, boot, "MAIL_CLOSED")
 
---- QM-060: remember the send page's money before the client resets it.
-local function StashTransfer()
-    local transfers = ns.Transfers
-    if type(transfers) == "table" and type(transfers.Stash) == "function" then
-        pcall(transfers.Stash)
+--- QM-066: remember the send page's money before the client resets it.
+local function StashCredit()
+    local credits = ns.Credits
+    if type(credits) == "table" and type(credits.Stash) == "function" then
+        pcall(credits.Stash)
     end
 end
-GoldGraph.StashTransfer = StashTransfer
--- QM-046: PLAYER_LOGOUT is NOT registered any more. It was there only to write
--- this character's purse into QM's ledger, and QM keeps no purse at all: the
--- next login reads Syndicator's record plus the live purse instead.
+GoldGraph.StashCredit = StashCredit
+-- QM-067: PLAYER_LOGOUT is NOT registered either, and needs no hook at all: a
+-- purse enters the ledger the moment it is read (Gold.PurseRead, from every
+-- snapshot -- login, PLAYER_MONEY, the sample tick), so there is nothing left
+-- to save at logout and no sample is appended by a logout.
 boot:SetScript("OnEvent", function(_, event)
-    -- QM-060: the mailbox is where a transfer is born. MAIL_SEND_INFO_UPDATE and
+    -- QM-066: the mailbox is where a credit is born. MAIL_SEND_INFO_UPDATE and
     -- the Send button's own click are the last moments the amount is readable;
     -- MAIL_SEND_SUCCESS is the event that says the money left the purse.
     if event == "MAIL_SEND_INFO_UPDATE" or event == "MAIL_CLOSED" then
-        StashTransfer()
+        StashCredit()
         return
     end
     if event == "MAIL_SHOW" then
-        local transfers = ns.Transfers
-        if type(transfers) == "table" and type(transfers.Arm) == "function" then
-            pcall(transfers.Arm)
+        local credits = ns.Credits
+        if type(credits) == "table" and type(credits.Arm) == "function" then
+            pcall(credits.Arm)
         end
-        StashTransfer()
+        StashCredit()
         return
     end
     if event == "MAIL_SEND_SUCCESS" then
-        local transfers = ns.Transfers
-        if type(transfers) == "table" and type(transfers.Capture) == "function" then
-            pcall(transfers.Capture)
-            -- QM-060: PLAYER_MONEY and this event race. If the purse sample landed
-            -- first it wrote the drop with no transit -- the fake cliff the player
-            -- reported. Rewrite that row in place now that the ledger knows.
+        local credits = ns.Credits
+        if type(credits) == "table" and type(credits.Capture) == "function" then
+            pcall(credits.Capture)
+            -- QM-066: PLAYER_MONEY and this event race. If the purse sample landed
+            -- first it wrote the drop with no credit -- the fake cliff the player
+            -- reported. Rewrite that row in place now that the credit is known.
             if type(ns.Gold.Refresh) == "function" then pcall(ns.Gold.Refresh) end
         end
         if S.frame and S.frame:IsShown() then pcall(GoldGraph.Draw) end

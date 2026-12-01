@@ -107,7 +107,9 @@ end
 --- The characters Facteur knows about, as plain names. Syndicator's own
 --- character list first (GetAllCharacters() returns "Name-NormalizedRealm"
 --- strings -- client proof: Syndicator's API/Main.lua:51), then the names the
---- addon already stores: remembered toons, role targets and the gold ledger.
+--- addon already stores: remembered toons and the bank alt. (The purse ledger is
+--- NOT read here: this answers "who might be short of this item", and a toon
+--- Syndicator lacks a record for counts as short anyway.)
 --- Read-only: one silent pcall, never a write into SYNDICATOR_* tables.
 --- Deduped on the first word, because ns.SameToon compares the first word.
 local function KnownNames()
