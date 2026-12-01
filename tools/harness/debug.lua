@@ -197,9 +197,20 @@ local function run(files)
         text = ok and text or ""
         local ordered, why = inOrder(text)
         check("[1] every section header, in the card's order", ordered, why)
-        local major, minor = tostring(ns.version):match("^(%d+)%.(%d+)")
-        check("[1] version is 0.12.0 or later (QM-006 bumped it from 0.11.0)",
-            tonumber(major) == 0 and tonumber(minor) >= 12, ns.version)
+        -- QM-062: a FLOOR, not a snapshot. The old form compared the parsed
+        -- major/minor to the literals 0 and 12, which would go red for a SHIP
+        -- that ever reaches 1.0.0 -- the same "the gate is red for shipping"
+        -- class this card removes. Rank the triple as a number (0.12.0 = 1200)
+        -- and compare against the baseline, so only a version that goes
+        -- BACKWARDS fails.
+        local function rank(v)
+            local a, b, c = tostring(v):match("^(%d+)%.(%d+)%.(%d+)")
+            if not a then return nil end
+            return tonumber(a) * 10000 + tonumber(b) * 100 + tonumber(c)
+        end
+        local vr = rank(ns.version)
+        check("[1] version is at or above the 0.12.0 baseline (a floor, not a snapshot)",
+            vr ~= nil and vr >= 1200, ns.version)
         check("[1] opens with the version header",
             text:sub(1, #("=== Facteur " .. ns.version .. " debug ===")) == "=== Facteur " .. ns.version .. " debug ===",
             text:match("^[^\n]*"))

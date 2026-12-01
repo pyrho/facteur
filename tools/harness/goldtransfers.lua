@@ -24,7 +24,9 @@
 --       bucket keeps a ghost cap.
 --   [7] /fac debug: the one transfers line, and the strangers it skipped.
 --   [8] wiring: the file is in the toc and in run.js, and it creates no frame of
---       its own (the events ride GoldGraph's boot frame).
+--       its own (the events ride GoldGraph's boot frame); the toc and
+--       ns.version AGREE and both parse x.y.z -- QM-062 replaced a frozen
+--       "ships 0.26.3" literal, which went red on every release after it.
 
 unpack = unpack or table.unpack
 
@@ -777,8 +779,30 @@ local function run(files)
             has(graph or "", 'RegisterEvent, boot, "MAIL_SEND_SUCCESS"')
             and has(graph or "", 'RegisterEvent, boot, "MAIL_SEND_INFO_UPDATE"')
             and has(graph or "", 'RegisterEvent, boot, "MAIL_SHOW"'), "missing event")
-        check("[8] the tree still ships 0.26.3 (no version bump on this card)",
-            has(toc or "", "## Version: 0.26.3"), (toc or ""):match("## Version: [^\r\n]*"))
+        -- QM-062: the version guard is the INVARIANT, not a snapshot. The deploy
+        -- script reads `## Version:` out of the toc; the addon prints
+        -- `ns.version` in its own header and version chip. Those two drifting
+        -- apart is the release hazard, and a literal string here was a red gate
+        -- on every release AFTER the one that shipped the suite (0.26.3 froze
+        -- it, 0.26.4 failed it). A card that bumps the version is review's
+        -- business, never a fixture's.
+        -- SWEEP (QM-062): a check whose expected value is a literal version string
+        -- has this same bug, so keep `grep -rn '"0\.2[0-9]\.' tools/harness/*.lua`
+        -- empty. The one survivor reviewed by hand is debug.lua's header floor,
+        -- which now ranks the triple as a number (a floor, not a snapshot).
+        local ns = world(files)
+        local tocVersion = (toc or ""):match("## Version:%s*([^\r\n]*)")
+        tocVersion = tocVersion and tocVersion:match("^%s*(.-)%s*$") or nil
+        local function semver(v)
+            return type(v) == "string" and v:match("^%d+%.%d+%.%d+$") ~= nil
+        end
+        check("[8] the toc states a version that parses as x.y.z",
+            semver(tocVersion), tostring(tocVersion))
+        check("[8] ...and ns.version parses as x.y.z too",
+            semver(ns.version), tostring(ns.version))
+        check("[8] toc and ns.version agree (the deploy reads one, the addon prints the other)",
+            tocVersion ~= nil and tocVersion == ns.version,
+            ("toc=%s core=%s"):format(tostring(tocVersion), tostring(ns.version)))
     end
 
     out(("%d passed, %d failure(s)"):format(passes, failures))

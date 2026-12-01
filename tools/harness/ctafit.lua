@@ -17,19 +17,45 @@
 -- was dropped. Polestar's labels clipped too: a client effect, not our layout.
 --
 -- What this suite pins:
---   [unit]  Skin.PhysPx(n) at 0.64 / 1.0 / 1.25 -- the card's own answers
+--   [unit]  Skin.PhysPx(n) at 0.5 / 0.64 / 0.75 / 1.0 / 1.25 -- the card's own
+--           answers. 0.5 and 0.75 are QM-062: the player tried both at
+--           3840x1600 before settling on 0.64, and the low end is where the
+--           OUTLINE pixels dominate a small label (7 px physical is 14 UI px
+--           at 0.5, plus one pixel above and below for the outline).
 --   [EUI]   every CTA width x every scale: the label owns the button's inner
 --           box, is justified MIDDLE, its ink is inside that box, the box stays
 --           inside the button in fill / hover / press, and its size * uiScale
 --           is a WHOLE number (the rasterisation rule)
 --   [plain] the same without EllesmereUI (template face, QM's size)
+--   [headroom] QM-062's own assertion, scale by scale: for every label that
+--           states a physical size, the box reserves the line box AND the
+--           outline pixels (box >= ceil(PhysPx(px)) + (outlined and 2 or 0))
+--           and the measured ink fits inside what is left once the outline is
+--           given back (ink <= box - (outlined and 2 or 0)); plus the case that
+--           says WHICH scales catch a box authored at 1.0 scale
 --   [fit]   the fit is MEASURED and every size it tries is one PHYSICAL pixel,
 --           so a string too wide steps down to the next whole pixel, a short
 --           one goes back to the top, and an oversized one stops at the floor
 --   [scale] a UI_SCALE_CHANGED moves the live scale AND re-applies the sizes the
 --           window already drew (the cvar is not read once and forgotten)
 --   [audit] every label the window builds carries a physical-pixel size, its
---           size * uiScale is whole, and none clips its ink
+--           size * uiScale is whole, none clips its ink, and every one of them
+--           carries the outline headroom its own face and scale need
+--   [pages] QM-061 round 2: the SETTINGS (22 strings) and VENDOR (7) pages --
+--           the ones the player also saw clipped -- state their sizes in
+--           physical pixels, their size * uiScale is whole, and any box they own
+--           holds its ink plus the outline
+--   [routing] the re-size path goes THROUGH Skin.Font (a raw SetFont there would
+--           skip the shadow read/restore a face swap needs), plus a stub that
+--           models the client DROPPING a shadow on SetFont, so the regression is
+--           observable at all
+--   [rule]  the outline box rule as PRODUCTION answers it, per scale:
+--           Skin.TextBox(outlined, 8) == ceil(PhysPx(8)) + PhysPx(2) and a plain
+--           face gets the line box and no more -- the +2 used to be a coincidence
+--           of the CTA's 30-unit padding and no mutant could drop it
+--   [scan]  static: no font-size literal in src/ is a half pixel (a .5 size is
+--           fractional at EVERY scale), and SetFont is called only at the two
+--           conversion choke points (Skin's face swap, Main.FitLabel's step-down)
 --
 -- The count widths are REAL: the fixture puts N distinct mailable stacks in the
 -- bags (the button states the number of stacks Fill will attach), so "FILL . 1",
@@ -318,25 +344,32 @@ end
 
 local DOT = "\194\183"   -- U+00B7, the CTA's separator
 
---- QM-061: the three scales the card names. 0.64 is the player's own
---- (WTF/Config.wtf: 3840x1600, useUiScale 1); 1.0 is a stock client; 1.25 is a
---- scaled-up one. The rule must hold at every one -- the sizes are divided by
---- the live scale, never pinned to one client.
-local SCALES = { 0.64, 1.0, 1.25 }
+--- QM-061 + QM-062: the five scales the suites must hold at. 0.64 is the
+--- player's own (WTF/Config.wtf: 3840x1600, useUiScale 1); he also tried 0.5 and
+--- 0.75 during the diagnosis, so those are pinned too -- at 0.5 a 7 px meta
+--- label is 14 UI px and the +2 of outline is what decides between a glyph and
+--- a fragment. 1.0 is a stock client; 1.25 is a scaled-up one. The rule must
+--- hold at every one -- the sizes are divided by the live scale, never pinned to
+--- one client.
+local SCALES = { 0.5, 0.64, 0.75, 1.0, 1.25 }
 
 --- The CTA's ink in the stub's metric model, per scale, DELIBERATELY re-pinned
---- for QM-061: ink = ceil(size) + 2 (EUI's OUTLINE) and the label is 8 PHYSICAL
---- px, so the UI-unit size is 8 / scale:
+--- for QM-061/062: ink = ceil(size) + 2 (EUI's OUTLINE) and the label is 8
+--- PHYSICAL px, so the UI-unit size is 8 / scale:
+---   0.5  -> 16.0 UI px -> ceil 16 + 2 = 18
 ---   0.64 -> 12.5 UI px -> ceil 13 + 2 = 15
+---   0.75 -> 10.67 UI px -> ceil 11 + 2 = 13
 ---   1.0  ->  8.0 UI px -> ceil  8 + 2 = 10
 ---   1.25 ->  6.4 UI px -> ceil  7 + 2 =  9
-local CTA_INK = { ["0.64"] = 15, ["1.0"] = 10, ["1.25"] = 9 }
+local CTA_INK = { ["0.5"] = 18, ["0.64"] = 15, ["0.75"] = 13, ["1.0"] = 10, ["1.25"] = 9 }
 
 --- A string length that does NOT fit at the top size and DOES at one physical
 --- pixel below it, per scale (the stub's width model is
 --- #text * (size * 0.55 + em * size) against the CTA's 118 px of label width).
---- 16 chars at 0.64 / 26 at 1.0 / 32 at 1.25 all land on 7 physical px.
-local MID_CHARS = { ["0.64"] = 16, ["1.0"] = 26, ["1.25"] = 32 }
+--- Measured, not guessed ([fit] probes the first length that steps down):
+--- n = 13 at 0.5, 16 at 0.64, 19 at 0.75, 25 at 1.0, 31 at 1.25 -- and every
+--- one of them lands on 7 physical px, which is why one number cannot be reused.
+local MID_CHARS = { ["0.5"] = 13, ["0.64"] = 16, ["0.75"] = 19, ["1.0"] = 25, ["1.25"] = 31 }
 
 --- The one measurement block every case runs: the drawn text is the control,
 --- then the box, the ink, the physical-pixel rule and the three states.
@@ -383,12 +416,58 @@ local function measureCase(tag, btn, expectedText, S)
     return ih, h, size
 end
 
+--- QM-062: the OUTLINE headroom, as one rule over a label the window really
+--- built. A label states its size in PHYSICAL pixels (`__qmPx`, Skin.TextPx);
+--- the client lays that out as a line box of ceil(px / uiScale) UI units and
+--- draws an OUTLINED face one pixel above and below it. So the box the label
+--- owns must reserve BOTH, and the ink the label measures must fit inside what
+--- is left once the outline pixels are given back:
+---
+---     box height      >= ceil(PhysPx(px)) + (outlined and 2 or 0)
+---     GetStringHeight <= box height     - (outlined and 2 or 0)
+---
+--- The second half is the one a bare `ink <= box` misses: a box that is exactly
+--- the ink has no room for the outline, and the bottom row of the glyph is what
+--- goes. At 0.5 a 7 px meta label is 14 UI px of line box plus 2 of outline -- 16
+--- units of box where a 1.0-scale client needed 9, which is why the low scales
+--- are in SCALES at all.
+---
+--- Returns a report table, or nil when the label states no physical size (the
+--- GOLD page keeps template sizes while QM-060 owns it -- that is counted, not
+--- silently skipped).
+local function headroom(fs, S)
+    local px = tonumber(rawget(fs, "__qmPx"))
+    if not px or px <= 0 then return nil end
+    local okFace, face, size, flags = pcall(fs.GetFont, fs)
+    size = okFace and (tonumber(size) or 0) or 0
+    local outlined = type(flags) == "string" and flags:find("OUTLINE", 1, true) ~= nil
+    local head = outlined and 2 or 0
+    -- ceil() of the physical rule: 8 / 0.64 is 12.5 -> a 13 UI px line box. The
+    -- epsilon keeps an exact integer (8 / 0.5) from rounding up on float noise.
+    local line = math.ceil(px / S - 1e-9)
+    local box = tonumber(fs:GetHeight()) or 0
+    local ink = tonumber(fs:GetStringHeight()) or 0
+    return {
+        px = px, head = head, outlined = outlined, line = line,
+        box = box, ink = ink, size = size,
+        -- the label is still wearing the size it states (a fitted-down string is
+        -- the [fit] block's business, not this rule's)
+        atStated = size > 0 and whole(size * S) and near(size * S, px),
+        boxOk = box >= line + head,
+        inkOk = box > 0 and ink <= box - head,
+        -- the ink the suite MEASURED carries the outline the face draws: a model
+        -- that dropped the +2 would otherwise certify every box as fitting.
+        inkRule = ink == math.ceil(size) + head,
+    }
+end
+
 -- ---------------------------------------------------------------------- RUN
 local function run(files)
     -- ================================================ [unit] the scale itself
-    -- The card's own answers: 8 physical px is 12.5 UI units at the player's
-    -- 0.64, 8 at a stock client, 6.4 at 1.25.
-    local UNIT = { ["0.64"] = 12.5, ["1.0"] = 8, ["1.25"] = 6.4 }
+    -- The card's own answers: 8 physical px is 16 UI units at the player's 0.5,
+    -- 12.5 at his 0.64, 10.67 at the 0.75 he also tried, 8 at a stock client,
+    -- 6.4 at 1.25.
+    local UNIT = { ["0.5"] = 16, ["0.64"] = 12.5, ["0.75"] = 10.666666666667, ["1.0"] = 8, ["1.25"] = 6.4 }
     for _, S in ipairs(SCALES) do
         local tag = tostring(S)
         local ns = world(files, 0, true, S)
@@ -511,7 +590,102 @@ local function run(files)
         end
     end
 
-    -- ======================================= the fit is measured, not assumed
+    -- ============================ [headroom] the OUTLINE pixels a label needs
+    -- QM-062's own assertion, at every scale, on the window the addon really
+    -- builds: the CTA is the one OUTLINED face (EUI's skin hands it the flag),
+    -- so it is where the +2 has to be reserved; a plain meta label of the same
+    -- window is the control that shows the rule is not "always +2".
+    for _, S in ipairs(SCALES) do
+        local tag = tostring(S)
+        local ns = world(files, 26, true, S)
+        local win = _G.FacteurFrame
+        local btn = findButton(win, function(t) return t:find("^FILL") ~= nil end)
+        check((("[headroom %s] the CTA label states its 8 physical px"):format(tag)),
+            btn ~= nil and tonumber(rawget(btn.label, "__qmPx")) == 8,
+            btn and tostring(rawget(btn.label, "__qmPx")))
+        if btn then
+            local r = headroom(btn.label, S)
+            check((("[headroom %s] the CTA wears the OUTLINED face the +2 is for"):format(tag)),
+                r ~= nil and r.outlined == true and r.head == 2, r and tostring(r.outlined))
+            check((("[headroom %s] the CTA box >= ceil(PhysPx(8)) + 2 = %d"):format(tag, r and (r.line + r.head) or 0)),
+                r ~= nil and r.boxOk,
+                r and ("box=%s need=%s"):format(tostring(r.box), tostring(r.line + r.head)))
+            check((("[headroom %s] ...and its ink <= box - 2 (the outline gets its pixels back)"):format(tag)),
+                r ~= nil and r.inkOk,
+                r and ("ink=%s box=%s"):format(tostring(r.ink), tostring(r.box)))
+            check((("[headroom %s] the ink the suite measured carries the outline (no model that drops it)"):format(tag)),
+                r ~= nil and r.inkRule,
+                r and ("ink=%s ceil(size)+2=%s"):format(tostring(r.ink), tostring(math.ceil(r.size) + 2)))
+        end
+        -- The control: a plain 7 px meta label of the SAME window at the SAME
+        -- scale. It reserves a line box and nothing more, so if the rule were
+        -- "always +2" this is the check that would say so.
+        local plain
+        walk(win, function(w)
+            if not plain and type(rawget(w, "label")) == "table" then
+                local r = headroom(w.label, S)
+                if r and r.px == 7 and not r.outlined then plain = r end
+            end
+        end)
+        check((("[headroom %s] a plain 7 px meta label needs 0 outline px (control)"):format(tag)),
+            plain ~= nil and plain.head == 0 and plain.boxOk and plain.inkOk,
+            plain and ("px=%s box=%s ink=%s"):format(tostring(plain.px), tostring(plain.box), tostring(plain.ink)))
+    end
+
+    -- ================= [headroom] WHICH scales catch a box authored at 1.0 scale
+    -- The card asked for the scales that catch a lost headroom, so the suite
+    -- models the case instead of asserting it in prose: a label whose box is
+    -- exactly the ink a 1.0-scale client needed (8 physical px -> ceil(8) + 2 =
+    -- 10 UI px). At 1.0 and above that box is still enough; below it the scale
+    -- made the line box taller than the box, so 0.5 / 0.64 / 0.75 must reject it.
+    -- That is the "it may pass at 1.0" in the card, made permanent.
+    do
+        local REJECT = { ["0.5"] = true, ["0.64"] = true, ["0.75"] = true }
+        for _, S in ipairs(SCALES) do
+            local tag = tostring(S)
+            local size = 8 / S
+            local line, head = math.ceil(size - 1e-9), 2
+            local short = {
+                __qmPx = 8,
+                GetFont = function() return "Fonts\\FAKE.TTF", size, "OUTLINE" end,
+                GetHeight = function() return 10 end,                    -- authored at 1.0
+                GetStringHeight = function() return line + head end,
+            }
+            local r = headroom(short, S)
+            check((("[headroom %s] a 10 UI px box authored at 1.0 is %s"):format(tag,
+                REJECT[tag] and "TOO SHORT at this scale" or "still enough at this scale")),
+                r ~= nil and r.boxOk == (not REJECT[tag]),
+                r and ("box=%s need=%s"):format(tostring(r.box), tostring(r.line + r.head)))
+            -- The two halves together: the box has to hold the ink (line + 2)
+            -- AND still leave the outline's own width free, so 2 * head above the
+            -- line box. That is what a label authored with real slack has -- the
+            -- real CTA clears it by 12 px at 0.5 (box 30, need 18).
+            local fitted = {
+                __qmPx = 8,
+                GetFont = function() return "Fonts\\FAKE.TTF", size, "OUTLINE" end,
+                GetHeight = function() return line + 2 * head end,       -- the scale's own
+                GetStringHeight = function() return line + head end,
+            }
+            local ok = headroom(fitted, S)
+            check((("[headroom %s] ...and the same label given the scale's headroom passes"):format(tag)),
+                ok ~= nil and ok.boxOk and ok.inkOk and ok.inkRule,
+                ok and ("box=%s ink=%s need=%s"):format(tostring(ok.box), tostring(ok.ink), tostring(line + 2 * head)))
+        end
+        -- The second half of the rule has to be able to say NO on its own: a box
+        -- that is exactly the ink keeps the outline outside the box.
+        local tight = {
+            __qmPx = 7,
+            GetFont = function() return "Fonts\\FAKE.TTF", 9, "OUTLINE" end,
+            GetHeight = function() return 11 end,                        -- ink = 9 + 2 = 11
+            GetStringHeight = function() return 11 end,
+        }
+        local t = headroom(tight, 1.0)
+        check("[headroom] a box that is exactly the ink is rejected (the outline has no room)",
+            t ~= nil and t.boxOk == true and t.inkOk == false,
+            t and ("box=%s ink=%s head=%d"):format(tostring(t.box), tostring(t.ink), t.head))
+    end
+
+
     -- QM-061: the fit walks WHOLE PHYSICAL PIXELS (the step is 1/uiScale), so
     -- every size it can leave behind still rasterises on a pixel boundary. The
     -- expected sizes below are deliberate re-pins: an oversized string stops at
@@ -613,6 +787,8 @@ local function run(files)
             foreignCount >= 1, foreignCount)
         local seen, converted, fractional, clipped, skipped = 0, 0, 0, 0, 0
         local badPx, badInk
+        local headChecked, badBox, badInkFit, badModel = 0, 0, 0, 0
+        local badHead
         -- Drive the player path that BUILDS the context menu (right-click a row):
         -- its rows are labels of their own, and a fixture that never right-clicks
         -- would audit a window that is missing them.
@@ -654,6 +830,19 @@ local function run(files)
                     clipped = clipped + 1
                     badInk = badInk or ((fs:GetText() or "?") .. (" inkH=%s/%s"):format(ih, h))
                 end
+                -- QM-062: the same label, against the outline headroom its own
+                -- face and this scale need. `h > ih` alone accepts a box that is
+                -- exactly the ink, which is one outline pixel short of a glyph.
+                local hr = headroom(fs, S)
+                if hr and hr.atStated then
+                    headChecked = headChecked + 1
+                    badHead = badHead or (("%q px=%s size=%s box=%s ink=%s head=%d")
+                        :format(fs:GetText() or "?", tostring(hr.px), tostring(hr.size),
+                            tostring(hr.box), tostring(hr.ink), hr.head))
+                    if not hr.boxOk then badBox = badBox + 1 end
+                    if not hr.inkOk then badInkFit = badInkFit + 1 end
+                    if not hr.inkRule then badModel = badModel + 1 end
+                end
             end
         end)
         check(("[audit %s] every label the window builds was inspected (positive control)"):format(tag),
@@ -663,11 +852,219 @@ local function run(files)
             ("%d of %d (%d gold-page)"):format(converted, seen - skipped, skipped))
         check(("[audit %s] every converted label's size * uiScale is a whole pixel"):format(tag),
             fractional == 0, badPx)
-        check(("[audit %s] no label with an explicit box clips its ink"):format(tag),
+        check((("[audit %s] no label with an explicit box clips its ink"):format(tag)),
             clipped == 0, badInk)
+        -- QM-062: the same walk, with the outline headroom in the rule.
+        check((("[audit %s] every label with a stated physical size got the headroom rule (positive control)"):format(tag)),
+            headChecked > 40, headChecked)
+        check((("[audit %s] every box >= ceil(PhysPx(px)) + (outlined and 2 or 0)"):format(tag)),
+            badBox == 0, ("%d short :: %s"):format(badBox, tostring(badHead)))
+        check((("[audit %s] every ink <= box - (outlined and 2 or 0)"):format(tag)),
+            badInkFit == 0, ("%d short :: %s"):format(badInkFit, tostring(badHead)))
+        check((("[audit %s] the ink measured on every label carries the outline (the +2 is in the model)"):format(tag)),
+            badModel == 0, ("%d off :: %s"):format(badModel, tostring(badHead)))
     end
 
-    out(("\n%d passed, %d failure(s)"):format(passes, failures))
+    -- ===================== [pages] the two pages the player reported clipping on
+    -- SETTINGS (22 strings) and VENDOR (7) handed their Blizzard template size
+    -- (10 / 12 UI px) straight to SetFont: 6.4 and 7.68 DEVICE px at the
+    -- player's 0.64 -- fractional, so the client dropped the bottom row. Both now
+    -- state their size in PHYSICAL pixels through the page's own FS() wrapper, so
+    -- the same rules are walked here. A page string usually owns no explicit box
+    -- (the client sizes it from its text), so the headroom rule is applied only
+    -- where a box exists, and the count of those is reported rather than assumed.
+    for _, S in ipairs(SCALES) do
+        local tag = tostring(S)
+        local ns = world(files, 8, true, S)
+        local okS = pcall(ns.Tabs.Select, "settings")
+        -- The panel is built by the client's own MERCHANT_SHOW, not by an entry
+        -- point we can call: fire the event the vendor boot frame listens for.
+        local okV = pcall(fireEvent, "MERCHANT_SHOW")
+        local sPage = rawget(_G, "FacteurSettings")
+        local vPage = rawget(_G, "FacteurVendorPanel")
+        check((("[pages %s] both pages build"):format(tag)),
+            okS and okV and type(sPage) == "table" and type(vPage) == "table",
+            ("settings=%s vendor=%s"):format(tostring(okS), tostring(okV)))
+        local seen, stated, frac, boxed = 0, 0, 0, 0
+        local headBad, inkBad, badPx, badStated = 0, 0, nil, nil
+        local function auditPage(root, name)
+            if type(root) ~= "table" then return end
+            walk(root, function(w)
+                if rawget(w, "__kind") ~= "FontString" then return end
+                if type(w.GetFont) ~= "function" then return end
+                local okF, face, size = pcall(w.GetFont, w)
+                if not okF or type(face) ~= "string" or face == "" then return end
+                seen = seen + 1
+                size = tonumber(size) or 0
+                local px = tonumber(rawget(w, "__qmPx"))
+                if px then stated = stated + 1 else
+                    badStated = badStated or ("%s %q size=%s"):format(name, tostring(w:GetText()), tostring(size))
+                end
+                if not whole(size * S) then
+                    frac = frac + 1
+                    badPx = badPx or ("%s %q size=%s -> %s device px"):format(name,
+                        tostring(w:GetText()), tostring(size), tostring(size * S))
+                end
+                local hr = headroom(w, S)
+                if hr and (tonumber(w:GetHeight()) or 0) > 0 then
+                    boxed = boxed + 1
+                    if not hr.boxOk then headBad = headBad + 1 end
+                    if not hr.inkOk then inkBad = inkBad + 1 end
+                end
+            end)
+        end
+        auditPage(sPage, "settings")
+        auditPage(vPage, "vendor")
+        out(("[pages %s] settings+vendor: %d strings, %d state a physical size, %d own a box")
+            :format(tag, seen, stated, boxed))
+        check((("[pages %s] both pages build labels (positive control)"):format(tag)), seen >= 20, seen)
+        check((("[pages %s] every page string states its size in PHYSICAL pixels"):format(tag)),
+            stated == seen, ("%d of %d :: %s"):format(stated, seen, tostring(badStated)))
+        check((("[pages %s] every page string's size * uiScale is a whole pixel"):format(tag)),
+            frac == 0, tostring(badPx))
+        check((("[pages %s] every page box that exists holds its ink plus the outline"):format(tag)),
+            headBad == 0 and inkBad == 0,
+            ("%d short box, %d short ink of %d boxed"):format(headBad, inkBad, boxed))
+    end
+
+    -- ============================ [routing] Skin.TextPx must go through Skin.Font
+    -- A raw SetFont in the re-size path would skip the shadow read/restore that
+    -- Skin.Font exists for (a face swap can drop a template's shadow and this
+    -- text sits on a near-black ground). Wrap the field and count the calls: the
+    -- re-size has to arrive through it.
+    for _, S in ipairs(SCALES) do
+        local tag = tostring(S)
+        local ns = world(files, 8, true, S)
+        local btn = findButton(_G.FacteurFrame, function(t) return t:find("^FILL") ~= nil end)
+        check((("[routing %s] the probe label exists"):format(tag)), btn ~= nil)
+        if btn then
+            local real = ns.Skin.Font
+            local calls = 0
+            ns.Skin.Font = function(fs, size, flags)
+                calls = calls + 1
+                return real(fs, size, flags)
+            end
+            ns.Skin.TextPx(btn.label, 9)
+            ns.Skin.Font = real
+            check((("[routing %s] Skin.TextPx re-sizes THROUGH Skin.Font"):format(tag)),
+                calls >= 1, calls)
+            check((("[routing %s] ...and leaves the physical 9 on the string"):format(tag)),
+                near((select(2, btn.label:GetFont())), 9 / S), tostring((select(2, btn.label:GetFont()))))
+        end
+    end
+
+    -- ...and the round trip a stub can finally see: model the client DROPPING a
+    -- string's shadow on SetFont, give the label one, re-size it, and demand the
+    -- shadow came back. Before this model existed nothing in the harness could
+    -- observe the regression at all.
+    do
+        local ns = world(files, 8, true, 0.64)
+        local btn = findButton(_G.FacteurFrame, function(t) return t:find("^FILL") ~= nil end)
+        check("[shadow] the probe label exists", btn ~= nil)
+        if btn then
+            local fs = btn.label
+            rawset(fs, "SetFont", function(self, p, sz, fl)
+                rawset(self, "__font", { p, tonumber(sz) or 12, fl or "" })
+                rawset(self, "__shadow", nil)          -- the client: a swap drops it
+            end)
+            rawset(fs, "GetShadowColor", function() return 0, 0, 0, 1 end)
+            rawset(fs, "GetShadowOffset", function() return 1, -1 end)
+            rawset(fs, "SetShadowColor", function(self, r, g, b, a)
+                local s = rawget(self, "__shadow") or {}
+                rawset(self, "__shadow", { r, g, b, a, s[5], s[6] })
+            end)
+            rawset(fs, "SetShadowOffset", function(self, x, y)
+                local s = rawget(self, "__shadow") or {}
+                rawset(self, "__shadow", { s[1], s[2], s[3], s[4], x, y })
+            end)
+            rawset(fs, "__shadow", { 0, 0, 0, 1, 1, -1 })
+            ns.Skin.TextPx(fs, 8)
+            local sh = rawget(fs, "__shadow")
+            check("[shadow] a re-size keeps the string's shadow (Skin.Font, not a raw SetFont)",
+                type(sh) == "table" and sh[5] == 1 and sh[6] == -1,
+                sh and ("offset=%s,%s"):format(tostring(sh[5]), tostring(sh[6])) or "shadow lost")
+            check("[shadow] ...and the string was really re-sized",
+                near((select(2, fs:GetFont())), 8 / 0.64), tostring((select(2, fs:GetFont()))))
+        end
+    end
+
+    -- ================== [rule] the OUTLINE box rule as PRODUCTION answers it
+    -- Round 2: the +2 used to be a coincidence of the CTA's 30-unit box, which
+    -- is why no mutant could "drop" it. It is now Skin.TextBox, and this pins its
+    -- arithmetic on the live labels: an OUTLINED string needs
+    -- ceil(PhysPx(px)) + PhysPx(2) UI units, a plain one exactly the line box.
+    for _, S in ipairs(SCALES) do
+        local tag = tostring(S)
+        local ns = world(files, 8, true, S)
+        local btn = findButton(_G.FacteurFrame, function(t) return t:find("^FILL") ~= nil end)
+        local plain
+        walk(_G.FacteurFrame, function(w)
+            local fs = rawget(w, "label")
+            if not plain and type(fs) == "table" and fs ~= (btn and btn.label) then
+                if not ns.Skin.Outlined(fs) then plain = fs end
+            end
+        end)
+        check((("[rule %s] the CTA is outlined and a plain control exists"):format(tag)),
+            btn ~= nil and plain ~= nil, tostring(plain ~= nil))
+        if btn and plain then
+            local line = math.ceil(8 / S - 1e-9)
+            local want = line + 2 / S
+            check((("[rule %s] Skin.TextBox(CTA, 8) is ceil(PhysPx(8)) + PhysPx(2) = %s"):format(tag, want)),
+                near(ns.Skin.TextBox(btn.label, 8), want), tostring(ns.Skin.TextBox(btn.label, 8)))
+            check((("[rule %s] ...the CTA is genuinely outlined (the +2 is asked for)"):format(tag)),
+                ns.Skin.Outlined(btn.label) == true, tostring(ns.Skin.Outlined(btn.label)))
+            check((("[rule %s] a PLAIN label's box is the line box and no more"):format(tag)),
+                near(ns.Skin.TextBox(plain, 8), line), tostring(ns.Skin.TextBox(plain, 8)))
+            check((("[rule %s] the CTA's own box clears the rule it states"):format(tag)),
+                (tonumber(btn.label:GetHeight()) or 0) >= ns.Skin.TextBox(btn.label, 8),
+                ("box=%s need=%s"):format(tostring(btn.label:GetHeight()), tostring(ns.Skin.TextBox(btn.label, 8))))
+        end
+    end
+
+    -- ============================================ [scan] the static guard (QM-061)
+    -- The card's own rule, checked on the shipped text so a future call site
+    -- cannot quietly reintroduce the clip:
+    --   1. no font SIZE literal is a half pixel (Polestar's nearest-0.5 bug: a
+    --      .5 size is fractional at EVERY uiScale, so no scale can save it);
+    --   2. SetFont is only called at the conversion choke points -- Skin's face
+    --      swap and Main.FitLabel's step-down, both of which divide by the live
+    --      scale -- so no page can hand the client a raw template size again.
+    do
+        local ALLOWED = { ["UI/Skin.lua"] = true, ["UI/Main.lua"] = true }
+        local half, choke, sites = {}, {}, 0
+        for _, f in ipairs(files) do
+            local i = 0
+            for line in (f.code .. "\n"):gmatch("([^\n]*)\n") do
+                i = i + 1
+                local code = line:gsub("%-%-.*$", "")
+                -- Any font-size literal on a line that sets a font: `12.5`,
+                -- `10.5`, `9.5` -- the half pixel that is fractional at every
+                -- scale. Checked as a literal anywhere on the call's line, since
+                -- the size is usually an expression (`tonumber(sz) or 12`).
+                local setsFont = code:find("SetFont%s*%(") or code:find("FontString%s*%(")
+                    or code:find("ActionFont%s*%(") or code:find("TextPx%s*%(")
+                if setsFont then
+                    local lit = code:match("[^%w_%.](%d+%.%d+)")
+                    if lit and lit:match("%.5$") then
+                        half[#half + 1] = f.name .. ":" .. i .. " " .. lit
+                    end
+                end
+                local szLit = code:match("[Ss]ize%s*=%s*(%d+%.%d+)")
+                if szLit and szLit:match("%.5$") then
+                    half[#half + 1] = f.name .. ":" .. i .. " size=" .. szLit
+                end
+                if code:find(":SetFont%(") then
+                    sites = sites + 1
+                    if not ALLOWED[f.name] then choke[#choke + 1] = f.name .. ":" .. i end
+                end
+            end
+        end
+        check("[scan] no font size literal in src/ is a half pixel", #half == 0, table.concat(half, " "))
+        check("[scan] SetFont is only called at the conversion choke points", #choke == 0, table.concat(choke, " "))
+        check("[scan] ...and there really are call sites (positive control)", sites >= 3, sites)
+    end
+
+    out((("\n%d passed, %d failure(s)"):format(passes, failures)))
     if failures > 0 then error("ctafit failures: " .. failures) end
 end
 

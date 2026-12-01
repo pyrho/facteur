@@ -195,7 +195,19 @@ local pxed = setmetatable({}, { __mode = "k" })
 local function ApplyPx(fs, px)
     local ok, face, _, flags = pcall(fs.GetFont, fs)
     if not ok or type(face) ~= "string" or face == "" then return false end
-    pcall(fs.SetFont, fs, face, Skin.PhysPx(px), type(flags) == "string" and flags or "")
+    flags = type(flags) == "string" and flags or ""
+    local size = Skin.PhysPx(px)
+    -- QM-061 round 2: the re-size goes through Skin.Font, not a raw SetFont. A
+    -- face swap can drop the template's shadow (Skin.Font reads it before the
+    -- SetFont and re-applies it after), and a raw SetFont here would leave the
+    -- 29 page strings unshadowed on a near-black ground -- a regression no stub
+    -- that ignores shadow state could see. Without EllesmereUI there is no path
+    -- to swap in, so the string keeps its own face and only the size moves.
+    if Skin.FontPath() then
+        Skin.Font(fs, size, flags)
+    else
+        pcall(fs.SetFont, fs, face, size, flags)
+    end
     return true
 end
 
@@ -222,6 +234,37 @@ function Skin.RefreshSizes()
         end
     end
     return moved
+end
+
+--- QM-061: does this string's face carry OUTLINE? An outlined glyph draws one
+--- pixel ABOVE and one BELOW its line box, so a box that is exactly the line
+--- height cuts the bottom row -- which is the report. EUI hands QM an OUTLINE
+--- face (`Skin.FontFlags`); a template face is plain and gets no extra room.
+--- When the flags cannot be read at all (no GetFont, or the call fails) the
+--- answer is "outlined" whenever the skin supplies the face, because that is
+--- the flag the skin passes -- reserving nothing on a guess is the bug.
+function Skin.Outlined(fs)
+    if type(fs) == "table" and type(fs.GetFont) == "function" then
+        local ok, _, _, flags = pcall(fs.GetFont, fs)
+        if ok and type(flags) == "string" then
+            -- "" is a real answer (a plain template face), not a missing one.
+            return flags:find("OUTLINE", 1, true) ~= nil
+        end
+    end
+    return Skin.FontPath() ~= nil
+end
+
+--- QM-061: the box height a label needs for `px` PHYSICAL pixels on its own
+--- face, in UI units (the unit SetHeight takes): the line box the client lays
+--- out, rounded UP to a whole UI unit, plus the outline's pixel a side.
+--- The outline is a DEVICE-pixel cost and does not scale, so the +2 is stated
+--- in physical pixels and converted like everything else: at the player's 0.64
+--- that is 3.125 UI units, not 2 -- which is exactly why uiScale 0.5 made his
+--- small outlined text worse instead of better.
+function Skin.TextBox(fs, px)
+    local line = math.ceil(Skin.PhysPx(px) - 1e-9)
+    if line < 1 then line = 1 end
+    return line + (Skin.Outlined(fs) and Skin.PhysPx(2) or 0)
 end
 
 -- A UI scale change does not rebuild our frames, so the sizes are re-applied

@@ -77,6 +77,20 @@ local frame, scroll, content, titleFS, subFS, hintFS, emptyFS
 local pool = {}                -- row buttons, reused
 local panelH = 240
 local refreshQueued = false
+
+-- QM-061: every string on this panel states its size in PHYSICAL pixels. The
+-- template name only picks the face and its flags; the DESIGN size is the role
+-- (Skin.PX), and Skin.TextPx divides it by the live uiScale. The template's own
+-- 10 UI px rendered 6.4 device px at the player's 0.64 -- fractional, so the
+-- client snapped the glyph quad and dropped the bottom row of the glyph.
+local function FS(parent, template, role)
+    local fs = ns.FontString(parent, nil, "OVERLAY", template)
+    if fs and ns.Skin and type(ns.Skin.TextPx) == "function" then
+        local PX = ns.Skin.PX or {}
+        ns.Skin.TextPx(fs, PX[role or "body"] or 8)
+    end
+    return fs
+end
 local RETRY_TICKS = 60         -- QM-024: ~1s of frames to wait for the merchant's real rect
 
 -- What the panel last drew, and what the last sale did. Read-only, for
@@ -248,13 +262,13 @@ local function Build()
         ns.Skin.FooterBar(frame, FOOT_H)
     end
 
-    titleFS = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    titleFS = FS(frame, "GameFontNormalSmall", "header")
     titleFS:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -10)
     titleFS:SetWordWrap(false)
     titleFS:SetNonSpaceWrap(false)
     ns.PaintText(titleFS, C.text)
 
-    subFS = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    subFS = FS(frame, "GameFontNormalSmall", "meta")
     subFS:SetPoint("RIGHT", frame, "RIGHT", -PAD, -10)
     subFS:SetWordWrap(false)
     subFS:SetNonSpaceWrap(false)
@@ -280,7 +294,7 @@ local function Build()
     content:SetSize(PANEL_W - 2 * PAD, 1)
     scroll:SetScrollChild(content)
 
-    emptyFS = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    emptyFS = FS(frame, "GameFontNormalSmall", "meta")
     emptyFS:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -(HEAD_H + 12))
     emptyFS:SetWidth(PANEL_W - 2 * PAD)
     emptyFS:SetJustifyH("LEFT")
@@ -290,7 +304,7 @@ local function Build()
         .. "mail, AH or look.")
     emptyFS:Hide()
 
-    hintFS = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    hintFS = FS(frame, "GameFontNormalSmall", "meta")
     hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", PAD, 7)
     hintFS:SetWordWrap(false)
     hintFS:SetNonSpaceWrap(false)
@@ -326,21 +340,21 @@ local function RowAt(i)
     row.icon:SetPoint("LEFT", row, "LEFT", PAD - 1, 0)
     row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 
-    row.label = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
+    row.label = FS(row, "GameFontNormalSmall", "body")
     row.label:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 8, -4)
     row.label:SetJustifyH("LEFT")
     row.label:SetWordWrap(false)
     row.label:SetNonSpaceWrap(false)
     ns.PaintText(row.label, C.text)
 
-    row.value = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
+    row.value = FS(row, "GameFontNormalSmall", "body")
     row.value:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2, -4)
     row.value:SetJustifyH("RIGHT")
     row.value:SetWordWrap(false)
     row.value:SetNonSpaceWrap(false)
     ns.PaintText(row.value, C.textDim)
 
-    row.hint = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
+    row.hint = FS(row, "GameFontNormalSmall", "meta")
     row.hint:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -1)
     row.hint:SetPoint("RIGHT", row, "RIGHT", -2, 0)
     row.hint:SetJustifyH("LEFT")

@@ -987,11 +987,11 @@ local function BuildWindow()
     local close = (ns.Skin and ns.Skin.CloseButton or ns.CloseButton)(f, 24, -4, -4)
     close:SetScript("OnClick", function() f:Hide() end)
 
-    local title = ns.FontString(f, nil, "OVERLAY", "GameFontHighlightLarge")
+    local title = ns.Main.Px(ns.FontString(f, nil, "OVERLAY", "GameFontHighlightLarge"), "title")
     title:SetPoint("TOP", 0, -14)
     title:SetText("Facteur - debug")
 
-    local hint = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
+    local hint = ns.Main.Px(ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
     hint:SetPoint("TOPLEFT", 20, -40)
     hint:SetWidth(WIN_W - 40)
     hint:SetJustifyH("LEFT")

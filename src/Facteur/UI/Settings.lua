@@ -28,6 +28,21 @@ local Alts, Professions = ns.Alts, ns.Professions
 local Settings = {}
 local frame
 local boxes = {}
+
+-- QM-061: every string on this page states its size in PHYSICAL pixels. The
+-- template name only picks the face and its flags; the DESIGN size is the role
+-- (Skin.PX), and Skin.TextPx divides it by the live uiScale. Handing the
+-- template's own 10/12 UI px straight to SetFont rendered 6.4 / 7.68 device px
+-- at the player's 0.64 -- fractional, so the client snapped the glyph quad and
+-- dropped the bottom row. That is the clipping he reported, on this page too.
+local function FS(parent, template, role)
+    local fs = ns.FontString(parent, nil, "OVERLAY", template)
+    if fs and ns.Skin and type(ns.Skin.TextPx) == "function" then
+        local PX = ns.Skin.PX or {}
+        ns.Skin.TextPx(fs, PX[role or "body"] or 8)
+    end
+    return fs
+end
 -- The Gold column's three inputs (QM-014, QM-048). File scope so RefreshGold can
 -- refill them when money changes, not only when the window is built.
 local accountBox, toonBox, goldTargetBox, goldTitle = nil, nil, nil, nil
@@ -196,7 +211,7 @@ local function ShowList(box, role, label, rowY)
             row:SetHeight(LIST_ROW_H)
             row:SetPoint("TOPLEFT", 3, -(i - 1) * LIST_ROW_H - 3)
             row:SetPoint("TOPRIGHT", -3, -(i - 1) * LIST_ROW_H - 3)
-            local t = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
+            local t = FS(row, "GameFontNormalSmall", "body")
             t:SetPoint("LEFT", 4, 0)
             t:SetWidth(LIST_W - 16)
             t:SetJustifyH("LEFT")
@@ -227,7 +242,7 @@ end
 -- --------------------------------------------------------------- the window
 
 local function RoleBox(role, label, rowY)
-    local title = ns.FontString(frame, nil, "OVERLAY", "GameFontNormal")
+    local title = FS(frame, "GameFontNormal", "header")
     title:SetPoint("TOPLEFT", 20, -rowY + 4)
     title:SetJustifyH("LEFT")
     title:SetWidth(96)
@@ -324,7 +339,7 @@ Settings.RefreshGold = RefreshGold
 --- The Gold column: both keep boxes and nothing that only displays gold. Its
 --- own function so Settings:Build stays under the Lua 5.1 upvalue budget.
 local function BuildGold()
-    goldTitle = ns.FontString(frame, nil, "OVERLAY", "GameFontNormal")
+    goldTitle = FS(frame, "GameFontNormal", "header")
     goldTitle:SetPoint("TOPLEFT", COL_G, -48)
     goldTitle:SetText("GOLD")
     ns.PaintText(goldTitle, ns.Ink("text"))
@@ -353,7 +368,7 @@ local function BuildGold()
     -- so the rows sit straight under the header instead of under a list of
     -- purses -- no empty ledger-sized gap, nothing left to draw.
     local accountY = GOLD_ROW_TOP
-    local accountLabel = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    local accountLabel = FS(frame, "GameFontNormalSmall", "body")
     accountLabel:SetPoint("TOPLEFT", COL_G, -accountY)
     accountLabel:SetText("keep on each toon")
     ns.PaintText(accountLabel, ns.Ink("text"))
@@ -381,7 +396,7 @@ local function BuildGold()
     end)
     ns.Eui.EditBox(accountBox)
 
-    local accountHint = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    local accountHint = FS(frame, "GameFontNormalSmall", "meta")
     accountHint:SetPoint("LEFT", accountBox, "RIGHT", 8, 0)
     -- QM-038: an example amount here would print "5g 41s" on a page that must
     -- show no gold value at all; the chat refusal on a bad parse teaches the
@@ -390,7 +405,7 @@ local function BuildGold()
     ns.PaintText(accountHint, ns.Ink("textMuted"))
 
     local toonY = accountY + GOLD_ROW_STEP
-    local toonLabel = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    local toonLabel = FS(frame, "GameFontNormalSmall", "body")
     toonLabel:SetPoint("TOPLEFT", COL_G, -toonY)
     toonLabel:SetText("keep on this toon")
     ns.PaintText(toonLabel, ns.Ink("text"))
@@ -414,7 +429,7 @@ local function BuildGold()
     end)
     ns.Eui.EditBox(toonBox)
 
-    local toonHint = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    local toonHint = FS(frame, "GameFontNormalSmall", "meta")
     toonHint:SetPoint("LEFT", toonBox, "RIGHT", 8, 0)
     toonHint:SetText("blank = the account amount")
     ns.PaintText(toonHint, ns.Ink("textMuted"))
@@ -424,7 +439,7 @@ local function BuildGold()
     -- GOLD_ROW_STEP below the toon row (y 180), so the page geometry is the same
     -- rhythm and still clears the footer band (top at 433 of 497).
     local targetY = toonY + GOLD_ROW_STEP
-    local targetLabel = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    local targetLabel = FS(frame, "GameFontNormalSmall", "body")
     targetLabel:SetPoint("TOPLEFT", COL_G, -targetY)
     targetLabel:SetText("Gold target")
     ns.PaintText(targetLabel, ns.Ink("text"))
@@ -474,7 +489,7 @@ local function BuildGold()
     -- the hint sits UNDER the box: "drawn on the gold chart as a dotted line" is
     -- too wide for the right of a 100px box at COL_G (it would clip at 618).
     -- Grey .53 (textMuted): it explains a feature, it is not a .41 tag.
-    local targetHint = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    local targetHint = FS(frame, "GameFontNormalSmall", "meta")
     targetHint:SetPoint("TOPLEFT", goldTargetBox, "BOTTOMLEFT", 0, -4)
     targetHint:SetText("drawn on the gold chart as a dotted line")
     ns.PaintText(targetHint, ns.Ink("textMuted"))
@@ -560,7 +575,7 @@ end
 --- The section under the toon chips. Its own function so Settings:Build stays
 --- under the Lua 5.1 upvalue budget.
 local function BuildFloors(top)
-    local title = ns.FontString(frame, nil, "OVERLAY", "GameFontNormal")
+    local title = FS(frame, "GameFontNormal", "header")
     title:SetPoint("TOPLEFT", 20, -top)
     title:SetText("Everyone needs")
     ns.PaintText(title, ns.Ink("text"))
@@ -584,13 +599,13 @@ local function BuildFloors(top)
         local row = CreateFrame("Frame", nil, frame)
         row:SetSize(290, 18)
         row:SetPoint("TOPLEFT", 20, -(top + 24 + (i - 1) * FLOOR_STEP))
-        row.name = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
+        row.name = FS(row, "GameFontNormalSmall", "body")
         row.name:SetPoint("LEFT", 0, 0)
         row.name:SetWidth(130)
         row.name:SetJustifyH("LEFT")
         row.name:SetWordWrap(false)
         ns.PaintText(row.name, ns.Ink("text"))
-        row.count = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
+        row.count = FS(row, "GameFontNormalSmall", "meta")
         row.count:SetPoint("LEFT", 138, 0)
         row.count:SetWidth(80)
         row.count:SetJustifyH("LEFT")
@@ -606,7 +621,7 @@ local function BuildFloors(top)
         floorUI.rows[i] = row
     end
 
-    local empty = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    local empty = FS(frame, "GameFontNormalSmall", "meta")
     empty:SetPoint("TOPLEFT", 20, -(top + 24))
     empty:SetWidth(280)
     empty:SetJustifyH("LEFT")
@@ -614,7 +629,7 @@ local function BuildFloors(top)
     ns.PaintText(empty, ns.Ink("textMuted"))
     floorUI.empty = empty
 
-    local more = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    local more = FS(frame, "GameFontNormalSmall", "meta")
     more:SetPoint("TOPLEFT", 20, -(top + 24 + FLOOR_ROWS * FLOOR_STEP))
     more:SetJustifyH("LEFT")
     ns.PaintText(more, ns.Ink("textMuted"))
@@ -696,7 +711,7 @@ local function BuildTooltipSwitch(top)
     ns.PaintTex(fill, accent, accent[4] or 0.9)
     sw.fill = fill
 
-    local label = ns.FontString(sw, nil, "OVERLAY", "GameFontNormalSmall")
+    local label = FS(sw, "GameFontNormalSmall", "body")
     label:SetPoint("LEFT", box, "RIGHT", 8, 0)
     label:SetText("Item tooltip")
     ns.PaintText(label, ns.Ink("text"))
@@ -719,7 +734,7 @@ local function BuildTooltipSwitch(top)
     end)
 
     -- The hint is the .53 grey (textDim): it explains the switch, it is not a tag.
-    local hint = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    local hint = FS(frame, "GameFontNormalSmall", "meta")
     hint:SetPoint("TOPLEFT", 20, -(top + 20))
     hint:SetText("show the decision on item tooltips")
     ns.PaintText(hint, ns.Ink("textDim"))
@@ -819,7 +834,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
         end
     end)
 
-    local help = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    local help = FS(frame, "GameFontNormalSmall", "meta")
     help:SetPoint("TOPLEFT", 20, -8)
     help:SetJustifyH("LEFT")
     help:SetWidth(FRAME_W - 40)
@@ -830,7 +845,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     -- One page, two columns: who-is-who on the left, gold on the right (QM-014).
     Hairline(frame, COL_G - 12, -40, FOOT_H + 4)
 
-    local whoTitle = ns.FontString(frame, nil, "OVERLAY", "GameFontNormal")
+    local whoTitle = FS(frame, "GameFontNormal", "header")
     whoTitle:SetPoint("TOPLEFT", 20, -48)
     whoTitle:SetText("WHO IS WHO")
     ns.PaintText(whoTitle, ns.Ink("text"))
@@ -849,7 +864,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
         y = y + ROW_STEP
     end
 
-    local me = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    local me = FS(frame, "GameFontNormalSmall", "body")
     me:SetPoint("TOPLEFT", 20, -y - 2)
     me:SetText((("You are: %s"):format((ns.PlayerName and ns.PlayerName())
         or ns.Call({ "UnitName" }, "player") or "?")))
@@ -862,7 +877,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     -- ------------------------------------------------------- your toons
     -- The same names the popup offers, but drawn IN the window: assigning a
     -- toon must never depend on a popup that might not appear.
-    local chipsTitle = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    local chipsTitle = FS(frame, "GameFontNormalSmall", "body")
     chipsTitle:SetPoint("TOPLEFT", 20, -(y + 22))
     chipsTitle:SetText("Your toons - click one to fill the role box you last clicked")
     ns.PaintText(chipsTitle, ns.Ink("textMuted"))
@@ -908,7 +923,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
                 chip = CreateFrame("Button", nil, frame)
                 chip:SetSize(280, 18)
                 chip:SetPoint("TOPLEFT", 20, -chipTop - (i - 1) * 20)
-                local text = ns.FontString(chip, nil, "OVERLAY", "GameFontNormalSmall")
+                local text = FS(chip, "GameFontNormalSmall", "body")
                 text:SetPoint("LEFT", 2, 0)
                 text:SetWidth(274)
                 text:SetJustifyH("LEFT")
@@ -953,7 +968,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     -- (three rows end at 370, the footer band starts at 433).
     BuildTooltipSwitch(392)
 
-    local foot = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    local foot = FS(frame, "GameFontNormalSmall", "meta")
     foot:SetPoint("BOTTOM", 0, 10)
     foot:SetText("Saved account wide - every toon reads the same list.")
     ns.PaintText(foot, ns.Ink("textMuted"))

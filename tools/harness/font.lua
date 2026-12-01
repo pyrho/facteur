@@ -381,7 +381,13 @@ local function run(files)
                     end
                 end
                 local _, n = line:gsub("ns%.FontString%(", "")
-                factories = factories + n
+                -- QM-061: the SETTINGS and VENDOR pages state their sizes in
+                -- physical pixels through a file-local FS() wrapper that itself
+                -- calls ns.FontString, so their call sites read `FS(...)` now.
+                -- Count both forms: the invariant is "one creation path", not
+                -- "one spelling", and the >= 68 floor stays where it was.
+                local _, k = line:gsub("[^%w_%.]FS%(", "")
+                factories = factories + n + k
             end
         end
         check("[5] no shipped file creates a fontstring outside ns.FontString",

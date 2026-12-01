@@ -24,8 +24,8 @@ MUTANTS = [
      "    if not uiScale then",
      "the scale is read once at load and never on a scale change"),
     ("M3-sizes-back-to-10.5", "UI/Skin.lua",
-     '    pcall(fs.SetFont, fs, face, Skin.PhysPx(px), type(flags) == "string" and flags or "")',
-     '    pcall(fs.SetFont, fs, face, 10.5, type(flags) == "string" and flags or "")',
+     "    local size = Skin.PhysPx(px)",
+     "    local size = 10.5",
      "every physical size re-pinned to the old 10.5"),
     ("M4-fit-pre-conversion", "UI/Main.lua",
      "        local size = k * step",
@@ -55,6 +55,43 @@ MUTANTS = [
      '    if ns.Main and type(ns.Main.Px) == "function" then ns.Main.Px(b.label, "body") end',
      '    -- mutant: the tab label keeps its template size',
      "the tab labels keep the template size"),
+    # ---------------------------------------------------------------- round 2
+    ("M10-textpx-raw-setfont", "UI/Skin.lua",
+     "    if Skin.FontPath() then\n"
+     "        Skin.Font(fs, size, flags)\n"
+     "    else\n"
+     "        pcall(fs.SetFont, fs, face, size, flags)\n"
+     "    end",
+     "    pcall(fs.SetFont, fs, face, size, flags)",
+     "the re-size bypasses Skin.Font and drops the shadow restore"),
+    ("M11-textbox-drops-outline", "UI/Skin.lua",
+     "    return line + (Skin.Outlined(fs) and Skin.PhysPx(2) or 0)",
+     "    return line",
+     "the box rule loses the outline pixels (the +2)"),
+    ("M12-cta-box-line-only", "UI/Main.lua",
+     '        if ns.Skin and type(ns.Skin.TextBox) == "function" then\n'
+     '            local need = ns.Skin.TextBox(b.label, ctaPx)\n'
+     '            if need > box then box = need end\n'
+     '            rawset(b, "pressY", -math.max(0, math.min(1, (32 - box) / 2)))\n'
+     "        end",
+     "        box = math.ceil(Main.PhysPx(8) - 1e-9)",
+     "the CTA box is the line box and the rule's clamp is gone"),
+    ("M13-settings-template-size", "UI/Settings.lua",
+     '        ns.Skin.TextPx(fs, PX[role or "body"] or 8)',
+     "        -- mutant: the page keeps its template size",
+     "the SETTINGS page hands template sizes to SetFont again"),
+    ("M14-half-pixel-size", "UI/Skin.lua",
+     '    fs:SetFont(path, tonumber(sz) or 12, fl or "")',
+     '    fs:SetFont(path, tonumber(sz) or 12.5, fl or "")',
+     "a size literal ends in .5 (Polestar's nearest-half-pixel bug)"),
+    ("M15-outlined-always-false", "UI/Skin.lua",
+     '            return flags:find("OUTLINE", 1, true) ~= nil',
+     "            return false",
+     "Skin.Outlined never reports the outline flag"),
+    ("M16-round-to-nearest-half", "UI/Skin.lua",
+     "    return (tonumber(n) or 0) / Skin.Scale()",
+     "    return math.floor((tonumber(n) or 0) / Skin.Scale() * 2 + 0.5) / 2",
+     "the converted size is rounded to the nearest half pixel"),
 ]
 
 

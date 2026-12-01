@@ -61,5 +61,24 @@ run from the repo. Nothing here touches the game install.
   suite every text file (`SRC_TEXT`) and the texture bytes as hex (`MEDIA_HEX`).  `mutate-qm056.py`
   breaks one thing per copy (4 mutants: old ICON, ring shown again, missing .tga, a Media line in the
   toc); all 4 must be caught.
+- `ctafit.lua` / `goldtransfers.lua`: QM-042/061's Fill-CTA fit and QM-060/062's gold guards (each replaces
+  RUN, run on its own). `ctafit` runs FIVE scales -- 0.5 / 0.64 / 0.75 / 1.0 / 1.25 -- because the player runs
+  3840x1600 and tried 0.5 and 0.75 before settling on 0.64, and pins QM-062's outline headroom per label:
+  `box >= ceil(PhysPx(px)) + (outlined and 2 or 0)` and `GetStringHeight <= box - (outlined and 2 or 0)`;
+  the same block asserts which scales CATCH a box authored at 1.0-scale height (0.5/0.64/0.75 do, 1.0/1.25
+  do not -- that is the card's "it may pass at 1.0" kept as a fixture fact). `goldtransfers` block [8] pins
+  the VERSION PAIR (`## Version:` in the toc == `ns.version`, both `x.y.z`), never a literal: a suite that
+  hardcodes the version goes red on every release AFTER the one that shipped it (0.26.4 shipped with a
+  `0.26.3` literal failing the gate). `python tools/harness/mutate-qm062.py` proves both guards: a toc-only
+  and a core-only bump must FAIL, both bumped together must stay GREEN, the ink model losing its `+2` must
+  FAIL at all five scales, and a CTA box frozen at the 1.0-scale height must FAIL at 0.5/0.64/0.75 only.
+  That script reads the version out of Core.lua, so it does not rot at the next ship.
+  QM-061 round 2 adds four blocks to `ctafit`: `[pages]` (the SETTINGS page's 22 strings and the VENDOR
+  panel's 7 -- built by `Tabs.Select("settings")` and a `MERCHANT_SHOW` fire -- must each state a physical
+  size whose product with the scale is whole), `[routing]` (the re-size goes THROUGH `Skin.Font`, proven by
+  wrapping the field and by a stub that DROPS a string's shadow on `SetFont`), `[rule]`
+  (`Skin.TextBox(outlined, 8) == ceil(PhysPx(8)) + PhysPx(2)`, a plain face gets the line box and no more),
+  and `[scan]` (static: no font-size literal in `src/` ends in `.5`, and `SetFont` is called only at
+  `UI/Skin.lua` + `UI/Main.lua`). `mutate-qm061.py` carries 16 mutants, all of which must be caught.
 - fengari runs 5.3, WoW runs 5.1: number formatting differs (`100` vs `100.0`), so UI text must
   not rely on `tostring(float)`.

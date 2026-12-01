@@ -2196,10 +2196,23 @@ function Main.FitLabel(fs, maxPx, minPx)
     if not okFace or type(face) ~= "string" or face == "" then return nil end
     flags = type(flags) == "string" and flags or ""
 
+    -- QM-061: an OUTLINED face draws one DEVICE pixel above and one below the
+    -- line box, so the string has to fit inside the box MINUS that outline --
+    -- otherwise the step-down hands back a size whose bottom row is still cut.
+    -- Skin.Outlined reads the face's own flags (and assumes outlined when they
+    -- are unreadable but the skin is the font source); the cost is physical, so
+    -- it converts with the sizes.
+    local head = 0
+    if ns.Skin and type(ns.Skin.Outlined) == "function" then
+        if ns.Skin.Outlined(fs) then head = ns.Skin.PhysPx(2) end
+    elseif flags:find("OUTLINE", 1, true) then
+        head = 2 / Main.Scale()
+    end
+
     local function fits()
         local okH, sh = pcall(fs.GetStringHeight, fs)
         local okW, sw = pcall(fs.GetStringWidth, fs)
-        return okH and okW and (tonumber(sh) or 0) <= h and (tonumber(sw) or 0) <= w
+        return okH and okW and (tonumber(sh) or 0) <= h - head and (tonumber(sw) or 0) <= w
     end
 
     local step = 1 / Main.Scale()                    -- one PHYSICAL pixel, in UI units
@@ -3164,12 +3177,11 @@ function Main.BuildFooter(px)
         -- ghost beside it. The press nudge is capped by the margin the box
         -- leaves, so the glyph box never leaves the button either.
         local box = 32 - 2 * px
-        rawset(b, "pressY", -math.min(1, (32 - box) / 2))
+        rawset(b, "pressY", -math.max(0, math.min(1, (32 - box) / 2)))
 
         b.label = ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall")
         b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
         b.label:SetWidth(width - 14)
-        b.label:SetHeight(box)
         b.label:SetJustifyH("CENTER")
         b.label:SetJustifyV("MIDDLE")
         b.label:SetWordWrap(false)
@@ -3193,6 +3205,18 @@ function Main.BuildFooter(px)
         if ns.Skin and type(ns.Skin.TextPx) == "function" then
             ns.Skin.TextPx(b.label, ctaPx)
         end
+        -- QM-061 round 2: the box is the OUTLINE RULE's answer, not a magic 30.
+        -- Skin.TextBox gives the line box ceil()'d to a whole UI unit plus the
+        -- outline's device pixel a side; the footer's own padding is the floor,
+        -- so a shorter button can never cut the glyph's bottom row again. The
+        -- old `32 - 2*px` cleared the requirement by luck (30 units against 15)
+        -- and nothing said so in code.
+        if ns.Skin and type(ns.Skin.TextBox) == "function" then
+            local need = ns.Skin.TextBox(b.label, ctaPx)
+            if need > box then box = need end
+            rawset(b, "pressY", -math.max(0, math.min(1, (32 - box) / 2)))
+        end
+        b.label:SetHeight(box)
         -- FontString:SetSpacing takes PIXELS on 16001 (wow_api_search, flavor
         -- forever) and the design language states letterspacing in em, so it is
         -- re-derived from the label's own size now that the size moves with the
