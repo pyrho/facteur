@@ -20,9 +20,12 @@
 --   1. selection      -- the active tab's bar, the selected row's outline, the
 --                        drop-target outline while an item is dragged
 --   2. on-states      -- an active mute chip, the active range chip
---   3. primary action -- the Fill mail button: an accent FILL (QM-037; it was
---                        an accent outline before) with the accent's own
---                        near-black ink on it (token onAccent)
+--   3. primary action -- the Fill mail button: an accent BORDER at a 26 px
+--                        ghost's outline, and nothing else (QM-071; QM-037 had
+--                        it as an accent fill with near-black ink, and before
+--                        that an outline, but the fill read as a heavier
+--                        control than its neighbour). The label is the ghost's
+--                        own ink (ghostInk) -- no onAccent ink on the button.
 --   4. "you are here" -- QM-039: the current character's segment in the gold
 --                        chart's stacked bars (and its detail swatch): a chart
 --                        of the whole account has to say which band is you
@@ -284,12 +287,14 @@ do
 end
 
 -- QM-037: the numbers of the primary action (the Fill mail button), in one
--- place. `fill` / `hover` / `press` are the accent fill's alphas; `off` /
--- `offInk` are the disabled surface and ink (no accent at all); `ghostInk` is
--- the secondary control's text; `size` is the CTA's label in PHYSICAL pixels
--- (QM-061) and `em` is its letterspacing -- 16001's FontString:SetSpacing takes
--- pixels, so the call site multiplies `em` by the label's UI-unit size. No
--- colour lives here: the hues come from the tokens.
+-- place. QM-071: `fill` / `hover` / `press` are the accent BORDER's alphas now
+-- (the surface they used to tint went away with the filled CTA); `off` is the
+-- retired disabled surface, kept because a theme may still publish it; `offInk`
+-- is the disabled ink; `ghostInk` is the band's one live-control ink (BOTH
+-- footer buttons wear it); `size` is the band's label in PHYSICAL pixels
+-- (QM-061). `em` is retired (QM-071: no letterspacing in the band) and stays
+-- only so a theme that states it cannot crash a call site. No colour lives
+-- here: the hues come from the tokens.
 local ACTION_INK = 0.086
 Skin.ACTION = {
     fill = 0.75, hover = 0.90, press = 0.65,

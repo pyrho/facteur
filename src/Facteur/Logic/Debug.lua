@@ -356,19 +356,119 @@ local function Verdicts(ctx)
         #ctx.rows, #parts > 0 and table.concat(parts, ", ") or "none")
 end
 
---- QM-054: what the client said about WEARABILITY this pass. A nonzero
---- fallback= means the addon assumed "wearable" because neither
---- C_Item.IsUsableItem nor C_Item.IsEquippableItem answered -- which is exactly
---- how a paladin was shown a dagger as an upgrade, so a wrong verdict is visible
---- here instead of silent.
-local function Wear()
+--- QM-077: the `use:` line -- what the client ACTUALLY answered about one item,
+--- with every argument shape's own answer. This is the line a player pastes
+--- when a row says "can't use": it and the verdict come from the SAME probe
+--- (ns.Judge.WearProbe), so the dump can never disagree with the row.
+---
+---   use: id=6197 usable=true equippable=true minLevel=40 playerLevel=38
+---        classID=2 subclassID=2 loc=INVTYPE_RANGED  shapes id=false link=true table=true
+local function UseText(entry, quiet)
+    local judge = ns.Judge
+    if type(judge) ~= "table" or type(judge.WearProbe) ~= "function" then return nil end
+    local ok, probe = pcall(judge.WearProbe, entry, quiet)
+    if not ok or type(probe) ~= "table" then return nil end
+    local function yn(v) return v == true and "true" or (v == false and "false" or "-") end
+    local line = ("use: id=%s usable=%s equippable=%s minLevel=%s playerLevel=%s"
+        .. " classID=%s subclassID=%s loc=%s"):format(
+        T(probe.id), yn(probe.usable), yn(probe.equippable), T(probe.minLevel),
+        T(probe.playerLevel), T(probe.classID), T(probe.subclassID), T(probe.loc))
+    -- QM-077 A: which ARGUMENT SHAPE answered, asked in this order (raw id, item
+    -- link, GetItemInfo table). A shape the client ignores answers nothing ("-").
+    line = line .. ("  shapes id=%s link=%s table=%s"):format(
+        yn(probe.byID), yn(probe.byLink), yn(probe.byTable))
+    -- The gate, from the SAME pure rule the row uses -- nothing is counted here,
+    -- because /fac debug must never move the tally it prints.
+    if type(judge.WearGate) == "function" then
+        local okGate, can, code = pcall(judge.WearGate, entry, probe)
+        if okGate and can == false and type(code) == "string" then
+            line = line .. "  gate=" .. T(code)
+        end
+    end
+    return line
+end
+
+--- The row the window has selected (the one the player is looking at), else the
+--- first WEAPON row of the last pass, else the first gear row: "click the row,
+--- then /fac debug" answers about THAT row, and a paste with nothing selected
+--- still carries one item -- and weapons first, because a weapon is where the
+--- three refusal gates live.
+local function SelectedEntry(ctx)
+    local rows = ctx and ctx.rows
+    if type(rows) ~= "table" then return nil, "no scan yet - open /fac or press Rescan" end
+    local main = ns.Main
+    local ids
+    if type(main) == "table" and type(main.SelectedIDs) == "function" then
+        local ok, list = pcall(main.SelectedIDs)
+        if ok and type(list) == "table" then ids = list end
+    end
+    if ids then
+        for _, id in ipairs(ids) do
+            for _, row in ipairs(rows) do
+                local e = type(row) == "table" and row.entry
+                if type(e) == "table" and e.itemID == id then return e, "selected" end
+            end
+        end
+    end
+    for _, row in ipairs(rows) do
+        local e = type(row) == "table" and row.entry
+        if type(e) == "table" and e.classID == 2 then return e, "first weapon row" end
+    end
+    for _, row in ipairs(rows) do
+        local e = type(row) == "table" and row.entry
+        if type(e) == "table" and e.classID == 4 then return e, "first gear row" end
+    end
+    return nil, "no gear in the bags"
+end
+
+--- QM-077: what the client said about WEARABILITY this pass, and the one item
+--- under the player's eye. A nonzero fallback= means the addon assumed
+--- "wearable" because neither C_Item.IsUsableItem nor C_Item.IsEquippableItem
+--- answered -- which is exactly how a paladin was shown a dagger as an upgrade,
+--- so a wrong verdict is visible here instead of silent. contradiction= means
+--- the class TRAINS the weapon and the client refused it anyway: the row names
+--- it, and this count says how often.
+local function Wear(ctx)
     local tally = type(ns.Judge) == "table" and ns.Judge.wear or nil
     if type(tally) ~= "table" then
         return { "usable=? equippable=? fallback=?" }, "judge not loaded"
     end
-    local line = ("usable=%d equippable=%d fallback=%d"):format(
-        Floor(tally.usable), Floor(tally.equippable), Floor(tally.fallback))
-    return { line }, line
+    local line = ("usable=%d equippable=%d fallback=%d contradiction=%d"):format(
+        Floor(tally.usable), Floor(tally.equippable), Floor(tally.fallback),
+        Floor(tally.contradiction))
+    local lines = { line }
+    local entry = SelectedEntry(ctx)
+    if entry then
+        -- QUIET: the dump is READ-ONLY. A probe here must never move the
+        -- `wear:` tally it prints (or /fac debug would answer differently the
+        -- second time it was opened).
+        lines[#lines + 1] = UseText(entry, true)
+            or ("use: id=" .. T(entry.itemID) .. " (probe unavailable)")
+    else
+        lines[#lines + 1] = "use: nothing to probe - no gear in the bags"
+    end
+    return lines, line
+end
+
+--- QM-077: the `use:` line for the item under the mouse (or nil). /fac test
+--- prints it: "hover the bow, run /fac test, paste the use: line". Diagnostic
+--- only -- a quiet probe, so looking never moves the `wear:` tally.
+function Debug.HoveredUseLine()
+    local tip = rawget(_G, "GameTooltip")
+    if type(tip) ~= "table" then return "use: no GameTooltip on this client" end
+    local ok, _, link = pcall(tip.GetItem, tip)
+    if not ok or type(link) ~= "string" or link == "" then
+        return "use: nothing hovered - hover the item, then /fac test"
+    end
+    local id = tonumber(link:match("item:(%d+)"))
+    if not id then return "use: the hovered link carries no item id" end
+    local entry
+    if ns.Scan and type(ns.Scan.Entry) == "function" then
+        local okEntry, made = pcall(ns.Scan.Entry, ns.Scan, id, link)
+        if okEntry then entry = made end
+    end
+    if type(entry) ~= "table" then return "use: id=" .. id .. " (no item entry)" end
+    return UseText(entry, true) or ("use: id=" .. id .. " (probe unavailable)")
 end
 
 --- QM-055: which authority decided each upgrade verdict this pass. pawn= means
@@ -738,6 +838,11 @@ local function GoldGraphLine()
             Floor(info.empty), T(info.last), B(win.built), B(win.shown), T(win.range),
             Floor(win.bars), Floor(win.carried), Floor(win.points), Floor(win.draws),
             Floor(toons), perText)
+    -- QM-072: "where is my projection" answered from the dump -- the state the
+    -- fit reached, how many readings it used, and how many drawn hours were
+    -- carried inference (the graph's own line, not the page's formatter).
+    line = line .. (" | proj=%s/%d/(+%d)"):format(T(win.projectionState or "-"),
+        Floor(win.projectionSamples), Floor(win.projectionCarried))
     if win.error then line = line .. " error=" .. T(win.error, 80) end
     return { line }, ("samples=%d oldest=%s ago"):format(n, n > 0 and ago(hist[1]) or "-")
 end
@@ -788,6 +893,10 @@ end
 --- units, top-left corner in window coordinates, and the size in DEVICE pixels
 --- (the unit the player's uiScale eats). READ-ONLY: it reads what BuildHeader
 --- recorded and the built texture's own size; it never builds, moves or redraws.
+--- QM-075: it also states the COVERABILITY facts -- draw layer/sublevel, the
+--- host frame's level next to the window's, the host's mouse state (it must be
+--- off, or the title band stops dragging) and whether the mark is shown -- so a
+--- fourth report is answered by the line, not by another round of guessing.
 local function HeaderMark()
     local main = ns.Main
     if type(main) ~= "table" or type(main.HeaderMarkInfo) ~= "function" then
@@ -798,17 +907,45 @@ local function HeaderMark()
         return { "mark: " .. (ok and "window not built yet - open /fac, then /fac debug" or "unreadable") },
             "not built"
     end
-    local line = ("mark %.1fx%.1f UI at (%.1f, %.1f) -> %s device px"):format(
+    local line = ("mark %.1fx%.1f UI at (%.1f, %.1f) -> %s device px, %s/%d, level %d (frame %d), host mouse=%s, shown=%s"):format(
         tonumber(info.w) or 0, tonumber(info.h) or 0,
         tonumber(info.left) or 0, tonumber(info.top) or 0,
-        DevicePx(info.device))
+        DevicePx(info.device),
+        tostring(info.layer or "?"), Floor(info.sublevel),
+        Floor(info.hostLevel), Floor(info.frameLevel),
+        info.mouse and "on" or "off", info.shown and "true" or "false")
     return { line }, line
+end
+
+--- QM-080: the Orders tab's one line. `orders: off` while the feature flag is
+--- off (so a "where is the tab" report is answered by the paste), otherwise the
+--- open count and the bill -- and the honesty counters. READ-ONLY: it reads the
+--- model and never scans, mails or prices anything.
+local function OrdersLine()
+    local orders = ns.Orders
+    if type(orders) ~= "table" or type(orders.Line) ~= "function" then
+        return { "orders: off (module missing)" }, "off"
+    end
+    local ok, line = pcall(orders.Line)
+    line = ok and tostring(line) or ("orders: unreadable (" .. tostring(line) .. ")")
+    local lines = { line }
+    -- QM-082: the recipe half answers the one question a bug report needs: did
+    -- the client give us the tracked list and the schematics, and was the
+    -- profession page open at the time? One paste settles it.
+    local recipes = ns.Recipes
+    if type(recipes) == "table" and type(recipes.Line) == "function" then
+        local okR, rline = pcall(recipes.Line)
+        lines[#lines + 1] = okR and tostring(rline)
+            or ("recipes: unreadable (" .. tostring(rline) .. ")")
+    end
+    return lines, line
 end
 
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
     { "keep", Keep }, { "minimums", Minimums }, { "scan", Scan }, { "verdicts", Verdicts }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
     { "header", HeaderMark },
+    { "orders", OrdersLine },
     { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "money", Money },
     { "gold", GoldSource }, { "goldgraph", GoldGraphLine },
     { "tooltip", TooltipState }, { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },

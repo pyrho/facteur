@@ -398,6 +398,13 @@ function Mail:Fill(delivery)
     if subject then
         ns.Call(subject.SetText, subject, delivery.subject or "From Facteur")
     end
+    -- QM-080: an ORDERS mail carries a BODY as well -- the shortfall is written
+    -- down, so a partial send can never read as a complete one. Best effort: a
+    -- client without the body box still gets the items and the subject.
+    local bodyBox = _G.SendMailBodyEditBox
+    if bodyBox and type(delivery.body) == "string" and delivery.body ~= "" then
+        ns.Call(bodyBox.SetText, bodyBox, delivery.body)
+    end
 
     -- QM-010: the caller may put this toon's surplus on the SAME mail (Fill mail
     -- at a mailbox, recipient = the bank alt). Mail never decides the amount and

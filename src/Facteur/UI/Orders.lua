@@ -1,0 +1,1010 @@
+-- UI/Orders.lua
+-- QM-080: the ORDERS page -- a priced shopping list for the bank alt.
+--
+-- It is a PAGE of the one /fac window (UI/Tabs.lua builds it, exactly like the
+-- SETTINGS and GOLD pages), never a window of its own, and it is only built
+-- when the feature flag is on (ns.db.flags.orders). While the flag is off the
+-- module is not built at all: no frame, no rows, no strings -- the frame count
+-- of a client with the flag off is identical to one where this file is absent.
+--
+-- What it draws, per order (one row per item + toon), in the spec's §5 order:
+--
+--   item + need        "Sharp Arrow  x500"
+--   have               "120 + 80 in the mail"   (bags + ns.Credits, TWO numbers)
+--   buy                "300"   with the stack plan "2 x 200 + 100"
+--   price              "14s ea"  | "14s ea > 12s cap" (amber) | "-" (no price)
+--   cost               "4g 20s"  | "-"  (never a guessed number)
+--   actions            BUY (stage only) / SEND (mail what is ready) / X (cancel)
+--
+-- Header: `ORDERS · N open · M units · est. Xg Ys` plus "· 1 item unpriced" /
+-- "· 1 item over cap", a `+ ORDER` button and `ORDERS · FILL`.
+--
+-- Primitives are Vendor.lua's and GoldGraph.lua's: the skin palette
+-- (ns.Skin.T), PHYSICAL-pixel text (ns.Skin.TextPx over Skin.PX), pooled rows
+-- and the QM-078 padding rule -- the inset is applied to the POSITION, not only
+-- to the width, so both edges of every row land the same distance inside the
+-- page (PAD on the left, PAD on the right).
+--
+-- Facteur computes; the player clicks. The BUY button writes one chat line and
+-- nothing else (no transaction call exists in this file -- tools/harness/
+-- orders.lua greps the tree for one).
+
+local _, ns = ...
+
+local UI = {}
+ns.OrdersUI = UI
+
+local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
+
+-- QM-078: ONE inset, one home. Every row's box is PAD from the page's left edge
+-- and PAD from its right edge, and the row content is anchored to that box.
+local PAD = 12
+local ROW_H = 40
+local ROW_GAP = 2
+local HEAD_TOP = 8
+local LINE1 = -4
+local LINE2 = -20
+local POOL = 10
+-- QM-082: a recipe group is a header band above its reagent rows, and a tracked
+-- recipe that has no order yet is one line in the TRACKED RECIPES section.
+local GROUP_H = 28
+local GROUP_POOL = 6
+local TRACK_H = 22
+local TRACK_POOL = 4
+
+-- Column x offsets from the row's left edge (the row is the padded box). The
+-- order is the spec's: item · need · have · buy · price · cost · actions.
+local COL = {
+    name = 0, nameW = 250,
+    need = 256, needW = 58,
+    state = 320, stateW = 170,
+    have = 0, haveW = 190,           -- line 2
+    buy = 194, buyW = 150,           -- line 2
+    price = 348, priceW = 152,       -- line 2
+    cost = 504, costW = 90,          -- line 2
+}
+local ACT_W, ACT_GAP = 38, 4
+
+-- The over-cap price is the one WARNING the page draws, and the skin's token set
+-- is greys plus a single blue accent -- there is no amber in it. So the warning
+-- colour is stated here, once, next to the rule that uses it; a theme that ever
+-- publishes an amber can replace this line and nothing else.
+local AMBER = { 0.94, 0.72, 0.25, 1.00 }
+
+local C = {}
+if type(ns.Skin) == "table" and type(ns.Skin.T) == "table" then
+    for k, v in pairs(ns.Skin.T) do C[k] = v end
+end
+local function Ink(name) return ns.Ink(name) end
+
+--- Physical-pixel text: the size is stated in DEVICE pixels and divided by the
+--- live uiScale, so 0.5 / 0.64 / 0.75 / 1.0 all rasterise the same string.
+local function Px(fs, which)
+    local PXs = ns.Skin and ns.Skin.PX
+    local n = (PXs and PXs[which]) or 8
+    if type(fs) == "table" and type(ns.Skin.TextPx) == "function" then ns.Skin.TextPx(fs, n) end
+    return fs
+end
+
+local function FS(parent, template, which, text)
+    local fs = ns.FontString(parent, nil, "OVERLAY", template or "GameFontNormalSmall")
+    if not fs then return nil end
+    Px(fs, which)
+    fs:SetJustifyH("LEFT")
+    if text then fs:SetText(text) end
+    return fs
+end
+
+local function Solid(parent, layer, sub, col, alpha)
+    local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil,
+        math.max(-8, math.min(7, sub or 0)))
+    t:SetTexture(WHITE8X8)
+    ns.PaintTex(t, col, alpha)
+    return t
+end
+
+-- ------------------------------------------------------------------- the state
+local S = {
+    frame = nil, rows = {}, header = nil, empty = nil, banner = nil,
+    add = nil, buttons = {}, built = 0, draws = 0,
+    shown = {},                      -- last drawn row texts, for the suite
+    headers = {},                    -- last drawn recipe-group headers
+    tracked = {},                    -- last drawn TRACKED RECIPES lines
+    groupPool = nil, trackPool = nil, trackTitle = nil,
+    fills = 0,
+}
+
+--- Re-read everything the page shows. Cheap: the model is a table walk.
+local function Rows()
+    local orders = ns.Orders
+    if type(orders) ~= "table" then return {}, nil end
+    local ok, list = pcall(orders.Deficits, orders, nil, { state = "open" })
+    if not ok or type(list) ~= "table" then return {}, nil end
+    local okT, total = pcall(orders.Total, list)
+    return list, (okT and total or nil)
+end
+
+--- One pooled row: five text fields on two lines plus three action buttons.
+local function MakeRow(page, i)
+    local row = CreateFrame("Button", nil, page)
+    row:SetHeight(ROW_H)
+    -- QM-078: the padding is the POSITION. Both edges are anchored PAD inside
+    -- the page, so the row's left and right insets are the same number; the
+    -- width is never padded on its own (that is the shipped bug this rule ends).
+    row:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -(HEAD_TOP + 92 + (i - 1) * (ROW_H + ROW_GAP)))
+    row:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -(HEAD_TOP + 92 + (i - 1) * (ROW_H + ROW_GAP)))
+    row:EnableMouse(true)
+    row.__index = i
+    -- the stripe: every row is legible over the page ground without a border
+    row.wash = Solid(row, "BACKGROUND", -6, C.stripeOdd or C.panelAlt, 0.5)
+    row.wash:SetAllPoints(row)
+
+    row.fsName = FS(row, "GameFontNormal", "body")
+    row.fsName:SetPoint("TOPLEFT", row, "TOPLEFT", COL.name, LINE1)
+    row.fsName:SetWidth(COL.nameW)
+    row.fsName:SetJustifyH("LEFT")
+
+    row.fsNeed = FS(row, "GameFontNormalSmall", "meta")
+    row.fsNeed:SetPoint("TOPLEFT", row, "TOPLEFT", COL.need, LINE1 + 1)
+    row.fsNeed:SetWidth(COL.needW)
+
+    row.fsState = FS(row, "GameFontNormalSmall", "meta")
+    row.fsState:SetPoint("TOPLEFT", row, "TOPLEFT", COL.state, LINE1 + 1)
+    row.fsState:SetWidth(COL.stateW)
+
+    row.fsHave = FS(row, "GameFontNormalSmall", "meta")
+    row.fsHave:SetPoint("TOPLEFT", row, "TOPLEFT", COL.have, LINE2)
+    row.fsHave:SetWidth(COL.haveW)
+
+    row.fsBuy = FS(row, "GameFontNormalSmall", "meta")
+    row.fsBuy:SetPoint("TOPLEFT", row, "TOPLEFT", COL.buy, LINE2)
+    row.fsBuy:SetWidth(COL.buyW)
+
+    row.fsPrice = FS(row, "GameFontNormalSmall", "meta")
+    row.fsPrice:SetPoint("TOPLEFT", row, "TOPLEFT", COL.price, LINE2)
+    row.fsPrice:SetWidth(COL.priceW)
+
+    row.fsCost = FS(row, "GameFontNormalSmall", "meta")
+    row.fsCost:SetPoint("TOPLEFT", row, "TOPLEFT", COL.cost, LINE2)
+    row.fsCost:SetWidth(COL.costW)
+
+    -- The actions, right to left from the row's right edge. Each button reads
+    -- the MODEL row through its OWN frame's slot (`row.__row`), never through
+    -- `self`: self is the button, and a pooled button that guessed its slot
+    -- would fire the action for the row above it.
+    local function Action(label, offset, handler)
+        local b = CreateFrame("Button", nil, row)
+        b:SetSize(ACT_W, 18)
+        b:SetPoint("TOPRIGHT", row, "TOPRIGHT", offset, LINE1 - 1)
+        b.label = FS(b, "GameFontNormalSmall", "meta", label)
+        b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
+        b.label:SetJustifyH("CENTER")
+        ns.PaintText(b.label, Ink("textDim"))
+        b:SetScript("OnClick", function() handler(row) end)
+        return b
+    end
+    row.buy = Action("BUY", -2 * (ACT_W + ACT_GAP), function(host)
+        local r = S.rows[host.__row or 0]
+        if r and type(ns.Orders.Buy) == "function" then pcall(ns.Orders.Buy, r) end
+    end)
+    row.send = Action("SEND", -(ACT_W + ACT_GAP), function(host)
+        local r = S.rows[host.__row or 0]
+        if r and type(ns.Orders.Fill) == "function" then
+            pcall(ns.Orders.Fill)
+            UI.Draw()
+        end
+    end)
+    row.cancel = Action("X", 0, function(host)
+        local r = S.rows[host.__row or 0]
+        if r and type(ns.Orders.Cancel) == "function" then
+            pcall(ns.Orders.Cancel, r.toon, r.itemID)
+            UI.Draw()
+        end
+    end)
+    return row
+end
+
+local function Bind(row, i)
+    row.__row = i
+end
+
+--- Paint one row from one order row. Every string is set through SetText so a
+--- pooled row never keeps the previous order's number.
+local function PaintRow(row, r)
+    row.fsName:SetText(r.name or "?")
+    row.fsNeed:SetText(tostring(r.requested or 0))
+    row.fsState:SetText(r.stateText or "")
+    ns.PaintText(row.fsName, Ink("text"))
+    ns.PaintText(row.fsNeed, Ink("textMuted"))
+    ns.PaintText(row.fsState, Ink(r.state == "requested" and "textMuted" or "textDim"))
+
+    row.fsHave:SetText(r.haveText or "-")
+    row.fsBuy:SetText(("%d (%s)"):format(r.buy or 0, r.stackText or ""))
+    row.fsPrice:SetText(r.priceText or "-")
+    row.fsCost:SetText(r.cost and ns.Orders.Money(r.cost) or "-")
+    ns.PaintText(row.fsHave, Ink(r.missing and "textMuted" or "textDim"))
+    ns.PaintText(row.fsBuy, Ink("text"))
+    -- the price is amber when it is above the cap, dim when unknown, normal
+    -- inside it -- the spec's fitness rule, never a colour with no rule behind it
+    ns.PaintText(row.fsPrice, r.fit == "over" and AMBER or Ink(r.fit == "none" and "textMuted" or "textDim"))
+    ns.PaintText(row.fsCost, Ink("textDim"))
+
+    -- SEND only when something is really ready to mail; BUY when there is
+    -- something to buy; X always (a cancelled row is a decision, not garbage)
+    local canSend = (r.state == "ready") and not r.sameSource
+    if canSend then row.send:Show() else row.send:Hide() end
+    if (r.buy or 0) > 0 then row.buy:Show() else row.buy:Hide() end
+    row.cancel:Show()
+end
+
+-- ------------------------------------------------- QM-082: recipe group rows
+-- A group header is a band of its own: `Name · 4 crafts · 2 reagents` on line
+-- one, the yield / the state sentence on line two, and the three controls the
+-- card needs -- the CRAFTS box + APPLY (re-derives every reagent), RE-APPLY
+-- (re-derives after a change or a manual fix) and X (cancel the group).
+-- It is PAD-anchored on both edges, exactly like a row (QM-078's one rule).
+
+--- Put a frame at one row of the page's vertical flow, PAD in from both edges.
+local function Place(frame, page, y)
+    frame:ClearAllPoints()
+    frame:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -y)
+    frame:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -y)
+end
+
+--- A small action button for a header band / tracked line.
+local function Chip(parent, label, width, offset, handler)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(width, 18)
+    b:SetPoint("TOPRIGHT", parent, "TOPRIGHT", offset, -3)
+    b.label = FS(b, "GameFontNormalSmall", "meta", label)
+    b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
+    b.label:SetJustifyH("CENTER")
+    ns.PaintText(b.label, Ink("textDim"))
+    b:SetScript("OnClick", function() handler() end)
+    return b
+end
+
+--- A crafts box: "4" = 4 crafts, "4 items" = the target quantity of the
+--- crafted item (the yield does the division).
+local function CraftsBox(parent, offset)
+    local box = CreateFrame("EditBox", nil, parent)
+    box:SetSize(52, 18)
+    box:SetPoint("TOPRIGHT", parent, "TOPRIGHT", offset, -3)
+    box:SetAutoFocus(false)
+    box:SetMaxLetters(12)
+    box:SetText("")
+    return box
+end
+
+local function MakeGroupHeader(page, i)
+    local host = CreateFrame("Frame", nil, page)
+    host:SetHeight(GROUP_H)
+    host.wash = Solid(host, "BACKGROUND", -6, C.panelAlt or C.panel, 0.7)
+    host.wash:SetAllPoints(host)
+    host.fsTitle = FS(host, "GameFontNormal", "body")
+    host.fsTitle:SetPoint("TOPLEFT", host, "TOPLEFT", 4, -3)
+    host.fsTitle:SetWidth(340)
+    host.fsState = FS(host, "GameFontNormalSmall", "meta")
+    host.fsState:SetPoint("TOPLEFT", host, "TOPLEFT", 4, -16)
+    host.fsState:SetWidth(430)
+    host.crafts = CraftsBox(host, -156)
+    host.apply = Chip(host, "APPLY", 52, -100, function()
+        UI.SubmitCrafts(host.__recipeID, host.crafts:GetText(), host.__toon)
+    end)
+    host.again = Chip(host, "RE-APPLY", 60, -36, function()
+        local orders = ns.Orders
+        if type(orders.Reapply) == "function" then
+            local ok, why = orders.Reapply(host.__toon, host.__recipeID)
+            if not ok then ns.Print("order: " .. tostring(why)) end
+            UI.Draw()
+        end
+    end)
+    host.cancel = Chip(host, "X", 20, -8, function()
+        local orders = ns.Orders
+        if type(orders.CancelGroup) == "function" then
+            orders.CancelGroup(host.__toon, host.__recipeID)
+            UI.Draw()
+        end
+    end)
+    return host
+end
+
+--- Bind a header band to one group's identity; the crafts box keeps what the
+--- player typed while the identity is unchanged.
+local function BindGroup(host, g)
+    if host.__recipeID ~= g.recipeID or host.__toon ~= g.toon then
+        host.__recipeID = g.recipeID
+        host.__toon = g.toon
+        if host.crafts then host.crafts:SetText(tostring(g.crafts or 0)) end
+    elseif host.crafts and not host.crafts:HasFocus() then
+        host.crafts:SetText(tostring(g.crafts or 0))
+    end
+end
+
+local function PaintGroup(host, g)
+    host.fsTitle:SetText(g.header or ("recipe " .. tostring(g.recipeID)))
+    local changed = g.state == "changed"
+    ns.PaintText(host.fsTitle, changed and AMBER or (g.state == "ok" and Ink("text") or Ink("textMuted")))
+    local bits = {}
+    if g.yieldText then bits[#bits + 1] = g.yieldText end
+    if g.state == "changed" then
+        bits[#bits + 1] = "the recipe no longer matches - RE-APPLY re-derives it"
+    elseif g.state == "unresolved" then
+        bits[#bits + 1] = "cannot read the recipe now - the quantities stay as they are"
+    elseif g.state == "untracked" then
+        bits[#bits + 1] = "no longer tracked - the order stays"
+    elseif g.detached > 0 then
+        bits[#bits + 1] = "a reagent you edited is kept - RE-APPLY re-derives it"
+    end
+    host.fsState:SetText(table.concat(bits, " \194\183 "))
+    ns.PaintText(host.fsState, Ink("textDim"))
+    local offers = (g.state ~= "ok") or (g.detached or 0) > 0
+    if offers then host.again:Show() else host.again:Hide() end
+end
+
+--- One TRACKED RECIPES line: the client says the player tracks this recipe, no
+--- order exists yet. Tracking is the intent; `+ ORDER` with a count is the
+--- confirmation -- nothing is auto-created (the card's mutant (g)).
+local function MakeTrackRow(page, i)
+    local host = CreateFrame("Frame", nil, page)
+    host:SetHeight(TRACK_H)
+    host.fsName = FS(host, "GameFontNormalSmall", "body")
+    host.fsName:SetPoint("TOPLEFT", host, "TOPLEFT", 4, -5)
+    host.fsName:SetWidth(360)
+    host.crafts = CraftsBox(host, -156)
+    host.order = Chip(host, "+ ORDER", 52, -100, function()
+        UI.SubmitCrafts(host.__recipeID, host.crafts:GetText(), nil)
+    end)
+    return host
+end
+
+local function BindTrack(host, t)
+    if host.__recipeID ~= t.recipeID then
+        host.__recipeID = t.recipeID
+        if host.crafts then host.crafts:SetText("") end
+    end
+end
+
+local function PaintTrack(host, t)
+    local text = t.name
+    if t.yieldMax then
+        text = text .. ((t.yieldMin and t.yieldMin ~= t.yieldMax)
+            and (" \194\183 yields %d-%d"):format(t.yieldMin, t.yieldMax)
+            or (" \194\183 yields %d"):format(t.yieldMax))
+    end
+    if not t.readable then text = text .. " \194\183 recipe unresolved" end
+    host.fsName:SetText(text)
+    ns.PaintText(host.fsName, t.readable and Ink("text") or Ink("textMuted"))
+end
+
+--- Re-draw the page from the model. No second scan, no second ledger.
+function UI.Draw()
+    local page = S.frame
+    if not page then return 0 end
+    S.draws = S.draws + 1
+    -- QM-082: the page is `O.Page`'s ordered entries (each recipe group's header
+    -- above its reagent rows, then every manual order). Plain manual orders give
+    -- the same order and the same positions QM-080 drew; a group only adds a
+    -- band, and the header/numbers still come from the same Deficits rows.
+    -- ONE Deficits pass: Page already computed the rows and the total.
+    local list, total, entries = {}, nil, {}
+    local model
+    if type(ns.Orders.Page) == "function" then
+        local okPage, got = pcall(ns.Orders.Page, nil, { state = "open" })
+        if okPage and type(got) == "table" then model = got end
+    end
+    if model then
+        list = type(model.rows) == "table" and model.rows or {}
+        total = model.total
+        entries = type(model.entries) == "table" and model.entries or {}
+    else
+        list, total = Rows()
+    end
+    if #entries == 0 then
+        for i, r in ipairs(list) do entries[i] = { kind = "row", row = r, index = i } end
+    end
+    S.rows = list
+
+    -- header: `ORDERS · N open · M units · est. Xg Ys` (+ the honesty counters)
+    if S.header then
+        S.header:SetText(total and total.text or "ORDERS \194\183 0 open \194\183 0 units \194\183 est. 0c")
+        ns.PaintText(S.header, Ink("textDim"))
+    end
+
+    -- the incoming-ORDER banner (crafter side): one line, only when there is one
+    local incoming = {}
+    if type(ns.Orders.Incoming) == "function" then
+        local ok, got = pcall(ns.Orders.Incoming)
+        incoming = ok and got or {}
+    end
+    if S.banner then
+        if #incoming > 0 then
+            local parts = {}
+            for i, inc in ipairs(incoming) do
+                if i > 2 then parts[#parts + 1] = "+" .. (#incoming - 2) .. " more" break end
+                parts[#parts + 1] = ("%s x%d"):format(inc.name, inc.count)
+            end
+            S.banner:SetText("INCOMING \194\183 " .. table.concat(parts, ", "))
+            S.banner:Show()
+        else
+            S.banner:SetText("")
+            S.banner:Hide()
+        end
+    end
+
+    local shown, headers = {}, {}
+    local y = HEAD_TOP + 92
+    local rn, gn = 0, 0
+    for _, e in ipairs(entries) do
+        if e.kind == "group" then
+            local host = S.groupPool and S.groupPool[gn + 1]
+            if host then
+                gn = gn + 1
+                BindGroup(host, e.group)
+                PaintGroup(host, e.group)
+                Place(host, page, y)
+                host:Show()
+                headers[gn] = {
+                    header = host.fsTitle:GetText(), stateText = host.fsState:GetText(),
+                    state = e.group.state, crafts = e.group.crafts,
+                    detached = e.group.detached, total = e.group.total,
+                    reapply = host.again:IsShown() and true or false,
+                    recipeID = e.group.recipeID, toon = e.group.toon,
+                }
+            end
+            y = y + GROUP_H
+        elseif rn < POOL then
+            rn = rn + 1
+            local row = S.pool and S.pool[rn]
+            if row then
+                Bind(row, e.index or rn)
+                PaintRow(row, e.row)
+                Place(row, page, y)
+                row:Show()
+                shown[rn] = {
+                    name = row.fsName:GetText(), need = row.fsNeed:GetText(),
+                    stateText = row.fsState:GetText(),
+                    have = row.fsHave:GetText(), buy = row.fsBuy:GetText(),
+                    price = row.fsPrice:GetText(), cost = row.fsCost:GetText(),
+                    state = e.row.state, itemID = e.row.itemID, toon = e.row.toon,
+                    recipe = e.row.recipe, detached = e.row.detached,
+                    orText = e.row.orText,
+                    send = row.send:IsShown(), buyButton = row.buy:IsShown(),
+                }
+            end
+            y = y + ROW_H + ROW_GAP
+        end
+    end
+    for i = rn + 1, POOL do
+        if S.pool and S.pool[i] then S.pool[i]:Hide() end
+    end
+    for i = gn + 1, GROUP_POOL do
+        if S.groupPool and S.groupPool[i] then S.groupPool[i]:Hide() end
+    end
+    S.shown = shown
+    S.headers = headers
+
+    -- TRACKED RECIPES: the client tracks it, no order exists yet. One line each,
+    -- with a crafts box and `+ ORDER` -- the player sets the count, never us.
+    local want = {}
+    if type(ns.Orders.TrackedRecipes) == "function" then
+        local okT, got = pcall(ns.Orders.TrackedRecipes)
+        for _, t in ipairs(okT and type(got) == "table" and got or {}) do
+            if not t.hasGroup then want[#want + 1] = t end
+        end
+    end
+    local trackedShown = {}
+    if S.trackTitle and S.trackPool then
+        local maxY = (page:GetHeight() or 490) - 22
+        local ty = y + 8
+        local n = 0
+        if #want > 0 and ty <= maxY then
+            S.trackTitle:ClearAllPoints()
+            S.trackTitle:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -ty)
+            S.trackTitle:Show()
+            ty = ty + 16
+            for i = 1, TRACK_POOL do
+                local host = S.trackPool[i]
+                local t = want[i]
+                if host and t and ty <= maxY then
+                    BindTrack(host, t)
+                    PaintTrack(host, t)
+                    Place(host, page, ty)
+                    host:Show()
+                    trackedShown[i] = {
+                        name = host.fsName:GetText(), recipeID = t.recipeID,
+                        hasGroup = t.hasGroup, readable = t.readable,
+                    }
+                    ty = ty + TRACK_H
+                    n = n + 1
+                elseif host then
+                    host:Hide()
+                end
+            end
+        else
+            S.trackTitle:Hide()
+        end
+        if n == 0 then S.trackTitle:Hide() end
+    end
+    S.tracked = trackedShown
+
+    if S.empty then
+        if #S.rows == 0 then
+            local noReading = false
+            local orders = ns.Orders
+            if type(orders) == "table" and type(orders.Deficits) == "function" then
+                local ok, all = pcall(orders.Deficits, orders, nil, { state = "all" })
+                noReading = ok and type(all) == "table" and #all > 0
+            end
+            if noReading then
+                S.empty:SetText("No open orders. Cancelled and filled ones stay on the list.")
+            else
+                S.empty:SetText("No orders. + ORDER adds one (item link or id).")
+            end
+            S.empty:Show()
+        else
+            S.empty:Hide()
+        end
+    end
+    -- QM-081: the shared list's button counts what the model says NOW, so a
+    -- cancelled order drops off it on the same draw the row does.
+    UI.SyncAuctionator()
+    return #S.rows
+end
+
+--- Build the page into the /fac window and return it. nil when the flag is off:
+--- the tab is never created in that case (UI/Tabs.lua asks first).
+function UI.BuildPage(parent, width, height, pageLevel)
+    if S.frame then return S.frame end
+    local orders = ns.Orders
+    if type(orders) ~= "table" or not orders.On() then return nil end
+
+    local page = CreateFrame("Frame", "FacteurOrders", parent)
+    if pageLevel then page:SetFrameLevel(pageLevel) end
+    page:SetSize(width or 618, height or 490)
+    page:EnableMouse(true)
+    S.frame = page
+    S.built = S.built + 1
+
+    local ground = Solid(page, "BACKGROUND", -7, C.bg or C.panel, 1)
+    ground:SetAllPoints(page)
+
+    local title = FS(page, "GameFontNormal", "title", "ORDERS")
+    title:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -HEAD_TOP)
+    ns.PaintText(title, Ink("text"))
+    if type(ns.Skin) == "table" and type(ns.Skin.TitleRule) == "function" then
+        ns.Skin.TitleRule(page, title)
+    end
+    S.title = title
+
+    S.header = FS(page, "GameFontNormalSmall", "meta")
+    S.header:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -(HEAD_TOP + 18))
+    S.header:SetWidth(360)
+    ns.PaintText(S.header, Ink("textDim"))
+
+    -- `+ ORDER`: the door is a button (the player does not type commands)
+    local add = CreateFrame("Button", nil, page)
+    add:SetSize(84, 22)
+    add:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -HEAD_TOP - 2)
+    add.label = FS(add, "GameFontNormalSmall", "meta", "+ ORDER")
+    add.label:SetPoint("CENTER", add, "CENTER", 0, 0)
+    add.label:SetJustifyH("CENTER")
+    ns.PaintText(add.label, Ink("text"))
+    add.ground = Solid(add, "BACKGROUND", -5, C.panelAlt or C.panel, 1)
+    add.ground:SetAllPoints(add)
+    if type(ns.Skin) == "table" and type(ns.Skin.ChipPress) == "function" then
+        add:SetScript("OnMouseDown", function() ns.Skin.ChipPress(add) end)
+    end
+    add:SetScript("OnClick", function() UI.AddOpen() end)
+    S.buttons.add = add
+
+    -- `ORDERS · FILL`: mails everything in `ready` (the existing mail path)
+    local fill = CreateFrame("Button", nil, page)
+    fill:SetSize(132, 22)
+    fill:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD - 92, -HEAD_TOP - 2)
+    fill.label = FS(fill, "GameFontNormalSmall", "meta", "ORDERS \194\183 FILL")
+    fill.label:SetPoint("CENTER", fill, "CENTER", 0, 0)
+    fill.label:SetJustifyH("CENTER")
+    ns.PaintText(fill.label, Ink("text"))
+    fill.ground = Solid(fill, "BACKGROUND", -5, C.panelAlt or C.panel, 1)
+    fill.ground:SetAllPoints(fill)
+    fill:SetScript("OnClick", function()
+        local ordersMod = ns.Orders
+        if type(ordersMod) ~= "table" or type(ordersMod.Fill) ~= "function" then return end
+        S.fills = S.fills + 1
+        pcall(ordersMod.Fill)
+        UI.Draw()
+    end)
+    S.buttons.fill = fill
+
+    -- QM-081: `AUCTIONATOR · n items` -- the ONE list Facteur writes into
+    -- Auctionator (`Facteur orders`, Logic/Auctionator.lua). A click refreshes
+    -- it and copies the batch string, which is the manual path for a machine
+    -- where the table write could not take (or a list to merge by hand).
+    -- Auctionator absent = disabled with the sentence, never a silent no-op.
+    local auc = CreateFrame("Button", nil, page)
+    auc:SetSize(168, 22)
+    auc:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD - 232, -HEAD_TOP - 2)
+    auc.label = FS(auc, "GameFontNormalSmall", "meta", "AUCTIONATOR \194\183 0 items")
+    auc.label:SetPoint("CENTER", auc, "CENTER", 0, 0)
+    auc.label:SetJustifyH("CENTER")
+    ns.PaintText(auc.label, Ink("text"))
+    auc.ground = Solid(auc, "BACKGROUND", -5, C.panelAlt or C.panel, 1)
+    auc.ground:SetAllPoints(auc)
+    auc:SetScript("OnEnter", function(self) UI.AuctionatorTip(self) end)
+    auc:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+    auc:SetScript("OnClick", function() UI.AuctionatorClick() end)
+    S.buttons.auc = auc
+
+    -- the column headers, one per spec column
+    local heads = {
+        { "ITEM", COL.name, COL.nameW }, { "NEED", COL.need, COL.needW },
+        { "STATE", COL.state, COL.stateW },
+        { "HAVE", COL.have, COL.haveW }, { "BUY", COL.buy, COL.buyW },
+        { "PRICE", COL.price, COL.priceW }, { "COST", COL.cost, COL.costW },
+        { "ACTIONS", -1, 0 },
+    }
+    for _, h in ipairs(heads) do
+        local fs = FS(page, "GameFontNormalSmall", "meta", h[1])
+        if h[2] >= 0 then
+            fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h[2], -(HEAD_TOP + 56))
+            fs:SetWidth(h[3])
+        else
+            fs:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -(HEAD_TOP + 56))
+            fs:SetJustifyH("RIGHT")
+        end
+        ns.PaintText(fs, Ink("textMuted"))
+    end
+
+    S.banner = FS(page, "GameFontNormalSmall", "meta")
+    S.banner:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -(HEAD_TOP + 74))
+    S.banner:SetWidth(560)
+    ns.PaintText(S.banner, Ink("badge"))
+    S.banner:Hide()
+
+    S.empty = FS(page, "GameFontNormal", "body")
+    S.empty:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -(HEAD_TOP + 120))
+    S.empty:SetWidth(560)
+    ns.PaintText(S.empty, Ink("textMuted"))
+
+    S.pool = {}
+    for i = 1, POOL do
+        local row = MakeRow(page, i)
+        row:Hide()
+        S.pool[i] = row
+    end
+
+    -- QM-082: the recipe group bands and the TRACKED RECIPES section.
+    S.groupPool = {}
+    for i = 1, GROUP_POOL do
+        local host = MakeGroupHeader(page, i)
+        host:Hide()
+        S.groupPool[i] = host
+    end
+    S.trackTitle = FS(page, "GameFontNormalSmall", "meta", "TRACKED RECIPES \194\183 set a craft count, then + ORDER")
+    ns.PaintText(S.trackTitle, Ink("textMuted"))
+    S.trackTitle:Hide()
+    S.trackPool = {}
+    for i = 1, TRACK_POOL do
+        local host = MakeTrackRow(page, i)
+        host:Hide()
+        S.trackPool[i] = host
+    end
+
+    UI.BuildAdd(page)
+    UI.Draw()
+    return page
+end
+
+-- ------------------------------------------------------------- the + ORDER box
+-- The item box takes an item LINK (paste from the bags) or an item ID. Names
+-- cannot be resolved offline: this client has no name -> id index, so a typed
+-- name is answered with what to do instead, not with a guess.
+local function CoinOf(text)
+    local money = ns.Prices
+    if type(money) == "table" and type(money.ParseCoin) == "function" then
+        local ok, copper = pcall(money.ParseCoin, text)
+        if ok then return copper end
+    end
+    -- "12s" / "1g 20s 5c" / a bare number = SILVER (the box says "cap (s)")
+    local s = tostring(text or ""):lower():match("^%s*(.-)%s*$")
+    if s == "" then return nil end
+    local g = tonumber(s:match("(%d+)%s*g"))
+    local sil = tonumber(s:match("(%d+)%s*s"))
+    local cop = tonumber(s:match("(%d+)%s*c"))
+    if not g and not sil and not cop then
+        local bare = tonumber(s)
+        if not bare then return nil end
+        return math.floor(bare * 100)
+    end
+    return (g or 0) * 10000 + (sil or 0) * 100 + (cop or 0)
+end
+UI.CoinOf = CoinOf
+
+function UI.AddOpen()
+    if not S.add then return false end
+    if S.add:IsShown() then return true end
+    S.add:Show()
+    return true
+end
+
+function UI.AddClose()
+    if S.add then S.add:Hide() end
+end
+
+--- Resolve the order box: an item link, or a numeric id. nil + a sentence.
+function UI.ResolveItem(text)
+    text = tostring(text or "")
+    local id = tonumber(text)
+    if not id then id = tonumber(text:match("item:(%d+)")) end
+    if not id then return nil, "paste an item link or type the item id" end
+    return math.floor(id)
+end
+
+--- Submit the box. Returns ok, what (so the suite drives the player path).
+function UI.AddSubmit()
+    local orders = ns.Orders
+    if type(orders) ~= "table" or not orders.On() then return false, "orders off" end
+    local function text(box)
+        if type(box) ~= "table" or type(box.GetText) ~= "function" then return "" end
+        return box:GetText() or ""
+    end
+    local id, why = UI.ResolveItem(text(S.add.item))
+    if not id then
+        ns.Print("order: " .. tostring(why))
+        return false, why
+    end
+    local qty = tonumber(text(S.add.qty))
+    local toon = text(S.add.toon)
+    if toon == "" then toon = (ns.PlayerName and ns.PlayerName()) or "" end
+    local cap = CoinOf(text(S.add.cap))
+    local ok, err = orders.Add(toon, id, qty, cap, text(S.add.note))
+    if not ok then
+        ns.Print("order: " .. tostring(err))
+        return false, err
+    end
+    ns.Print(("order added: %d x %s for %s"):format(math.floor(qty), orders.Name(id), toon))
+    UI.AddClose()
+    UI.Draw()
+    return true, id
+end
+
+-- --------------------------------------------------------- QM-082: the boxes
+--- "4" / "4 crafts" / "4 items" -> count, mode ("crafts" | "items").
+--- nil + the sentence the player sees. A zero-craft order is refused HERE, with
+--- a message, and nothing is stored (acceptance 8): a zero-craft order is a
+--- cancelled order, not a quiet no-op.
+function UI.CraftsEntry(text)
+    local s = tostring(text or ""):lower():match("^%s*(.-)%s*$")
+    if s == "" then return nil, nil, "type a craft count" end
+    local digits, rest = s:match("^(%d+)%s*(.-)$")
+    if not digits then return nil, nil, "type a craft count (4, or 4 items)" end
+    local mode = "crafts"
+    if rest ~= "" then
+        local first = rest:sub(1, 1)
+        if first == "i" then
+            mode = "items"
+        elseif first ~= "c" then
+            return nil, nil, "type a craft count (4, or 4 items)"
+        end
+    end
+    local n = math.floor(tonumber(digits) or 0)
+    if n <= 0 then return nil, mode, "a zero-craft order is a cancelled order" end
+    return n, mode
+end
+
+--- The ONE path both crafts boxes take (a group's APPLY, a tracked line's
+--- `+ ORDER`). A group that exists is re-derived; no group means the count is
+--- the confirmation the tracked recipe was waiting for.
+function UI.SubmitCrafts(recipeID, text, toon)
+    local orders = ns.Orders
+    if type(orders) ~= "table" or not orders.On() then return false, "orders off" end
+    local count, mode, why = UI.CraftsEntry(text)
+    if not count then
+        ns.Print("order: " .. tostring(why))
+        return false, why
+    end
+    toon = (type(toon) == "string" and toon ~= "") and toon
+        or (ns.PlayerName and ns.PlayerName()) or ""
+    local group
+    if type(orders.RecipeGroups) == "function" then
+        local ok, groups = pcall(orders.RecipeGroups, { toon = toon })
+        for _, g in ipairs(ok and type(groups) == "table" and groups or {}) do
+            if g.recipeID == tonumber(recipeID) then group = g end
+        end
+    end
+    local ok, err
+    if mode == "items" then
+        ok, err = orders.AddRecipeItems(toon, recipeID, count)
+    elseif group and type(orders.Crafts) == "function" then
+        ok, err = orders.Crafts(toon, recipeID, count)
+    else
+        ok, err = orders.AddRecipe(toon, recipeID, count)
+    end
+    if not ok then
+        ns.Print("order: " .. tostring(err))
+        return false, err
+    end
+    local name = group and group.name
+    if not name then
+        local recipes = ns.Recipes
+        local sch
+        if type(recipes) == "table" and type(recipes.Schematic) == "function" then
+            sch = recipes.Schematic(recipeID)
+        end
+        name = (sch and sch.name) or ("recipe " .. tostring(recipeID))
+    end
+    if mode == "items" then
+        ns.Print(("order: %d x %s for %s"):format(count, name, toon))
+    else
+        ns.Print(("order: %s x%d crafts for %s"):format(name, count, toon))
+    end
+    UI.Draw()
+    return true, count
+end
+
+function UI.BuildAdd(page)
+    local pop = CreateFrame("Frame", "FacteurOrderAdd", page)
+    pop:SetSize(360, 176)
+    pop:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -HEAD_TOP - 30)
+    pop:EnableMouse(true)
+    pop:Hide()
+    local ground = Solid(pop, "BACKGROUND", -4, C.panel or C.bg, 1)
+    ground:SetAllPoints(pop)
+    if type(ns.Skin) == "table" and type(ns.Skin.Border) == "function" then
+        ns.Skin.Border(pop, C.borderControl or C.border, 1)
+    end
+
+    local fields = {
+        { key = "toon", label = "TOON", y = -8, w = 210 },
+        { key = "item", label = "ITEM LINK / ID", y = -42, w = 210 },
+        { key = "qty", label = "QTY", y = -76, w = 90 },
+        { key = "cap", label = "CAP (s/unit, blank = none)", y = -76, w = 130, x = 130 },
+    }
+    pop.boxes = {}
+    for _, f in ipairs(fields) do
+        local lab = FS(pop, "GameFontNormalSmall", "meta", f.label)
+        lab:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, f.y)
+        ns.PaintText(lab, Ink("textMuted"))
+        local box = CreateFrame("EditBox", nil, pop)
+        box:SetSize(f.w, 20)
+        box:SetPoint("TOPLEFT", pop, "TOPLEFT", (f.x or 10), f.y - 13)
+        box:SetAutoFocus(false)
+        box:SetMaxLetters(120)
+        box:SetText("")
+        pop.boxes[f.key] = box
+    end
+    S.add = pop
+    S.add.item = pop.boxes.item
+    S.add.toon = pop.boxes.toon
+    S.add.qty = pop.boxes.qty
+    S.add.cap = pop.boxes.cap
+    S.add.note = nil
+
+    local add = CreateFrame("Button", nil, pop)
+    add:SetSize(80, 20)
+    add:SetPoint("BOTTOMRIGHT", pop, "BOTTOMRIGHT", -10, 8)
+    add.label = FS(add, "GameFontNormalSmall", "meta", "ADD")
+    add.label:SetPoint("CENTER", add, "CENTER", 0, 0)
+    add.label:SetJustifyH("CENTER")
+    ns.PaintText(add.label, Ink("text"))
+    add.ground = Solid(add, "BACKGROUND", -3, C.panelAlt or C.panel, 1)
+    add.ground:SetAllPoints(add)
+    add:SetScript("OnClick", function() UI.AddSubmit() end)
+    S.buttons.addSubmit = add
+
+    local close = CreateFrame("Button", nil, pop)
+    close:SetSize(80, 20)
+    close:SetPoint("BOTTOMRIGHT", add, "BOTTOMLEFT", -6, 0)
+    close.label = FS(close, "GameFontNormalSmall", "meta", "CANCEL")
+    close.label:SetPoint("CENTER", close, "CENTER", 0, 0)
+    close.label:SetJustifyH("CENTER")
+    ns.PaintText(close.label, Ink("textDim"))
+    close:SetScript("OnClick", function() UI.AddClose() end)
+    S.buttons.addClose = close
+    return pop
+end
+
+-- ------------------------------------------------- QM-081: the shared list
+-- The button is the face of Logic/Auctionator.lua: what the list holds, the one
+-- honest sentence about names-vs-counts, and the manual copy path. The module
+-- owns every decision; this file only draws it and forwards the click.
+
+--- Refresh the button: count, the pending note, and the disabled state when
+--- Auctionator is not installed.
+function UI.SyncAuctionator()
+    local btn = S.buttons.auc
+    if not btn then return nil end
+    local shop = ns.ShopList
+    if type(shop) ~= "table" or type(shop.Label) ~= "function" then
+        btn.label:SetText("Auctionator not installed")
+        if type(btn.Disable) == "function" then btn:Disable() end
+        return nil
+    end
+    local okLabel, label = pcall(shop.Label)
+    local okState, state = pcall(shop.State)
+    local installed = okState and type(state) == "table" and state.installed
+    btn.label:SetText(okLabel and tostring(label) or "Auctionator not installed")
+    if installed then
+        if type(btn.Enable) == "function" then btn:Enable() end
+        ns.PaintText(btn.label, Ink("text"))
+    else
+        if type(btn.Disable) == "function" then btn:Disable() end
+        ns.PaintText(btn.label, Ink("textMuted"))
+    end
+    return btn.label:GetText()
+end
+
+--- The tooltip: the card's sentence, in the module's own constant.
+function UI.AuctionatorTip(owner)
+    if not GameTooltip or type(owner) ~= "table" then return false end
+    local shop = ns.ShopList
+    local installed = type(shop) == "table" and type(shop.Installed) == "function"
+        and shop.Installed()
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    GameTooltip:AddLine("Facteur orders", 1, 1, 1)
+    if installed then
+        GameTooltip:AddLine(shop.TIP, 0.75, 0.75, 0.75, true)
+        GameTooltip:AddLine("Click: refresh the list and copy it to the clipboard",
+            0.75, 0.75, 0.75, true)
+    else
+        GameTooltip:AddLine("Auctionator is not installed - nothing is written.",
+            0.75, 0.75, 0.75, true)
+    end
+    GameTooltip:Show()
+    return true
+end
+
+--- The player's click: refresh the shared list, then hand the batch string to
+--- the clipboard. Staging only -- nothing is bought and no list but ours moves.
+function UI.AuctionatorClick()
+    local shop = ns.ShopList
+    if type(shop) ~= "table" then return false, "module missing" end
+    pcall(shop.Sync)
+    local ran, copied, payload = pcall(shop.Copy)
+    local ok = ran and copied == true and type(payload) == "string"
+    if ok then
+        ns.Print(("orders: copied the Auctionator list - %s"):format(payload))
+    else
+        ns.Print("orders: nothing to copy - no open orders")
+    end
+    UI.SyncAuctionator()
+    return ok, payload
+end
+
+-- --------------------------------------------------------------------- readers
+
+--- Read-only state for the suite and /fac debug: what was built, what the last
+--- draw put on screen, and the frame count this page owns.
+function UI.Info()
+    local frames = 0
+    local function walk(f)
+        if type(f) ~= "table" then return end
+        frames = frames + 1
+        for _, child in ipairs(rawget(f, "__children") or {}) do walk(child) end
+    end
+    if S.frame then walk(S.frame) end
+    return {
+        built = S.built, draws = S.draws, rows = #S.rows, shown = S.shown,
+        frames = frames, fills = S.fills, header = S.header and S.header:GetText() or nil,
+        empty = S.empty and (S.empty:IsShown() and S.empty:GetText() or "") or nil,
+        banner = S.banner and (S.banner:IsShown() and S.banner:GetText() or "") or nil,
+        add = S.add and S.add:IsShown() or false,
+        -- QM-081: the shared list's button, as drawn
+        auc = S.buttons.auc and S.buttons.auc.label:GetText() or nil,
+        aucEnabled = S.buttons.auc and S.buttons.auc:IsEnabled() or false,
+        page = S.frame,
+        headers = S.headers, tracked = S.tracked,
+    }
+end
+
+--- The page frame, or nil when the flag is off / nothing built.
+function UI.Frame() return S.frame end
+
+--- The padding rule's one number, so the suite measures the same value the
+--- position uses (QM-078: the inset is in the POSITION, not only the width).
+UI.PAD = PAD
+UI.ROW_H = ROW_H
+UI.AMBER = AMBER
+
+ns.OrdersUI = UI

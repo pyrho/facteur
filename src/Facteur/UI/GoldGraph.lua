@@ -110,7 +110,7 @@ if ns.Skin and type(ns.Skin.T) == "table" then
 end
 
 local W, H = 618, 497                 -- QM-032: the page under the title band + tab bar
-local HEAD_H, FOOT_H = 30, 24
+local HEAD_H = 30
 local PAD = 10
 local CHIP_W, CHIP_H, CHIP_GAP = 38, 18, 4
 -- QM-057: the TARGET switch is wider than a range chip -- the word does not fit
@@ -120,20 +120,81 @@ local TARGET_W = 52
 local AXIS_GAP = 10                  -- QM-040: between the axis pair and the range chips
 local PLOT_L, PLOT_R = 70, 12        -- room for the min / max labels on the left
 local PLOT_TOP = 62                  -- from the window top
+-- QM-076: the foot band is MEASURED, never typed. `FOOT_H = 24` was a literal
+-- that was never derived from the three strings the band holds -- the sample
+-- stats, the projection sentence and the gap note -- so at the player's uiScale
+-- 0.64 an 8 physical px OUTLINED line is 16.125 UI units and three rows do not
+-- fit 24: the lowest descenders were cut by the window's bottom edge, which is
+-- the report. The band is now pad + note block + gap + the stats / projection
+-- rows + pad, built by GoldGraph.FootPlan from the strings' own boxes
+-- (Skin.TextBox owns the outline charge -- this file never re-states it) and
+-- re-built on UI_SCALE_CHANGED by GoldGraph.Relayout. FOOT_PAD / FOOT_GAP /
+-- FOOT_SEP are UI units; FOOT_PX is PHYSICAL pixels (the page's body size).
+local FOOT_PX = 8                     -- body: the foot is read at 8, not meta-7
+local FOOT_PAD, FOOT_GAP = 4, 4       -- air under/over the band, and between rows
+local FOOT_SEP = 16                   -- the min air between two strings on one row
+local FOOT_DET_AIR = 6                -- band top -> the details block
+local FOOT_PLOT_AIR = 8               -- details block -> the plot
+-- The band's height and the block the plot/det are anchored on. Relayout owns
+-- both; these seeds are what the same plan answers at load, before the strings
+-- exist (no page: the box rule alone).
+local FOOT_H, FOOT_RESERVE = 24, 24
 -- QM-039: the details section sits between the plot and the footer band. Its
--- height is FIXED (DET_MAX rows + summary + footnote), so the plot height does
--- not move as characters are added -- a chart that jumps when a toon logs on
--- would be worse than a shorter one.
+-- height is FIXED (DET_MAX rows + summary), so the plot height does not move as
+-- characters are added -- a chart that jumps when a toon logs on would be worse
+-- than a shorter one. QM-076: the footnote moved DOWN into the foot band (its
+-- 13-unit row could not hold a body-8 box either -- the same clip, one row up),
+-- so the block is rows + summary + air and the note rides with the band.
 local DET_ROW_H, DET_MAX = 14, 6
-local DET_SUM_H, DET_NOTE_H = 13, 13
-local DET_H = DET_MAX * DET_ROW_H + DET_SUM_H + DET_NOTE_H + 4
-local PLOT_BOTTOM = FOOT_H + 6 + DET_H + 8   -- from the window bottom
+local DET_SUM_H = 13
+local DET_H = DET_MAX * DET_ROW_H + DET_SUM_H + 4      -- 101 (114 with the note row)
 local PLOT_W = W - PLOT_L - PLOT_R   -- 536
+-- QM-076: the plot's bottom comes off the band's RESERVE -- its worst case, the
+-- stats and the projection each on their own row -- and never off its ACTUAL
+-- height. That is acceptance 6: a projection sentence that grows a word (or
+-- appears at all) must not move the chart, exactly like QM-039's fixed details
+-- block. QM-072's PROJ_ROW_H is gone: the projection's row is part of this band.
+local PLOT_BOTTOM = FOOT_RESERVE + FOOT_DET_AIR + DET_H + FOOT_PLOT_AIR
 local PLOT_H = H - PLOT_TOP - PLOT_BOTTOM
 local MIN_BAR_H = 2                  -- the lowest bar is still a visible sliver
 local SWATCH = 8                     -- QM-044: the tooltip's colour chip, px
-local SLOT_MIN, SLOT_MAX = 6, 16     -- px per bar slot (bar + 1px gap)
-local MAX_BARS = math.floor(PLOT_W / SLOT_MIN)
+-- QM-073: the bar row is laid out in WHOLE DEVICE PIXELS. These three numbers
+-- are DEVICE pixels, not UI units -- a slot floored in UI units is a fractional
+-- device size at uiScale 0.64 (1 UI unit = 1.5625 device px), so its 1-unit
+-- "gap" is drawn as alternating 1 px / 2 px columns: exactly the player's
+-- "inconsistent gaps" report. `SLOT_MAX` is the widest one bar's slot may be;
+-- `GAP_DEV` is the space after EVERY bar; `SLOT_MIN` is the narrowest slot that
+-- still shows a 2 px bar plus that gap, and it is the divisor the bucket cap is
+-- derived from (below). GoldGraph.RowLayout does the arithmetic.
+local SLOT_MIN, SLOT_MAX, GAP_DEV = 3, 16, 1
+-- QM-073: the bucket cap, unchanged at 89. It is the number of bars that still
+-- fit at the SMALLEST scale the page supports (0.5): 536 UI * 0.5 = 268 device
+-- px, and floor(268 / SLOT_MIN 3) = 89 -- the same 89 the old UI-unit
+-- derivation (`floor(PLOT_W / 6)`) gave, so the data layer buckets exactly as
+-- before and no chart re-draws itself wider or narrower.
+local MIN_SCALE = 0.5
+local MAX_BARS = math.floor(math.floor(PLOT_W * MIN_SCALE + 1e-6) / SLOT_MIN)
+-- QM-074: the graded y-axis. The player asked for "a mark every 10g", and 10g is
+-- the default -- but a 10g grid on a 900g span is 89 hairlines (unreadable) and on
+-- a sub-3g span it labels nothing. The steps are ROUND 10g values on the way up
+-- and down, never equal divisions of the span: `floor` is `min * (1 - AXIS_PAD)`,
+-- so dividing the span evenly prints labels like "7g 43s", which is the opposite
+-- of a scale. AXIS_STEPS is ordered widest-first for the "step up" walk; 1g is the
+-- floor (a silver mark is noise on a gold page, and `ns.Gold.Coin(k, true)` can
+-- state any mark this rule makes). AXIS_MAX_MARKS is also the pool size: one
+-- texture + one label per possible mark, built ONCE in BuildPage (QM-048/QM-072's
+-- rule) -- a range change moves the pool, it never grows it. AXIS_MIN_GAP is
+-- DEVICE pixels between two labels: at uiScale 0.5 the plot is 130 device px tall
+-- and 8 marks are 9 steps of 14.5, which is exactly why the cap is 8.
+local GOLD_STEP = 10 * 10000
+local AXIS_STEPS = { 100 * 10000, 50 * 10000, 20 * 10000, 10 * 10000, 5 * 10000, 1 * 10000 }
+local AXIS_MAX_MARKS = 8
+local AXIS_MIN_GAP = 14
+-- QM-074: the gridline's white step. `TextAlpha("section")` is 0.41 on this page
+-- (the no-sample tick's ink); a gridline at text strength competes with the data,
+-- so a mark wears a THIRD of it -- 0.12 with the skin's own fallback steps, and it
+-- follows a live skin because TextAlpha is read per draw.
+local AXIS_INK = 0.30
 -- QM-048: the gold-target reference line. One dash is 2px on, 3px off (a 5px
 -- pitch), so the pool is one texture per pitch across the plot -- created once
 -- in BuildPage and only shown/hidden after that. A redraw never creates one.
@@ -141,6 +202,20 @@ local DASH_ON, DASH_OFF = 2, 3
 local DASH_PITCH = DASH_ON + DASH_OFF
 local DASH_COUNT = math.ceil(PLOT_W / DASH_PITCH)
 local TARGET_FLIP = 12               -- px: closer than this to an edge, the label flips
+-- QM-072: the projection line. It is drawn as 1 device px dots stepped along its
+-- own length, on/off at the SAME pitch the target rule uses, so the accent
+-- slanted line and the dim horizontal rule can never be read as one mark. One
+-- dot per on-step: the step count is the segment's Chebyshev length, which
+-- cannot exceed max(PLOT_W, PLOT_H - 1), so the pool is sized for that and built
+-- ONCE in BuildPage -- DrawProjection only moves, paints and shows them.
+local PROJ_STEPS = math.max(PLOT_W, PLOT_H - 1)
+local PROJ_DOTS = math.ceil(PROJ_STEPS / DASH_PITCH) * DASH_ON + DASH_ON
+-- ...at 0.55 alpha: strong enough to read over the bars, quiet enough that the
+-- target's own dashes stay the reference mark and this stays a forecast.
+local PROJ_ALPHA = 0.55
+-- ...and the arrowhead it puts on the plot's right edge when the fit crosses the
+-- target off-chart: five 1px dots, a chevron pointing right.
+local PROJ_ARROW = { { 0, 0 }, { -2, 1 }, { -2, -1 }, { -4, 2 }, { -4, -2 } }
 
 GoldGraph.DASH_ON, GoldGraph.DASH_OFF = DASH_ON, DASH_OFF
 GoldGraph.DASH_PITCH = DASH_PITCH
@@ -149,14 +224,45 @@ GoldGraph.TARGET_FLIP = TARGET_FLIP
 
 GoldGraph.MAX_BARS = MAX_BARS
 GoldGraph.PLOT_H = PLOT_H
+-- QM-076: the foot band's public numbers. Relayout keeps them live (a scale
+-- change re-measures), so a suite reads what the page is drawing NOW rather than
+-- a load-time snapshot: the band's actual height, the block the plot and the
+-- details are anchored on, the row rules, and the projection row's own y.
+-- QM-072's PROJ_ROW_H is gone with the constant it exported.
+GoldGraph.FOOT_H, GoldGraph.FOOT_RESERVE = FOOT_H, FOOT_RESERVE
+GoldGraph.FOOT_PX, GoldGraph.FOOT_PAD, GoldGraph.FOOT_GAP = FOOT_PX, FOOT_PAD, FOOT_GAP
+GoldGraph.FOOT_SEP = FOOT_SEP
+GoldGraph.FOOT_ROW_W = PLOT_W
+GoldGraph.FOOT_DET_AIR, GoldGraph.FOOT_PLOT_AIR = FOOT_DET_AIR, FOOT_PLOT_AIR
+GoldGraph.FOOT_CONTRAST_MIN = 4.5
+-- the ground the band's ink is judged against: the page's own, not the darker
+-- footer strip under it (the lighter of the two is the honest one).
+GoldGraph.FOOT_GROUND = C.bg
+GoldGraph.PROJ_Y = 0
+GoldGraph.PROJ_DOTS = PROJ_DOTS
+GoldGraph.PROJ_ALPHA = PROJ_ALPHA
+GoldGraph.PROJ_ARROW = PROJ_ARROW
 -- QM-043: the geometry a suite may pin (the footnote clause must not grow it).
 GoldGraph.W = W
+GoldGraph.H = H
 GoldGraph.PLOT_W = PLOT_W
-GoldGraph.FOOT_H = FOOT_H
+GoldGraph.PLOT_TOP = PLOT_TOP
+GoldGraph.PLOT_BOTTOM = PLOT_BOTTOM
 GoldGraph.DET_H = DET_H
-GoldGraph.DET_NOTE_H = DET_NOTE_H
 GoldGraph.MIN_BAR_H = MIN_BAR_H
 GoldGraph.SLOT_MIN, GoldGraph.SLOT_MAX = SLOT_MIN, SLOT_MAX
+-- QM-073: the row's unit story is part of the contract the suites pin: the pitch
+-- constants are DEVICE px, the gap is GAP_DEV device px at every scale, and the
+-- bucket cap is derived from the narrowest supported scale.
+GoldGraph.GAP_DEV = GAP_DEV
+GoldGraph.MIN_SCALE = MIN_SCALE
+-- QM-074: the y-axis contract a suite pins: the default step is 10g, the
+-- candidate set, the pool/label cap (8) and the minimum label gap in DEVICE px.
+GoldGraph.GOLD_STEP = GOLD_STEP
+GoldGraph.AXIS_STEPS = AXIS_STEPS
+GoldGraph.AXIS_MAX_MARKS = AXIS_MAX_MARKS
+GoldGraph.AXIS_MIN_GAP = AXIS_MIN_GAP
+GoldGraph.AXIS_INK = AXIS_INK
 GoldGraph.CHIP_W, GoldGraph.CHIP_GAP = CHIP_W, CHIP_GAP
 GoldGraph.TARGET_W = TARGET_W
 GoldGraph.EMPTY_TEXT = "Not enough history yet - one sample every 15 minutes."
@@ -167,6 +273,10 @@ GoldGraph.EMPTY_NOTE = "History starts now; nothing earlier can be backfilled."
 local S = {
     frame = nil, range = "7d", bars = {}, chips = {},
     model = nil, draws = 0,
+    -- QM-073: the row layout of the LAST draw (GoldGraph.RowLayout). The
+    -- projection reads it, so the forecast can never be drawn on a pitch the
+    -- bars were not drawn with -- a range change moves it.
+    layout = nil,
 }
 
 -- --------------------------------------------------------------- pure parts
@@ -420,7 +530,11 @@ end
 --- The `~` and the word "rough" are the honesty rules: under five samples the
 --- answer is an estimate, and the line says so. Days above two days, hours
 --- below, and anything past a year is "over a year" -- never "3,400 days".
-function GoldGraph.ProjectionText(proj, target)
+--- QM-072: `clipped` says the drawn line ran off the plot's right edge (the ETA
+--- is further out than the plotted window). The sentence then trails off after
+--- the ETA -- "~25 days …" -- because the line it describes ends at the edge and
+--- the reader must not read that edge as the crossing point.
+function GoldGraph.ProjectionText(proj, target, clipped)
     target = tonumber(target)
     if not target or target <= 0 then return nil end          -- no target, no line
     if type(proj) ~= "table" then return nil end
@@ -458,9 +572,319 @@ function GoldGraph.ProjectionText(proj, target)
     local rate = tonumber(proj.ratePerDay) or 0
     if rate < 0 then rate = 0 end
     local rough = n < 5 and "rough, " or ""
-    return (("%s%s%s  ·  +%s/day  (%slinear, %d sample%s%s over %s)"):format(
-        head, tilde, when, ns.Gold.Coin(rate), rough,
+    -- QM-072: the line ends at the plot's right edge, not at the crossing: the
+    -- ellipsis is the reader's warning that the ETA is off the drawn window.
+    local trail = clipped and " …" or ""
+    return (("%s%s%s%s  ·  +%s/day  (%slinear, %d sample%s%s over %s)"):format(
+        head, tilde, when, trail, ns.Gold.Coin(rate), rough,
         n, n == 1 and "" or "s", carryText, SpanText(proj.spanHours)))
+end
+
+--- QM-073: the live UI scale, as a number. `Skin` owns the answer (`C_CVar`
+--- "uiScale") and `Main.Scale()` is the reader UI/Main.lua's physical-pixel
+--- text already goes through, so the row and the strings can never disagree
+--- about what one device pixel is. 1 when neither is present (a shell without
+--- the window still has to draw).
+function GoldGraph.UIScale()
+    local main = ns.Main
+    if type(main) == "table" and type(main.Scale) == "function" then
+        local ok, v = pcall(main.Scale)
+        v = ok and tonumber(v) or nil
+        if v and v > 0 then return v end
+    end
+    return 1
+end
+
+--- QM-073: the bar row, planned in WHOLE DEVICE PIXELS. The player's report --
+--- "the gaps between the stacked bars is inconsistent" -- was a unit bug: the
+--- slot was floored in UI units, so at his uiScale 0.64 (1 UI unit = 1.5625
+--- device px) the "1 px" gap was 1.5625 px and the client snapped bar edges to
+--- 1 / 2 / 1 / 2 device columns. Every on-screen quantity is a DEVICE quantity:
+--- the row is planned here in device pixels and converted back to UI units once,
+--- at the draw site (`x = devX * devUi`).
+---
+---   * `slotDev` is the PITCH (bar + gap) in device pixels: the widest whole
+---     pitch that fits the plot, clamped to SLOT_MAX -- never floored per bar in
+---     UI units.
+---   * `barDev` = slotDev - gapDev, drawn from the slot's LEFT edge, so the gap
+---     after EVERY bar is exactly `gapDev` device px.
+---   * slack goes to the GROUP: `startDev` centres the row (the extent centred
+---     is `n * slotDev - gapDev`, because the pitch's trailing gap is not
+---     drawn). Per-bar slack (one bar a pixel wider) is the same bug at a
+---     smaller amplitude.
+---   * a plot too narrow for the design floor gives up the gap first (`gapDev`
+---     = 0 at a pitch of 1) and then draws a 1 device px column per bucket, so
+---     the row still fits at every scale this client can report: `Skin.Scale`
+---     clamps uiScale to >= 0.25, where the plot is 134 device px and MAX_BARS
+---     is 89 columns of 1.
+---
+--- Heights, the stack, the separators and the colour ramp are not this
+--- function's business: horizontal layout only.
+function GoldGraph.RowLayout(n, scale)
+    n = math.floor(tonumber(n) or 0)
+    if n < 1 then n = 1 end
+    scale = tonumber(scale) or 1
+    if scale ~= scale or scale <= 0 then scale = 1 end
+    local devUi = 1 / scale                        -- one device px, in UI units
+    local plotDev = math.floor(PLOT_W * scale + 1e-6)
+    local fitDev = math.floor(plotDev / n)         -- widest whole pitch that fits
+    local slotDev = math.min(SLOT_MAX, fitDev)
+    if slotDev < 1 then slotDev = 1 end
+    local gapDev = GAP_DEV
+    if slotDev < GAP_DEV + 1 then gapDev = 0 end   -- squeezed: the gap is the first thing to go
+    local barDev = slotDev - gapDev
+    if barDev < 1 then barDev = 1 end
+    -- The group's EXTENT is the bars plus the gaps BETWEEN them: the pitch's
+    -- trailing gap is never drawn, so centring `n * slotDev` would sit the row
+    -- one device pixel high of centre and the last bar would look 2 px short of
+    -- the right margin at an odd slack.
+    local extent = n * slotDev - gapDev
+    local slack = plotDev - extent
+    if slack < 0 then slack = 0 end
+    return {
+        n = n, scale = scale, devUi = devUi, plotDev = plotDev,
+        slotDev = slotDev, barDev = barDev, gapDev = gapDev,
+        usedDev = n * slotDev, extentDev = extent, startDev = math.floor(slack / 2),
+        pitch = slotDev * devUi,                   -- UI units: one slot
+        barW = barDev * devUi,                     -- UI units: the drawn bar
+        gapUi = gapDev * devUi,
+    }
+end
+
+--- QM-074: how many multiples of `step` sit STRICTLY inside (floor, ceiling),
+--- and the first of them. Strict on purpose: the two ends are the axis labels'
+--- own numbers (`S.maxFS` / `S.minFS`), and a mark at `ceiling` would print the
+--- same value twice. Works on floats (a padded floor is `min * 0.98`), so the
+--- two while-loops nudge a multiple that lands exactly on an end back inside
+--- instead of trusting `floor`/`ceil` at the boundary. Returns count, firstK.
+local function AxisSpan(step, floor, ceiling)
+    step = tonumber(step) or 0
+    floor, ceiling = tonumber(floor), tonumber(ceiling)
+    if step <= 0 or not floor or not ceiling or ceiling <= floor then return 0, 0 end
+    local k0 = math.floor(floor / step) + 1
+    local k1 = math.ceil(ceiling / step) - 1
+    while k0 * step <= floor do k0 = k0 + 1 end
+    while k1 * step >= ceiling do k1 = k1 - 1 end
+    if k1 < k0 then return 0, k0 end
+    return k1 - k0 + 1, k0
+end
+GoldGraph.AxisSpan = AxisSpan
+
+--- QM-074: the y-axis' marks, as ROUND gold values. The player asked for "a mark
+--- every 10g"; the whole point of a scale is that its numbers are round, so a
+--- span is never divided into N equal parts -- `floor` is `min * (1 - AXIS_PAD)`,
+--- a padded number, and equal divisions of it print "7g 43s" labels.
+---
+--- `floor` / `ceiling` are the SAME pair the bars were measured with
+--- (`GoldGraph.Scale`); `plotH` is the plot's UI height and `scale` the live
+--- uiScale, because the 14-px rule below is a DEVICE-pixel rule (1 UI unit is
+--- 1.5625 device px at 0.64, which is how QM-073's "1 px" gap became 1/2/1/2).
+---
+--- The rule, in order:
+---   1. 10g. If 10g would draw more than AXIS_MAX_MARKS (8) labels, walk UP:
+---      20g -> 50g -> 100g, the first that fits. Past 100g it doubles (a gold
+---      page can hold thousands of gold; the card's candidate set stops at 100g,
+---      this is the safety step for spans its set cannot describe).
+---   2. A span under 3 * 10g cannot carry a 10g grid: walk DOWN to 5g, then 1g,
+---      the first that puts at least one round value inside. A 0g87s span can
+---      still straddle 22g, and that one label is worth drawing; a span with no
+---      round gold in it gets NO mark (an invented one would be a lie).
+---   3. If two labels would sit closer than AXIS_MIN_GAP device px, the step
+---      moves UP (a gridline with a label on top of the next one is unreadable).
+---      At uiScale 0.5 the plot is 130 device px tall, so 8 marks are 9 steps of
+---      14.5 -- the <= 8 cap and the 14 px rule are the same constraint there.
+---
+--- Returns { step, count, values, ys, span }: `values` are copper, `ys` are whole
+--- DEVICE pixel rows measured with the bars' own `GoldGraph.HeightOf` (the caller
+--- converts them once with the layout's `devUi`, QM-073's rule for every drawn y).
+function GoldGraph.AxisMarks(floor, ceiling, plotH, scale)
+    floor, ceiling = tonumber(floor), tonumber(ceiling)
+    plotH = tonumber(plotH) or PLOT_H
+    scale = tonumber(scale) or 1
+    if scale ~= scale or scale <= 0 then scale = 1 end
+    local out = { step = GOLD_STEP, count = 0, values = {}, ys = {}, span = 0 }
+    if not floor or not ceiling or ceiling <= floor then return out end
+    local span = ceiling - floor
+    out.span = span
+    local step, count
+    local baseCount = AxisSpan(GOLD_STEP, floor, ceiling)
+    if baseCount > AXIS_MAX_MARKS then
+        -- a large span: the first candidate ABOVE 10g that fits (20g, 50g, 100g)
+        for i = 3, 1, -1 do
+            local cand = AXIS_STEPS[i]
+            local c = AxisSpan(cand, floor, ceiling)
+            if c <= AXIS_MAX_MARKS then step, count = cand, c; break end
+        end
+        step = step or AXIS_STEPS[1]
+        count = AxisSpan(step, floor, ceiling)
+    elseif span < 3 * GOLD_STEP then
+        -- a tiny span: 5g, then 1g -- the first with a mark inside
+        for i = 5, 6 do
+            local cand = AXIS_STEPS[i]
+            local c = AxisSpan(cand, floor, ceiling)
+            if c >= 1 and c <= AXIS_MAX_MARKS then step, count = cand, c; break end
+        end
+        step = step or AXIS_STEPS[6]
+        count = AxisSpan(step, floor, ceiling)
+    else
+        step, count = GOLD_STEP, baseCount
+    end
+
+    local function draw(stepNow, countNow)
+        local values, ys = {}, {}
+        local _, k0 = AxisSpan(stepNow, floor, ceiling)
+        for i = 1, countNow do
+            local v = (k0 + i - 1) * stepNow
+            values[i] = v
+            local y = GoldGraph.HeightOf(v, floor, ceiling, plotH, GoldGraph.MIN_BAR_H)
+            ys[i] = math.floor(y * scale + 0.5)      -- whole DEVICE row
+        end
+        return values, ys
+    end
+
+    local values, ys = draw(step, count)
+    -- 3. the device-pixel label rule, and the pool's hard cap. One loop: a step
+    -- that breaks either rule moves up to the next candidate, then doubles.
+    for _ = 1, 12 do
+        local tight = false
+        for i = 2, #ys do
+            if ys[i] - ys[i - 1] < AXIS_MIN_GAP then tight = true; break end
+        end
+        if count <= AXIS_MAX_MARKS and not tight then break end
+        if count <= 1 and not tight then break end
+        local nextStep
+        for i = #AXIS_STEPS, 1, -1 do
+            if AXIS_STEPS[i] > step then nextStep = AXIS_STEPS[i]; break end
+        end
+        step = nextStep or (step * 2)
+        count = AxisSpan(step, floor, ceiling)
+        values, ys = draw(step, count)
+    end
+    out.step, out.count, out.values, out.ys = step, count, values, ys
+    return out
+end
+
+--- QM-074: one mark's label. Short gold ("40g") ONLY for a whole gold value --
+--- `Coin(k, true)` truncates to the gold, so on a 5g step (20g50s, 21g50s) it
+--- would print "20g", "20g" ... two different lines wearing one number. Anything
+--- with silver or copper in it states the full coin text ("20g 50s"), which is
+--- exactly the card's "1g 20s" rule for a step below 10g.
+function GoldGraph.AxisLabel(value)
+    value = tonumber(value) or 0
+    if math.abs(value / 10000 - math.floor(value / 10000 + 1e-9)) < 1e-9 then
+        return ns.Gold.Coin(value, true)
+    end
+    return ns.Gold.Coin(value)
+end
+
+--- QM-074: the two end labels, in ONE place: the axis strings (S.maxFS /
+--- S.minFS) and the mark rule that refuses to print one of them twice read the
+--- same two functions (see DrawAxis).
+function GoldGraph.CeilingLabel(ceiling)
+    return ns.Gold.Coin(tonumber(ceiling) or 0, true)
+end
+
+function GoldGraph.FloorLabel(floor)
+    floor = tonumber(floor) or 0
+    return floor == 0 and "0" or ns.Gold.Coin(floor, true)
+end
+
+--- QM-072: where the fitted projection runs, in the plot's own pixels.
+--- Starts at the newest MEASURED bar's top (`x` = that bar's drawn centre, `y` =
+--- its height) and runs to where the fit crosses the target's own line, at
+--- `etaSeconds` further along the axis. `layout` is the `GoldGraph.RowLayout`
+--- Paint laid THIS draw out with -- the same table the bars were drawn from
+--- (QM-073), never a second derivation of the pitch: a grouped-and-centred row
+--- has no `(i-1) * slot + (slot-1)/2` centre, and re-deriving one is how the
+--- line would drift off its own bar at a fractional scale.
+---   * a bucket is `merged` hours of the drawn series (a 7d window is 168 hours
+---     downsampled to MAX_BARS buckets), so the ETA becomes bars at THAT pitch;
+---     etaSeconds / ROLLUP is only the count when one bar is one hour.
+---   * an ETA past the plot's last column is CLIPPED (`clipped = true`): the
+---     segment ends on the right edge, with the y the straight line has there.
+---     The axis is never rescaled to fit a forecast -- it belongs to the samples.
+--- nil for every state that has no crossing to draw: insufficient / flat /
+--- falling (a line for a refusal would be a lie: the sentence carries the
+--- reason), reached (nothing to cross), no target, no measured bar.
+function GoldGraph.ProjectionLine(model, layout)
+    if type(model) ~= "table" or model.off or model.empty then return nil end
+    local proj = model.projection
+    if type(proj) ~= "table" or proj.state ~= "ready" then return nil end
+    local eta = tonumber(proj.etaSeconds)
+    local target = tonumber(model.target)
+    local targetY = tonumber(model.targetY)
+    if not eta or eta < 0 or not target or target <= 0 or not targetY then return nil end
+    local bars, heights = model.bars, model.heights
+    if type(bars) ~= "table" or type(heights) ~= "table" then return nil end
+    -- QM-065/QM-072: the newest MEASURED bar. A carried bar repeats a reading
+    -- the fit already has -- it is inference, not a measurement, and the line
+    -- must not claim the fit started from one.
+    local index
+    for i = #bars, 1, -1 do
+        local bar = bars[i]
+        if type(bar) == "table" and not bar.carried and GoldGraph.HasSample(bar) then
+            index = i
+            break
+        end
+    end
+    if not index then return nil end
+    local y0 = tonumber(heights[index])
+    if not y0 or y0 <= 0 then return nil end
+    -- QM-073: the drawn geometry, from the layout and nowhere else.
+    if type(layout) ~= "table" then return nil end
+    local slotDev, barDev = tonumber(layout.slotDev), tonumber(layout.barDev)
+    local devUi, startDev, pitch = tonumber(layout.devUi), tonumber(layout.startDev), tonumber(layout.pitch)
+    if not (slotDev and barDev and devUi and startDev and pitch) or pitch <= 0 then return nil end
+    local x0 = (startDev + (index - 1) * slotDev) * devUi + (barDev * devUi) / 2
+    local rollup = (type(ns.Gold) == "table" and tonumber(ns.Gold.ROLLUP)) or 3600
+    local perBar = (tonumber(bars[index].merged) or 1) * rollup
+    if perBar <= 0 then return nil end
+    local dx = (eta / perBar) * pitch
+    local y1 = (targetY >= PLOT_H) and (PLOT_H - 1) or targetY
+    if y1 < 0 then y1 = 0 end
+    local x1 = x0 + dx
+    local edge = PLOT_W - 1                       -- the last column INSIDE the plot
+    local clipped = false
+    if x1 > edge then
+        clipped = true
+        if x1 > x0 then y1 = y0 + (edge - x0) * (y1 - y0) / (x1 - x0) end
+        x1 = edge
+    end
+    if x1 < x0 then x1 = x0 end
+    if y1 < 0 then y1 = 0 elseif y1 > PLOT_H - 1 then y1 = PLOT_H - 1 end
+    return {
+        x0 = x0, y0 = y0, x1 = x1, y1 = y1,
+        clipped = clipped, index = index, slot = pitch, merged = perBar / rollup,
+    }
+end
+
+--- QM-072: the dots of one dashed segment -- the drawing half of
+--- `ProjectionLine`, and pure like it. Steps along the line (Chebyshev: one step
+--- per pixel of its longer axis) and keeps a step when `k % DASH_PITCH` is an
+--- ON step, so the dashes are the target rule's 2-on/3-off pitch measured along
+--- the line rather than across the plot. A 1px dot per kept step is a 1 device
+--- px line; the dots are what the pool holds.
+function GoldGraph.DashPoints(x0, y0, x1, y1)
+    local pts = {}
+    x0, y0 = tonumber(x0) or 0, tonumber(y0) or 0
+    x1, y1 = tonumber(x1) or 0, tonumber(y1) or 0
+    local dx, dy = x1 - x0, y1 - y0
+    local steps = math.max(math.ceil(math.abs(dx)), math.ceil(math.abs(dy)))
+    if steps < 1 then return pts end
+    local lastX, lastY
+    for k = 0, steps do
+        if (k % DASH_PITCH) < DASH_ON then
+            local t = k / steps
+            local x = math.floor(x0 + dx * t + 0.5)
+            local y = math.floor(y0 + dy * t + 0.5)
+            -- two steps can round to the same pixel; one dot, not two
+            if x ~= lastX or y ~= lastY then
+                pts[#pts + 1] = { x = x, y = y }
+                lastX, lastY = x, y
+            end
+        end
+    end
+    return pts
 end
 
 -- ------------------------------------------------- QM-039: the stacked bars
@@ -976,10 +1400,13 @@ end
 
 -- ----------------------------------------------------------------- drawing
 
-local function Solid(parent, layer, sub, col, alpha)
+local function Solid(parent, layer, sub, col, alpha, name)
     -- The 4th CreateTexture argument is a draw sublevel, hard-capped to [-8, 7]
     -- on Forever: past it the whole Build aborts silently. Clamp it here.
-    local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil,
+    -- QM-072: `name` is optional -- the projection's pool is NAMED so the theme
+    -- audit and the target-line helpers can tell its 1px accents from the
+    -- target rule's 1px-clipped last dash instead of guessing from size.
+    local t = parent:CreateTexture(name, layer or "BACKGROUND", nil,
         math.max(-8, math.min(7, sub or 0)))
     t:SetTexture(WHITE8X8)
     ns.PaintTex(t, col, alpha)
@@ -1015,8 +1442,8 @@ local function PxFor(role)
     return px or 8
 end
 
-local function FS(parent, template, role)
-    local fs = ns.FontString(parent, nil, "OVERLAY", template)
+local function FS(parent, template, role, name)
+    local fs = ns.FontString(parent, name, "OVERLAY", template)
     local skin = ns.Skin
     if fs and type(skin) == "table" and type(skin.TextPx) == "function" then
         skin.TextPx(fs, PxFor(role))
@@ -1155,7 +1582,12 @@ local function BarAt(i)
                 local accent = LiveAccent()
                 box.frame:ClearAllPoints()
                 box.frame:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", 0, 0)
-                box.frame:SetSize(math.max(1, (tonumber(self.__slot) or 1) - 1), top)
+                -- QM-073: the outline is the BAR's rect -- the slot minus the
+                -- gap, in UI units, straight from the layout (never __slot-1,
+                -- which is only right when one UI unit is one device pixel).
+                local barW = tonumber(self.__barW)
+                if not barW then barW = math.max(1, (tonumber(self.__slot) or 1) - 1) end
+                box.frame:SetSize(barW, top)
                 for _, edge in ipairs(box.edges) do
                     ns.PaintTex(edge, accent, 1)
                     edge:Show()
@@ -1348,23 +1780,152 @@ local function DrawTarget(model)
 end
 GoldGraph.DrawTarget = DrawTarget
 
+--- QM-074: the graded y-axis. One 1-DEVICE-px hairline per round 10g value (or the
+--- step the span chose: GoldGraph.AxisMarks) across the plot, with its number in
+--- the left gutter. The pool was built in BuildPage -- 8 textures + 8 strings --
+--- so a redraw only moves, paints and shows them, never creates one (QM-048's
+--- rule, and the card's acceptance 6).
+---
+--- The ORDER is the point, and it is stated in the two draw layers rather than in
+--- call order: the marks are BACKGROUND textures of the plot, the bars are ARTWORK
+--- textures of child FRAMES of the plot (a child frame always draws above its
+--- parent), so a gridline can never cover a bar. The target's dashes and the
+--- projection's dots are ARTWORK of the plot itself, so they draw OVER a mark:
+--- that is the card's preferred answer to "a mark within 10 px of a dash" -- the
+--- dash wins, no mark is skipped, and the target is still the one mark that reads
+--- as a line of its own.
+local function DrawAxis(model)
+    local pool, labels = S.axisTex, S.axisFS
+    if type(pool) == "table" then for i = 1, #pool do pool[i]:Hide() end end
+    if type(labels) == "table" then for i = 1, #labels do labels[i]:Hide() end end
+    S.axisShown, S.axisStep = 0, nil
+    if type(model) ~= "table" or model.off or model.empty then
+        if type(model) == "table" then model.axisStep = nil end
+        return
+    end
+    local L = S.layout
+    if type(L) ~= "table" or not S.plot then return end
+    local marks = GoldGraph.AxisMarks(model.floor, model.ceiling, PLOT_H, L.scale)
+    -- the chosen step is part of the model: the suite asserts it, /fac debug
+    -- reports it, and both read the same answer the draw just used.
+    model.axisStep = marks.step
+    S.axisStep = marks.step
+    local alpha = TextAlpha("section") * AXIS_INK
+    local endFloor = GoldGraph.FloorLabel(model.floor)
+    local endCeil = GoldGraph.CeilingLabel(model.ceiling)
+    local n = math.min(marks.count, type(pool) == "table" and #pool or 0,
+        type(labels) == "table" and #labels or 0)
+    local shown = 0
+    for i = 1, n do
+        local v = marks.values[i]
+        local text = GoldGraph.AxisLabel(v)
+        -- both ends own their number. A mark never duplicates an end VALUE (the
+        -- rule keeps marks strictly inside), but in a sub-gold column it can
+        -- repeat an end's TEXT: the page prints a 22g21s ceiling as "22g" (the
+        -- axis labels have always truncated to the gold), and a 22g mark would
+        -- say "22g" 17 px lower. The end keeps the number; the mark's hairline
+        -- that close to the top edge was not worth reading anyway.
+        if text ~= endFloor and text ~= endCeil and shown < #pool and shown < #labels then
+            shown = shown + 1
+            -- QM-073's unit rule: the y was computed in DEVICE rows, so it
+            -- converts back exactly once -- the hairline is 1 device px, never
+            -- "1 UI unit" (which is 1.5625 at the player's 0.64 and draws as
+            -- 1 px / 2 px rows).
+            local y = marks.ys[i] * L.devUi
+            local tex = pool[shown]
+            tex:ClearAllPoints()
+            tex:SetPoint("BOTTOMLEFT", S.plot, "BOTTOMLEFT", 0, y)
+            tex:SetSize(L.plotDev * L.devUi, L.devUi)
+            ns.PaintTex(tex, C.text, alpha)
+            tex:Show()
+            local fs = labels[shown]
+            fs:SetText(text)
+            fs:ClearAllPoints()
+            -- RIGHT anchors the box's vertical MIDDLE on the hairline (a BOTTOM
+            -- anchor would put the number half a line above it); -6 is the same
+            -- gutter the max / min labels sit in.
+            fs:SetPoint("RIGHT", S.plot, "LEFT", -6, y)
+            fs:Show()
+        end
+    end
+    S.axisShown = shown
+end
+GoldGraph.DrawAxis = DrawAxis
+
 --- QM-063: the projection line, in the footer band. It is rebuilt from the
 --- model on every draw -- the model carries the projection THIS range just
 --- answered -- so a range click, a new sample, a UI-scale change or a theme
 --- refresh can never show a stale ETA. No target and no source both hide it.
+--- QM-072: and it is now DRAWN: the same call paints the sentence and the dashed
+--- accent segment, from one geometry answer. The pool was built in BuildPage, so
+--- a redraw moves/paints/shows -- it never creates a texture (QM-048's rule), and
+--- the arrowhead is part of the same pool story.
+local function HideAll(pool)
+    if type(pool) ~= "table" then return end
+    for i = 1, #pool do pool[i]:Hide() end
+end
+
 local function DrawProjection(model)
+    local dots, arrow = S.projDots, S.projArrow
+    HideAll(dots)
+    HideAll(arrow)
+    S.projDotsShown, S.projArrowShown, S.projLine = 0, 0, nil
+    local line
+    if type(model) == "table" and not model.off and not model.empty then
+        -- QM-073: the row Paint laid out THIS draw -- the same table the bars
+        -- were drawn from, never a pitch re-derived here.
+        line = GoldGraph.ProjectionLine(model, S.layout)
+    end
     local fs = S.projFS
-    if not fs then return end
     local text
     if type(model) == "table" and not model.off then
-        text = GoldGraph.ProjectionText(model.projection, model.target)
+        text = GoldGraph.ProjectionText(model.projection, model.target,
+            line ~= nil and line.clipped or false)
     end
-    if type(text) == "string" and text ~= "" then
-        fs:SetText(text)
-        fs:Show()
-    else
-        fs:Hide()
+    if fs then
+        if type(text) == "string" and text ~= "" then
+            fs:SetText(text)
+            fs:Show()
+        else
+            fs:Hide()
+        end
     end
+    if not line or not S.plot then return end
+    S.projLine = line
+    -- the accent is read at draw time (QM-035 rewrites the token in place), so a
+    -- theme change repaints the forecast with the bars.
+    local accent = LiveAccent()
+    local shown = 0
+    if type(dots) == "table" then
+        for _, p in ipairs(GoldGraph.DashPoints(line.x0, line.y0, line.x1, line.y1)) do
+            shown = shown + 1
+            local tex = dots[shown]
+            if not tex then break end   -- the pool covers the longest segment; never grow it
+            tex:ClearAllPoints()
+            tex:SetPoint("BOTTOMLEFT", S.plot, "BOTTOMLEFT", p.x, p.y)
+            tex:SetSize(1, 1)
+            ns.PaintTex(tex, accent, PROJ_ALPHA)
+            tex:Show()
+        end
+    end
+    S.projDotsShown = shown
+    if not line.clipped or type(arrow) ~= "table" then return end
+    -- the crossing is off the plotted window: the line ends on the right edge and
+    -- a chevron says "it goes on". The axis is not reseated for it.
+    local arrowShown = 0
+    for i = 1, #arrow do
+        local off = PROJ_ARROW[i]
+        local tex = arrow[i]
+        if not off or not tex then break end
+        tex:ClearAllPoints()
+        tex:SetPoint("BOTTOMLEFT", S.plot, "BOTTOMLEFT",
+            math.max(0, line.x1 + off[1]), math.max(0, line.y1 + off[2]))
+        tex:SetSize(1, 1)
+        ns.PaintTex(tex, accent, PROJ_ALPHA)
+        tex:Show()
+        arrowShown = arrowShown + 1
+    end
+    S.projArrowShown = arrowShown
 end
 GoldGraph.DrawProjection = DrawProjection
 
@@ -1376,10 +1937,27 @@ local function Paint(model)
     local n = #bars
     S.draws = S.draws + 1
     S.model = model
+    -- QM-073: the bar row is laid out ONCE, here, in WHOLE DEVICE PIXELS, and
+    -- everything that reads the plot's horizontal geometry reads THIS table: the
+    -- bars, the projection (DrawProjection runs below, from the same S.layout)
+    -- and QM-064's hover outline via hit.__slot/__barW. A slot floored in UI
+    -- units is a fractional device pitch at 0.64, which the client rasterises as
+    -- alternating 1 px / 2 px gaps -- the player's report. The draw calls run
+    -- before the bar loop, so a pitch read off hit.__slot would be the PREVIOUS
+    -- draw's on a range change.
+    local L = GoldGraph.RowLayout(n, GoldGraph.UIScale())
+    S.layout = L
+    S.slot = L.pitch
 
     -- QM-048: the reference line draws before the branches below, so the empty,
     -- no-source and no-target states all take the same "hidden" path.
     DrawTarget(model)
+    -- QM-074: the graded y-axis, from the same floor/ceiling pair and the same
+    -- layout (its marks are BACKGROUND on the plot, so the bars -- ARTWORK of
+    -- child frames -- and the target's dashes -- ARTWORK of the plot -- both draw
+    -- over them). Runs before the branches below: an empty or no-source model
+    -- only hides the pool.
+    DrawAxis(model)
     -- QM-063: and the projection line beside the sample stats, from the same
     -- model -- one draw path for the chart and its footnote.
     DrawProjection(model)
@@ -1390,6 +1968,11 @@ local function Paint(model)
     -- keeps out.
     S.current:SetText(model.off and "-" or ns.Gold.Coin(model.total or 0))
     S.footer:SetText(model.off and GoldGraph.NO_SOURCE_FOOTER or GoldGraph.FooterText(model.stats))
+    -- QM-076: both band sentences are written now, so the plan is measured
+    -- against what they SAY: a projection long enough to collide with the stats
+    -- takes a row of its own, and the note above them moves up with it. The plot
+    -- does not (it is anchored on the band's reserve) -- acceptance 6.
+    GoldGraph.Relayout(false)
 
     for _, key in ipairs(ns.Gold.RANGE_ORDER) do
         local chip = S.chips[key]
@@ -1459,13 +2042,12 @@ local function Paint(model)
         return
     end
     S.emptyFS:Hide()
-    S.maxFS:SetText(ns.Gold.Coin(model.ceiling, true))
+    S.maxFS:SetText(GoldGraph.CeilingLabel(model.ceiling))
     -- QM-040: the bottom label names the axis BASE, so the reader never has to
     -- guess which mode is on: a plain 0 on the zero-based axis, otherwise the
     -- padded floor (2% under the series minimum) in gold.
-    S.minFS:SetText(model.floor == 0 and "0" or ns.Gold.Coin(model.floor, true))
+    S.minFS:SetText(GoldGraph.FloorLabel(model.floor))
 
-    local slot = math.max(SLOT_MIN, math.min(SLOT_MAX, math.floor(PLOT_W / n)))
     -- QM-043: the one white step the no-sample tick wears. "section" is the
     -- skin's dimmest text step (.41) and it still reads on the plot ground;
     -- the zero-sample sliver below it is the neutral band (GoldGraph.NEUTRAL_ALPHA),
@@ -1477,10 +2059,17 @@ local function Paint(model)
         local hit = b.hit
         hit.__bar = bars[i]
         hit:ClearAllPoints()
-        hit:SetPoint("BOTTOMLEFT", S.plot, "BOTTOMLEFT", (i - 1) * slot, 0)
-        hit:SetSize(slot, PLOT_H)
-        -- QM-064: the hover outline measures the bar with these two.
-        hit.__slot = slot
+        -- QM-073: the slot's left edge comes back from DEVICE pixels ONCE, and
+        -- the hit frame IS the bar (barDev wide), not the slot: the space it
+        -- leaves before the next hit frame is the gap, exactly GAP_DEV device px
+        -- at every scale.
+        local x = (L.startDev + (i - 1) * L.slotDev) * L.devUi
+        hit:SetPoint("BOTTOMLEFT", S.plot, "BOTTOMLEFT", x, 0)
+        hit:SetSize(L.barW, PLOT_H)
+        -- QM-064's hover outline reads these: the PITCH (one bar + its gap, the
+        -- same number the projection is drawn on) and the bar's own width.
+        hit.__slot = L.pitch
+        hit.__barW = L.barW
         local h = model.heights[i] or 0
         hit.__barTop = h
         -- a redraw ends any hover: the bands are repainted from their base
@@ -1510,7 +2099,10 @@ local function Paint(model)
                 -- QM-043: a bar never leaves its own hit frame (its slot) and is
                 -- never wider than it -- one slot per bucket, a gap is a gap.
                 tex:SetPoint("BOTTOMLEFT", hit, "BOTTOMLEFT", 0, seg.y)
-                tex:SetSize(math.max(1, slot - 1), seg.h)
+                -- QM-073: the bar is the layout's device-exact width, so the
+                -- space it leaves in the slot is exactly GAP_DEV device px at
+                -- EVERY scale -- that space IS the gap the player saw flicker.
+                tex:SetSize(L.barW, seg.h)
                 ns.PaintTex(tex, col, alpha)
                 tex:Show()
                 paint[k] = { tex = tex, col = col, alpha = alpha, shown = true }
@@ -1545,7 +2137,7 @@ local function Paint(model)
                     end
                     tex:ClearAllPoints()
                     tex:SetPoint("BOTTOMLEFT", hit, "BOTTOMLEFT", 0, math.floor(seg.y))
-                    tex:SetSize(math.max(1, slot - 1), 1)
+                    tex:SetSize(L.barW, 1)
                     ns.PaintTex(tex, ground, 1)
                     tex:Show()
                 end
@@ -1564,7 +2156,7 @@ local function Paint(model)
             end
             tex:ClearAllPoints()
             tex:SetPoint("BOTTOMLEFT", hit, "BOTTOMLEFT", 0, 0)
-            tex:SetSize(math.max(1, slot - 1), MIN_BAR_H)
+            tex:SetSize(L.barW, MIN_BAR_H)
             ns.PaintTex(tex, C.text, gapAlpha)
             tex:Show()
             paint[#paint + 1] = { tex = tex, col = C.text, alpha = gapAlpha, shown = true, gap = true }
@@ -1613,6 +2205,321 @@ local function MakeChip(parent, key, x, onClick, idleCol, width)
     return chip
 end
 
+-- ------------------------------------------- QM-076: the foot band, measured
+
+--- WCAG's contrast RATIO between an INK and the colour behind it (1..21), out
+--- of the relative luminance QM-058 already computes for the ramp. The page's
+--- ink tokens are WHITE AT AN ALPHA (Skin.T: text 1.0, textDim/textMuted 0.53,
+--- textSection 0.41), so alpha IS part of the contrast: the ink is composited
+--- over the ground first, then both luminances are taken. Comparing raw RGB
+--- would score a 41 %-alpha footnote at 19:1 to a near-black page and hide
+--- exactly the step the player cannot read -- which is the report.
+local function Over(col, ground)
+    ground = (type(ground) == "table") and ground or { 0, 0, 0, 1 }
+    local a = tonumber(col and col[4]) or 1
+    if a >= 1 then return col end
+    local function mix(i)
+        return a * (tonumber(col and col[i]) or 0) + (1 - a) * (tonumber(ground[i]) or 0)
+    end
+    return { mix(1), mix(2), mix(3), 1 }
+end
+GoldGraph.Over = Over
+
+function GoldGraph.Contrast(ink, ground)
+    local la = GoldGraph.RelLum(Over(ink, ground))
+    local lb = GoldGraph.RelLum(ground)
+    if la < lb then la, lb = lb, la end
+    return (la + 0.05) / (lb + 0.05)
+end
+
+--- QM-076: the band's ink -- the BRIGHTEST of the skin's muted steps that still
+--- answers FOOT_CONTRAST_MIN (4.5:1) against the page ground. `textDim` is the
+--- brightest a footnote may go, `textMuted` the dimmest; the muted step the page
+--- shipped with was the wrong one BY THE NUMBER, not by taste, so the choice is
+--- made here and the ratio is published with it. A theme whose panel is light
+--- enough to fail both falls back to full-strength `text`: legible beats muted.
+function GoldGraph.FootInk(ground)
+    ground = (type(ground) == "table") and ground or C.bg
+    local steps = { { C.textDim, "textDim" }, { C.textMuted, "textMuted" } }
+    for i = 1, #steps do
+        local col = steps[i][1]
+        if type(col) == "table" then
+            local ratio = GoldGraph.Contrast(col, ground)
+            if ratio >= GoldGraph.FOOT_CONTRAST_MIN then
+                return col, ratio, steps[i][2]
+            end
+        end
+    end
+    return C.text, GoldGraph.Contrast(C.text, ground), "text"
+end
+
+--- QM-076: `FOOT_PX` physical pixels as a WHOLE UI line box. This is only the
+--- line term (so a wrapped block can be counted in lines); the OUTLINE charge is
+--- Skin.TextBox's, below -- this file never re-states that rule.
+local function FootLine(scale)
+    local s = tonumber(scale) or 1
+    if s ~= s or s <= 0 then s = 1 end
+    local n = math.ceil(FOOT_PX / s - 1e-9)
+    if n < 1 then n = 1 end
+    return n
+end
+
+--- QM-076: the box ONE line of a foot string needs, in UI units. Box() is the
+--- page's ONE box rule (QM-062/QM-070): it takes Skin.TextBox -- ceil(line box)
+--- + the outline's 2 PHYSICAL px -- and never less than the headroom audit's
+--- line + 2 UI units a side, because a box that is exactly the ink gives the
+--- bottom row away. Using THAT helper is the point: the band must not state a
+--- second outline rule of its own (ctafit fails a boxed outlined string at
+--- uiScale 1.25 when only Skin.TextBox's 2 device px are reserved). Before the
+--- strings exist (module load) the same rule runs on the band's own face -- all
+--- three rows are OUTLINED by construction (FootString).
+local function FootBox(fs, scale)
+    if type(fs) == "table" and type(fs.SetHeight) == "function" then
+        Box(fs, "body")
+        local h = tonumber(fs:GetHeight())
+        if h then return h end
+    end
+    return FootLine(scale) + 4
+end
+
+--- QM-076: put the measuring face on the probe -- the same face, size and flags
+--- as the string it is about to measure, so the wrap the band reserves is the
+--- wrap the renderer draws.
+local function SameFace(probe, fs)
+    if type(probe) ~= "table" or type(fs) ~= "table" then return end
+    if type(probe.SetFont) ~= "function" or type(fs.GetFont) ~= "function" then return end
+    local ok, face, size, flags = pcall(fs.GetFont, fs)
+    if ok and type(face) == "string" and face ~= "" then
+        pcall(probe.SetFont, probe, face, tonumber(size) or 12, flags or "")
+    end
+end
+
+--- QM-076: how many lines `text` takes in `avail` UI units, wrapped at spaces and
+--- measured with the CLIENT's own metric through a hidden probe fontstring. The
+--- gap note is 106 characters at 8 physical px -- wider than the page at uiScale
+--- 0.64 -- so "one note row" was never one row, and a reserve of one line is the
+--- clip again, one row up.
+local function WrapLines(probe, text, avail)
+    text = type(text) == "string" and text or ""
+    if text == "" or type(probe) ~= "table" or (tonumber(avail) or 0) <= 0 then return 1 end
+    if type(probe.GetStringWidth) ~= "function" then return 1 end
+    local function widthOf(s)
+        probe:SetText(s)
+        local ok, w = pcall(probe.GetStringWidth, probe)
+        return ok and tonumber(w) or 0
+    end
+    local lines, line = 1, nil
+    for word in text:gmatch("%S+") do
+        local candidate = line and (line .. " " .. word) or word
+        if line and widthOf(candidate) > avail then
+            lines = lines + 1
+            line = word
+        else
+            line = candidate
+        end
+    end
+    return lines
+end
+
+--- QM-076: one foot string -- the page's BODY size, the band's one face and one
+--- flag (QM-070: neighbours may differ in fill and ink, never in face, size or
+--- flags), a width so no sentence can leave the page, and wrap ON so a long one
+--- takes a second line instead of being cut. The OUTLINE is stated here once for
+--- all three rows: it is what buys 8 px ink its 2 device px, and it is what
+--- Skin.TextBox charges the band for.
+local function FootString(parent, name)
+    local fs = FS(parent, "GameFontNormalSmall", "body", name)
+    if type(fs) ~= "table" then return fs end
+    local skin = ns.Skin
+    if type(fs.GetFont) == "function" then
+        local ok, face, size = pcall(fs.GetFont, fs)
+        size = ok and tonumber(size) or nil
+        if not size and type(skin) == "table" and type(skin.PhysPx) == "function" then
+            size = skin.PhysPx(FOOT_PX)
+        end
+        if type(face) == "string" and face ~= "" then
+            pcall(fs.SetFont, fs, face, tonumber(size) or 12, "OUTLINE")
+        end
+    end
+    fs:SetWidth(W - 2 * PAD)
+    fs:SetWordWrap(true)
+    fs:SetJustifyV("BOTTOM")
+    return fs
+end
+
+--- QM-076: the live scale the band is measured at -- the skin's reader (the one
+--- every physical-pixel string goes through), then the row layout's.
+local function FootScale()
+    local skin = ns.Skin
+    if type(skin) == "table" and type(skin.Scale) == "function" then
+        local ok, v = pcall(skin.Scale)
+        v = ok and tonumber(v) or nil
+        if v and v > 0 then return v end
+    end
+    return GoldGraph.UIScale()
+end
+
+--- QM-076: the band's plan, in UI units, from the three strings' own measured
+--- boxes and widths:
+---
+---   note block (its own row, top)          <- it WRAPS: count the lines
+---   stats (row 1, left)  | projection      <- one row when they fit, else two
+---   FOOT_PAD under the lowest row
+---
+--- The projection shares the stats' row only when `statsW + projW + FOOT_SEP` fits
+--- the band's row budget (the plot's width: the foot is the chart's footnote, so
+--- it is never wider than the thing it annotates). When it does not, it takes a
+--- row of its own and FOOT_H grows by its box plus the gap -- never an overlap,
+--- never a truncated sentence. `reserve` is the same sum with BOTH rows always:
+--- that is what the plot and the details block are anchored on, so a sentence
+--- that grows a word cannot move the chart (acceptance 6).
+function GoldGraph.FootPlan(noteFS, statsFS, projFS, rowW, scale)
+    scale = tonumber(scale) or 1
+    if scale ~= scale or scale <= 0 then scale = 1 end
+    local budget = tonumber(rowW) or PLOT_W
+    local wrapW = W - 2 * PAD                 -- the widest row the page allows
+    local probe = S.probe
+    local function textOf(fs)
+        if type(fs) ~= "table" or type(fs.GetText) ~= "function" then return "" end
+        local ok, t = pcall(fs.GetText, fs)
+        return ok and tostring(t or "") or ""
+    end
+    local function visible(fs)
+        if type(fs) ~= "table" then return false end
+        if type(fs.IsShown) == "function" then return fs:IsShown() and true or false end
+        return true
+    end
+    local function widthOf(fs)
+        if type(probe) ~= "table" or type(probe.GetStringWidth) ~= "function" then return 0 end
+        local text = textOf(fs)
+        if text == "" then return 0 end
+        SameFace(probe, fs)
+        probe:SetText(text)
+        local ok, w = pcall(probe.GetStringWidth, probe)
+        return ok and tonumber(w) or 0
+    end
+    local function blockOf(fs)
+        local box = FootBox(fs, scale)
+        if type(fs) ~= "table" then return box end
+        SameFace(probe, fs)
+        local lines = WrapLines(probe, textOf(fs), wrapW)
+        return box + (lines - 1) * FootLine(scale)
+    end
+    local noteBox, statsBox, projBox = blockOf(noteFS), blockOf(statsFS), blockOf(projFS)
+    local statsW = widthOf(statsFS)
+    local projW = visible(projFS) and widthOf(projFS) or 0
+    local stacked = (statsW + projW + FOOT_SEP) > budget
+    local rowA = statsBox
+    if projBox > rowA then rowA = projBox end
+    local statsY, projY = FOOT_PAD, FOOT_PAD
+    local noteY = FOOT_PAD + rowA + FOOT_GAP
+    if stacked then
+        projY = FOOT_PAD + statsBox + FOOT_GAP
+        noteY = projY + projBox + FOOT_GAP
+    end
+    local footH = noteY + noteBox + FOOT_PAD
+    local reserve = FOOT_PAD + statsBox + FOOT_GAP + projBox + FOOT_GAP + noteBox + FOOT_PAD
+    -- never overlap beats never move: a block that outgrows the reserve (a
+    -- sentence wider than the whole page, wrapped to a third line) pushes the
+    -- details block up instead of printing over it. Only that can do it.
+    if footH > reserve then reserve = footH end
+    -- the probe is a MEASURING tool, not a string on the page: leaving the last
+    -- measured sentence in it would make it a second copy of that sentence for
+    -- every reader (and every suite's text search) to trip over.
+    if type(probe) == "table" and type(probe.SetText) == "function" then
+        pcall(probe.SetText, probe, "")
+    end
+    return {
+        noteBox = noteBox, statsBox = statsBox, projBox = projBox, rowA = rowA,
+        statsY = statsY, projY = projY, noteY = noteY,
+        footH = footH, reserve = reserve, stacked = stacked,
+        statsW = statsW, projW = projW, rowW = budget, wrapW = wrapW, scale = scale,
+        pad = FOOT_PAD, gap = FOOT_GAP, sep = FOOT_SEP,
+    }
+end
+
+--- QM-076: apply the plan -- the band's three strings, the band's ground, the
+--- details block and the plot -- from ONE place: the end of BuildPage and again
+--- on UI_SCALE_CHANGED. `restate` asks the skin to re-state every physical size
+--- first (QM-061's path), so the order of the two scale watches cannot matter.
+--- Creates nothing: every widget it touches exists already (QM-048's rule).
+function GoldGraph.Relayout(restate)
+    local f = S.frame
+    if not f then return nil end
+    local skin = ns.Skin
+    if restate and type(skin) == "table" then
+        if type(skin.Scale) == "function" then pcall(skin.Scale, true) end
+        if type(skin.RefreshSizes) == "function" then pcall(skin.RefreshSizes) end
+    end
+    local plan = GoldGraph.FootPlan(S.detNote, S.footer, S.projFS, PLOT_W, FootScale())
+    FOOT_H, FOOT_RESERVE = plan.footH, plan.reserve
+    local ink, ratio, step = GoldGraph.FootInk(C.bg)
+    GoldGraph.FOOT_INK, GoldGraph.FOOT_RATIO, GoldGraph.FOOT_INK_STEP = ink, ratio, step
+    GoldGraph.FOOT_GROUND = C.bg
+    -- one ink for the band (QM-070's rule): the note, the stats and the sentence
+    -- are the same kind of footnote and have to read as one block.
+    local rows = {
+        { S.detNote, plan.noteY, plan.noteBox },
+        { S.footer, plan.statsY, plan.statsBox },
+        { S.projFS, plan.projY, plan.projBox, true },
+    }
+    for i = 1, #rows do
+        local fs = rows[i][1]
+        if type(fs) == "table" then
+            fs:SetHeight(rows[i][3])
+            fs:ClearAllPoints()
+            if rows[i][4] then
+                fs:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -PAD, rows[i][2])
+            else
+                fs:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", PAD, rows[i][2])
+            end
+            Tint(fs, ink)
+        end
+    end
+    -- the band's ground: Skin.FooterBar creates it once and then answers the same
+    -- texture, so this only ever moves its height. Painted at the RESERVE: what a
+    -- reader sees under the footnote is the block the plot is anchored on.
+    local px = 1
+    if type(skin) == "table" and type(skin.Pixel) == "function" then
+        local ok, v = pcall(skin.Pixel, f)
+        px = ok and tonumber(v) or 1
+    end
+    local bar = Skin("FooterBar", f, FOOT_RESERVE, px)
+    if type(bar) == "table" and type(bar.SetHeight) == "function" then
+        bar:SetHeight(math.max(px, FOOT_RESERVE - px))
+    end
+    if S.det then
+        S.det:ClearAllPoints()
+        S.det:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, FOOT_RESERVE + FOOT_DET_AIR)
+    end
+    PLOT_BOTTOM = FOOT_RESERVE + FOOT_DET_AIR + DET_H + FOOT_PLOT_AIR
+    PLOT_H = H - PLOT_TOP - PLOT_BOTTOM
+    if S.plot then
+        S.plot:ClearAllPoints()
+        S.plot:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", PLOT_L, PLOT_BOTTOM)
+        S.plot:SetSize(PLOT_W, PLOT_H)
+    end
+    GoldGraph.FOOT_H, GoldGraph.FOOT_RESERVE = FOOT_H, FOOT_RESERVE
+    GoldGraph.FOOT_PAD, GoldGraph.FOOT_GAP = FOOT_PAD, FOOT_GAP
+    GoldGraph.PROJ_Y = plan.projY
+    GoldGraph.PLOT_H, GoldGraph.PLOT_BOTTOM = PLOT_H, PLOT_BOTTOM
+    GoldGraph.DET_H = DET_H
+    S.footPlan = plan
+    return plan
+end
+
+-- QM-076: and the same plan at LOAD, before the page (and its strings) exist, so
+-- a reader that only computes heights -- a suite, /fac debug -- sees the geometry
+-- the page will have instead of a seed. Same rule, from the box rule alone.
+do
+    local plan = GoldGraph.FootPlan(nil, nil, nil, PLOT_W, FootScale())
+    FOOT_H, FOOT_RESERVE = plan.footH, plan.reserve
+    PLOT_BOTTOM = FOOT_RESERVE + FOOT_DET_AIR + DET_H + FOOT_PLOT_AIR
+    PLOT_H = H - PLOT_TOP - PLOT_BOTTOM
+    GoldGraph.FOOT_H, GoldGraph.FOOT_RESERVE = FOOT_H, FOOT_RESERVE
+    GoldGraph.PLOT_H, GoldGraph.PLOT_BOTTOM = PLOT_H, PLOT_BOTTOM
+end
+
 --- Build the GOLD page into `parent` (the /fac window) and return it. Called once
 --- by Tabs.Install. An opaque, mouse-enabled frame: it hides the bag list under it
 --- and eats the clicks aimed at it. No drag handlers, no close button.
@@ -1633,7 +2540,18 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     rule:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -HEAD_H)
     rule:SetPoint("TOPRIGHT", f, "TOPRIGHT", 0, -HEAD_H)
     rule:SetHeight(1)
-    Skin("FooterBar", f, FOOT_H)
+    -- QM-076: the footer band's ground is painted by Relayout() at the END of this
+    -- function, once the three strings exist and the plan knows the RESERVE -- it
+    -- is the block the plot is anchored on, not the band's actual height.
+    -- The measuring probe: a hidden string that wears the face of whatever it is
+    -- asked about, so the wrap the band reserves is the wrap the renderer draws.
+    S.probe = ns.FontString(f, "FacteurGoldFootMeasure", "OVERLAY", "GameFontNormalSmall")
+    if type(ns.Skin) == "table" and type(ns.Skin.TextPx) == "function" then
+        -- the probe is a page string too: it wears the skin's face and states the
+        -- band's size, so it is counted by the same audits as the band it measures
+        pcall(ns.Skin.TextPx, S.probe, FOOT_PX)
+    end
+    if type(S.probe) == "table" then S.probe:Hide() end
 
     local title = FS(f, "GameFontNormal", "header")
     title:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -9)
@@ -1707,6 +2625,32 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     S.minFS:SetJustifyH("RIGHT")
     Tint(S.minFS, C.textDim)
 
+    -- QM-074: the graded y-axis' pool -- one hairline + one gutter label per
+    -- possible mark, at most AXIS_MAX_MARKS (8), built ONCE here. DrawAxis only
+    -- moves, paints and shows them, so a range / axis / scale change can never
+    -- create a texture (QM-048's rule, acceptance 6).
+    --   * texture: BACKGROUND on the PLOT, above the page ground (BACKGROUND -7
+    --     on the page) and under the bars, which are ARTWORK textures of child
+    --     FRAMES of the plot -- that is what keeps a gridline from covering data.
+    --   * label: the same face and the same meta (7 physical px) size the max /
+    --     min labels use, right-aligned in the same 6px gutter, centred on its
+    --     hairline.
+    S.axisTex, S.axisFS = {}, {}
+    for i = 1, AXIS_MAX_MARKS do
+        local tex = Solid(S.plot, "BACKGROUND", 0, C.text, nil, "FacteurGoldAxisMark" .. i)
+        tex:SetSize(1, 1)
+        tex:Hide()
+        S.axisTex[i] = tex
+        local fs = FS(f, "GameFontNormalSmall", "meta", "FacteurGoldAxisLabel" .. i)
+        fs:SetWidth(60)
+        fs:SetJustifyH("RIGHT")
+        fs:SetJustifyV("MIDDLE")
+        Box(fs, "meta")
+        Tint(fs, C.textDim)
+        fs:Hide()
+        S.axisFS[i] = fs
+    end
+
     -- QM-048: the target line's dash pool, created ONCE here (one texture per
     -- 5px pitch, PLOT_W/5 rounded up) and only ever shown/hidden/moved after
     -- that -- a redraw, a range click or an axis switch cannot grow it. They are
@@ -1718,6 +2662,25 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
         tex:SetSize(DASH_ON, 1)
         tex:Hide()
         S.dashes[i] = tex
+    end
+    -- QM-072: the projection's own pool -- 1px accent dots, one per on-step of
+    -- the longest segment the plot can hold, plus the five of the arrowhead.
+    -- Same rule as the target's: built here, only moved/painted/shown after.
+    -- Sublevel 0 (above the target's -1) so a crossing point reads as the
+    -- forecast over the rule, never the other way round.
+    S.projDots = {}
+    for i = 1, PROJ_DOTS do
+        local tex = Solid(S.plot, "ARTWORK", 0, C.accent, nil, "FacteurGoldProjDot" .. i)
+        tex:SetSize(1, 1)
+        tex:Hide()
+        S.projDots[i] = tex
+    end
+    S.projArrow = {}
+    for i = 1, #PROJ_ARROW do
+        local tex = Solid(S.plot, "ARTWORK", 0, C.accent, nil, "FacteurGoldProjArrow" .. i)
+        tex:SetSize(1, 1)
+        tex:Hide()
+        S.projArrow[i] = tex
     end
     -- the label: right-aligned inside the plot, dim, with an explicit height and
     -- MIDDLE justification (a width with no height is the QM-042 clip pattern).
@@ -1736,30 +2699,41 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     S.emptyFS:SetWordWrap(true)
     Tint(S.emptyFS, C.textMuted)
 
-    S.footer = FS(f, "GameFontNormalSmall", "meta")
-    S.footer:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", PAD, 7)
+    -- QM-076: the foot band. Three strings, ONE face, ONE flag, ONE ink (see
+    -- FootString / GoldGraph.FootInk), measured and placed by Relayout():
+    --   row 1 (bottom)  the sample stats, left                 <- S.footer
+    --   row 1 or 2      the projection sentence, right         <- S.projFS
+    --   top             the gap note (the detail column's footnote, moved here
+    --                   because its old 13-unit row could not hold an 8 px box)
+    -- S.footer is created FIRST on purpose: the first "N samples" string a reader
+    -- (or a suite) walks into stays the sample stats.
+    S.footer = FootString(f)
     S.footer:SetJustifyH("LEFT")
-    S.footer:SetWordWrap(false)
-    Tint(S.footer, C.textMuted)
+    S.footer:SetText("")            -- nothing to say until the first draw
 
-    -- QM-063: the projection rides in the footer band, right-aligned on the same
-    -- line as the sample stats: it is a footnote about the series above it, not
-    -- a control, so it never takes a row of its own and the plot and the
-    -- character table keep their heights. Hidden until there is a target.
-    S.projFS = FS(f, "GameFontNormalSmall", "meta")
-    S.projFS:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -PAD, 7)
+    -- QM-063: the projection sentence. QM-072 took it out of the stats' corner;
+    -- QM-076 keeps it right-aligned inside the band and gives it the stats' row
+    -- when the two fit (measured, 16 units of air) and a row of its own when they
+    -- do not. Hidden until there is a target.
+    S.projFS = FootString(f)
     S.projFS:SetJustifyH("RIGHT")
-    S.projFS:SetWordWrap(false)
-    Tint(S.projFS, C.textDim)
     S.projFS:Hide()
+
+    -- QM-039: the gap note -- the detail column's footnote, now the band's top
+    -- row (QM-076). QM-043: the gap clause rides here.
+    S.detNote = FootString(f)
+    S.detNote:SetJustifyH("LEFT")
+    S.detNote:SetText(GoldGraph.FULL_NOTE)
 
     -- QM-039: the details section, between the plot and the footer band.
     -- swatch · name · gold · share of the account · last seen, one row per
-    -- character of the newest sample, then the account summary and the footnote.
-    -- Built AFTER the footer on purpose: the footer must stay the first
-    -- "N samples" string a reader (or the suite) walks into.
+    -- character of the newest sample, then the account summary. QM-076: the
+    -- footnote is the BAND's top row now, so this block is rows + summary and it
+    -- is anchored on the band's RESERVE (Relayout re-points it on a scale change)
+    -- -- not on the band's actual height, or the chart would move whenever the
+    -- projection took a row of its own.
     local det = CreateFrame("Frame", "FacteurGoldDetail", f)
-    det:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, FOOT_H + 6)
+    det:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, FOOT_RESERVE + FOOT_DET_AIR)
     det:SetSize(W, DET_H)
     S.det = det
     local detRule = Solid(det, "BORDER", 1, C.divider)
@@ -1767,17 +2741,12 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     detRule:SetPoint("BOTTOMRIGHT", det, "TOPRIGHT", -PAD, 4)
     detRule:SetHeight(1)
     S.detSummary = FS(det, "GameFontNormalSmall", "meta")
-    S.detSummary:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD, DET_NOTE_H + 2)
+    S.detSummary:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD, 2)
     S.detSummary:SetJustifyH("LEFT")
     Tint(S.detSummary, C.textDim)
-    S.detNote = FS(det, "GameFontNormalSmall", "meta")
-    S.detNote:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD, 0)
-    S.detNote:SetJustifyH("LEFT")
-    S.detNote:SetText(GoldGraph.FULL_NOTE)   -- QM-043: the gap clause rides here
-    Tint(S.detNote, C.textSection)   -- the .41 step of the skin's white ramp
     S.detRows = {}
     for i = 1, DET_MAX do
-        local y = DET_NOTE_H + 2 + DET_SUM_H + (DET_MAX - i) * DET_ROW_H
+        local y = 2 + DET_SUM_H + (DET_MAX - i) * DET_ROW_H
         local row = {}
         row.swatch = Solid(det, "ARTWORK", 1, C.text)
         row.swatch:SetSize(8, 8)
@@ -1808,6 +2777,10 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     -- Redrawn by Tabs.Select when the tab is revealed and on a range click; there
     -- is no OnUpdate loop and no OnShow draw (one path, no double paint).
     f:SetScript("OnHide", function() GameTooltip:Hide() end)
+    -- QM-076: the last word on the page's vertical geometry. Every box in the
+    -- foot band, the band's ground, the details block and the plot are placed
+    -- from the ONE plan, measured against the strings that now exist.
+    GoldGraph.Relayout(true)
     return f
 end
 
@@ -1859,6 +2832,16 @@ function GoldGraph.Info()
         local ok, c, p = pcall(ns.Gold.SeriesInfo, S.range, (type(time) == "function") and time() or 0, true)
         if ok then carried, points = tonumber(c) or 0, tonumber(p) or 0 end
     end
+    -- QM-072: the projection's own state/counts, for "where is my projection" in
+    -- a dump. Same shape as `carried` above: the last draw's answer, or -- before
+    -- any draw -- the pure Gold.Projection call for the range in force, so the
+    -- line answers before the page was ever opened.
+    local proj = S.model and S.model.projection or nil
+    if type(proj) ~= "table" and type(ns.Gold.Projection) == "function" then
+        local okP, got = pcall(ns.Gold.Projection, S.range, (type(time) == "function") and time() or 0)
+        if okP and type(got) == "table" then proj = got end
+    end
+    local line = S.projLine
     return {
         built = S.frame ~= nil, shown = S.frame ~= nil and S.frame:IsShown() or false,
         range = S.range, axis = GoldGraph.Axis(), draws = S.draws, error = S.lastError,
@@ -1885,9 +2868,27 @@ function GoldGraph.Info()
         points = points,
         -- QM-063: the projection the last draw computed and the line it wrote
         -- (nil when there is no target, no source, or the string is hidden).
-        projectionState = S.model and S.model.projection and S.model.projection.state or nil,
+        -- QM-072: plus the counts the drawn line and the /fac debug line read.
+        projectionState = type(proj) == "table" and proj.state or nil,
         projectionEta = S.model and S.model.projection and S.model.projection.etaSeconds or nil,
+        projectionSamples = type(proj) == "table" and tonumber(proj.samples) or nil,
+        projectionCarried = type(proj) == "table" and tonumber(proj.carried) or nil,
         projectionText = S.projFS and S.projFS:IsShown() and S.projFS:GetText() or nil,
+        -- QM-072: the drawn segment, its pool and what it showed -- nil / 0 when
+        -- no line was drawn (every non-ready state, no target, no measured bar).
+        projLine = line,
+        projClipped = line ~= nil and line.clipped == true or false,
+        projDots = S.projDots and #S.projDots or 0,
+        projDotsShown = S.projDotsShown or 0,
+        projArrow = S.projArrow and #S.projArrow or 0,
+        projArrowShown = S.projArrowShown or 0,
+        projSlot = S.slot,
+        -- QM-074: the graded y-axis as the last draw chose it -- the step in
+        -- copper, the pool's size and how many marks it showed. 0 shown is a
+        -- real answer (an empty page, or a span with no round gold inside it).
+        axisStep = S.axisStep,
+        axisMarks = S.axisTex and #S.axisTex or 0,
+        axisShown = S.axisShown or 0,
         -- QM-057: the TARGET switch as the last draw saw it -- the saved
         -- choice, whether the control is on screen at all (no target = hidden),
         -- and whether the header is carrying the "off chart" note.
@@ -1977,6 +2978,21 @@ boot:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_LOGOUT" then return end
     GoldGraph.Take()
 end)
+
+-- QM-076: the band is measured at the LIVE scale, so a scale change re-plans it.
+-- Skin's own watch (UI/Skin.lua) re-states every physical-pixel size; this one
+-- re-measures afterwards and re-draws the chart, because a taller band shortens
+-- the plot and every bar's height comes from it. Relayout(true) asks the skin to
+-- re-state first, so the order of the two watches cannot matter.
+do
+    local watch = CreateFrame("Frame", "FacteurGoldFootWatch", rawget(_G, "UIParent"))
+    pcall(watch.RegisterEvent, watch, "UI_SCALE_CHANGED")
+    watch:SetScript("OnEvent", function()
+        GoldGraph.Relayout(true)
+        if S.frame and S.frame:IsShown() then pcall(GoldGraph.Draw) end
+    end)
+    S.scaleWatch = watch
+end
 
 -- /fac gold graph. UI/Main.lua owns the /fac handler and is not touched: this
 -- file loads after it and answers the one phrase it owns, passing the rest on.

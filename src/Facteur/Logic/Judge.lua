@@ -54,56 +54,262 @@ local function MyClass()
     return classFile:upper()
 end
 
---- QM-054 D1: what the client said about weapons this pass. A weapon is
---- wearable when C_Item.IsUsableItem says so -- that is the call Blizzard
---- itself colours quest-reward icons with, so it already knows class and
---- weapon-skill rules (`C_Item.IsUsableItem(itemID)`,
---- Blizzard_UIPanels_Game/Camelot/PaperDollFrame.lua:1845). Both the bare
---- globals are absent on 16001 (wow_api_diff): the namespaced pair is the API.
---- The counters are read by /fac debug's `wear:` line, so a permissive answer
---- is visible instead of silent.
-local wear = { usable = 0, equippable = 0, fallback = 0 }
+--------------------------------------------------------------------------------
+-- QM-077: WEARABILITY -- the ARGUMENT SHAPE proved, and the gate NAMED.
+--
+-- QM-054 asked C_Item.IsUsableItem(itemID) with a BARE NUMBER and mocked that
+-- answer in the suite, so neither the addon nor its tests could see whether this
+-- client honours the shape. The client's index types the argument as
+-- `itemInfo: ItemInfo` -- a link or an ItemInfo table -- and a hunter's bow came
+-- back "can't use". So every wearability question goes through ONE probe that
+-- asks the client three ways and keeps each answer:
+--
+--   * the raw id, then the item LINK, then the full GetItemInfo table (the order
+--     /fac debug prints: `use: ... shapes id=... link=... table=...`);
+--   * a shape that answers TRUE wins outright -- only a shape the client honours
+--     can say yes about an item;
+--   * when no shape says yes, the REFUSAL comes from the first shape in
+--     PREFERENCE order (link, table, raw id). A bare id is therefore asked about
+--     but can never MANUFACTURE a refusal on its own -- that was the shipped
+--     bug, and the suite's stub now models the real contract (a bare number
+--     answers false, a link or a table answers the fixture).
+--
+-- The item's own minLevel is compared with UnitLevel("player") FIRST, so
+-- "requires level 45" and "a paladin cannot use daggers" are two sentences
+-- instead of one "can't use".
+--------------------------------------------------------------------------------
+
+-- The weapon subclasses (ItemSubClassWeapon ids) as the row sentences say them.
+-- The client's own itemSubType string is localized and may be absent on a cold
+-- cache; the verdict is built on ids, so the words live here.
+local WEAPON_SUBS = {
+    [0] = "one-hand axes", [1] = "two-hand axes", [2] = "bows", [3] = "guns",
+    [4] = "one-hand maces", [5] = "two-hand maces", [6] = "polearms",
+    [7] = "one-hand swords", [8] = "two-hand swords", [10] = "staves",
+    [13] = "fist weapons", [15] = "daggers", [16] = "thrown weapons",
+    [18] = "crossbows", [19] = "wands", [20] = "fishing poles",
+}
+Judge.WEAPON_SUBS = WEAPON_SUBS
+
+--- QM-077: the Classic weapon-skill table this fork's CONTENT was written
+--- against (class file name -> the ItemSubClassWeapon ids it can train).
+--- Blizzard-published for Classic era; the retail UI on top does not change who
+--- may hold a bow (hunter: bows 2, guns 3, crossbows 18, and the melee list).
+--- It is only ever used to LABEL a refusal the client already made -- "the
+--- client says Hunter cannot use bows" is the bug made visible -- and never to
+--- overrule the client. Can the client be wrong? Possibly, and /fac debug now
+--- prints the contradiction one item at a time instead of this table deciding
+--- behind the player's back.
+local WEAPON_SKILL = {
+    WARRIOR = { all = true },
+    PALADIN = { [4] = true, [5] = true, [6] = true, [7] = true, [8] = true },
+    HUNTER  = { [0] = true, [1] = true, [2] = true, [3] = true, [6] = true,
+                [7] = true, [8] = true, [10] = true, [13] = true, [15] = true,
+                [18] = true },
+    ROGUE   = { [2] = true, [3] = true, [4] = true, [7] = true, [13] = true,
+                [15] = true, [16] = true, [18] = true },
+    PRIEST  = { [4] = true, [10] = true, [15] = true, [19] = true },
+    SHAMAN  = { [0] = true, [1] = true, [4] = true, [5] = true, [10] = true,
+                [13] = true, [15] = true },
+    MAGE    = { [7] = true, [10] = true, [15] = true, [19] = true },
+    WARLOCK = { [7] = true, [10] = true, [15] = true, [19] = true },
+    DRUID   = { [4] = true, [5] = true, [6] = true, [10] = true, [13] = true,
+                [15] = true },
+}
+Judge.WEAPON_SKILL = WEAPON_SKILL
+
+--- Can this class train this weapon subclass, per the Classic table? nil when
+--- the class is unknown (a client this addon has not met) or the subclass is
+--- not a number: the caller must then claim nothing about the class.
+local function ClassAllows(cls, sub)
+    local skill = WEAPON_SKILL[cls]
+    if type(skill) ~= "table" then return nil end
+    if skill.all then return true end
+    sub = tonumber(sub)
+    if not sub then return nil end
+    return skill[sub] == true
+end
+Judge.ClassAllows = ClassAllows
+
+--- The player's level, the one number "requires level 45" is compared against.
+--- Read live (never assumed): /fac debug prints the same call's answer.
+local function PlayerLevel()
+    return tonumber(ns.Call("UnitLevel", "player"))
+end
+Judge.PlayerLevel = PlayerLevel
+
+--- QM-054's counters, and what /fac debug's `wear:` line prints:
+---   usable/equippable = which of the two APIs produced the STANDING answer,
+---   fallback          = neither answered (the old permissive rule stood).
+--- QM-077 adds `contradiction`: the class trains the weapon and the client
+--- still said no -- the count that tells us whether the call shape is the
+--- problem or the client is.
+local wear = { usable = 0, equippable = 0, fallback = 0, contradiction = 0 }
 Judge.wear = wear
--- One answer per item per pass: Judge:Verdict asks twice for a gear row (the
--- "can't use" note and the comparison), and the dump should count items.
+-- One probe per item per pass: Judge:Verdict asks twice for a gear row (the
+-- gate note and the comparison), and the dump prints the SAME probe.
 local wearSeen = {}
 Judge.wearSeen = wearSeen
 
---- The client's wearability answer for one item id: true/false, or nil when
---- neither API answers (then the caller keeps the old permissive behaviour).
-local function ClientUsable(itemID)
-    if not itemID then return nil end
-    local seen = wearSeen[itemID]
-    if seen ~= nil then return seen end
-    local answer = ns.Call({ "C_Item.IsUsableItem" }, itemID)
-    if type(answer) == "boolean" then
-        wear.usable = wear.usable + 1
-    else
-        answer = ns.Call({ "C_Item.IsEquippableItem" }, itemID)
-        if type(answer) == "boolean" then
-            wear.equippable = wear.equippable + 1
-        end
-    end
-    if type(answer) ~= "boolean" then
-        -- Not cached: an answer that may arrive once the item is in the cache
-        -- (or once C_Item exists at all) must not be frozen for the session.
-        wear.fallback = wear.fallback + 1
-        return nil
-    end
-    wearSeen[itemID] = answer
-    return answer
+-- QM-077: the three argument shapes, named. Asked in this order (the order the
+-- `use:` line prints them); believed in PREFER order when no shape says yes.
+local WEAR_SHAPES = { "id", "link", "table" }
+local WEAR_PREFER = { "link", "table", "id" }
+
+--- Everything one shape needs, built once per item: the raw id, the item link
+--- and the ItemInfo table (C_Item.GetItemInfo's own 18 returns under the field
+--- names ItemInfo uses), plus the client's minLevel/class/subclass/equipLoc.
+local function ShapeArgs(entry)
+    local link = type(entry.link) == "string" and entry.link ~= "" and entry.link or nil
+    local name, clientLink, quality, iLevel, minLevel, itemType, itemSubType,
+        stackCount, equipLoc, texture, sellPrice, classID, subclassID, bindType =
+        ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, entry.itemID)
+    link = link or (type(clientLink) == "string" and clientLink or nil)
+    return {
+        id = entry.itemID,
+        link = link,
+        table = (type(name) == "string" and name ~= "") and {
+            itemID = entry.itemID, itemLink = link, itemName = name,
+            itemQuality = quality, itemLevel = iLevel, itemMinLevel = minLevel,
+            itemType = itemType, itemSubType = itemSubType,
+            itemStackCount = stackCount, itemEquipLoc = equipLoc,
+            iconFileID = texture, itemSellPrice = sellPrice,
+            itemClassID = classID, itemSubclassID = subclassID,
+            itemBindType = bindType,
+        } or nil,
+        minLevel = tonumber(minLevel),
+        equipLoc = equipLoc,
+        classID = tonumber(classID),
+        subclassID = tonumber(subclassID),
+    }
 end
 
-local function CanWear(entry)
+--- One API asked with every shape: { id = .., link = .., table = .. } holding
+--- each shape's boolean. A shape that answers nothing is simply absent. QM-083:
+--- EVERY shape is asked, even after a "yes" -- the `use:` line has to print all
+--- three answers, and "we stopped asking" is not evidence a player can read.
+local function AskAll(api, args, quiet)
+    local row = {}
+    for _, shape in ipairs(WEAR_SHAPES) do
+        local arg = args[shape]
+        if arg ~= nil then
+            local answer
+            if quiet and type(ns.Silent) == "function" then
+                -- Diagnostic read: never counted, never cached (see WearProbe).
+                local ok, value = ns.Silent(ns.Call, api, arg)
+                if ok then answer = value end
+            else
+                answer = ns.Call(api, arg)
+            end
+            if type(answer) == "boolean" then
+                row[shape] = answer
+            end
+        end
+    end
+    return row
+end
+
+--- Which shape's answer stands: a TRUE wins outright, otherwise the first FALSE
+--- in PREFER order. A bare id can therefore never make a refusal alone.
+local function PickAnswer(row)
+    for _, shape in ipairs(WEAR_SHAPES) do
+        if row[shape] == true then return true, shape end
+    end
+    for _, shape in ipairs(WEAR_PREFER) do
+        if row[shape] == false then return false, shape end
+    end
+    return nil, nil
+end
+
+--- QM-077: everything the client said about one item, for the VERDICT and for
+--- /fac debug's `use:` line -- one function, so the dump can never print
+--- something the verdict did not see. Cached per pass by item id.
+---   { id, usable, equippable,   -- the standing answers (nil = no answer)
+---     shape, eqShape,           -- which argument shape produced each
+---     byID, byLink, byTable,    -- IsUsableItem's answer per shape
+---     eqByID, eqByLink, eqByTable, -- IsEquippableItem's answer per shape
+---     minLevel, playerLevel, classID, subclassID, loc,
+---     answer,                   -- usable, else equippable: what the row obeys
+---     allowed,                  -- the Classic skill table's opinion (nil = ?)
+---     gate }                    -- nil | "requires_level" | "client_class" | "class"
+--- `quiet` is for a DIAGNOSTIC probe (/fac test on the hovered item): it neither
+--- counts nor caches, so looking at the dump never moves the tally it prints.
+local function WearProbe(entry, quiet)
+    local id = type(entry) == "table" and tonumber(entry.itemID) or nil
+    if not id then return { playerLevel = PlayerLevel() } end
+    local cached = (not quiet) and wearSeen[id] or nil
+    if cached then return cached end
+    local args = ShapeArgs(entry)
+    local probe = {
+        id = id,
+        minLevel = args.minLevel or tonumber(entry.reqLevel),
+        classID = args.classID or tonumber(entry.classID),
+        subclassID = args.subclassID or tonumber(entry.subclassID),
+        loc = args.equipLoc or entry.equipLoc,
+        playerLevel = PlayerLevel(),
+    }
+    local usableRow = AskAll({ "C_Item.IsUsableItem" }, args, quiet)
+    local eqRow = AskAll({ "C_Item.IsEquippableItem" }, args, quiet)
+    probe.byID, probe.byLink, probe.byTable = usableRow.id, usableRow.link, usableRow.table
+    probe.eqByID, probe.eqByLink, probe.eqByTable = eqRow.id, eqRow.link, eqRow.table
+    probe.usable, probe.shape = PickAnswer(usableRow)
+    probe.equippable, probe.eqShape = PickAnswer(eqRow)
+    probe.answer = probe.usable
+    if probe.answer == nil then probe.answer = probe.equippable end
+    if probe.classID == WEAPON then
+        probe.allowed = ClassAllows(MyClass(), probe.subclassID)
+    end
+    if not quiet then
+        if probe.usable ~= nil then wear.usable = wear.usable + 1
+        elseif probe.equippable ~= nil then wear.equippable = wear.equippable + 1
+        else wear.fallback = wear.fallback + 1 end
+        wearSeen[id] = probe
+    end
+    return probe
+end
+Judge.WearProbe = WearProbe
+
+--- The item's own level requirement against UnitLevel("player"). true when it
+--- passes, else false plus the code and the two numbers the sentence needs.
+local function LevelGate(entry, minLevel)
+    local level = PlayerLevel()
+    minLevel = tonumber(minLevel) or tonumber(entry.reqLevel)
+    if minLevel and level and minLevel > level then
+        return false, "requires_level", { minLevel = minLevel, playerLevel = level }
+    end
+    return true
+end
+
+--- QM-077: the gate, decided from the probe ALONE -- pure, no counters, no
+--- cache write. The row, /fac debug's `use:` line and the counters all read
+--- this one rule, so a diagnostic can never disagree with the verdict.
+---   ok      true / false
+---   code    nil | "requires_level" | "client_class" | "class"
+---   detail  { minLevel, playerLevel } | { cls, sub } | nil
+local function WearGate(entry, probe)
+    if type(entry) ~= "table" then return true end
     local cls = MyClass()
     if entry.classID == WEAPON then
-        -- QM-054: no hand-built weapon-skill table -- ask the client, and fall
-        -- back to the old "assume wearable" only when it cannot answer.
-        local usable = ClientUsable(entry.itemID)
-        if usable ~= nil then return usable end
-        return true
+        probe = probe or WearProbe(entry)
+        -- 1. The item's own level requirement, before the client is believed:
+        -- "requires level 45" and "can't use" are different answers.
+        local lvlOk, code, detail = LevelGate(entry, probe.minLevel)
+        if not lvlOk then return false, code, detail end
+        -- 2. What the client answered. No answer at all keeps QM-054's
+        -- permissive fallback (and the `wear:` fallback counter says so).
+        if probe.answer == nil then return true end
+        if probe.answer == true then return true end
+        local sub = probe.subclassID
+        -- 3. The refusal, labelled. A class that trains this weapon and is
+        -- still refused is the CONTRADICTION -- WearCheck counts it.
+        if probe.allowed == true then
+            return false, "client_class", { cls = cls, sub = sub }
+        end
+        return false, "class", { cls = cls, sub = sub }
     end
     if entry.classID ~= ARMOR then return false end
+    local lvlOk, code, detail = LevelGate(entry, nil)
+    if not lvlOk then return false, code, detail end
     local sub = entry.subclassID
     if sub == SUBCLASS_SHIELD then return SHIELD_CLASSES[cls] == true end
     if sub and sub >= SUBCLASS_RELIC then return RELIC_CLASSES[cls] == true end
@@ -112,6 +318,29 @@ local function CanWear(entry)
     if not typeName then return false end
     local prof = ARMOR_RANK[cls] or {}
     return prof[typeName] == true
+end
+Judge.WearGate = WearGate
+
+--- WearGate plus the bookkeeping: the contradiction is named in the row and
+--- counted ONCE per item per pass (a gear row is judged twice: the gate note and
+--- the comparison), and the probe remembers the gate /fac debug prints.
+local function WearCheck(entry)
+    local probe = (type(entry) == "table" and entry.classID == WEAPON)
+        and WearProbe(entry) or nil
+    local ok, code, detail = WearGate(entry, probe)
+    if probe then
+        if ok == false and code == "client_class" and not probe.contradiction then
+            probe.contradiction = true
+            wear.contradiction = wear.contradiction + 1
+        end
+        probe.gate = (ok == false) and code or nil
+    end
+    return ok, code, detail
+end
+Judge.WearCheck = WearCheck
+
+local function CanWear(entry)
+    return (WearCheck(entry))
 end
 
 -- GetItemInfo's equipLoc is an INVTYPE_* token; GetInventorySlotInfo wants
@@ -453,6 +682,40 @@ local function ShortMoney(copper)
     return (Money(copper):gsub(" 0c$", ""))
 end
 
+--- The localised class name ("Hunter") for a sentence; the file name when the
+--- client has not got one (never a blank).
+local function ClassName(file)
+    local localised = ns.Call({ "UnitClass" }, "player")
+    if type(localised) == "string" and localised ~= "" then return localised end
+    return tostring(file or "")
+end
+
+--- QM-077: the sentence a refused GEAR row carries, keyed on the code
+--- WearCheck returns -- the same rule as QM-053's price gates: a refusal names
+--- its gate, in one sentence, with the number behind it.
+---   requires_level -> "requires level 45"          (the item's own gate)
+---   client_class   -> "the client says Hunter cannot use bows"
+---                     (the class trains it and the client refuses it anyway:
+---                      the bug is visible in the row instead of absorbed)
+---   class          -> "a paladin cannot use daggers"   (genuinely foreign type)
+--- nil for anything unrecognised, so an unknown code never invents a sentence.
+function Judge.WearRefusalText(code, detail)
+    if type(detail) ~= "table" then return nil end
+    if code == "requires_level" then
+        local level = tonumber(detail.minLevel)
+        if not level then return nil end
+        return ("requires level %d"):format(math.floor(level))
+    end
+    if code ~= "client_class" and code ~= "class" then return nil end
+    local cls = type(detail.cls) == "string" and detail.cls or ""
+    local words = WEAPON_SUBS[tonumber(detail.sub) or -1]
+    if not words then return nil end
+    if code == "client_class" then
+        return ("the client says %s cannot use %s"):format(ClassName(cls), words)
+    end
+    return ("a %s cannot use %s"):format(cls:lower(), words)
+end
+
 --- QM-053 D1: the sentence for an AH price the gate REFUSED, keyed on the
 --- why-code Prices:Compare returns. A row with a price on it may never say
 --- "No AH price yet", so each gate says its own name:
@@ -462,7 +725,13 @@ end
 --- and for anything unrecognised, so an unknown code never invents a sentence.
 --- The floor and the ratio are READ from Data/Prices.lua, never copied here
 --- (the literals are only a guard for a VM that loaded Judge without Prices).
+--- QM-077: the weapon gates answer through this same entry point (one rule for
+--- every refusal). For a wear code the `net` slot carries WearCheck's detail
+--- table instead of copper.
 function Judge.RefusalText(why, net, vendor)
+    if why == "requires_level" or why == "client_class" or why == "class" then
+        return Judge.WearRefusalText(why, type(net) == "table" and net or nil)
+    end
     local floor = tonumber(ns.Prices and ns.Prices.MIN_NET) or 1000
     local ratio = tonumber(ns.Prices and ns.Prices.VENDOR_RATIO) or 2
     net = tonumber(net)
@@ -568,7 +837,8 @@ local function VerdictOf(self, entry)
         if upgrade then return "keep", UpgradeReason(detail) end
     end
     -- 3. QM-023: no profession route. A trade good is SOLD (below) -- never
-    -- mailed to the tailor/blacksmith/... and never parked on the bank alt.
+    -- mailed to the tailor/blacksmith/...
+    -- QM-023's "a material with no price is left alone and never parked on the bank alt" is superseded for reagents by the player's "always send reagents to AH" (2026-12-01) -- the bank alt is who posts them.
     local tradeGood = entry.classID == Professions.TRADE_GOODS
     -- 4. Sell it: auction house first, vendor as the fallback. This sits above
     -- the bank-alt catch-all because 40g in the post beats 40g of clutter
@@ -615,20 +885,21 @@ local function VerdictOf(self, entry)
     -- 3b. QM-023: a material with no price to sell it on is LEFT ALONE -- the
     -- player sells it once the scan has a price, and it is never parked on the
     -- bank alt in the meantime.
-    -- QM-041: say which sources were asked, so "no AH price" names the two QM
-    -- actually reads instead of implying the market is empty.
+    -- QM-023's "a material with no price is left alone and never parked on the bank alt" is superseded for reagents by the player's "always send reagents to AH" (2026-12-01) -- the bank alt is who posts them.
+    -- QM-079: that is no longer true. The player's rule is "always send regents
+    -- to the AH": a trade good ALWAYS routes to the auction house, and the
+    -- price gates above may only WARN. They used to park a refused or unpriced
+    -- reagent in `look` forever -- that pile is what the player was staring at.
+    -- The reason keeps the gate's own sentence and its number, then names the
+    -- override, so a skimming player never thinks the floor was dropped
+    -- silently. A floor ("Everyone needs 20") is applied later by
+    -- Judge:ApplyKeepCounts and still WINS over this route.
     if tradeGood then
-        -- QM-053 D1: a quote the gate REFUSED is not a missing price. Say which
-        -- gate refused and with what number: "AH 6s 46c for this stack - under
-        -- the 10s floor". Only a row with NO quote at all may say it has none.
         local refused = ahWhy and Judge.RefusalText(ahWhy, ahNet, ahVendor)
-        if refused then return "look", refused, nil, hint end
-        local tried = ""
-        if ns.Prices and ns.Prices.TriedText then
-            local okTried, text = pcall(ns.Prices.TriedText, entry.itemID)
-            if okTried and type(text) == "string" then tried = text end
+        if refused then
+            return AuctionVerdict(refused .. "; reagent, posting anyway", hint)
         end
-        return "look", "No AH price yet" .. tried, nil, hint
+        return AuctionVerdict("reagent -> AH (no price yet)", hint)
     end
 
     -- 5. Bank alt fallback: vendor trash and gear the current toon can't use --
@@ -652,8 +923,10 @@ end
 
 --- QM-054 D1, second half: gear the client refuses keeps its normal route (sell
 --- / bank alt / look) -- it only must never read as an upgrade, and the reason
---- has to say why instead of leaving the player to guess. One sentence, added
---- in one place, so no branch can forget it.
+--- has to say WHY instead of leaving the player to guess. QM-077: the sentence
+--- names the gate ("requires level 45", "the client says Hunter cannot use
+--- bows", "a paladin cannot use daggers"), added in one place so no branch can
+--- forget it; a refusal with no code keeps QM-054's generic note.
 function Judge:Verdict(entry)
     local verdict, reason, to, hint = VerdictOf(self, entry)
     local gear = type(entry) == "table"
@@ -661,9 +934,12 @@ function Judge:Verdict(entry)
         and EQUIPLOC_SLOTS[entry.equipLoc or ""] ~= nil
     -- A quest item and the player's own classification keep their own sentence.
     if gear and type(reason) == "string"
-        and not PlayerOverride(entry) and not InQuest(entry)
-        and CanWear(entry) == false then
-        reason = reason .. " (can't use)"
+        and not PlayerOverride(entry) and not InQuest(entry) then
+        local ok, code, detail = WearCheck(entry)
+        if ok == false then
+            local why = code and Judge.RefusalText(code, detail) or nil
+            reason = reason .. " (" .. (why or "can't use") .. ")"
+        end
     end
     return verdict, reason, to, hint
 end
@@ -680,8 +956,10 @@ function Judge:Verdicts()
     -- QM-029: a fresh pass re-reads the toon's name (the cache MyName keeps).
     myName = nil
     -- QM-054: a fresh pass is a fresh wearability count for /fac debug's
-    -- `wear:` line, and a fresh per-item answer cache.
+    -- `wear:` line, and a fresh per-item probe cache (QM-077: the probe holds
+    -- every argument shape's answer, so it must not survive the pass).
     wear.usable, wear.equippable, wear.fallback = 0, 0, 0
+    wear.contradiction = 0
     for id in pairs(wearSeen) do wearSeen[id] = nil end
     -- QM-055: and a fresh count of which authority decided each upgrade.
     upgrade.pawn, upgrade.ilvl, upgrade.none, upgrade.noLink = 0, 0, 0, 0

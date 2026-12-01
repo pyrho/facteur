@@ -42,7 +42,21 @@ ns.Tabs = Tabs
 local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
 
 Tabs.KEYS = { "items", "settings", "gold" }
-Tabs.LABELS = { items = "ITEMS", settings = "SETTINGS", gold = "GOLD" }
+Tabs.LABELS = { items = "ITEMS", settings = "SETTINGS", gold = "GOLD", orders = "ORDERS" }
+
+--- QM-080: the tab list for THIS install. The ORDERS tab only exists when the
+--- feature flag is on, and it is not created-then-hidden: with the flag off the
+--- window has exactly the three tabs it had before (frame count identical to a
+--- client without the module). Called at Install; a flag flip needs a /reload.
+local function TabKeys()
+    local keys = { "items", "settings", "gold" }
+    local orders = ns.Orders
+    if type(orders) == "table" and type(orders.On) == "function" then
+        local ok, on = pcall(orders.On)
+        if ok and on then table.insert(keys, 2, "orders") end
+    end
+    return keys
+end
 
 -- Geometry. The window is 620x560 and not resizable (Main's scroll maths is
 -- width-dependent); the pages fill what is left under the title band (HEAD_H = 38,
@@ -132,6 +146,14 @@ local function Reveal(key)
             S.refreshes.gold = S.refreshes.gold + 1
             local ok, err = pcall(g.Draw)
             if not ok then S.errors.gold = tostring(err) end
+        end
+    elseif key == "orders" then
+        -- QM-080: the page repaints from the model, never re-scans.
+        local o = ns.OrdersUI
+        if type(o) == "table" and type(o.Draw) == "function" then
+            S.refreshes.orders = (S.refreshes.orders or 0) + 1
+            local ok, err = pcall(o.Draw)
+            if not ok then S.errors.orders = tostring(err) end
         end
     end
 end
@@ -229,6 +251,8 @@ function Tabs.Install(frame, headH)
     S.frame = frame
     headH = tonumber(headH) or Tabs.HEAD_H
     local level = (frame:GetFrameLevel() or 1)
+    -- QM-080: the tab set for this install, decided once (flag off = three tabs)
+    Tabs.KEYS = TabKeys()
 
     -- the bar: under the title band, one panel-coloured strip with a hairline under it
     local bar = CreateFrame("Frame", nil, frame)
@@ -257,26 +281,36 @@ function Tabs.Install(frame, headH)
     local builders = {
         settings = function() return ns.Settings and ns.Settings.BuildPage end,
         gold = function() return ns.GoldGraph and ns.GoldGraph.BuildPage end,
+        -- QM-080: only asked for when the tab exists; a nil builder is not an
+        -- error here (the flag decides, not a missing module)
+        orders = function()
+            if not S.pages or Tabs.LABELS.orders == nil then return nil end
+            return ns.OrdersUI and ns.OrdersUI.BuildPage
+        end,
     }
-    for _, key in ipairs({ "settings", "gold" }) do
-        local build = builders[key]()
-        if type(build) ~= "function" then
-            S.errors[key] = "no page builder"
-        else
-            local pageLevel = level + Tabs.PAGE_LEVEL
-            -- the level goes in with the build (the page's children take theirs from it
-            -- when they are created) and is set again below, as the one owner
-            local ok, page = pcall(build, frame, Tabs.PAGE_W, Tabs.PAGE_H, pageLevel)
-            if ok and type(page) == "table" then
-                page:ClearAllPoints()
-                page:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -(headH + Tabs.H))
-                page:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, 1)
-                page:SetFrameLevel(pageLevel)
-                page:Hide()
-                S.pages[key] = page
+    for _, key in ipairs(Tabs.KEYS) do
+        if key ~= "items" then
+            local build = builders[key] and builders[key]()
+            if type(build) ~= "function" then
+                -- QM-080: "orders" is in KEYS only when the flag is on, so a nil
+                -- builder there is the flag's answer, not a broken module.
+                if key ~= "orders" then S.errors[key] = "no page builder" end
             else
-                S.errors[key] = tostring(page)
-                ns.Print(("%s page failed to build: %s"):format(Tabs.LABELS[key], S.errors[key]))
+                local pageLevel = level + Tabs.PAGE_LEVEL
+                -- the level goes in with the build (the page's children take theirs from it
+                -- when they are created) and is set again below, as the one owner
+                local ok, page = pcall(build, frame, Tabs.PAGE_W, Tabs.PAGE_H, pageLevel)
+                if ok and type(page) == "table" then
+                    page:ClearAllPoints()
+                    page:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -(headH + Tabs.H))
+                    page:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, 1)
+                    page:SetFrameLevel(pageLevel)
+                    page:Hide()
+                    S.pages[key] = page
+                else
+                    S.errors[key] = tostring(page)
+                    ns.Print((("%s page failed to build: %s"):format(Tabs.LABELS[key], S.errors[key])))
+                end
             end
         end
     end

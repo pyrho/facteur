@@ -49,6 +49,17 @@ local _, ns = ...
 
 local C = {}
 
+-- QM-085: the module registers itself FIRST, before anything else in this file
+-- runs. A file-scope throw used to take `ns.Credits` down with it: every reader
+-- (Logic/Orders.lua, UI/Orders.lua, Logic/Debug.lua) then degraded silently and
+-- the suite reported `type=nil` three hundred lines later. A missing optional
+-- dependency must cost a FEATURE, never the module -- the public functions below
+-- guard their own dependencies (Coin, Book, ItemValid) -- so the table exists
+-- from here on. The trailing `ns.Credits = C` stays as the release invariant the
+-- suite greps for, and the harness now prints `LOAD error: <file>: <why>` and
+-- fails the run when any file throws at load.
+ns.Credits = C
+
 --- Mail dies after 30 days (mailboxes expire): a credit untouched for this long
 --- is dropped with one chat line, because the money either came back or was lost.
 C.MAX_AGE = 30 * 86400
@@ -134,6 +145,20 @@ local function Valid(e)
     if tonumber(e.at) == nil then return false end
     return true
 end
+
+--- QM-080: does this accumulator hold UNITS in the mail? An order's in-transit
+--- amount lives in this same book (one ledger, never a second tracker): the
+--- entry grows an `items` map next to the copper, and the money readers above
+--- are untouched -- an items-only entry answers Valid() == false and is skipped
+--- by Open()/Total()/Count() exactly as before.
+local function ItemValid(e)
+    if type(e) ~= "table" or type(e.items) ~= "table" then return false end
+    for _, it in pairs(e.items) do
+        if type(it) == "table" and (tonumber(it.qty) or 0) > 0 then return true end
+    end
+    return false
+end
+C.ItemValid = ItemValid
 
 -- ------------------------------------------------------------------- the book
 
@@ -241,16 +266,23 @@ function C.Settle(per, me, now)
     if not book then return 0, 0 end
     local cleared, expired = 0, 0
     for key, entry in pairs(book) do
-        if not Valid(entry) then
+        if not Valid(entry) and not ItemValid(entry) then
             -- a half-written row was never counted, so there is nothing to
             -- explain: it goes away silently
             book[key] = nil
-        elseif (now - (tonumber(entry.at) or 0)) > C.MAX_AGE then
-            book[key] = nil
+        elseif Valid(entry) and (now - (tonumber(entry.at) or 0)) > C.MAX_AGE then
+            -- QM-080: the copper expires, the units in that same accumulator do
+            -- not: dropping the whole entry would lose an order's in-transit
+            -- count to a mail sent 30 days ago.
+            if ItemValid(entry) then
+                entry.copper = 0
+            else
+                book[key] = nil
+            end
             expired = expired + 1
             C.info.expired = C.info.expired + 1
-            ns.Print(("credit to %s expired - was it returned?"):format(tostring(entry.to)))
-        else
+            ns.Print((("credit to %s expired - was it returned?"):format(tostring(entry.to))))
+        elseif Valid(entry) then
             local read, value, liveRead
             if type(me) == "string" and me ~= "" and Same(entry.to, me) then
                 -- the toon being played: a live GetMoney() read, whatever it says
@@ -270,6 +302,128 @@ function C.Settle(per, me, now)
         BumpToday(cleared, now)
     end
     return cleared, expired
+end
+
+-- ------------------------------------------- QM-080: units in the mail
+
+--- Credit `qty` units of `itemID` to `to`: the same accumulator the copper uses,
+--- with the units on an `items` map. `reason` says why they travel (an order
+--- carries "order"), `base` is what the destination's bags held when the mail
+--- left (so a later reading can tell ARRIVED from merely-different) and `name`
+--- is the item name, cached for the debug line. Accumulates like the copper.
+function C.CreditItems(to, itemID, qty, reason, at, base, name)
+    local book = Book(true)
+    if not book then return nil end
+    qty = math.floor(tonumber(qty) or 0)
+    itemID = tonumber(itemID)
+    if qty <= 0 or not itemID then return nil end
+    if type(to) ~= "string" or to == "" then return nil end
+    local key = C.Key(to)
+    if not key then return nil end
+    local entry = book[key]
+    if type(entry) ~= "table" then entry = { to = tostring(to) }; book[key] = entry end
+    entry.to = tostring(to)
+    if type(entry.items) ~= "table" then entry.items = {} end
+    local ik = tostring(math.floor(itemID))
+    local it = entry.items[ik]
+    if type(it) == "table" then
+        it.qty = math.floor((tonumber(it.qty) or 0) + qty)
+        it.base = tonumber(it.base) or tonumber(base)
+        it.name = it.name or name
+    else
+        it = {
+            qty = qty, at = tonumber(at) or Epoch(),
+            reason = type(reason) == "string" and reason or nil,
+            base = tonumber(base), name = type(name) == "string" and name or nil,
+        }
+        entry.items[ik] = it
+    end
+    C.info.creditedItems = (C.info.creditedItems or 0) + 1
+    return it
+end
+
+--- Units of `itemID` currently credited to `to` -- the ONE answer to "how much
+--- of this is in the mail".
+function C.ItemsFor(to, itemID)
+    local total = 0
+    local ik = itemID and tostring(math.floor(tonumber(itemID) or -1))
+    local book = Book(false)
+    if not book or not ik or type(to) ~= "string" then return 0 end
+    for _, entry in pairs(book) do
+        if type(entry) == "table" and type(entry.items) == "table"
+            and type(entry.to) == "string" and Same(entry.to, to) then
+            local it = entry.items[ik]
+            if type(it) == "table" then
+                total = total + math.floor(tonumber(it.qty) or 0)
+            end
+        end
+    end
+    return math.max(0, total)
+end
+
+--- Every in-transit unit, oldest first: { {to, itemID, qty, reason, at}, ... }.
+--- Read-only, for /fac debug and the suite.
+function C.ItemOpen()
+    local out = {}
+    local book = Book(false)
+    if not book then return out end
+    for _, entry in pairs(book) do
+        if type(entry) == "table" and type(entry.items) == "table" then
+            for ik, it in pairs(entry.items) do
+                if type(it) == "table" and (tonumber(it.qty) or 0) > 0 then
+                    out[#out + 1] = {
+                        to = entry.to, itemID = tonumber(ik),
+                        qty = math.floor(tonumber(it.qty)), reason = it.reason,
+                        at = tonumber(it.at) or 0,
+                    }
+                end
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.at == b.at then return tostring(a.to) < tostring(b.to) end
+        return a.at < b.at
+    end)
+    return out
+end
+
+--- Settle the units against a reading. `read(toon, itemID)` answers the
+--- destination's OWN bag count (nil = nobody has read it yet, which settles
+--- nothing). A credit is cleared when those bags hold at least
+--- `base + qty` -- the units actually arrived -- or when the mail would have
+--- died (MAX_AGE). Returns how many were cleared.
+function C.SettleItems(read, now)
+    now = tonumber(now) or Epoch()
+    local book = Book(false)
+    if not book or type(read) ~= "function" then return 0 end
+    local cleared = 0
+    for key, entry in pairs(book) do
+        if type(entry) == "table" and type(entry.items) == "table" then
+            local empty = true
+            for ik, it in pairs(entry.items) do
+                local qty = math.floor(tonumber(it.qty) or 0)
+                local at = tonumber(it.at) or 0
+                if qty <= 0 or (now - at) > C.MAX_AGE then
+                    entry.items[ik] = nil
+                    if qty > 0 then cleared = cleared + 1 end
+                else
+                    local ok, count = pcall(read, entry.to, tonumber(ik))
+                    count = ok and tonumber(count) or nil
+                    if count and count >= (tonumber(it.base) or 0) + qty then
+                        entry.items[ik] = nil
+                        cleared = cleared + 1
+                    else
+                        empty = false
+                    end
+                end
+            end
+            if empty and not Valid(entry) then book[key] = nil end
+        end
+    end
+    if cleared > 0 then
+        C.info.clearedItems = (C.info.clearedItems or 0) + cleared
+    end
+    return cleared
 end
 
 -- ---------------------------------------------------------------- the capture
@@ -460,7 +614,11 @@ function C.Line(now)
             parts[#parts + 1] = ("%s +%s (optimistic, %s)"):format(
                 tostring(e.to), Coin(e.copper), C.Age(math.max(0, now - at)))
         end
-        line = "credit: " .. table.concat(parts, ", ")
+        line = ("credit: %d open - %s"):format(#open, table.concat(parts, ", "))
+    end
+    local units = C.ItemOpen()
+    if #units > 0 then
+        line = line .. (", %d item send(s)"):format(#units)
     end
     local info = C.info
     local skipped = math.floor((tonumber(info.self) or 0) + (tonumber(info.zero) or 0)

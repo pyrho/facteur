@@ -743,6 +743,85 @@ local function BuildTooltipSwitch(top)
     PaintTooltipSwitch()
 end
 
+-- QM-080: the ORDERS tab's switch. OFF by default; the tab (and its page) is
+-- not built at all while it is off, so switching it ON prints the one thing a
+-- player must know: /reload builds it. The switch is the door -- the slash
+-- command (/fac feature orders on) exists only so a report can carry the state.
+local ordersSwitch
+local function PaintOrdersSwitch()
+    if not ordersSwitch or not ordersSwitch.fill then return end
+    local orders = ns.Orders
+    local on = type(orders) == "table" and type(orders.On) == "function" and orders.On()
+    ordersSwitch.on = on and true or false
+    ordersSwitch.fill:SetShown(on and true or false)
+    if ordersSwitch.label then
+        ordersSwitch.label:SetText(on and "Orders tab: ON" or "Orders tab: off")
+    end
+end
+Settings.PaintOrdersSwitch = PaintOrdersSwitch
+
+local function BuildOrdersSwitch(top)
+    local skinT = ns.Skin and ns.Skin.T
+    local ground = (skinT and skinT.panelAlt) or { 0.182, 0.190, 0.202, 1.00 }
+    local accent = (skinT and skinT.accent) or { 0.310, 0.545, 0.741, 0.90 }
+    local border = (skinT and skinT.borderControl) or { 1.000, 1.000, 1.000, 0.30 }
+    local hover = (skinT and skinT.hover) or { 1.000, 1.000, 1.000, 0.07 }
+
+    local sw = CreateFrame("Button", "FacteurOrdersToggle", frame)
+    sw:SetSize(260, 20)
+    sw:SetPoint("TOPLEFT", COL_G, -top)
+
+    local box = CreateFrame("Frame", "FacteurOrdersToggleBox", sw)
+    box:SetSize(16, 16)
+    box:SetPoint("TOPLEFT", 0, -2)
+    local bg = box:CreateTexture(nil, "BACKGROUND", nil, -4)
+    bg:SetTexture(WHITE8X8)
+    bg:SetAllPoints(box)
+    ns.PaintTex(bg, ground, ground[4] or 1)
+    OutlineSquare(box, border)
+    local fill = box:CreateTexture(nil, "ARTWORK", nil, 1)
+    fill:SetTexture(WHITE8X8)
+    fill:SetPoint("TOPLEFT", 4, -4)
+    fill:SetPoint("BOTTOMRIGHT", -4, 4)
+    ns.PaintTex(fill, accent, accent[4] or 0.9)
+    sw.fill = fill
+
+    local label = FS(sw, "GameFontNormalSmall", "body")
+    label:SetPoint("LEFT", box, "RIGHT", 8, 0)
+    label:SetText("Orders tab")
+    ns.PaintText(label, ns.Ink("text"))
+    sw.label = label
+
+    local hl = sw:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE8X8)
+    hl:SetAllPoints(sw)
+    ns.PaintTex(hl, hover, hover[4] or 0.07)
+
+    sw:SetScript("OnClick", function()
+        local orders = ns.Orders
+        if type(orders) ~= "table" or type(orders.SetFlag) ~= "function" then
+            ns.Print("orders module not loaded (Logic/Orders.lua)")
+            return
+        end
+        local on = not orders.On()
+        orders.SetFlag(on)
+        PaintOrdersSwitch()
+        if on then
+            ns.Print("orders: on - /reload builds the ORDERS tab")
+        else
+            ns.Print("orders: off - /reload removes the ORDERS tab")
+        end
+    end)
+
+    local hint = FS(frame, "GameFontNormalSmall", "meta")
+    hint:SetPoint("TOPLEFT", COL_G, -(top + 20))
+    hint:SetText("a priced shopping list for the bank alt")
+    ns.PaintText(hint, ns.Ink("textDim"))
+
+    ordersSwitch = sw
+    PaintOrdersSwitch()
+end
+
 --- Open the page. QM-032: that is the window's SETTINGS tab -- Tabs.Show builds
 --- and shows the window, selects the tab and repaints it. `where == "gold"`
 --- (/gold) puts the eye on the Gold column: the layout is fixed, so nothing
@@ -773,6 +852,9 @@ function Settings.RefreshPage()
     RefreshGold()
     RefreshFloors()
     PaintTooltipSwitch()
+    -- QM-080: the Orders switch follows the saved flag (it can be flipped by
+    -- /fac feature orders on from another window and must read the truth here).
+    if Settings.PaintOrdersSwitch then Settings.PaintOrdersSwitch() end
     if frame.RefreshChips then frame.RefreshChips() end
     return true
 end
@@ -967,6 +1049,9 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     -- QM-049: the tooltip switch sits in the free band under the floors list
     -- (three rows end at 370, the footer band starts at 433).
     BuildTooltipSwitch(392)
+    -- QM-080: the Orders tab's switch, same row, gold column (its own column is
+    -- clear below the gold target at that y).
+    BuildOrdersSwitch(392)
 
     local foot = FS(frame, "GameFontNormalSmall", "meta")
     foot:SetPoint("BOTTOM", 0, 10)

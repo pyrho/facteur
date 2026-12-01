@@ -68,10 +68,22 @@ local ROW_GAP = 2
 local HEAD_H = 30
 local FOOT_H = 22
 local LIST_MAX = 380           -- the list scrolls past this height
-local PAD = 10                 -- inset of a row from the panel edge
+local PAD = 10                 -- inset of the list from the panel edge (UI units)
+local EDGE = 1                 -- the scroll's own border inset inside the panel
 local GAP = 8                  -- between the vendor's window and this panel
 local QUEUE_DELAY = 0.25       -- BAG_UPDATE bursts collapse into one redraw
 local COUNT_HEX = "|cffa2a5a9" -- the dim tone /fac uses after a name
+
+-- QM-078: ONE inset, one home. A row's box is EDGE + PAD from the panel's
+-- border on the left and on the right, because `content` is inset by PAD inside
+-- the scroll (which sits EDGE inside the panel) and a row fills `content`
+-- exactly. The player's report -- "the list is missing some padding" -- was a
+-- width-only pad: PANEL_W - 2 * PAD with the content still at the scroll's
+-- top-left, so the left edge fell on the border (1 unit) and the right edge sat
+-- 19 units in. The fix is in the POSITION; this is the only arithmetic left.
+local function ListW()
+    return PANEL_W - 2 * EDGE - 2 * PAD
+end
 
 local frame, scroll, content, titleFS, subFS, hintFS, emptyFS
 local pool = {}                -- row buttons, reused
@@ -275,8 +287,8 @@ local function Build()
     ns.PaintText(subFS, C.textMuted)
 
     scroll = CreateFrame("ScrollFrame", "FacteurVendorScroll", frame)
-    scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -(HEAD_H + 1))
-    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, FOOT_H + 1)
+    scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", EDGE, -(HEAD_H + EDGE))
+    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -EDGE, FOOT_H + EDGE)
     scroll:EnableMouseWheel(true)
     -- Wheel scrolling over the list: the panel is small, a long vend pile is
     -- not. Clamped to what is actually drawn.
@@ -291,12 +303,22 @@ local function Build()
     end)
 
     content = CreateFrame("Frame", "FacteurVendorContent", scroll)
-    content:SetSize(PANEL_W - 2 * PAD, 1)
+    -- QM-078: the padding is the POSITION here, not just the width. PAD inside
+    -- the scroll on all four sides; the rows then anchor at this frame's own
+    -- top-left with 0, so the inset has exactly one home. The width is the row
+    -- box's width (ListW): the panel, minus the scroll's EDGE on both sides,
+    -- minus PAD on both sides -- which is why the right inset now equals the
+    -- left one instead of carrying the whole 20 in the width.
+    content:SetPoint("TOPLEFT", scroll, "TOPLEFT", PAD, -PAD)
+    content:SetSize(ListW(), 1)
     scroll:SetScrollChild(content)
 
     emptyFS = FS(frame, "GameFontNormalSmall", "meta")
-    emptyFS:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -(HEAD_H + 12))
-    emptyFS:SetWidth(PANEL_W - 2 * PAD)
+    -- QM-078: the empty state sits where the LIST sits -- the same EDGE + PAD
+    -- from the panel border as a row box, and the same top offset as row one
+    -- (the scroll's top less PAD), so it no longer reads as flush to the border.
+    emptyFS:SetPoint("TOPLEFT", frame, "TOPLEFT", EDGE + PAD, -(HEAD_H + EDGE + PAD))
+    emptyFS:SetWidth(ListW())
     emptyFS:SetJustifyH("LEFT")
     emptyFS:SetWordWrap(true)
     ns.PaintText(emptyFS, C.textMuted)
@@ -305,7 +327,9 @@ local function Build()
     emptyFS:Hide()
 
     hintFS = FS(frame, "GameFontNormalSmall", "meta")
-    hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", PAD, 7)
+    -- QM-078: same left inset as the rows (EDGE + PAD), so the footer note lines
+    -- up with the list instead of sitting PAD from the panel border.
+    hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", EDGE + PAD, 7)
     hintFS:SetWordWrap(false)
     hintFS:SetNonSpaceWrap(false)
     ns.PaintText(hintFS, C.textMuted)
@@ -320,7 +344,10 @@ local function RowAt(i)
     local row = pool[i]
     if row then return row end
     row = CreateFrame("Button", nil, content)
-    row:SetSize(PANEL_W - 2 * PAD, ROW_H)
+    -- QM-078: a row fills `content` exactly, so its left and right inset are the
+    -- same number (EDGE + PAD from the panel border). The wash, the quality
+    -- border and the icon below all sit inside this box and move with it.
+    row:SetSize(ListW(), ROW_H)
     -- QM-025: right-click keeps the item (writes the player's override). The
     -- client only delivers an OnClick for a button registered here, so both
     -- entries are the feature: drop "RightButtonUp" and the click never arrives.
@@ -535,6 +562,8 @@ function Vendor.Draw()
         row.value:Show()
         row.hint:Show()
         row:ClearAllPoints()
+        -- QM-078: 0 from `content`'s top-left: the PAD above the first row is
+        -- content's own offset inside the scroll, so it is not repeated here.
         row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(i - 1) * (ROW_H + ROW_GAP))
         row.__itemID = d.itemID
         row.__entry = d.entry
@@ -558,8 +587,18 @@ function Vendor.Draw()
     end
     for i = n + 1, #pool do pool[i]:Hide() end
 
-    content:SetHeight(math.max(shownCount * (ROW_H + ROW_GAP), 1))
-    panelH = HEAD_H + 1 + math.min(math.max(shownCount, 1) * (ROW_H + ROW_GAP), LIST_MAX) + FOOT_H + 1
+    -- QM-078: the window height carries the list's pads too. The scroll's
+    -- viewport is panelH - HEAD_H - FOOT_H - 2 * EDGE and the content's own
+    -- footprint is PAD + blocks + PAD, so a short list must reserve both pads --
+    -- otherwise it arrives with an 8-unit scroll range and the first row can be
+    -- dragged up under the divider. LIST_MAX still caps the visible window.
+    local blocks = 0
+    if shownCount > 0 then
+        blocks = shownCount * ROW_H + (shownCount - 1) * ROW_GAP
+    end
+    local viewH = math.min(math.max(blocks, ROW_H), LIST_MAX)
+    content:SetHeight(math.max(blocks + PAD, 1))
+    panelH = HEAD_H + FOOT_H + 2 * EDGE + 2 * PAD + viewH
     frame:SetHeight(panelH)
 
     titleFS:SetText("VENDOR")

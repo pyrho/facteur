@@ -75,6 +75,13 @@ local HEAD_H = 38
 -- UI-unit draw -- at uiScale 0.64 the latter is 10 device px of nothing. Main
 -- converts it to the UI units SetSize wants through Main.PhysPx.
 local MARK_PHYS = 16
+-- QM-075: the badge needs a SURFACE of its own. On the window's own ARTWORK
+-- layer it was under anything a later child painted -- EUI's shell installs
+-- child frames at `parent:GetFrameLevel() + 1` and re-sketches on every show,
+-- while the title survives only because a FontString is OVERLAY. So the mark
+-- gets a host frame six levels up and paints on OVERLAY, sublevel 7.
+local MARK_HOST_LEVEL = 6
+local MARK_SUBLEVEL = 7
 local SUM_H = 26                    -- summary bar under the title (QM-017: room)
 local FILTER_H = 32                 -- filter row above the list
 local BULK_H = 34                   -- bulk action bar above the footer
@@ -2270,12 +2277,40 @@ function Main.FitLabel(fs, maxPx, minPx)
     return low * step
 end
 
+--- QM-071: the primary action's STATE is its BORDER's alpha, not a filled
+--- surface. The player's decision, after two rounds of the CTA reading heavier
+--- than the ghost beside it: "make the FILL button like the refresh button but
+--- with the border color accented." So the three numbers that used to move a
+--- rectangle move four textures instead -- Idle `fill` .75, hover `hover` .90,
+--- press `press` .65 -- and a disabled CTA answers the control border, like any
+--- other control that is offering nothing. `AddBorder` answers a table of four
+--- edges (`{top, bottom, left, right}`), so there is no single texture to tint:
+--- every edge is repainted, every step.
+---   A button with no `__border` (the REFRESH ghost) is simply untouched here:
+--- its outline never moves, which is the whole point of "one shape language,
+--- the primary signalled by colour".
+local function PaintActionBorder(button, step)
+    local edges = type(button) == "table" and rawget(button, "__border") or nil
+    if type(edges) ~= "table" then return end
+    local act = (ns.Skin and ns.Skin.ACTION) or {
+        fill = 0.75, hover = 0.90, press = 0.65,
+    }
+    if type(button.IsEnabled) == "function" and not button:IsEnabled() then
+        for i = 1, #edges do ns.PaintTex(edges[i], C.borderControl) end
+        return
+    end
+    local alpha = act[step] or act.fill
+    for i = 1, #edges do ns.PaintTex(edges[i], C.accent, alpha) end
+end
+
 --- The primary action (QM-037): `FILL . <n>` while there is a pile -- the count
---- on the button states the effect -- painted as a filled accent rectangle with
---- the accent's own near-black ink. With nothing due the accent leaves entirely
---- (white .11 surface, .41 ink) and the button stops taking clicks: a disabled
---- control that still looks like a CTA is worse than no CTA. The footer note
---- names the recipient, so the CTA does not have to carry a toon name.
+--- on the button states the effect. QM-071: it is the REFRESH ghost with an
+--- accent border -- same ground (`panelAlt`), same hover wash, same ink
+--- (`ACT.ghostInk`), same 8 physical px, no letterspacing -- so the footer has
+--- ONE button shape and the primary is signalled by colour alone. With nothing
+--- due the accent leaves the border entirely (control border, .41 ink) and the
+--- button stops taking clicks. The footer note names the recipient, so the CTA
+--- does not have to carry a toon name.
 local function PaintMailButton(d)
     if not mailButton then return end
     local act = (ns.Skin and ns.Skin.ACTION) or {
@@ -2294,17 +2329,15 @@ local function PaintMailButton(d)
     mailButton.__to = to
     mailButton.__count = count
     mailButton:SetEnabled(live)
-    if mailButton.bg then
-        if live then
-            local step = mailButton.__step
-            ns.PaintTex(mailButton.bg, C.accent, (step and act[step]) or act.fill)
-        else
-            mailButton.__step = nil
-            ns.PaintTex(mailButton.bg, C.text, act.off)
-        end
-    end
+    -- QM-071: the accent is the BORDER now, so the paint restates the button's
+    -- own step on four edges instead of tinting a rectangle. A disabled CTA
+    -- answers the control border whatever step it was last in, and zeroing the
+    -- step here means re-enabling comes back at idle .75, never at a stale hover.
+    if not live then mailButton.__step = nil end
+    PaintActionBorder(mailButton, mailButton.__step or "fill")
     if live then
-        ns.PaintText(mailButton.label, C.onAccent or C.text)
+        -- One ink for the band: the CTA's label is the ghost's label.
+        ns.PaintText(mailButton.label, C.text, act.ghostInk)
     else
         -- .41 is Skin.TextAlpha("section")'s step (Skin.ACTION.offInk carries
         -- the same number): the ink of a control that is offering nothing.
@@ -2476,6 +2509,12 @@ Refresh = function(manual)
     lastPass = pass
     local paintBefore = painted
     data = Analyze(rows)
+    -- QM-080: the ORDERS tab's readings come from THIS pass. Observe() is a
+    -- table walk over rows this scan already produced, never a second scan, and
+    -- it returns immediately while the feature flag is off.
+    if ns.Orders and type(ns.Orders.Observe) == "function" then
+        pcall(ns.Orders.Observe, rows)
+    end
     Render()
     if manual then
         -- QM-052: ...and what moved on SCREEN. changed>0 with repainted=0 is
@@ -2506,6 +2545,12 @@ function Main.LayoutInfo() return layout end
 --- when the client answers it, the corner from the pose BuildHeader recorded
 --- (a texture's own GetLeft/GetTop answer SCREEN coordinates, not the window's,
 --- so they are deliberately not used for x/y). nil until the window is built.
+--- QM-075: it also answers WHY the mark could be invisible -- the texture's own
+--- draw layer and sublevel (SimpleRegionAPI:GetDrawLayer on 16001), the host
+--- frame's level against the window's, the host's live mouse state
+--- (SimpleScriptRegionAPI:IsMouseEnabled) and whether it is shown. Every live
+--- read falls back to what BuildHeader recorded, so the line still prints on a
+--- client that answers nil (and in the harness).
 function Main.HeaderMarkInfo()
     local mark = Main.headerMark
     local pose = Main.headerMarkPose
@@ -2518,10 +2563,33 @@ function Main.HeaderMarkInfo()
         end
         return fallback
     end
+    local function live(obj, name)
+        if type(obj) ~= "table" then return nil end
+        local fn = obj[name]
+        if type(fn) ~= "function" then return nil end
+        -- GetDrawLayer answers (layer, sublevel): pass every value through.
+        local ok, a, b = pcall(fn, obj)
+        if ok then return a, b end
+        return nil
+    end
     local w = size(mark.GetWidth, pose.px)
     local h = size(mark.GetHeight, pose.px)
     local scale = Main.Scale()
-    return { w = w, h = h, left = pose.left, top = pose.top, device = w * scale }
+    local host = Main.headerMarkHost
+    local layer, sublevel = live(mark, "GetDrawLayer")
+    local hostLevel = live(host, "GetFrameLevel")
+    local frameLevel = pose.frameLevel
+    local mouse = live(host, "IsMouseEnabled")
+    local shown = live(host, "IsShown")
+    return {
+        w = w, h = h, left = pose.left, top = pose.top, device = w * scale,
+        layer = (type(layer) == "string" and layer) or pose.layer,
+        sublevel = tonumber(sublevel) or pose.sublevel,
+        hostLevel = tonumber(hostLevel) or pose.hostLevel,
+        frameLevel = tonumber(frameLevel) or 0,
+        mouse = (mouse == nil) and (pose.mouse ~= false) or (mouse and true or false),
+        shown = (shown == nil) and true or (shown and true or false),
+    }
 end
 
 --- True while the mailbox is what put the window up (QM-010). Read-only, for
@@ -2882,18 +2950,44 @@ function Main.BuildHeader()
     local bandPx = Pixel(frame)
     local markY = -(HEAD_H / 2) - bandPx / 2
     local markPx = math.ceil(Main.PhysPx(MARK_PHYS) - 1e-9)
-    local mark = frame:CreateTexture("FacteurHeaderMark", "ARTWORK")
+    -- QM-075: a HOST frame, six levels above the window, inset to the header
+    -- band (the rect Skin.HeaderBar drew: one physical pixel in on every side).
+    -- The mark is a Texture, and a texture on the window's own ARTWORK layer is
+    -- under every child a skin installs one level up -- which is exactly what
+    -- the player kept reporting. Insetting to the band (not the whole window)
+    -- keeps the surface above the UI small and says what it is for.
+    local markHost = CreateFrame("Frame", nil, frame)
+    markHost:SetPoint("TOPLEFT", frame, "TOPLEFT", bandPx, -bandPx)
+    markHost:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -bandPx, -bandPx)
+    markHost:SetHeight(HEAD_H - bandPx)
+    local frameLevel = (type(frame.GetFrameLevel) == "function" and frame:GetFrameLevel()) or 1
+    markHost:SetFrameLevel(frameLevel + MARK_HOST_LEVEL)
+    -- MANDATORY: a band-sized host above everything that took the mouse would
+    -- swallow every click on the title band -- the window's drag lives there.
+    markHost:EnableMouse(false)
+    local hostLevel = (type(markHost.GetFrameLevel) == "function" and markHost:GetFrameLevel())
+        or (frameLevel + MARK_HOST_LEVEL)
+    local mark = markHost:CreateTexture("FacteurHeaderMark", "OVERLAY", nil, MARK_SUBLEVEL)
     mark:SetTexture(BADGE)
     mark:SetSize(markPx, markPx)
+    -- anchored to the WINDOW, not the host: window coordinates, unchanged maths
     mark:SetPoint("CENTER", frame, "TOPLEFT", 16 + markPx / 2, markY)
     mark.__name = "FacteurHeaderMark"
     -- What /fac debug prints about it: window coordinates (a screenshot's
     -- corner), recorded once at build -- /fac debug does not re-derive them.
-    Main.headerMarkPose = { left = 16, top = markY + markPx / 2, px = markPx }
+    -- QM-075 adds the coverability facts (layer, sublevel, both frame levels,
+    -- the host's mouse state), so a fourth "no logo" is answered from a paste.
+    Main.headerMarkPose = {
+        left = 16, top = markY + markPx / 2, px = markPx,
+        layer = "OVERLAY", sublevel = MARK_SUBLEVEL,
+        hostLevel = hostLevel, frameLevel = frameLevel, mouse = false,
+        bandTop = -bandPx, bandHeight = HEAD_H - bandPx,
+    }
     -- The badge carries its own palette (yellow plate, dark F, blue rim): a
     -- white vertex colour is the identity tint, so a theme change cannot turn
     -- the logo into a blue rectangle. Brand art, not an accent-painted widget.
     ns.PaintTex(mark, { 1, 1, 1, 1 })
+    Main.headerMarkHost = markHost
     Main.headerMark = mark
 
     -- The title starts after the mark (its own width + a 6 px gap): the band
@@ -3193,16 +3287,32 @@ function Main.BuildFooter(px)
         off = 0.11, offInk = 0.41, ghostInk = 0.70, size = 8, em = 0.06,
     }
 
-    -- The secondary control (QM-037, the ghost): dark fill, white .30 outline,
-    -- white .70 text, 26px. The CTA is 32px, so it stands above this one without
-    -- a gradient (16001 has no texture gradients).
-    local function Make(labelText, width, handler)
+    -- QM-071: ONE builder for the band. The player's decision after two rounds
+    -- of "the Fill button still looks weird": "make the FILL button like the
+    -- refresh button but with the border color accented." So the two controls
+    -- are the SAME control -- dark panelAlt ground, the C.hover HIGHLIGHT wash,
+    -- the band's own Main.FooterLabel at Skin.PX.body, no letterspacing, 26 px
+    -- high -- and the ONLY thing that separates them is the border's colour:
+    --   * REFRESH: C.borderControl, and it never moves;
+    --   * FILL:    C.accent, whose alpha is the state (idle .75 / hover .90 /
+    --              press .65, disabled = control border). `__border` carries the
+    --              four edges AddBorder answered, so a state repaint has a table
+    --              to tint; a button without it (the ghost) has nothing to move.
+    -- QM-070's rule survives, and is now stricter: inside a band, neighbouring
+    -- controls may not differ in text SIZE, FACE or FLAGS -- AND NOT IN SPACING
+    -- EITHER. Both labels are built by Main.FooterLabel and stay at spacing 0.
+    local function Make(labelText, width, handler, accentBorder)
         local b = CreateFrame("Button", nil, footer)
         b:SetSize(width, 26)
 
         local bBg = Solid(b, "BACKGROUND", -4, C.panelAlt)
         bBg:SetAllPoints(b)
-        AddBorder(b, C.borderControl, px)
+        if accentBorder then
+            rawset(b, "__border", AddBorder(b, C.accent, px))
+            rawset(b, "__accentBorder", true)
+        else
+            AddBorder(b, C.borderControl, px)
+        end
 
         local bHL = b:CreateTexture(nil, "HIGHLIGHT")
         bHL:SetTexture(WHITE8X8)
@@ -3212,104 +3322,28 @@ function Main.BuildFooter(px)
         -- QM-070: the ghost's label comes from the SAME builder as the CTA's,
         -- so the two can never wear different flags again.
         Main.FooterLabel(b, width - 12)
+        -- QM-042's box rule still holds, and QM-071 made it the BAND's rule:
+        -- both labels own the button's inner box (26 - 2 * the footer padding)
+        -- and are justified MIDDLE. It has to be explicit -- an unsized string's
+        -- height in this client follows its CURRENT font, so a fit that stepped
+        -- down to 6 px could never read its way back up on the next paint.
+        b.label:SetHeight(26 - 2 * px)
         ns.PaintText(b.label, C.text, ACT.ghostInk)
         b.label:SetText(labelText)
-        -- Letterspacing is the ONE text difference in this band: the ghost is
-        -- mixed case, so it stays at 0 while the uppercase CTA tracks its own
-        -- letters. Stated explicitly, so a suite can see which one moved.
+        -- QM-071: letterspacing is no longer a difference in the band -- the
+        -- CTA's .06 em is gone with the filled surface. Stated explicitly, so a
+        -- suite can see that BOTH of them are at 0.
         if type(b.label.SetSpacing) == "function" then b.label:SetSpacing(0) end
 
         b:SetScript("OnMouseDown", function(self)
             self.label:SetPoint("CENTER", self, "CENTER", 0, -1)
-        end)
-        b:SetScript("OnMouseUp", function(self)
-            self.label:SetPoint("CENTER", self, "CENTER", 0, 0)
-        end)
-        b:SetScript("OnClick", handler)
-        return b
-    end
-
-    -- Paint the CTA's surface for one step ("fill" / "hover" / "press"). A
-    -- disabled button always answers the disabled surface, whatever asked.
-    local function ActionStep(self, step)
-        local bg = rawget(self, "bg")
-        if not bg then return end
-        if type(self.IsEnabled) == "function" and not self:IsEnabled() then
-            ns.PaintTex(bg, C.text, ACT.off)
-            return
-        end
-        ns.PaintTex(bg, C.accent, ACT[step] or ACT.fill)
-    end
-
-    -- The one primary action: a filled accent rectangle (WHITE8X8, no art, no
-    -- border => radius 0) with the accent's own near-black ink (token onAccent),
-    -- uppercase and letterspaced at 10.5px. Hover .90, press .65. The state
-    -- itself (label text, enabled, disabled look) is PaintMailButton's.
-    local function MakeAction(width, handler)
-        local b = CreateFrame("Button", nil, footer)
-        b:SetSize(width, 32)
-
-        local bg = Solid(b, "BACKGROUND", -4, C.accent, ACT.fill)
-        bg:SetAllPoints(b)
-        rawset(b, "bg", bg)
-        rawset(b, "__primary", true)
-
-        -- QM-042: the label owns the button's inner box and is justified
-        -- MIDDLE. It used to carry a WIDTH and nothing else, so the box was
-        -- whatever the theme's line metric said while the glyphs the client
-        -- draws are taller than that -- the bottoms were cut. QM-061 stabilised
-        -- the box rule; QM-070 is why the string still read heavier than the
-        -- ghost: it wore an OUTLINE the ghost did not. It is built by the band's
-        -- own helper now, so face, size and flags are the ghost's.
-        local box = 32 - 2 * px
-        rawset(b, "pressY", -math.max(0, math.min(1, (32 - box) / 2)))
-
-        -- QM-061: ACT.size is PHYSICAL pixels; the UI-unit size the client
-        -- wants is size / uiScale (8 physical is 12.5 at the player's 0.64).
-        local ctaPx = tonumber(ACT.size) or 8
-        local ctaSize = Main.PhysPx(ctaPx)
-        Main.FooterLabel(b, width - 14, ctaPx)
-        -- QM-061 round 2: the box is the text rule's answer, not a magic 30.
-        -- Skin.TextBox gives the line box ceil()'d to a whole UI unit plus the
-        -- outline's device pixel a side -- and on a PLAIN string (which is what
-        -- this one is now) it gives the line box alone, so the CTA can never
-        -- grow its box to pay for a flag only it wore.
-        if ns.Skin and type(ns.Skin.TextBox) == "function" then
-            local need = ns.Skin.TextBox(b.label, ctaPx)
-            if need > box then box = need end
-            rawset(b, "pressY", -math.max(0, math.min(1, (32 - box) / 2)))
-        end
-        b.label:SetHeight(box)
-        -- FontString:SetSpacing takes PIXELS on 16001 (wow_api_search, flavor
-        -- forever) and the design language states letterspacing in em, so it is
-        -- re-derived from the label's own size now that the size moves with the
-        -- scale (QM-061): .06em of 12.5 UI px is 0.75, of 8 is 0.48.
-        if type(b.label.SetSpacing) == "function" then
-            b.label:SetSpacing(ctaSize * (tonumber(ACT.em) or 0.06))
-        end
-        ns.PaintText(b.label, C.onAccent or C.text)
-        b.label:SetText("FILL MAIL")
-        -- QM-042: the disabled string fits too. QM-061: max/min are PHYSICAL
-        -- pixels, so the fit can only leave a whole-pixel size behind.
-        Main.FitLabel(b.label, ctaPx, 6)
-
-        b:SetScript("OnEnter", function(self)
-            self.__step = "hover"
-            ActionStep(self, "hover")
-        end)
-        b:SetScript("OnLeave", function(self)
-            self.__step = nil
-            ActionStep(self, "fill")
-        end)
-        b:SetScript("OnMouseDown", function(self)
-            self.label:SetPoint("CENTER", self, "CENTER", 0, rawget(self, "pressY") or 0)
             self.__step = "press"
-            ActionStep(self, "press")
+            PaintActionBorder(self, "press")
         end)
         b:SetScript("OnMouseUp", function(self)
             self.label:SetPoint("CENTER", self, "CENTER", 0, 0)
             self.__step = "hover"
-            ActionStep(self, "hover")
+            PaintActionBorder(self, "hover")
         end)
         b:SetScript("OnClick", handler)
         return b
@@ -3318,8 +3352,12 @@ function Main.BuildFooter(px)
     -- QM-037: the footer is Fill (the CTA), Refresh (its ghost) and the mail
     -- summary on the right. Settings and Copy debug left this band -- the tab
     -- bar is the door to Settings (QM-032) and Copy debug is on that page.
-    mailButton = MakeAction(132, function() Main.FillMail() end)
+    -- QM-071: the CTA is the ghost with an accent border -- same shape, same
+    -- height, same label rule. `__primary` stays a flag (other code and the
+    -- suite read it); it no longer implies a filled surface.
+    mailButton = Make("FILL MAIL", 132, function() Main.FillMail() end, true)
     mailButton:SetPoint("LEFT", footer, "LEFT", 16, 0)
+    rawset(mailButton, "__primary", true)
 
     -- QM-014 took the old Rescan button away because opening the window already
     -- scans and BAG_UPDATE keeps it current. QM-037 puts a ghost Refresh back for
@@ -3331,7 +3369,7 @@ function Main.BuildFooter(px)
 
     mailButton:SetScript("OnEnter", function(self)
         self.__step = "hover"
-        ActionStep(self, "hover")
+        PaintActionBorder(self, "hover")
         if not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         local to = self.__to
@@ -3350,7 +3388,7 @@ function Main.BuildFooter(px)
     end)
     mailButton:SetScript("OnLeave", function(self)
         self.__step = nil
-        ActionStep(self, "fill")
+        PaintActionBorder(self, "fill")
         if GameTooltip then GameTooltip:Hide() end
     end)
 
@@ -3479,6 +3517,14 @@ local function RunTest()
             note("no icon resolved for " .. Name_of(slots[1]))
         end
     end
+    -- QM-077: what the client answered about the HOVERED item, and which
+    -- argument shape it answered through. Hover the item, run /fac test, paste
+    -- the use: line -- it carries minLevel and the player's own UnitLevel, so
+    -- "requires level" and "can't use" stop being the same sentence.
+    if ns.Debug and type(ns.Debug.HoveredUseLine) == "function" then
+        local okUse, useLine = pcall(ns.Debug.HoveredUseLine)
+        note(okUse and tostring(useLine) or "use: nothing hovered - hover the item, then /fac test")
+    end
     note("interface " .. tostring((select(4, GetBuildInfo()))))
 
     for _, l in ipairs(lines) do ns.Print(l) end
@@ -3543,6 +3589,57 @@ SlashCmdList.FACTEUR = function(msg)
             local which = ns.Gold:KeepSource() == "toon" and "this toon's own amount" or "the account amount"
             ns.Print(("keep %s on this toon (%s); you carry %s, %s is over"):format(
                 ns.Prices.Money(keep), which, ns.Prices.Money(carried), ns.Prices.Money(excess)))
+        end
+        return
+    end
+    -- /fac feature orders on|off -- the console escape hatch for the ORDERS
+    -- tab's flag (QM-080). The SWITCH on the settings page is the door; this is
+    -- the one line a report can carry when the switch itself is the question.
+    local feature, value = msg:match("^feature%s+(%S+)%s*(.-)%s*$")
+    if feature then
+        local orders = ns.Orders
+        if feature ~= "orders" or type(orders) ~= "table" then
+            ns.Print("feature: unknown feature (only: orders)")
+            return
+        end
+        local on = (value == "on" or value == "1" or value == "true")
+        orders.SetFlag(on)
+        ns.Print(("orders: %s (the tab is built at load - /reload to apply)"):format(on and "on" or "off"))
+        return
+    end
+    -- /fac orders -- the shopping list as chat lines (the TAB is the UI; this is
+    -- what a paste-back carries). Read-only: nothing is bought, nothing mailed.
+    if msg:match("^orders") then
+        local orders = ns.Orders
+        if type(orders) ~= "table" then ns.Print("orders: module missing") return end
+        if not orders.On() then
+            ns.Print("orders: off - turn it on with the Orders switch on the settings page")
+            return
+        end
+        -- /fac orders list -- QM-081: the Auctionator batch string, exactly what
+        -- the header button copies (list name^item^item, the format
+        -- Source/Shopping/ImportExport.lua imports).
+        if msg:match("^orders%s+list") then
+            local shop = ns.ShopList
+            local text = ""
+            if type(shop) == "table" and type(shop.String) == "function" then
+                local ok, got = pcall(shop.String)
+                text = ok and type(got) == "string" and got or ""
+            end
+            if text == "" then
+                ns.Print("orders: nothing to list - no open orders")
+            else
+                ns.Print(text)
+            end
+            return
+        end
+        local rows = orders.Deficits()
+        local total = orders.Total(rows)
+        ns.Print(total.text)
+        for _, r in ipairs(rows) do
+            ns.Print((("  %-20s %-10s %4d asked, have %s, buy %d (%s)%s"):format(
+                r.name, tostring(r.toon), r.requested, r.haveText, r.buy, r.state,
+                r.fit == "none" and " - no price" or (r.fit == "over" and (" - " .. r.priceText) or ""))))
         end
         return
     end
