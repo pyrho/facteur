@@ -32,10 +32,15 @@ local Main = {}
 -- QM-013: the live values come from UI/Skin.lua (Polestar Hairline tokens);
 -- the literal below stays as the fallback if that file is ever absent.
 local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
--- QM-059: the addon's own mark, white ink on transparent, drawn 1:1 at 16x16 in
--- the title band and tinted with the live accent token. Textures load by path;
--- the .toc lists no Media\ line (it only names loadable Lua).
-local MARK16 = "Interface\\AddOns\\Facteur\\Media\\FacteurMark16-white"
+-- QM-059 + QM-064: the addon's own BADGE in the title band. QM-059 shipped the
+-- 16 px white line-glyph (FacteurMark16-white) tinted with the accent; at the
+-- player's uiScale 0.64 a 16-UI-unit draw is ~10 physical pixels of a thin
+-- white-on-dark squiggle, and he asked for the logo he already had. QM-064
+-- draws the badge instead -- yellow plate, dark F, its own palette, never
+-- re-tinted -- at >= 16 PHYSICAL pixels (Skin.PhysPx), so it is legible at
+-- every UI scale. Textures load by path; the .toc lists no Media\ line (it
+-- only names loadable Lua).
+local BADGE = "Interface\\AddOns\\Facteur\\Media\\FacteurIcon32"
 local C = {
     bg        = { 0.131, 0.137, 0.146, 0.94 }, -- #212325 @ 0.94
     panel     = { 0.150, 0.156, 0.165, 0.98 }, -- #26282A @ 0.98
@@ -66,6 +71,10 @@ end
 -- window is not resizable.
 local WIN_W, WIN_H = 620, 560
 local HEAD_H = 38
+-- QM-064: the header badge is stated in PHYSICAL pixels (16), never as a 16
+-- UI-unit draw -- at uiScale 0.64 the latter is 10 device px of nothing. Main
+-- converts it to the UI units SetSize wants through Main.PhysPx.
+local MARK_PHYS = 16
 local SUM_H = 26                    -- summary bar under the title (QM-017: room)
 local FILTER_H = 32                 -- filter row above the list
 local BULK_H = 34                   -- bulk action bar above the footer
@@ -2799,23 +2808,28 @@ function Main.BuildHeader()
     end)
     close:SetScript("OnClick", function() frame:Hide() end)
 
-    -- QM-059: the title band starts with the addon's own mark, top left, drawn
-    -- 1:1 at 16x16 (a 16 px mark scaled is a mushy mark). White ink tinted with
-    -- the live accent TOKEN -- ns.PaintTex puts it on the skin's repaint list,
-    -- so an EllesmereUI accent change moves it without a rebuild. Same 16 px
-    -- inset the title used, vertically centred in the 38 px band.
+    -- QM-059 + QM-064: the title band starts with the addon's BADGE, top left,
+    -- sized in PHYSICAL pixels -- never a 16 UI-unit draw, which is 10 px of
+    -- nothing at uiScale 0.64. `markPx` is that same number as UI units (what
+    -- SetSize/SetPoint want), ceil'd so the snapped quad never lands under 16
+    -- device px. Same 16 px inset the title used, vertically centred in the
+    -- band: top = -(HEAD_H/2 + markPx/2).
+    local markPx = math.ceil(Main.PhysPx(MARK_PHYS) - 1e-9)
     local mark = frame:CreateTexture("FacteurHeaderMark", "ARTWORK")
-    mark:SetTexture(MARK16)
-    mark:SetSize(16, 16)
-    mark:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -(HEAD_H / 2) - 8)
+    mark:SetTexture(BADGE)
+    mark:SetSize(markPx, markPx)
+    mark:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -(HEAD_H / 2) - markPx / 2)
     mark.__name = "FacteurHeaderMark"
-    ns.PaintTex(mark, C.accent)
+    -- The badge carries its own palette (yellow plate, dark F, blue rim): a
+    -- white vertex colour is the identity tint, so a theme change cannot turn
+    -- the logo into a blue rectangle. Brand art, not an accent-painted widget.
+    ns.PaintTex(mark, { 1, 1, 1, 1 })
     Main.headerMark = mark
 
-    -- The title starts after the mark (16 px art + a 6 px gap): the band reads
-    -- [mark] Facteur, never mark-over-text.
+    -- The title starts after the mark (its own width + a 6 px gap): the band
+    -- reads [badge] Facteur, never mark-over-text, at ANY ui scale.
     titleFS = Main.Px(ns.FontString(frame, "FacteurTitle", "OVERLAY", "GameFontHighlightLarge"), "title")
-    titleFS:SetPoint("LEFT", frame, "TOPLEFT", 16 + 16 + 6, -HEAD_H / 2)
+    titleFS:SetPoint("LEFT", frame, "TOPLEFT", 16 + markPx + 6, -HEAD_H / 2)
     titleFS:SetPoint("RIGHT", close, "LEFT", -8, 0)
     titleFS:SetJustifyH("LEFT")
     titleFS:SetWordWrap(false)

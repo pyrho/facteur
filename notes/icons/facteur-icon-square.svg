@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Facteur square icon: postal yellow plate, blue bird - reads at 20px -->
+  <rect x="5" y="5" width="118" height="118" rx="30" fill="#ffcc00" stroke="#0b0b0b" stroke-width="7"/>
+  <!-- bird, scaled and centred, wings kept fat enough to survive 20px -->
+  <path d="M30 46 L98 64 L58 70 Z" fill="#002395"/>
+  <path d="M38 76 L98 64 L64 92 Z" fill="#002395"/>
+</svg>

@@ -117,6 +117,10 @@ local function reset()
 end
 
 local frames = {}
+-- QM-064: the live page ground, captured when a world is loaded. drawnBars
+-- needs it to tell a 1px SEPARATOR (ground-coloured, QM-064 puts one on every
+-- band boundary) from a 1px BAND (a ramp step, never the ground).
+local BAR_BG
 
 --- QM-044: the recorders a widget needs so the suite can read back what was
 --- drawn (colours, sizes, anchors, text colours). Applied to every frame the
@@ -251,6 +255,7 @@ local function world(files, opts)
     rawset(tip, "Show", function() tipCalls.show = tipCalls.show + 1 end)
     rawset(tip, "Hide", function() tipCalls.hide = tipCalls.hide + 1 end)
     local ns = loadFresh(files)
+    BAR_BG = type(ns.Skin) == "table" and type(ns.Skin.T) == "table" and ns.Skin.T.bg or nil
     return ns, synd
 end
 
@@ -346,17 +351,29 @@ local function drawnBars()
     local list = {}
     for _, f in ipairs(frames) do
         if rawget(f, "__bar") and rawget(f, "__shown") == true then
-            local segs, h = {}, 0
+            local segs, hairs, h = {}, {}, 0
             for _, kid in ipairs(rawget(f, "__children") or {}) do
                 if rawget(kid, "__kind") == "Texture" then
                     local size = rawget(kid, "__size")
                     local hh = size and size[2] or 0
                     local shown = rawget(kid, "__shown") ~= false
-                    segs[#segs + 1] = { tex = kid, h = hh, shown = shown, vc = rawget(kid, "__vc") }
-                    if shown then h = h + hh end
+                    local vc = rawget(kid, "__vc")
+                    local rec = { tex = kid, h = hh, w = size and size[1] or 0, shown = shown, vc = vc }
+                    -- QM-064: 1px in the page ground = a separator, not a band
+                    -- (hidden pool slots included -- a greyed-out hair must not
+                    -- count as a character's segment either).
+                    if hh == 1 and type(vc) == "table" and type(BAR_BG) == "table"
+                        and math.abs((vc[1] or -9) - BAR_BG[1]) < 1e-9
+                        and math.abs((vc[2] or -9) - BAR_BG[2]) < 1e-9
+                        and math.abs((vc[3] or -9) - BAR_BG[3]) < 1e-9 then
+                        hairs[#hairs + 1] = rec
+                    else
+                        segs[#segs + 1] = rec
+                        if shown then h = h + hh end
+                    end
                 end
             end
-            list[#list + 1] = { hit = f, segs = segs, h = h }
+            list[#list + 1] = { hit = f, segs = segs, hairs = hairs, h = h }
         end
     end
     return list
@@ -660,17 +677,26 @@ local function run(files)
         press(chip30)
         local bars30 = drawnBars()
         local _, foot30 = findText(win(), " samples")
-        check("[4] clicking 30d redraws (the 20-day-old row joins: 31 bars, 31 samples)",
-            ns.GoldGraph.Info().draws == drawsBefore + 1 and #bars30 == 31
+        -- QM-065: a bucket per CLOCK HOUR now, so the 30d window is a grid of
+        -- 481 hours (the 20-day-old row to now) and the 20-day absence is drawn
+        -- as carried hours instead of collapsing into one bar step. 89 slots is
+        -- MAX_BARS; 31 of the hours are readings, 450 are carried.
+        check("[4] clicking 30d redraws (the 20-day-old row joins: 31 samples, 450 of 481 hours carried, 89 slots)",
+            ns.GoldGraph.Info().draws == drawsBefore + 1 and #bars30 == ns.GoldGraph.MAX_BARS
+            and ns.GoldGraph.Info().points == 481 and ns.GoldGraph.Info().carried == 450
             and has(foot30, "min 900g 56s") and has(foot30, "· 31 samples"),
-            tostring(foot30) .. "/" .. #bars30)
+            tostring(foot30) .. "/" .. #bars30 .. " carried " .. tostring(ns.GoldGraph.Info().carried)
+            .. " of " .. tostring(ns.GoldGraph.Info().points))
         press(chipFor(win(), "7d"))
         check("[4] clicking 7d again goes back to 30 bars", #drawnBars() == 30, #drawnBars())
         seedUi(ns, now, true)
         press(chipFor(win(), "all"))
         local _, footAll = findText(win(), " samples")
-        check("[4] 'all' takes the 40-day-old row too (32 samples)", has(footAll, "· 32 samples")
-            and #drawnBars() == 32, tostring(footAll))
+        check("[4] 'all' takes the 40-day-old row too (32 samples, 929 of 961 hours carried)",
+            has(footAll, "· 32 samples") and ns.GoldGraph.Info().points == 961
+            and ns.GoldGraph.Info().carried == 929 and #drawnBars() == ns.GoldGraph.MAX_BARS,
+            tostring(footAll) .. " carried " .. tostring(ns.GoldGraph.Info().carried)
+            .. " of " .. tostring(ns.GoldGraph.Info().points))
 
         -- more rows than bars: bucketed to the plot width
         local big = {}
@@ -1095,10 +1121,17 @@ local function run(files)
         ns2.Settings:Open()
         ns2.Tabs.Select("gold")
         local oldBars = drawnBars()
-        local oneBand = #oldBars == 2
+        -- QM-065: two readings two hours apart in a window that reaches this
+        -- hour => three slots; the newest hour has no reading and CARRIES the
+        -- 950g one. Every slot is still one neutral band (the row has no `per`).
+        local oneBand = #oldBars == 3
         for _, ob in ipairs(oldBars) do if #ob.segs ~= 1 then oneBand = false end end
         check("[9] a history written before QM-039 draws one neutral band per bar", oneBand,
             #oldBars .. "/" .. (#oldBars > 0 and #oldBars[1].segs or 0))
+        check("[9] ...and the hour after the last reading is carried, still one neutral band",
+            oldBars[3] ~= nil and oldBars[3].hit.__bar.carried == true
+            and oldBars[3].hit.__bar.total == 9500000
+            and oldBars[3].hit.__bar.per == nil, #oldBars)
         check("[9] ...and is never rewritten (no per added, totals untouched)",
             ns2.db.goldHistory[1].per == nil and ns2.db.goldHistory[1].total == 9000000
             and ns2.db.goldHistory[2].per == nil and ns2.db.goldHistory[2].total == 9500000)
@@ -1529,7 +1562,12 @@ local function run(files)
             three[1].h .. " > " .. three[2].h .. " > " .. three[3].h)
 
         local bars = drawnBars()
-        check("[14] three samples draw three bars", #bars == 3, #bars)
+        -- QM-065: three readings at -3h/-2h/-1h and a bucket for THIS hour, which
+        -- has no reading and carries the newest one => four slots, the last one
+        -- carried. bars[1] is still the -3h reading (perA), which is what the
+        -- segment checks below assert on.
+        check("[14] three samples and the carried current hour draw four bars", #bars == 4
+            and bars[4].hit.__bar.carried == true and bars[4].hit.__bar.total == 1005100, #bars)
         local b = bars[1]
         local bar = b.hit.__bar
         local st = GG.Stack(bar, b.h)
@@ -1575,18 +1613,21 @@ local function run(files)
         check("[14] two consecutive redraws produce identical segment positions", same,
             table.concat(first, " "))
 
-        -- ---- the ramp (QM-058 re-pin): five steps of ONE hue, step 1 = the
-        -- accent, every step above it the same hue mixed toward white. Values
+        -- ---- the ramp (QM-064 re-pin): five steps of ONE hue, step 1 = the
+        -- accent, every step above it the same hue shaded toward the page
+        -- GROUND (QM-058 mixed toward white, which put the palest colour on the
+        -- tallest band -- the player's "the tallest bar reads as white"). Values
         -- come from SegRamp(), i.e. a FRESH derivation from the live token --
         -- never from a hardcoded list in this file.
         local ramp = GG.SegRamp()
         local tok = ns.Skin.T.accent
+        local ground = GG.GroundCol()
         local stepOK, stepDetail = true, {}
         for i = 1, GG.RAMP_STEPS do
             local c, t = ramp[i], GG.RAMP_TINT[i]
             local ok = type(c) == "table" and t ~= nil
             for ch = 1, 3 do
-                local want = tok[ch] + (1 - tok[ch]) * t
+                local want = tok[ch] + (ground[ch] - tok[ch]) * t
                 if not ok or math.abs((c[ch] or -9) - want) > 1e-9 then ok = false end
             end
             if not ok then stepDetail[#stepDetail + 1] = tostring(i) .. "=" .. tostring(c and c[1]) end
@@ -1597,11 +1638,11 @@ local function run(files)
             and math.abs(ramp[1][1] - tok[1]) < 1e-9 and math.abs(ramp[1][2] - tok[2]) < 1e-9
             and math.abs(ramp[1][3] - tok[3]) < 1e-9 and math.abs(ramp[1][4] - tok[4]) < 1e-9,
             tostring(ramp[1] and ramp[1][1]))
-        check("[14] ...every step above it is the accent mixed t% toward white (derived, not a literal)",
+        check("[14] ...every step above it is the accent shaded t% toward the ground (derived, not a literal)",
             stepOK, table.concat(stepDetail, " / "))
-        -- "one hue, differing only in lightness": a white mix moves every
-        -- channel by the same fraction of its distance to white, so the HSL
-        -- hue is unchanged. Pin that (a second hue in the ramp would fail).
+        -- "one hue, differing only in lightness": a ground mix moves every
+        -- channel by the same fraction of its distance to the ground, so the
+        -- HSL hue moves by ~1 degree (6 degrees allowed, QM-064).
         local function hueOf(c)
             local mx = math.max(c[1], c[2], c[3])
             local mn = math.min(c[1], c[2], c[3])
@@ -1617,24 +1658,32 @@ local function run(files)
         for i = 2, #ramp do
             local d = math.abs(hueOf(ramp[i]) - h0)
             if d > 0.5 then d = 1 - d end            -- wrap at red
-            if d > 1e-6 then hueOK = false end
+            if d > GG.RAMP_MAX_HUE / 360 + 1e-9 then hueOK = false end
         end
-        check("[14] all five steps share the accent's HUE (only lightness moves)", hueOK,
-            ("step1 %.4f step5 %.4f"):format(h0, hueOf(ramp[#ramp])))
-        -- the card's rule, measured: each neighbour is >= 12% brighter
-        local minGap, atPos = 99, 0
+        check("[14] all five steps share the accent's HUE within 6 degrees (only lightness moves)", hueOK,
+            ("step1 %.3f step5 %.3f"):format(h0, hueOf(ramp[#ramp])))
+        -- the card's rule, measured: each neighbour differs by >= 22% relative
+        -- luminance, and the direction is DOWN (QM-064: the biggest purse is
+        -- the most saturated, so the ladder darkens with each step above it)
+        local minGap, atPos, descending = 99, 0, true
         for i = 2, #ramp do
             local d = GG.RelLumGap(ramp[i - 1], ramp[i])
-            if d < minGap then minGap, atPos = d, i end
+            if math.abs(d) < minGap then minGap, atPos = math.abs(d), i end
+            if d > 0 then descending = false end
         end
-        check("[14] every adjacent step is >= 12% brighter (relative luminance, measured)",
+        check("[14] every adjacent step differs by >= 22% relative luminance (measured)",
             minGap >= GG.RAMP_MIN_LUM - 1e-9,
             ("min %.3f between steps %d and %d"):format(minGap, atPos - 1, atPos))
-        -- the palest step is still a COLOUR on the warm-black ground: it stays
-        -- clearly short of white (the player's complaint was white/grey bands).
-        check("[14] the palest step is still a colour, not white (one channel stays well under white)",
-            math.min(ramp[#ramp][1], ramp[#ramp][2], ramp[#ramp][3]) < 0.85,
-            ("step5 %.3f/%.3f/%.3f"):format(ramp[#ramp][1], ramp[#ramp][2], ramp[#ramp][3]))
+        check("[14] ...and each step is DARKER than the one below it (the accent is on the baseline)",
+            descending, ("step1 %.3f step5 %.3f"):format(GG.RelLum(ramp[1]), GG.RelLum(ramp[#ramp])))
+        -- the quietest step is still a COLOUR on the page ground: darker than
+        -- the accent, but not the ground itself (the band has to be visible).
+        check("[14] the quietest step is still a colour above the ground, never a washed-out white",
+            GG.RelLum(ramp[#ramp]) > GG.RelLum(ground) + 1e-4
+            and math.min(ramp[#ramp][1], ramp[#ramp][2], ramp[#ramp][3]) > 0.02
+            and math.max(ramp[#ramp][1], ramp[#ramp][2], ramp[#ramp][3]) < 0.85,
+            ("step5 %.3f/%.3f/%.3f lum %.3f"):format(ramp[#ramp][1], ramp[#ramp][2], ramp[#ramp][3],
+                GG.RelLum(ramp[#ramp])))
         -- what the BAR drew answers that ramp: baseline = accent, tints = not.
         local drawnOK, drawnDetail = true, {}
         for k, seg in ipairs(st) do
@@ -1794,8 +1843,25 @@ local function run(files)
         check("[14] ...and bar A's extra chips are hidden (a quick sweep leaves no ghost chip)",
             shownChips() == 2 and chipOnLine(4) ~= nil
             and rawget(chipOnLine(4), "__shown") == false, shownChips())
-        check("[14] hovering built no frame at all (chips ride the shared tooltip, no new window)",
-            #frames == framesBefore, #frames .. " vs " .. framesBefore)
+        -- QM-064: the hover may pool ONE accent outline per bar (it is the hover
+        -- target's own ring, a child of the bar). It must never build a
+        -- tooltip WINDOW: every frame added since the hover began has to be an
+        -- unnamed child of a bar hit frame, and a second hover adds nothing.
+        local hoverFrames, strayFrame = #frames - framesBefore, nil
+        for i = framesBefore + 1, #frames do
+            local f = frames[i]
+            local parent = rawget(f, "__parent")
+            if rawget(f, "__name") ~= nil or not (parent and rawget(parent, "__bar")) then
+                strayFrame = tostring(rawget(f, "__name") or rawget(f, "__kind"))
+            end
+        end
+        check("[14] hovering built no window: the only new frames are the bars' pooled outline rings",
+            strayFrame == nil and hoverFrames <= 8, tostring(strayFrame) .. " (" .. hoverFrames .. " new)")
+        local hoverAgain = #frames
+        clearTip()
+        hitB.__scripts.OnEnter(hitB)
+        check("[14] ...and a second hover of the same bar reuses them (no frame per hover)",
+            #frames == hoverAgain, #frames .. " vs " .. hoverAgain)
         check("[14] ...and the chip path really ran (not the text-only degrade path)",
             GG.Info().tipSwatch == "line", tostring(GG.Info().tipSwatch))
         hitB.__scripts.OnLeave(hitB)
@@ -2798,20 +2864,29 @@ local function run(files)
             local c = segsA[k] and segsA[k].vc
             local d = c and math.abs(hueOf(c) - h0) or 1
             if d > 0.5 then d = 1 - d end
-            if d > 1e-6 then hueOK = false; hueDetail[#hueDetail + 1] = ("step %d off by %.4f"):format(k, d) end
+            -- QM-064: the ramp shades toward the GROUND, so the hue moves a
+            -- hair (measured 1.3 deg on the live accent). The rule is "within
+            -- 6 degrees", not "identical".
+            if d > GG.RAMP_MAX_HUE / 360 + 1e-9 then
+                hueOK = false
+                hueDetail[#hueDetail + 1] = ("step %d off by %.2f deg"):format(k, d * 360)
+            end
         end
-        check("[21] ...all sharing the accent's hue (only lightness differs)", hueOK,
+        check("[21] ...all sharing the accent's hue (within 6 degrees; only lightness differs)", hueOK,
             table.concat(hueDetail, "; "))
-        local minGap = 99
+        -- QM-064: the ladder DARKENS toward the top of the stack (the biggest
+        -- purse is the most saturated), and neighbours differ by >= 22%
+        -- relative luminance -- measured on the DRAWN bands.
+        local minGap, descending = 99, true
         for k = 2, 3 do
             local d = GG.RelLumGap(segsA[k - 1].vc, segsA[k].vc)
-            if d < minGap then minGap = d end
+            if math.abs(d) < minGap then minGap = math.abs(d) end
+            if d > 0 then descending = false end
         end
-        check("[21] ...neighbours differ by >= 12% relative luminance (measured on the DRAWN bands)",
+        check("[21] ...neighbours differ by >= 22% relative luminance (measured on the DRAWN bands)",
             minGap >= GG.RAMP_MIN_LUM - 1e-9, ("min %.3f"):format(minGap))
-        local topLum = GG.RelLum(segsA[3].vc)
-        check("[21] ...and the palest (smallest) band is still a colour, not a half-lit smudge",
-            topLum > 0.2 and topLum < 0.95, ("%.3f"):format(topLum))
+        check("[21] ...and each step above the baseline is DARKER (biggest purse = most saturated)",
+            descending, ("step1 %.3f step3 %.3f"):format(GG.RelLum(segsA[1].vc), GG.RelLum(segsA[3].vc)))
 
         -- ---- A2: the tooltip names each band's character against THAT colour
         hover(barA)
@@ -2850,12 +2925,21 @@ local function run(files)
             if sameRGB(segsB[k].vc, segsB[k - 1].vc) then touching = false end
         end
         check("[21] ...no two TOUCHING bands share a shade", touching)
-        local hairOK = #hairsB == 1 and segsB[6] ~= nil
-            and math.abs((hairsB[1].y or -9) - math.floor(segsB[6].y or -8)) < 1.1
-            and hairsB[1].h == 1 and hairsB[1].w > 1
-        check("[21] ...and a 1px ground-coloured hairline separates the repeat (at band 6's base)",
-            hairOK, ("hairs %d y=%s vs band6 y=%s"):format(#hairsB,
-                tostring(hairsB[1] and hairsB[1].y), tostring(segsB[6] and segsB[6].y)))
+        -- QM-064: every seam gets a hairline -- n drawn bands -> n-1 separators,
+        -- each 1px, at the band's own base, in the page ground colour.
+        local hairOK, hairDetail = #hairsB == 5, {}
+        for k = 2, 6 do
+            local h = hairsB[k - 1]
+            local want = math.floor(segsB[k] and segsB[k].y or -99)
+            if not h or h.h ~= 1 or h.w <= 1 or math.abs((h.y or -999) - want) > 1.1
+                or not sameRGB(h.vc, bg) then
+                hairOK = false
+                hairDetail[#hairDetail + 1] = ("%d: y=%s want=%s"):format(k - 1,
+                    tostring(h and h.y), tostring(want))
+            end
+        end
+        check("[21] ...and a 1px ground-coloured hairline separates EVERY pair of bands (n-1 seams)",
+            hairOK, ("hairs %d %s"):format(#hairsB, table.concat(hairDetail, "; ")))
 
         -- ---- C: a live accent change repaints EVERY band, with no rebuild
         local beforeC = {}

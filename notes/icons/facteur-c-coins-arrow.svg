@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Facteur icon C: coin stack with a routing arrow -->
+  <rect x="4" y="4" width="120" height="120" rx="18" fill="#120f0c"/>
+  <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="17.5" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1.5"/>
+  <!-- three coin rims, bottom-up -->
+  <ellipse cx="56" cy="92" rx="26" ry="9" fill="none" stroke="#ffffff" stroke-opacity="0.85" stroke-width="11"/>
+  <ellipse cx="56" cy="76" rx="26" ry="9" fill="none" stroke="#ffffff" stroke-opacity="0.60" stroke-width="11"/>
+  <ellipse cx="56" cy="60" rx="26" ry="9" fill="#ffffff" fill-opacity="0.28" stroke="#ffffff" stroke-opacity="0.92" stroke-width="11"/>
+  <!-- routing arrow, accent -->
+  <path d="M88 44 H108" fill="none" stroke="#0cd29d" stroke-width="11" stroke-linecap="square"/>
+  <path d="M100 34 L112 44 L100 54" fill="none" stroke="#0cd29d" stroke-width="11" stroke-linecap="square" stroke-linejoin="miter"/>
+</svg>

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """QM-063 mutation sweep: the GOLD page's physical-pixel text.
 
+NUMBERING COLLISION -- this file belongs to card t_6ef1d326 (the GOLD page's physical-pixel text,
+shipped in 0.26.6), NOT to the later card that re-used the QM-063 label (time-to-target projection,
+t_2993e6a8). The projection's sweep is `tools/harness/mutate-goldprojection.py`; its note is
+`notes/thinking/QM-063-projection.md`. Do not "fix" this file to mutate Gold.Projection.
+
 Three mutants, each one broken tree and one `ctafit.lua` run. They answer the
 card's two requirements (a site reverted, the helper made a no-op) plus the box
 rule this card had to add so a converted chip label could pass the audit's

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Facteur icon B: postman's horn with a coin -->
+  <rect x="4" y="4" width="120" height="120" rx="18" fill="#120f0c"/>
+  <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="17.5" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1.5"/>
+  <!-- horn tube: circle arc -->
+  <path d="M42 86 A27 27 0 1 1 86 86" fill="none" stroke="#ffffff" stroke-opacity="0.92" stroke-width="14" stroke-linecap="round"/>
+  <!-- bell of the horn -->
+  <path d="M86 86 l17 13 l-24 5 z" fill="#ffffff" fill-opacity="0.92"/>
+  <!-- mouthpiece -->
+  <circle cx="42" cy="86" r="7" fill="#ffffff" fill-opacity="0.92"/>
+  <!-- coin -->
+  <circle cx="64" cy="63" r="13" fill="#0cd29d"/>
+  <circle cx="64" cy="63" r="13" fill="none" stroke="#120f0c" stroke-width="2.5"/>
+</svg>

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Facteur — La Poste grammar</title>
+<style>
+  :root{--bg:#111;--panel:#120f0c;--t1:#fff;--t3:rgba(255,255,255,.53);--t4:rgba(255,255,255,.41);--b:rgba(255,255,255,.05)}
+  html,body{margin:0;background:transparent;font-family:"Segoe UI",system-ui,sans-serif;color:var(--t1)}
+  h2{font-size:11px;letter-spacing:.14em;color:var(--t4);text-transform:uppercase;margin:0 0 10px;font-weight:600}
+  .card{background:var(--bg);border:1px solid var(--b);padding:14px 16px;margin-bottom:16px}
+  .wide{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+  .sizes{display:flex;align-items:flex-end;gap:16px}
+  figure{margin:0;text-align:center}
+  figcaption{font-size:9px;color:var(--t4);margin-top:5px;font-variant-numeric:tabular-nums}
+  .map{background:#0b0a09;border-radius:50%;border:1px solid rgba(255,255,255,.08);display:flex;align-items:center;justify-content:center}
+  .light{background:#e8e6e2;border:1px solid #cfcdc8}
+  .note{font-size:10.5px;color:var(--t4);line-height:1.55}
+  .cols{display:flex;gap:18px;flex-wrap:wrap}
+  .cols > *{flex:1 1 300px}
+</style></head><body>
+
+<h2>Wordmark — La Poste grammar, our name</h2>
+<div class="card">
+  <img src="facteur-logo-wide.svg" width="420" height="120" alt="Facteur">
+  <div class="sizes" style="margin-top:14px">
+    <figure><img src="facteur-logo-wide.svg" width="210" height="60"><figcaption>50%</figcaption></figure>
+    <figure><img src="facteur-logo-wide.svg" width="126" height="36"><figcaption>30% — where the text stops reading</figcaption></figure>
+  </div>
+</div>
+
+<h2>Square icon — the one the minimap button will use</h2>
+<div class="card">
+  <div class="sizes">
+    <figure><img src="facteur-icon-square.svg" width="128" height="128"><figcaption>128</figcaption></figure>
+    <figure><img src="facteur-icon-square.svg" width="64" height="64"><figcaption>64</figcaption></figure>
+    <figure><img src="facteur-icon-square.svg" width="32" height="32"><figcaption>32 (texture)</figcaption></figure>
+    <figure><img src="facteur-icon-square.svg" width="20" height="20"><figcaption>20 (drawn)</figcaption></figure>
+    <figure><img src="facteur-icon-square.svg" width="16" height="16"><figcaption>16</figcaption></figure>
+    <figure><div class="map" style="width:46px;height:46px"><img src="facteur-icon-square.svg" width="20" height="20"></div><figcaption>on a dark minimap</figcaption></figure>
+    <figure><div class="map light" style="width:46px;height:46px"><img src="facteur-icon-square.svg" width="20" height="20"></div><figcaption>on light</figcaption></figure>
+  </div>
+</div>
+
+<h2>Same bird, two treatments</h2>
+<div class="cols">
+  <div class="card" style="margin:0">
+    <div style="display:flex;gap:14px;align-items:center">
+      <div style="width:96px;height:96px;background:#ffcc00;border:6px solid #0b0b0b;border-radius:26px;display:flex;align-items:center;justify-content:center">
+        <img src="facteur-icon-square.svg" width="96" height="96" style="clip-path:inset(6px round 20px)">
+      </div>
+      <div class="note"><b>Postal</b><br>#FFCC00 plate · #002395 bird · black rim.<br>Reads as "post" instantly, at any size. Clashes with your dark window — sits apart from the UI rather than in it.</div>
+    </div>
+  </div>
+  <div class="card" style="margin:0">
+    <div style="display:flex;gap:14px;align-items:center">
+      <svg width="96" height="96" viewBox="0 0 128 128"><rect x="5" y="5" width="118" height="118" rx="30" fill="#120f0c" stroke="#ffffff" stroke-opacity=".1" stroke-width="2"/><path d="M30 46 L98 64 L58 70 Z" fill="#0cd29d"/><path d="M38 76 L98 64 L64 92 Z" fill="#0cd29d"/></svg>
+      <div class="note"><b>Translated</b><br>Same silhouette, in your accent on warm black.<br>Sits inside the design language — the button looks like part of the addon instead of an advert for the post office.</div>
+    </div>
+  </div>
+</div>
+
+<div class="note" style="margin-top:14px">Drawn as vector: plate, rim, and a two-wing bird in one slot. At 20px the bird's wings are 3.4px thick, so it stays a bird and not a smudge.</div>
+</body></html>

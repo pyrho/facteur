@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Facteur icon E: envelope flap becomes the arrow - mail leaving the box -->
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="#120f0c"/>
+  <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="25.5" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1.5"/>
+  <!-- box: open at the top right, so the flap can escape -->
+  <path d="M26 66 V90 a6 6 0 0 0 6 6 h64 a6 6 0 0 0 6 -6 V66" fill="none" stroke="#ffffff" stroke-opacity="0.92" stroke-width="12" stroke-linecap="square"/>
+  <!-- flap doubling as an arrow, accent -->
+  <path d="M26 62 L64 44 L94 58" fill="none" stroke="#0cd29d" stroke-width="12" stroke-linecap="square" stroke-linejoin="miter"/>
+  <path d="M86 42 L106 44 L94 58 Z" fill="#0cd29d"/>
+</svg>

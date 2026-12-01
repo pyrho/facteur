@@ -53,14 +53,25 @@
 -- baseline, the smallest on top -- and that order is per bar (two bars may
 -- stack the same toon in different places).
 --
--- QM-058: the segment palette is ONE hue -- the live accent -- in five
+-- QM-058 + QM-064: the segment palette is ONE hue -- the live accent -- in five
 -- lightness steps: step 1 (the biggest purse, on the baseline) IS the accent,
--- each step above it is the same hue mixed evenly toward white. Five
--- characters stay distinct; a sixth starts the ramp again and a 1px
--- ground-coloured hairline marks the restart. The mapping is position ->
--- shade (never a per-character slot), and the tooltip chip, the segment and
--- the detail-row swatch all come from the one resolver (SegColor), so the name
--- a player reads is always the colour they see.
+-- each step above it is the same hue mixed further toward the GROUND (never
+-- toward white), so the biggest holding is the most saturated and a small one
+-- reads as progressively quieter. QM-064 reversed the direction the player
+-- complained about ("not enough contrast between each stacked bars", "the
+-- tallest bar reads as white"): a white mix put the palest colour on the
+-- tallest band and left the accent on the smallest. Five characters stay
+-- distinct; a sixth starts the ramp again and a 1px ground-coloured hairline
+-- marks every seam (QM-064: every segment boundary, not only the restart). The
+-- mapping is position -> shade (never a per-character slot), and the tooltip
+-- chip, the segment and the detail-row swatch all come from the one resolver
+-- (SegColor), so the name a player reads is always the colour they see.
+--
+-- QM-064 hover: a hovered bar LIFTS each band's own colour 16% toward white and
+-- puts a 1px accent outline around the bar. QM-058's white wash ("they all
+-- become white") recoloured the data; the lift keeps the hue, so the stack is
+-- still readable while hovered, and the tooltip chips keep the base colour
+-- (TipRows never reads the hover state).
 --
 -- QM-060: a transfer between your own characters is not a loss. The bucket's
 -- total already carries the money in transit (Gold.Sample adds it), so the
@@ -93,7 +104,6 @@ local C = {
     border      = { 1.000, 1.000, 1.000, 0.18 },
     borderControl = { 1.000, 1.000, 1.000, 0.30 },   -- QM-040: an idle view chip
     divider     = { 1.000, 1.000, 1.000, 0.08 },
-    hover       = { 1.000, 1.000, 1.000, 0.07 },
     accent      = { 0.345, 0.651, 1.000, 0.90 },
     accentPress = { 0.345, 0.651, 1.000, 0.18 },
 }
@@ -373,14 +383,23 @@ end
 
 --- What a bar says when hovered: "2026-11-30 12:05 · 1,234g 56s · 3 characters".
 --- Returns that line and (for a bar standing for several samples) a second one.
+--- QM-065: a carried bar's second line says so -- "no sample this hour, carried
+--- from ..." -- because the stamp above it is the hour the value is CLAIMED for,
+--- not the moment it was read. The player asked for the hole filled; the tooltip
+--- never pretends the fill is a reading.
 function GoldGraph.TipText(bar)
     if type(bar) ~= "table" then return "", nil end
     local chars = tonumber(bar.chars) or 0
     local line = ("%s · %s · %d %s"):format(
         ns.Gold.Stamp(bar.t), ns.Gold.Coin(bar.total), chars,
         chars == 1 and "character" or "characters")
-    local merged = tonumber(bar.merged) or 1
-    local more = merged > 1 and ("closing value of %d samples"):format(merged) or nil
+    local samples = tonumber(bar.samples) or tonumber(bar.merged) or 1
+    local more
+    if bar.carried then
+        more = ("no sample this hour - carried from %s"):format(ns.Gold.Stamp(bar.sampleT or bar.t))
+    elseif samples > 1 then
+        more = ("closing value of %d samples"):format(samples)
+    end
     return line, more
 end
 
@@ -423,6 +442,67 @@ function GoldGraph.FooterText(stats)
         ns.Gold.Coin(stats.min), ns.Gold.Coin(stats.max), ns.Gold.Coin(stats.avg), tail)
 end
 
+-- --------------------------------------- QM-063: the projection line, in words
+
+--- "over 2d" / "over 7h" for a span of hours -- days once it is worth days.
+local function SpanText(hours)
+    hours = tonumber(hours) or 0
+    if hours >= 48 then
+        return ("%dd"):format(math.floor(hours / 24 + 0.5))
+    end
+    return ("%dh"):format(math.floor(hours + 0.5))
+end
+
+--- QM-063: the one line the GOLD page shows under the chart, from what
+--- Gold.Projection answered. Returns a string, or nil when there is no target
+--- (the caller then hides the string entirely).
+---   to 20g: ~8 days  ·  +1g/day  (rough, linear, 3 samples over 2d)
+--- The `~` and the word "rough" are the honesty rules: under five samples the
+--- answer is an estimate, and the line says so. Days above two days, hours
+--- below, and anything past a year is "over a year" -- never "3,400 days".
+function GoldGraph.ProjectionText(proj, target)
+    target = tonumber(target)
+    if not target or target <= 0 then return nil end          -- no target, no line
+    if type(proj) ~= "table" then return nil end
+    local n = tonumber(proj.samples) or 0
+    -- QM-065: the window is mostly bars, but only some of them are readings.
+    -- Wherever the line counts samples it says how much it inferred:
+    -- "linear, 5 samples (+18 carried)".
+    local carried = tonumber(proj.carried) or 0
+    local carryText = carried > 0 and (" (+%d carried)"):format(carried) or ""
+    local head = ("to %s: "):format(ns.Gold.Coin(target))
+    local state = proj.state
+    if state == "reached" then return head .. "target reached" end
+    if state == "flat" then return head .. "no growth in this range" end
+    if state == "falling" then
+        local drop = -(tonumber(proj.ratePerDay) or 0)
+        if drop < 0 then drop = 0 end
+        return head .. ("falling - %s/day"):format(ns.Gold.Coin(drop))
+    end
+    if state ~= "ready" then
+        return head .. (("need more history (%d sample%s%s)"):format(n, n == 1 and "" or "s", carryText))
+    end
+    local eta = tonumber(proj.etaSeconds) or 0
+    local year = tonumber(ns.Gold and ns.Gold.PROJ_YEAR) or (365 * 86400)
+    local when, tilde
+    if eta >= year then
+        -- "over a year" is a bound, not an estimate: no tilde on a bound.
+        when, tilde = "over a year", ""
+    elseif eta > 2 * 86400 then
+        when, tilde = ("%d days"):format(math.floor(eta / 86400 + 0.5)), "~"
+    elseif eta < 3600 then
+        when, tilde = "under an hour", ""
+    else
+        when, tilde = ("%d hours"):format(math.floor(eta / 3600 + 0.5)), "~"
+    end
+    local rate = tonumber(proj.ratePerDay) or 0
+    if rate < 0 then rate = 0 end
+    local rough = n < 5 and "rough, " or ""
+    return (("%s%s%s  ·  +%s/day  (%slinear, %d sample%s%s over %s)"):format(
+        head, tilde, when, ns.Gold.Coin(rate), rough,
+        n, n == 1 and "" or "s", carryText, SpanText(proj.spanHours)))
+end
+
 -- ------------------------------------------------- QM-039: the stacked bars
 -- ------------------------------------- QM-058: the accent ramp
 
@@ -446,17 +526,27 @@ function GoldGraph.RelLumGap(a, b)
     return (GoldGraph.RelLum(b) + 0.05) / (GoldGraph.RelLum(a) + 0.05) - 1
 end
 
---- QM-058: ONE hue, five lightness steps. Step 1 is the accent itself; each
---- step above it mixes the same fraction of white into every channel, which
---- lifts the lightness and leaves the hue exactly where it was (all three
---- channels move the same fraction of their own distance to white, so the
---- channel ratios that define the hue do not move).
---- The fractions clear the >= 12% relative-luminance rule at every neighbour
---- (measured with RelLumGap) and the palest step is still a colour on the
---- warm-black ground, never a white smudge.
+--- QM-058 + QM-064: ONE hue, five lightness steps. Step 1 is the accent
+--- itself; each step above it mixes the same fraction of the GROUND into every
+--- channel, which darkens the colour and leaves the hue where it was (all three
+--- channels move the same fraction of their own distance to the ground, so the
+--- channel ratios that define the hue barely move: measured under the 6° rule).
+--- QM-064 reversed QM-058's direction. QM-058 mixed toward WHITE, which put the
+--- palest, almost-white colour on the TALLEST band (the biggest purse) and the
+--- accent on the smallest -- the player's "not enough contrast between each
+--- stacked bars ... the tallest bar reads as white". Now the biggest holding
+--- wears the full accent and the ladder goes quiet toward the top of the stack.
+--- The fractions are wider than QM-058's (0, .22, .44, .64, .82) because the
+--- requirement went from 12% to 22% relative luminance between neighbours.
 GoldGraph.RAMP_STEPS = 5
-GoldGraph.RAMP_TINT = { 0.00, 0.20, 0.38, 0.54, 0.68 }
-GoldGraph.RAMP_MIN_LUM = 0.12
+GoldGraph.RAMP_TINT = { 0.00, 0.22, 0.44, 0.64, 0.82 }
+GoldGraph.RAMP_MIN_LUM = 0.22
+--- QM-064: the neighbouring steps must stay recognisably ONE hue. Stated in
+--- degrees so a test can assert it instead of eyeballing a swatch.
+GoldGraph.RAMP_MAX_HUE = 6
+--- QM-064: how much white a hovered band takes (a lift, never a wash): the hue
+--- survives, the band reads as picked, and the data is still the data.
+GoldGraph.HOVER_LIFT = 0.16
 --- The "no breakdown known" band (a sample written before QM-039, and a
 --- sample whose purses sum to zero): white, NOT a ramp step, so it can never
 --- be mistaken for a character's share.
@@ -501,8 +591,9 @@ local function LiveAccent()
     return AccentRGB()
 end
 
---- Mix `t` (0..1) of white into a colour, keeping its alpha. The one
---- operation the whole ramp is built from.
+--- Mix `t` (0..1) of white into a colour, keeping its alpha. One operation of
+--- the whole palette: QM-064 uses it for the HOVER LIFT on a band's own colour
+--- (and nothing else -- the ramp shades toward the ground, see ShadeCol).
 function GoldGraph.TintCol(accent, t)
     accent = type(accent) == "table" and accent or C.accent
     t = tonumber(t) or 0
@@ -510,6 +601,70 @@ function GoldGraph.TintCol(accent, t)
     local r, g, b = tonumber(accent[1]) or 0, tonumber(accent[2]) or 0, tonumber(accent[3]) or 0
     local a = tonumber(accent[4]) or 1
     return { r + (1 - r) * t, g + (1 - g) * t, b + (1 - b) * t, a }
+end
+
+--- QM-064: the surface a band is drawn ON, as { r, g, b, a }: the page ground
+--- (Skin.T.bg, rewritten in place by Skin.Derive, so a theme change moves it).
+--- Read per draw, never cached -- the ramp's dark end and the separators are
+--- both built from it, so they can never drift apart from the page.
+function GoldGraph.GroundCol()
+    local skin = ns.Skin
+    local t = type(skin) == "table" and type(skin.T) == "table" and skin.T.bg
+    if type(t) == "table" and type(t[1]) == "number" then
+        return { t[1], t[2], t[3], tonumber(t[4]) or 1 }
+    end
+    return C.bg
+end
+
+--- Mix `t` (0..1) of `ground` into a colour, keeping its alpha -- the ramp's
+--- one operation (QM-064). Mixing toward the ground DARKENS: the same hue at
+--- lower luminance, which is what makes the ladder read as depth instead of
+--- as five tints of white.
+function GoldGraph.ShadeCol(col, t, ground)
+    col = type(col) == "table" and col or C.accent
+    ground = type(ground) == "table" and ground or C.bg
+    t = tonumber(t) or 0
+    if t < 0 then t = 0 elseif t > 1 then t = 1 end
+    local r, g, b = tonumber(col[1]) or 0, tonumber(col[2]) or 0, tonumber(col[3]) or 0
+    local a = tonumber(col[4]) or 1
+    return {
+        r + ((tonumber(ground[1]) or 0) - r) * t,
+        g + ((tonumber(ground[2]) or 0) - g) * t,
+        b + ((tonumber(ground[3]) or 0) - b) * t,
+        a,
+    }
+end
+
+--- QM-064: the HSL hue of a colour, in DEGREES (0..360). The ramp is stated in
+--- this measure ("same hue within 6°"), so it is derived here once instead of
+--- being argued about by eye.
+function GoldGraph.Hue(col)
+    local r = tonumber(col and col[1]) or 0
+    local g = tonumber(col and col[2]) or 0
+    local b = tonumber(col and col[3]) or 0
+    local mx, mn = math.max(r, g, b), math.min(r, g, b)
+    local d = mx - mn
+    if d <= 0 then return 0 end
+    local h
+    if mx == r then h = ((g - b) / d) % 6
+    elseif mx == g then h = (b - r) / d + 2
+    else h = (r - g) / d + 4 end
+    return h * 60
+end
+
+--- QM-064: the angular distance between two colours' hues, 0..180 degrees.
+function GoldGraph.HueGap(a, b)
+    local d = math.abs(GoldGraph.Hue(a) - GoldGraph.Hue(b))
+    if d > 180 then d = 360 - d end
+    return d
+end
+
+--- QM-064: the colour a hovered band wears -- its OWN colour lifted 16% toward
+--- white. Never a wash to white: the hue (and the reader's ability to tell the
+--- bands apart) survives the hover. A legacy neutral band has no hue of its own
+--- to keep, so the lift simply brightens it.
+function GoldGraph.HoverCol(col)
+    return GoldGraph.TintCol(col, GoldGraph.HOVER_LIFT)
 end
 
 --- The ramp step a segment at `index` in a stack wears. The stack is purse
@@ -521,22 +676,17 @@ function GoldGraph.RampStep(index)
     return (i - 1) % GoldGraph.RAMP_STEPS + 1
 end
 
---- True where a bar's stack RESTARTS the ramp (segment 6, 11, ...): the one
---- place a band needs the 1px ground hairline, because above it sits the same
---- shade the baseline wears.
-function GoldGraph.RampRestart(index)
-    local i = math.floor(tonumber(index) or 0)
-    return i > GoldGraph.RAMP_STEPS and ((i - 1) % GoldGraph.RAMP_STEPS) == 0
-end
-
---- The five colours the ramp wears RIGHT NOW, derived from the live accent on
---- every call -- nothing is cached at build, so Skin:RefreshTheme repaints the
---- bars with no rebuild.
+--- QM-064: the five colours the ramp wears RIGHT NOW, derived from the live
+--- accent AND the live ground on every call -- nothing is cached at build, so
+--- Skin:RefreshTheme repaints the bars with no rebuild. Step 1 is the accent
+--- untouched (the biggest purse wears the full colour); each step above it is
+--- the same hue shaded toward the ground.
 function GoldGraph.SegRamp()
     local accent = LiveAccent()
+    local ground = GoldGraph.GroundCol()
     local out = {}
     for i = 1, GoldGraph.RAMP_STEPS do
-        out[i] = GoldGraph.TintCol(accent, GoldGraph.RAMP_TINT[i] or 0)
+        out[i] = GoldGraph.ShadeCol(accent, GoldGraph.RAMP_TINT[i] or 0, ground)
     end
     return out
 end
@@ -623,6 +773,9 @@ end
 --- position -> ramp step the bar drew, so a chip can never name a colour the
 --- bar does not wear), its copper and its share OF THE SAMPLE. `you` flags the
 --- logged-in character.
+--- QM-064: this is the BASE colour -- the one the band wears unhovered. A chip
+--- that went white while its band stayed coloured was half the player's hover
+--- bug, so the hover lift lives in OnEnter and never reaches this function.
 --- A sample with no breakdown (history before QM-039) has no rows.
 function GoldGraph.TipRows(bar, model)
     model = type(model) == "table" and model or {}
@@ -727,7 +880,23 @@ GoldGraph.NO_SOURCE_FOOTER = "no source"
 function GoldGraph.Model(range, now)
     now = tonumber(now) or ((type(time) == "function") and time() or 0)
     local rows, stats = ns.Gold.History(range, now)
-    local bars = ns.Gold.Bucket(rows, MAX_BARS)
+    -- QM-065: the plot draws the HOURLY GRID, not the sampled rows. A bucket
+    -- with a reading answers it; a bucket with nothing after the first reading
+    -- carries the last known total (Gold.Series), so a logged-off week is drawn
+    -- as the bars it was instead of as one bar-step of nothing. Before the
+    -- first reading a bucket has no total at all -- that is the no-sample dash,
+    -- not a carried zero.
+    local series = {}
+    local buildSeries = type(ns.Gold.SeriesDrawn) == "function" and ns.Gold.SeriesDrawn
+        or (type(ns.Gold.Series) == "function" and ns.Gold.Series or nil)
+    if buildSeries then
+        local okS, got = pcall(buildSeries, range, now)
+        if okS and type(got) == "table" then series = got end
+    end
+    if #series == 0 then series = rows end   -- no Gold.Series: the sampled rows
+    local carried = 0
+    for _, p in ipairs(series) do if p.carried then carried = carried + 1 end end
+    local bars = ns.Gold.Bucket(series, MAX_BARS)
     local axis = GoldGraph.Axis()
     -- QM-057: the TARGET switch, read from the same per-character db every
     -- draw (no cached copy), so a range click, a theme refresh or a reopen all
@@ -771,12 +940,25 @@ function GoldGraph.Model(range, now)
         local okT, v = pcall(ns.Gold.InTransit)
         if okT then inTransit = math.max(0, math.floor(tonumber(v) or 0)) end
     end
+    -- QM-063: the time-to-target projection, computed from THIS range's series
+    -- on every draw -- a range click, a new sample or a re-scale all come down
+    -- to Paint, so nothing here is ever carried across ranges.
+    local proj = nil
+    if type(ns.Gold.Projection) == "function" then
+        local okP, got = pcall(ns.Gold.Projection, range, now)
+        if okP and type(got) == "table" then proj = got end
+    end
     return {
         range = range, rows = rows, stats = stats, bars = bars, heights = heights,
+        -- QM-065: the drawn grid and how much of it is inference (the same
+        -- numbers Gold.SeriesInfo answers, so /fac debug and this page agree).
+        series = series, carried = carried, points = #series,
         lo = lo, hi = hi, floor = floor, ceiling = ceiling, axis = axis,
         -- QM-048: the reference line (nil = the feature is off)
         target = target > 0 and target or nil,
         targetPinned = pinned, targetY = targetY,
+        -- QM-063: the projection, or nil when the module is not loaded
+        projection = proj,
         -- QM-057: the switch in force and whether the line it explains is off
         -- the chart (the header note's one condition).
         showTarget = (showScale and target > 0) or false,
@@ -923,6 +1105,22 @@ local function TipSwatch(i, text, col, alpha)
     return tex
 end
 
+--- QM-064: the 1px accent outline a hovered bar wears, so the hover target is
+--- unmistakable WITHOUT recolouring its data. One frame per bar (made once,
+--- reused), its four edges the file's existing border idiom, and it never takes
+--- the mouse (a frame is not mouse-enabled by default), so the bar's own hit
+--- area still owns the slot.
+local function HoverBox(b)
+    local box = b.hoverBox
+    if box then return box end
+    local frame = CreateFrame("Frame", nil, b.hit)
+    box = { frame = frame, edges = Skin("Border", frame, C.accent, 1) }
+    if type(box.edges) ~= "table" then box.edges = {} end
+    frame:Hide()
+    b.hoverBox = box
+    return box
+end
+
 --- The hit frame for bar slot `i` (made once, reused) plus its segment pool.
 --- QM-039: a bar is a STACK -- one texture per character -- so the pool grows
 --- as new toons appear and shrinks by hiding, never by destroying.
@@ -940,10 +1138,30 @@ local function BarAt(i)
         -- to stamp and no breakdown to list, so it says nothing.
         local bar = self.__bar
         if type(bar) ~= "table" or bar.gap then return end
-        -- the whole stack lights up white at its own steps: a hovered bar reads
-        -- as one bar again instead of a stack of shades.
+        -- QM-064: a hovered band KEEPS ITS OWN COLOUR -- lifted 16% toward
+        -- white, never repainted white. QM-058 washed the whole stack to white
+        -- ("on hover, they all become white"), which threw the one thing the
+        -- stack exists to show -- the difference between the bands -- away
+        -- exactly while the player was looking at it.
         for _, seg in ipairs(self.__segs or {}) do
-            if seg.shown then ns.PaintTex(seg.tex, C.text, seg.alpha) end
+            if seg.shown then ns.PaintTex(seg.tex, GoldGraph.HoverCol(seg.col), seg.alpha) end
+        end
+        -- ...and the bar wears a 1px accent outline, so the hover TARGET is
+        -- unmistakable without touching the data's colours.
+        local top = tonumber(self.__barTop) or 0
+        if top > 0 then
+            local box = HoverBox(b)
+            if box.frame then
+                local accent = LiveAccent()
+                box.frame:ClearAllPoints()
+                box.frame:SetPoint("BOTTOMLEFT", self, "BOTTOMLEFT", 0, 0)
+                box.frame:SetSize(math.max(1, (tonumber(self.__slot) or 1) - 1), top)
+                for _, edge in ipairs(box.edges) do
+                    ns.PaintTex(edge, accent, 1)
+                    edge:Show()
+                end
+                box.frame:Show()
+            end
         end
         local line, more = GoldGraph.TipText(self.__bar)
         if line == "" then return end
@@ -987,6 +1205,10 @@ local function BarAt(i)
         for _, seg in ipairs(self.__segs or {}) do
             if seg.shown then ns.PaintTex(seg.tex, seg.col, seg.alpha) end
         end
+        -- QM-064: the outline is a hover state, not part of the data -- it goes
+        -- away with the hover.
+        local box = b.hoverBox
+        if box and box.frame then box.frame:Hide() end
         TipHide()
         GameTooltip:Hide()
     end)
@@ -1185,6 +1407,26 @@ local function DrawTarget(model)
 end
 GoldGraph.DrawTarget = DrawTarget
 
+--- QM-063: the projection line, in the footer band. It is rebuilt from the
+--- model on every draw -- the model carries the projection THIS range just
+--- answered -- so a range click, a new sample, a UI-scale change or a theme
+--- refresh can never show a stale ETA. No target and no source both hide it.
+local function DrawProjection(model)
+    local fs = S.projFS
+    if not fs then return end
+    local text
+    if type(model) == "table" and not model.off then
+        text = GoldGraph.ProjectionText(model.projection, model.target)
+    end
+    if type(text) == "string" and text ~= "" then
+        fs:SetText(text)
+        fs:Show()
+    else
+        fs:Hide()
+    end
+end
+GoldGraph.DrawProjection = DrawProjection
+
 --- Lay `model` out on the plot. Never throws on an empty model.
 local function Paint(model)
     local f = S.frame
@@ -1198,6 +1440,9 @@ local function Paint(model)
     -- QM-048: the reference line draws before the branches below, so the empty,
     -- no-source and no-target states all take the same "hidden" path.
     DrawTarget(model)
+    -- QM-063: and the projection line beside the sample stats, from the same
+    -- model -- one draw path for the chart and its footnote.
+    DrawProjection(model)
 
     -- QM-046: the band carries Syndicator's live account total. With no source
     -- it carries no number at all -- a 0 would read as an empty account, which
@@ -1292,7 +1537,13 @@ local function Paint(model)
         hit:ClearAllPoints()
         hit:SetPoint("BOTTOMLEFT", S.plot, "BOTTOMLEFT", (i - 1) * slot, 0)
         hit:SetSize(slot, PLOT_H)
+        -- QM-064: the hover outline measures the bar with these two.
+        hit.__slot = slot
         local h = model.heights[i] or 0
+        hit.__barTop = h
+        -- a redraw ends any hover: the bands are repainted from their base
+        -- colour below, so the outline goes with them.
+        if b.hoverBox and b.hoverBox.frame then b.hoverBox.frame:Hide() end
         -- QM-043: a bucket the data layer could not fill is MARKED, never left
         -- as an invisible slot (an empty slot reads as broken spacing, which is
         -- how the player reported it). A sample whose total is 0 is a different
@@ -1347,26 +1598,31 @@ local function Paint(model)
             b.segs[k]:Hide()
             paint[k] = { tex = b.segs[k], shown = false }
         end
-        -- QM-058: past five characters the ramp restarts, and the band at the
-        -- restart wears the same shade as the baseline one. A 1px hairline in
-        -- the page's own ground colour marks that seam, so two bands a reader
-        -- would call "the same blue" are never read as one. Drawn at the
-        -- segment's base, full slot width minus the gutter, and not part of
+        -- QM-064: EVERY boundary between two drawn bands gets a 1px hairline in
+        -- the page's own ground colour, so two steps never touch (QM-058 drew
+        -- one only where the ramp restarted, which left the four ordinary
+        -- seams -- the steps the player said he could not tell apart -- flush
+        -- against each other). n drawn bands -> n-1 separators, drawn at the
+        -- band's own base, full slot width minus the gutter, and not part of
         -- `paint` -- a hover must not whiten the separator.
-        local hairShown = 0
-        for k, seg in ipairs(segs) do
-            if (seg.h or 0) > 0 and GoldGraph.RampRestart(k) then
-                hairShown = hairShown + 1
-                local tex = b.hair[hairShown]
-                if not tex then
-                    tex = Solid(hit, "ARTWORK", 1, C.bg)
-                    b.hair[hairShown] = tex
+        local ground = GoldGraph.GroundCol()
+        local hairShown, bands = 0, 0
+        for _, seg in ipairs(segs) do
+            if (seg.h or 0) > 0 then
+                bands = bands + 1
+                if bands > 1 then
+                    hairShown = hairShown + 1
+                    local tex = b.hair[hairShown]
+                    if not tex then
+                        tex = Solid(hit, "ARTWORK", 1, C.bg)
+                        b.hair[hairShown] = tex
+                    end
+                    tex:ClearAllPoints()
+                    tex:SetPoint("BOTTOMLEFT", hit, "BOTTOMLEFT", 0, math.floor(seg.y))
+                    tex:SetSize(math.max(1, slot - 1), 1)
+                    ns.PaintTex(tex, ground, 1)
+                    tex:Show()
                 end
-                tex:ClearAllPoints()
-                tex:SetPoint("BOTTOMLEFT", hit, "BOTTOMLEFT", 0, math.floor(seg.y))
-                tex:SetSize(math.max(1, slot - 1), 1)
-                ns.PaintTex(tex, C.bg, 1)
-                tex:Show()
             end
         end
         for k = hairShown + 1, #b.hair do b.hair[k]:Hide() end
@@ -1567,6 +1823,17 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     S.footer:SetWordWrap(false)
     Tint(S.footer, C.textMuted)
 
+    -- QM-063: the projection rides in the footer band, right-aligned on the same
+    -- line as the sample stats: it is a footnote about the series above it, not
+    -- a control, so it never takes a row of its own and the plot and the
+    -- character table keep their heights. Hidden until there is a target.
+    S.projFS = FS(f, "GameFontNormalSmall", "meta")
+    S.projFS:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -PAD, 7)
+    S.projFS:SetJustifyH("RIGHT")
+    S.projFS:SetWordWrap(false)
+    Tint(S.projFS, C.textDim)
+    S.projFS:Hide()
+
     -- QM-039: the details section, between the plot and the footer band.
     -- swatch · name · gold · share of the account · last seen, one row per
     -- character of the newest sample, then the account summary and the footnote.
@@ -1663,6 +1930,16 @@ end
 --- Read-only state for /fac debug. Never builds, draws or samples.
 function GoldGraph.Info()
     local snap = S.model and S.model.snapshot
+    -- QM-065: the carry count of the last draw, or -- before any draw -- of the
+    -- range in force right now. Counting the grid is pure arithmetic over the
+    -- saved rows; it never samples, writes or builds.
+    local carried, points
+    if S.model then
+        carried, points = S.model.carried, S.model.points
+    elseif type(ns.Gold.SeriesInfo) == "function" then
+        local ok, c, p = pcall(ns.Gold.SeriesInfo, S.range, (type(time) == "function") and time() or 0, true)
+        if ok then carried, points = tonumber(c) or 0, tonumber(p) or 0 end
+    end
     return {
         built = S.frame ~= nil, shown = S.frame ~= nil and S.frame:IsShown() or false,
         range = S.range, axis = GoldGraph.Axis(), draws = S.draws, error = S.lastError,
@@ -1681,6 +1958,17 @@ function GoldGraph.Info()
         targetY = S.model and S.model.targetY,
         dashes = S.dashes and #S.dashes or 0,
         dashShown = S.dashShown or 0,
+        -- QM-065: how many hours of the drawn window are carried inference out
+        -- of how many buckets. Read from the last draw; with no draw yet it is
+        -- computed for the range in force, so /fac debug answers before the page
+        -- was ever opened (the line exists to expose a mostly-inferred series).
+        carried = carried,
+        points = points,
+        -- QM-063: the projection the last draw computed and the line it wrote
+        -- (nil when there is no target, no source, or the string is hidden).
+        projectionState = S.model and S.model.projection and S.model.projection.state or nil,
+        projectionEta = S.model and S.model.projection and S.model.projection.etaSeconds or nil,
+        projectionText = S.projFS and S.projFS:IsShown() and S.projFS:GetText() or nil,
         -- QM-057: the TARGET switch as the last draw saw it -- the saved
         -- choice, whether the control is on screen at all (no target = hidden),
         -- and whether the header is carrying the "off chart" note.

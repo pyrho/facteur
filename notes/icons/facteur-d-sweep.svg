@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Facteur icon D: the postal sweep - one bold arc that reads as delivery -->
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="#120f0c"/>
+  <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="25.5" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1.5"/>
+  <!-- the sweep: up and to the right, thickening into an arrowhead -->
+  <path d="M30 92 C 44 66, 66 52, 92 46" fill="none" stroke="#0cd29d" stroke-width="17" stroke-linecap="round"/>
+  <path d="M83 33 L103 45 L84 57 Z" fill="#0cd29d"/>
+  <!-- the coin it carries -->
+  <circle cx="38" cy="94" r="12" fill="#ffffff" fill-opacity="0.92"/>
+  <circle cx="38" cy="94" r="5" fill="none" stroke="#120f0c" stroke-width="3"/>
+</svg>

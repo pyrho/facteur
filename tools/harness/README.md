@@ -89,5 +89,56 @@ run from the repo. Nothing here touches the game install.
   proves it: a site reverted to the bare template size and the page's `FS()` helper made a no-op must both
   FAIL at all five scales, and freezing the box helper at the old 12 UI units must FAIL at 0.5 / 0.64 (where
   12 is under the line box) and pass above.
+- `goldprojection.lua`: the time-to-target projection (QM-063 time-to-target; replaces RUN, run it on its
+  own): `node run.js <repo>/src/Facteur harness.lua goldprojection.lua`. Block [1] fits the card's 1g/day
+  fixture (8 days) and the irregular 0h / 1h / 25h fixture, asserted against the HAND-COMPUTED least-squares
+  slope (979080/1202 copper an hour) and against "not the bucket-index answer". [2] the guards: three
+  samples, six hours, "reached", "falling", a 24-hour hole in the series, an empty history, no target, and
+  the one-silver-per-character-per-day noise floor (1 silver/day is ABOVE it, 2c over three days is not).
+  [3] `GoldGraph.ProjectionText`'s words: "~" + "rough" under five samples, hours under two days, "over a
+  year" past 365 days (never a 5,000-day count). [4] the page: the line exists ONLY with a target, sits
+  right-aligned in the footer band in the meta role, is recomputed on a range switch (7d / 30d / all),
+  on a new sample, on a `PLAYER_MONEY` sample and on a `Skin.RefreshTheme` (the UI-scale path), draws no
+  second line on the plot, and fits beside the stats with a six-toon six-figure account.
+  `python tools/harness/mutate-goldprojection.py` proves it: 7 mutants (index fit, no sample/span
+  guard, sign error, noise floor removed, ETA text cached, line drawn with no target, a second dashed
+  line on the plot), all seven caught. The plot one is caught by an A/B texture count on two fresh
+  pages -- a texture is created once and never destroyed, so counting two draws on ONE page cancels.
+- `goldcontrast.lua`: the GOLD page's readability (QM-064; replaces RUN, run it on its own):
+  `node run.js <repo>/src/Facteur harness.lua goldcontrast.lua`. [1] the ramp: step 1 is the live
+  accent untouched, every step above it shaded toward the live page GROUND (never white), the ladder
+  is `{0, .22, .44, .64, .82}`, adjacent steps differ by >= 22% relative luminance and stay within 6
+  degrees of hue, the ladder darkens with height, and the "largest purse = most saturated" order is
+  asserted on a fixture whose biggest purse is the SECOND character by name. [2] hover: every band
+  keeps its own hue, is not white, is >= 10% brighter, the bar wears a 4-edge accent outline, and
+  leaving restores the base colour exactly and hides it. [3] the tooltip: `TipRows` answers the BASE
+  colour, every chip equals its band's base colour while hovered, and the in-transit line still has
+  no swatch. [4] separators: n bands -> n-1 one-pixel ground-coloured seams, and a hover leaves them
+  untouched. The header badge's per-scale size lives in `media.lua` [6]/[7] (that suite already reads
+  the shipped `.tga`): >= 16 PHYSICAL px at uiScale 0.5 / 0.64 / 1.0, inside the 38-unit title band,
+  `title:GetLeft() >= mark:GetRight()`.
+  `python tools/harness/mutate-qm064.py` proves all of it: 5 mutants (hover back to white, tooltip fed
+  the hover colour, the QM-058 ladder, separators only at the restart, a 16-UI-unit mark), all caught.
+- `goldcarry.lua`: the logged-off gap (QM-065; replaces RUN, run it on its own):
+  `node run.js <repo>/src/Facteur harness.lua goldcarry.lua`. [1] `Gold.Series` is one point per CLOCK
+  HOUR of the window: a bucket with a reading is `sample`, a bucket after the first reading with none
+  repeats the most recent total (`carried`, keeping that row's `per`/`chars`/`sampleT`), and a bucket
+  BEFORE the first reading has no total at all; no carried point ever precedes it and the grid is
+  account-wide (one total per point). [2] the edges: no history, one reading, two rows in one clock
+  hour, a reading OLDER than the window is not a carry origin, `all` opens at the oldest reading, the
+  drawn series opens at the first reading, and nothing writes to the db. [3] the page: a carried hour
+  draws a NORMAL stacked bar with the same proportions as the bar it repeats (the player's "get rid of
+  the ghost bars"), keeps no gap tick, its tooltip says "no sample this hour - carried from ...", and a
+  bucket the data layer cannot fill still draws the 2 px dash. [4] the fit eats readings only: a 20-hour
+  hole leaves the slope exactly at the readings' own least squares (computed in the suite), switching
+  the carry off answers the same ETA, feeding the carried hours to the fit would visibly flatten it, and
+  the line reports "(+24 carried)". [5] a window that is all carry after its first reading is
+  `insufficient`, never a flat line at a stale value. [6] `/fac debug`'s goldgraph line carries
+  `carried=N of M`, from the last draw and on demand before the page was opened. [7] a range change
+  recomputes the carry AND the fit. [8] the exports, the untouched sampler cadence (15 min / one row
+  per hour) and the model's own numbers.
+  `python tools/harness/mutate-goldcarry.py` proves it: 6 mutants (the fit eating the carried hours, the
+  chart drawing the sampled rows again, carry seeded from before the window, the carried flag never
+  set, the debug count removed, the tooltip going silent), all caught.
 - fengari runs 5.3, WoW runs 5.1: number formatting differs (`100` vs `100.0`), so UI text must
   not rely on `tostring(float)`.

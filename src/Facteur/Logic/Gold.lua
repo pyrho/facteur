@@ -560,11 +560,239 @@ function Gold.History(range, now)
     }
 end
 
+-- --------------------------------------------------- QM-065: the hourly grid
+-- The sampler only runs while the client is up (`SAMPLE_GAP`/`ROLLUP` above),
+-- so a long absence is a HOLE in the series, not a run of zeroes: the player
+-- asked for the hole filled with whatever was there before, and this is that.
+-- Every hour of the window AFTER the first reading repeats the most recent
+-- total, flagged `carried`.
+--
+-- A carried hour is an INFERENCE, never a measurement: gold can move while
+-- logged off (an auction sale lands in the mail), so the flag rides on the
+-- point, the projection refuses to fit it (constant values would drag every
+-- slope toward flat) and /fac debug counts it. The chart draws it exactly like
+-- a sample -- the player asked for the hole filled, not for a legend about it.
+
+--- The hour a timestamp belongs to (the sampler's own ROLLUP bucket).
+local function HourOf(t)
+    t = tonumber(t) or 0
+    return math.floor(t / Gold.ROLLUP) * Gold.ROLLUP
+end
+
+--- One point of the series: the bucket's hour, the value, and where it came
+--- from. A carried point keeps the whole row it repeats (`per`, `known`,
+--- `inTransit`, `chars`) so a carried bar stacks in the same proportions as the
+--- bar it was carried from, and `sampleT` names the reading it speaks for.
+local function Point(row, t, carried)
+    return {
+        t = t, total = tonumber(row.total), carried = carried and true or false,
+        source = carried and "carried" or "sample",
+        per = row.per, known = row.known, inTransit = row.inTransit,
+        chars = row.chars, sampleT = tonumber(row.t),
+    }
+end
+
+--- QM-065: every clock hour of `range` ("7d" / "30d" / "all"), oldest first:
+---   { t = <bucket epoch>, total = <copper>|nil, carried = <bool>,
+---     source = "sample" | "carried", per, known, inTransit, chars, sampleT }
+--- `total` is nil for a bucket with nothing to carry (every hour before the
+--- window's first reading): that is the start of the world, not a hole, and the
+--- chart marks it with its no-sample dash. A bucket that holds a reading is
+--- `sample`; every later bucket without one repeats the most recent reading and
+--- is `carried`. The series is ACCOUNT-WIDE -- one total per point, never a
+--- per-character series -- and `all` opens at the oldest reading itself (there
+--- is nothing before it to draw).
+function Gold.Series(range, now)
+    now = tonumber(now) or Epoch()
+    local span = Gold.RANGES[range or "all"]
+    local hist = type(ns.db) == "table" and ns.db.goldHistory or nil
+    if type(hist) ~= "table" then return {} end
+    -- Only a row with a timestamp and a number can be a bucket.
+    local rows = {}
+    for _, row in ipairs(hist) do
+        local t = type(row) == "table" and tonumber(row.t) or nil
+        if t and tonumber(row.total) then rows[#rows + 1] = row end
+    end
+    if #rows == 0 then return {} end
+    local startT = HourOf(span and (now - span) or rows[1].t)
+    local endT = HourOf(now)
+    if endT < startT then return {} end
+    local out, carry, ri = {}, nil, 1
+    -- Rows older than the window are not a carry origin: their value was true a
+    -- week ago, and painting it into this window's first hours would claim a
+    -- reading this range never had.
+    while rows[ri] and HourOf(rows[ri].t) < startT do ri = ri + 1 end
+    for t = startT, endT, Gold.ROLLUP do
+        local row
+        while rows[ri] do
+            local h = HourOf(rows[ri].t)
+            if h > t then break end
+            if h == t then row = rows[ri] else carry = rows[ri] end
+            ri = ri + 1
+        end
+        if row then
+            out[#out + 1] = Point(row, t, false)
+            carry = row                 -- this reading is what the next hours repeat
+        elseif carry then
+            out[#out + 1] = Point(carry, t, true)
+        else
+            out[#out + 1] = { t = t, total = nil, carried = false, source = nil }
+        end
+    end
+    return out
+end
+
+--- QM-065: the series the PLOT draws -- the window grid with its leading
+--- no-reading hours dropped. Those hours are the start of the world, not a gap;
+--- keeping them would pad a fresh account's page with a dead third of dashes,
+--- and the plot has always opened where the data starts. The no-sample dash
+--- keeps its meaning for a bucket the data layer really could not fill.
+function Gold.SeriesDrawn(range, now)
+    local series = Gold.Series(range, now)
+    local first = 1
+    while series[first] and series[first].total == nil do first = first + 1 end
+    if first <= 1 then return series end
+    local kept = {}
+    for i = first, #series do kept[#kept + 1] = series[i] end
+    return kept
+end
+
+--- QM-065: the drawn series of `range` and its inference count -- the numbers
+--- /fac debug's goldgraph line and the projection's "(+N carried)" report, so
+--- no two surfaces count the carry differently. `drawn` counts the plot's own
+--- window (leading no-reading hours trimmed); without it, the whole range grid.
+function Gold.SeriesInfo(range, now, drawn)
+    local series = drawn and Gold.SeriesDrawn(range, now) or Gold.Series(range, now)
+    local carried = 0
+    for _, p in ipairs(series) do if p.carried then carried = carried + 1 end end
+    return carried, #series, series
+end
+
+-- ------------------------------------------------- QM-063: time to target
+-- The projection is a least-squares fit of the sampled TOTAL against the real
+-- sample timestamps. It is deliberately NOT a fit against the bucket index: a
+-- sample is taken per session/roll, not per bucket, so two points three days
+-- apart and two points a minute apart must not weigh the same. Buckets with no
+-- sample never enter the fit at all -- an absent hour is not 0 gold, and a
+-- series with a hole in it must answer the same slope as the same points
+-- without the hole.
+--
+-- Nothing here draws, writes the db or remembers a slope: the chart calls it
+-- on every draw and formats the answer (UI/GoldGraph.ProjectionText).
+Gold.PROJ_MIN_SAMPLES = 3        -- two points are a line, not a trend
+Gold.PROJ_MIN_SPAN = 6 * 3600    -- under six hours the fit is noise
+Gold.PROJ_NOISE = 100            -- copper per DAY per character: 1 silver
+Gold.PROJ_YEAR = 365 * 86400     -- the display stops here ("over a year")
+
+--- Least squares slope of total against time, in copper per hour, over `rows`
+--- (n >= 2, oldest first). nil when every sample shares one timestamp.
+--- x is hours since the OLDEST sample, so the sums stay small and exact-ish
+--- against epoch seconds; the slope is unaffected by that shift.
+local function SlopePerHour(rows)
+    local n = #rows
+    if n < 2 then return nil end
+    local t0 = tonumber(rows[1].t)
+    if not t0 then return nil end
+    local sx, sv = 0, 0
+    for i = 1, n do
+        sx = sx + (tonumber(rows[i].t) - t0) / 3600
+        sv = sv + tonumber(rows[i].total)
+    end
+    local mx, mv = sx / n, sv / n
+    local sxx, sxy = 0, 0
+    for i = 1, n do
+        local dx = (tonumber(rows[i].t) - t0) / 3600 - mx
+        local dv = tonumber(rows[i].total) - mv
+        sxx = sxx + dx * dx
+        sxy = sxy + dx * dv
+    end
+    if sxx <= 0 then return nil end
+    return sxy / sxx
+end
+
+--- QM-063: where the account is heading, from the samples already taken.
+--- Returns { state, etaSeconds, ratePerDay, samples, spanHours, current, target,
+--- chars, carried, points }. `state` is "reached" / "flat" / "falling" /
+--- "insufficient" / "ready"; `etaSeconds` is nil unless there is a usable
+--- positive slope (and a target above the current total). Pure: reads the
+--- series and the saved target, never writes either, and caches nothing across
+--- ranges.
+---
+--- QM-065: `carried` / `points` are the drawn series' inference count (see
+--- Gold.SeriesInfo) -- reported in the line, never fitted. The fit is over the
+--- MEASURED rows only: a carried point repeats a value it already contains, so
+--- feeding it to least squares adds no slope information and drags every answer
+--- toward flat. The guards below (samples, span) count measured rows for the
+--- same reason: eighteen carried hours are not eighteen readings.
+function Gold.Projection(range, now)
+    now = tonumber(now) or Epoch()
+    local rows = Gold.History(range, now)   -- the rows only; the min/max stats play no part in the fit
+    local carried, points = Gold.SeriesInfo(range, now)
+    local target = Gold.Target()
+    local n = #rows
+    local last = n > 0 and rows[n] or nil
+    local first = n > 0 and rows[1] or nil
+    local current = type(last) == "table" and tonumber(last.total) or 0
+    local chars = type(last) == "table" and tonumber(last.chars) or 0
+    if not chars or chars < 1 then chars = 1 end
+    local span = 0
+    if type(last) == "table" and type(first) == "table" then
+        span = (tonumber(last.t) or 0) - (tonumber(first.t) or 0)
+        if span < 0 then span = 0 end
+    end
+    local out = {
+        state = "insufficient", etaSeconds = nil, ratePerDay = 0,
+        samples = n, spanHours = span / 3600, current = current, target = target,
+        chars = chars,
+        -- QM-065: how much of the drawn window is inference, for the line and
+        -- for /fac debug. Never an input to the slope.
+        carried = carried or 0, points = points or 0,
+    }
+    local slope = SlopePerHour(rows)          -- copper per hour
+    if slope then out.ratePerDay = slope * 24 end
+    -- "reached" only means something with a target: no target, no verdict.
+    if target > 0 and current >= target then
+        out.state, out.etaSeconds = "reached", 0
+        return out
+    end
+    if not slope or n < Gold.PROJ_MIN_SAMPLES or span < Gold.PROJ_MIN_SPAN then
+        out.state, out.etaSeconds = "insufficient", nil
+        return out
+    end
+    -- A drift under a silver a day per character is rounding, not income: it
+    -- must never project a number (one copper a day is 3400 years).
+    local rate, noise = out.ratePerDay, Gold.PROJ_NOISE * chars
+    if rate >= noise - 1e-6 then
+        out.state = "ready"
+        if target > current then
+            local eta = (target - current) / slope   -- hours
+            if eta < 0 then eta = 0 end
+            out.etaSeconds = eta * 3600
+        end
+    elseif rate <= -(noise - 1e-6) then
+        out.state, out.etaSeconds = "falling", nil
+    else
+        out.state, out.etaSeconds = "flat", nil
+    end
+    return out
+end
+
 --- Downsample `rows` to at most `n` bars. Rows are cut into `n` contiguous runs
 --- by position and each run is drawn as its LAST row (the closing balance), so
 --- the final bar is always the final value. `merged` says how many rows a bar
 --- stands for. n >= #rows returns every row unchanged. `per` rides along: a bar
 --- is a row, and a row's breakdown is part of what it says (QM-039).
+---
+--- QM-065: the same call downsamples `Gold.Series`, so a run is a run of HOURS
+--- and the bar wears the last hour's `carried` flag. `samples` counts the
+--- readings in the run (`merged` counts buckets), so a tooltip can say "closing
+--- value of 3 samples" without counting carried hours as readings.
+local function BucketRow(row, merged, samples)
+    return { t = row.t, total = row.total, chars = row.chars, per = row.per,
+        merged = merged, samples = samples, known = row.known, inTransit = row.inTransit,
+        carried = row.carried and true or false, sampleT = row.sampleT }
+end
+
 function Gold.Bucket(rows, n)
     local out = {}
     rows = type(rows) == "table" and rows or {}
@@ -573,8 +801,7 @@ function Gold.Bucket(rows, n)
     if n < 1 or count == 0 then return out end
     if count <= n then
         for i, row in ipairs(rows) do
-            out[i] = { t = row.t, total = row.total, chars = row.chars, per = row.per, merged = 1,
-                known = row.known, inTransit = row.inTransit }
+            out[i] = BucketRow(row, 1, row.carried and 0 or 1)
         end
         return out
     end
@@ -583,8 +810,11 @@ function Gold.Bucket(rows, n)
         local upto = math.floor(i * count / n)
         if upto < from then upto = from end
         local row = rows[upto]
-        out[#out + 1] = { t = row.t, total = row.total, chars = row.chars, per = row.per,
-            merged = upto - from + 1, known = row.known, inTransit = row.inTransit }
+        local samples = 0
+        for k = from, upto do
+            if not rows[k].carried then samples = samples + 1 end
+        end
+        out[#out + 1] = BucketRow(row, upto - from + 1, samples)
         from = upto + 1
     end
     return out

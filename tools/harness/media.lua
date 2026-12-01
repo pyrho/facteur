@@ -52,8 +52,9 @@ local function has(text, needle)
 end
 
 local MARK = "Interface\\AddOns\\Facteur\\Media\\FacteurIcon32"
--- QM-059: the window header's 16 px mark (white ink, tinted with the accent).
-local MARK16 = "Interface\\AddOns\\Facteur\\Media\\FacteurMark16-white"
+-- QM-064: the window header's badge is the same art (Media/FacteurIcon32), drawn
+-- at >= 16 PHYSICAL pixels -- the old 16-unit white line glyph was ~10 device px
+-- at uiScale 0.64 and the player could not see it.
 
 -- ----------------------------------------------------------------- the world
 local baseline = {}
@@ -160,11 +161,17 @@ local function loadFresh(files)
     return ns
 end
 
-local function world(files)
+local function world(files, uiScale)
     reset()
     frames = {}
     instrument()
     override("C_ChatInfo", { Print = function() end })
+    -- QM-064: Skin.Scale reads C_CVar.GetCVar("uiScale") (that is how 16001
+    -- publishes it), so a per-world cvar is how the badge's physical size gets
+    -- measured at 0.5 / 0.64 / 1.0. With no cvar the stub answers 1.0.
+    if uiScale then
+        override("C_CVar", { GetCVar = function() return tostring(uiScale) end })
+    end
     local ns = loadFresh(files)
     ns.db.roles = { bank = "Coppergate" }
     return ns
@@ -420,7 +427,7 @@ local function run(files)
         check("[5] the tooltip handler still runs", okT, okT)
     end
 
-    -- ======================================= [6] the window header carries the mark
+    -- =============================== [6] the window header carries the badge
     do
         local ns = world(files)
         local okW, errW = pcall(ns.Main.Toggle, ns.Main)
@@ -439,20 +446,24 @@ local function run(files)
             end
         end
         check("[6] the title fontstring is on the header (control)", title ~= nil)
-        -- (a) it exists, on ARTWORK, drawn 1:1 from the shipped 16 px mark
         check("[6] the header carries a named mark texture (FacteurHeaderMark)", mark ~= nil)
         -- nil-safe: a mutant that never creates the mark must be a named FAIL, not
         -- a RUN error on the first rawget.
         local m = mark or {}
         local tfs = title or {}
-        check("[6] it is drawn at exactly 16x16 (1:1 with the asset, never scaled)",
-            mark ~= nil and rawget(m, "__w") == 16 and rawget(m, "__h") == 16,
-            (tostring(rawget(m, "__w")) .. "x" .. tostring(rawget(m, "__h"))))
+        -- QM-064: the BADGE, not the tinted line glyph -- a 10 px accent squiggle
+        -- on a dark bar carries no identity, a 16 px yellow plate does.
+        check("[6] it asks for the addon's own BADGE (Media/FacteurIcon32, no extension)",
+            mark ~= nil and rawget(m, "__tex") == MARK, tostring(rawget(m, "__tex")))
+        check("[6] ...and no SetTexCoord crop (the rim is part of the art)",
+            mark ~= nil and rawget(m, "__tc") == nil)
         check("[6] it sits on the ARTWORK layer", mark ~= nil and rawget(m, "__layer") == "ARTWORK",
             tostring(rawget(m, "__layer")))
-        check("[6] it asks for the addon's own 16 px mark (no extension, forward-slashed data path)",
-            mark ~= nil and rawget(m, "__tex") == MARK16, tostring(rawget(m, "__tex")))
-        check("[6] ...and no SetTexCoord crop", mark ~= nil and rawget(m, "__tc") == nil)
+        -- 16 PHYSICAL pixels: at the harness scale of 1.0 that is 16 UI units; the
+        -- per-scale ladder lives in block [7].
+        check("[6] it is drawn at 16x16 UI units at uiScale 1.0 (16 physical px)",
+            mark ~= nil and rawget(m, "__w") == 16 and rawget(m, "__h") == 16,
+            (tostring(rawget(m, "__w")) .. "x" .. tostring(rawget(m, "__h"))))
         local mp = (rawget(m, "__pts") or {})[1]
         check("[6] anchored TOPLEFT of the window at the title's 16 px inset",
             mp ~= nil and mp[1] == "TOPLEFT" and mp[2] == win and mp[3] == "TOPLEFT"
@@ -461,7 +472,9 @@ local function run(files)
         -- the 38 px band centres on y = -19; a 16 px mark centred there starts at -27
         check("[6] ...vertically centred in the title band (top at -19 - 8 = -27)",
             mp ~= nil and mp[5] == -27, mp and tostring(mp[5]))
-        -- (b) the ink is the live accent token, not a baked colour
+        -- QM-064: the badge keeps its own palette. White is the identity tint --
+        -- the plate is already yellow + a dark F, so the vertex colour must NOT
+        -- be the accent (a theme change would paint the logo flat blue).
         local T = ns.Skin.T
         local vc = rawget(m, "__vc")
         local function same3(a, b, tol)
@@ -471,14 +484,13 @@ local function run(files)
             end
             return true
         end
-        check("[6] its vertex colour IS the live accent token (white ink tinted at draw time)",
-            vc ~= nil and same3(vc, T.accent)
-            and math.abs((vc[4] or 0) - (T.accent[4] or 0)) < 0.004,
-            vc and ("%s vs accent %s"):format(table.concat({ vc[1], vc[2], vc[3] }, ","),
-                table.concat({ T.accent[1], T.accent[2], T.accent[3] }, ",")))
-        -- (c) a live accent change repaints it -- the repaint path, not the build
-        local paintedBefore = rawget(m, "__vcn")
-        local before = { vc and vc[1], vc and vc[2], vc and vc[3] }
+        check("[6] its vertex colour is WHITE (brand art, not an accent-painted glyph)",
+            vc ~= nil and same3(vc, { 1, 1, 1 }),
+            vc and table.concat({ vc[1], vc[2], vc[3] }, ",") or "nil")
+        check("[6] ...and it is NOT the live accent token (that was QM-059's line glyph)",
+            vc ~= nil and not same3(vc, T.accent),
+            vc and table.concat({ vc[1], vc[2], vc[3] }, ",") or "nil")
+        -- (c) a live accent change leaves the badge alone
         local GREEN = { 0.10, 0.90, 0.40 }
         ns.Eui.S = {
             GetAccentColor = function() return GREEN[1], GREEN[2], GREEN[3] end,
@@ -486,13 +498,9 @@ local function run(files)
         }
         local okR, errR = pcall(ns.Skin.RefreshTheme, ns.Skin)
         local after = rawget(m, "__vc")
-        check("[6] a live accent change repaints the mark (no rebuild)",
-            okR and after ~= nil and same3(after, GREEN) and not same3(before, GREEN),
+        check("[6] a live accent change does NOT recolour the badge (it keeps its own palette)",
+            okR and after ~= nil and same3(after, { 1, 1, 1 }) and not same3(after, GREEN),
             errR or (after and table.concat({ after[1], after[2], after[3] }, ",")))
-        check("[6] ...through the skin's bound repaint list (the paint ran again)",
-            rawget(m, "__vcn") ~= nil and paintedBefore ~= nil
-            and rawget(m, "__vcn") > paintedBefore,
-            tostring(paintedBefore) .. " -> " .. tostring(rawget(m, "__vcn")))
         -- (d) no overlap: the title starts to the right of the mark
         local tp = (rawget(tfs, "__pts") or {})[1]
         local markRight = (mp and mp[4] or 0) + (rawget(m, "__w") or 0)
@@ -502,26 +510,63 @@ local function run(files)
         check("[6] ...on the same vertical centre line as the mark",
             tp ~= nil and tp[5] == -19 and mp ~= nil and (mp[5] + 8) == -19,
             tp and tostring(tp[5]))
-        -- (e) the shipped file: a real 16x16 / 32-bit / type-2 TGA
-        local hex = (_G.MEDIA_HEX or {})["Media/FacteurMark16-white.tga"]
-        check("[6] src/Facteur/Media/FacteurMark16-white.tga is shipped",
+        -- (e) the shipped file: the badge is a 32x32 / 32-bit / type-2 TGA
+        local hex = (_G.MEDIA_HEX or {})["Media/FacteurIcon32.tga"]
+        check("[6] src/Facteur/Media/FacteurIcon32.tga is shipped",
             type(hex) == "string" and #hex > 0,
             tostring(hex == nil and "missing" or #tostring(hex)))
         local h = tgaHeader(hex)
         check("[6] its TGA header parses", h ~= nil)
         if h then
             check("[6] ...imageType 2 (uncompressed true colour)", h.imageType == 2, h.imageType)
-            check("[6] ...16x16 pixels", h.width == 16 and h.height == 16,
+            check("[6] ...32x32 pixels (downscaled to 16 by the client)", h.width == 32 and h.height == 32,
                 h.width .. "x" .. h.height)
             check("[6] ...32 bits per pixel (BGRA), descriptor 0x28",
                 h.bits == 32 and h.descriptor == 0x28, h.bits .. "/" .. ("0x%02X"):format(h.descriptor))
-            check("[6] ...body of exactly 16*16*4 = 1024 bytes",
-                h.body == 1024 and h.body == h.expectedBody,
+            check("[6] ...body of exactly 32*32*4 = 4096 bytes",
+                h.body == 4096 and h.body == h.expectedBody,
                 ("body=%d expected=%d"):format(h.body, h.expectedBody))
         end
-        local rel = MARK16:gsub("^Interface\\AddOns\\[^\\]+\\", ""):gsub("\\", "/") .. ".tga"
-        check("[6] ...and it is the file the header path names",
-            rel == "Media/FacteurMark16-white.tga" and (_G.MEDIA_HEX or {})[rel] ~= nil, rel)
+    end
+
+    -- ================== [7] QM-064: the badge is legible at every ui scale
+    -- The player runs uiScale 0.64 on a 3840x1600 panel: a 16 UI-UNIT draw is
+    -- 10 physical pixels there, which is why he asked for "the logo I already
+    -- have". The mark is sized in PHYSICAL pixels, so 0.5 / 0.64 / 1.0 all have
+    -- to land at >= 16 device px, inside the 38-unit title band, with the title
+    -- text still to its right. Each scale needs its own world: Skin.Scale is
+    -- cached per load and the header is built once.
+    for _, scale in ipairs({ 0.5, 0.64, 1.0 }) do
+        local nsS = world(files, scale)
+        local okS, errS = pcall(nsS.Main.Toggle, nsS.Main)
+        local winS = _G.FacteurFrame
+        local markS, titleS
+        for _, kid in ipairs(winS and rawget(winS, "__children") or {}) do
+            if rawget(kid, "__name") == "FacteurHeaderMark" then markS = kid end
+            if rawget(kid, "__name") == "FacteurTitle" then titleS = kid end
+        end
+        local label = ("[7] uiScale %.2f:"):format(scale)
+        check(label .. " the window builds with the badge (control)",
+            okS and winS ~= nil and markS ~= nil, errS or tostring(markS))
+        local w = markS and rawget(markS, "__w") or 0
+        local physical = w * scale
+        check(label .. " the badge is drawn at >= 16 PHYSICAL px", physical >= 16 - 1e-6,
+            ("%.2f UI units -> %.2f device px"):format(w, physical))
+        -- inside the title band: the band is y in [-38, 0], the mark is centred
+        -- on -19, so its top must not cross either edge.
+        local mpS = markS and (rawget(markS, "__pts") or {})[1] or {}
+        local top, bottom = mpS[5] or 99, (mpS[5] or 99) + w
+        check(label .. " it sits inside the title band", top >= -38 and bottom <= 0,
+            ("top %.2f bottom %.2f"):format(top, bottom))
+        -- the card's own sentence: title:GetLeft() >= mark:GetRight(). Both
+        -- regions anchor straight to the window, so in the window's coordinate
+        -- space the anchors ARE the answers the client gives.
+        local tpS = titleS and (rawget(titleS, "__pts") or {})[1] or {}
+        local titleLeft = tpS[4] or -1
+        local markRight = (mpS[4] or 0) + w
+        check(label .. " title:GetLeft() >= mark:GetRight() (text starts after the badge)",
+            titleS ~= nil and titleLeft >= markRight,
+            ("title left %.2f, mark right %.2f"):format(titleLeft, markRight))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

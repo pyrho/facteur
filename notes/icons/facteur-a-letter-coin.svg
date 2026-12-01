@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Facteur icon A: letter with a coin seal -->
+  <rect x="4" y="4" width="120" height="120" rx="18" fill="#120f0c"/>
+  <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="17.5" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1.5"/>
+  <!-- envelope body -->
+  <rect x="26" y="40" width="76" height="52" rx="5" fill="none" stroke="#ffffff" stroke-opacity="0.92" stroke-width="11"/>
+  <!-- flap: a chevron from the top corners to the middle -->
+  <path d="M30 45 L64 72 L98 45" fill="none" stroke="#ffffff" stroke-opacity="0.92" stroke-width="11" stroke-linecap="square" stroke-linejoin="miter"/>
+  <!-- coin seal at the flap point -->
+  <circle cx="64" cy="72" r="15" fill="#0cd29d"/>
+  <circle cx="64" cy="72" r="15" fill="none" stroke="#120f0c" stroke-width="3"/>
+  <circle cx="64" cy="72" r="6" fill="none" stroke="#120f0c" stroke-width="3"/>
+</svg>

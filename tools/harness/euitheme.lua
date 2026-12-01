@@ -684,10 +684,6 @@ local function run(files)
                     -- audit names it instead of calling it stray.
                     elseif rawget(f, "__name") == "FacteurTooltipToggleBox" then
                         owner = "tooltip switch on-state"
-                    -- QM-059: the window header's 16 px mark wears the accent, so
-                    -- the addon's own identity follows the player's theme.
-                    elseif rawget(k, "__name") == "FacteurHeaderMark" then
-                        owner = "header mark"
                     -- QM-058: the gold stack's BASELINE band is the live accent
                     -- (the tints above it are white mixes, so they never enter
                     -- this audit). The bar's container is the named frame.
@@ -721,16 +717,18 @@ local function run(files)
         end
         check("[2] the Item tooltip switch's on-square is the accent (an on-state)",
             swBox ~= nil and swFill ~= nil, swBox and fmt(swFill and rawget(swFill, "__vc")))
-        -- QM-059: the title-band mark is named and accent-tinted -- a stray
-        -- hardcoded colour there would be an identity that ignores the theme.
+        -- QM-064: the title-band mark is the addon's BADGE now (yellow plate,
+        -- dark F, its own palette). It is brand art, not an accent-painted
+        -- widget: a theme change must NOT recolour it, or the logo becomes a
+        -- blue rectangle. The audit above therefore never sees it as accent.
         local hdrMark
         for _, f in ipairs(frames) do
             for _, k in ipairs(kids(f)) do
                 if rawget(k, "__name") == "FacteurHeaderMark" then hdrMark = k end
             end
         end
-        check("[2] the header mark IS the accent (the addon's identity follows the theme)",
-            hdrMark ~= nil and sameRGB(rawget(hdrMark, "__vc"), { 1, 0, 0 }),
+        check("[2] the header badge keeps its OWN palette (white identity tint, never the accent)",
+            hdrMark ~= nil and sameRGB(rawget(hdrMark, "__vc"), { 1, 1, 1 }),
             hdrMark and fmt(rawget(hdrMark, "__vc")) or "no FacteurHeaderMark")
     end
 
@@ -786,15 +784,17 @@ local function run(files)
         local hc3 = heads3[1] and rawget(heads3[1].label, "__tc")
         check("[3] the section header followed the accent change (it is a bound token)",
             hc3 ~= nil and sameRGB(hc3, { 0, 1, 0 }), fmt(hc3))
-        -- QM-059: the header mark is bound to the same token, so it follows too.
+        -- QM-064: the header badge is brand art -- it must NOT follow the accent
+        -- (it did, while it was the tinted line glyph; the badge's yellow plate
+        -- is the identity now, and a theme must not turn it green).
         local hdr3
         for _, f in ipairs(frames) do
             for _, k in ipairs(kids(f)) do
                 if rawget(k, "__name") == "FacteurHeaderMark" then hdr3 = k end
             end
         end
-        check("[3] the header mark followed the accent change (bound through ns.PaintTex)",
-            hdr3 ~= nil and sameRGB(rawget(hdr3, "__vc"), { 0, 1, 0 }),
+        check("[3] the header badge did NOT follow the accent change (its own palette, not a token)",
+            hdr3 ~= nil and sameRGB(rawget(hdr3, "__vc"), { 1, 1, 1 }),
             hdr3 and fmt(rawget(hdr3, "__vc")) or "no FacteurHeaderMark")
         local ground = texturesIn(win, { 0.2, 0.3, 0.4, 0.8 }, true)
         check("[3] the window ground followed the panel change",

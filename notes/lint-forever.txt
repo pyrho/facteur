@@ -5,7 +5,7 @@
 Core.lua: no issues found (WoW Forever (Camelot), 361 lines, 124 calls checked).
 
 ===== Facteur/Data/Prices.lua =====
-Prices.lua: no issues found (WoW Forever (Camelot), 384 lines, 125 calls checked).
+Prices.lua: no issues found (WoW Forever (Camelot), 408 lines, 128 calls checked).
 
 ===== Facteur/Data/Professions.lua =====
 Professions.lua: no issues found (WoW Forever (Camelot), 34 lines, 1 calls checked).
@@ -16,14 +16,14 @@ Alts.lua: no issues found (WoW Forever (Camelot), 83 lines, 23 calls checked).
 ===== Facteur/Logic/Debug.lua =====
 Debug.lua  [WoW Forever (Camelot)]
 
-  930:15  info    global-frame-name
+  960:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  968:20  info    global-frame-name
+  998:20  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  972:18  info    global-frame-name
+  1002:18  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 3 note(s) across 1088 lines.
+0 error(s), 0 warning(s), 3 note(s) across 1118 lines.
 
 ===== Facteur/Logic/Disenchant.lua =====
 Disenchant.lua: no issues found (WoW Forever (Camelot), 301 lines, 113 calls checked).
@@ -32,7 +32,7 @@ Disenchant.lua: no issues found (WoW Forever (Camelot), 301 lines, 113 calls che
 Gold.lua: no issues found (WoW Forever (Camelot), 560 lines, 160 calls checked).
 
 ===== Facteur/Logic/Judge.lua =====
-Judge.lua: no issues found (WoW Forever (Camelot), 1012 lines, 246 calls checked).
+Judge.lua: no issues found (WoW Forever (Camelot), 1313 lines, 320 calls checked).
 
 ===== Facteur/Logic/Mail.lua =====
 Mail.lua: no issues found (WoW Forever (Camelot), 869 lines, 362 calls checked).
@@ -93,20 +93,20 @@ Main.lua  [WoW Forever (Camelot)]
       OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
   1987:17  info    onupdate-string-alloc
       OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
-  2540:13  info    global-frame-name
+  2602:13  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  2653:17  info    onupdate-string-alloc
+  2715:17  info    onupdate-string-alloc
       OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
-  2741:17  info    global-frame-name
+  2803:17  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  2817:14  info    global-frame-name
+  2879:14  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  2830:15  info    global-frame-name
+  2892:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  2850:15  info    global-frame-name
+  2912:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 16 note(s) across 3488 lines.
+0 error(s), 0 warning(s), 16 note(s) across 3556 lines.
 
 ===== Facteur/UI/Minimap.lua =====
 Minimap.lua  [WoW Forever (Camelot)]

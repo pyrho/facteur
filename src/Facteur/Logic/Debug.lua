@@ -731,12 +731,13 @@ local function GoldGraphLine()
         if #parts > 5 then out[#out + 1] = ("+%d"):format(#parts - 5) end
         if #out > 0 then perText = table.concat(out, ",") end
     end
-    local line = ("samples=%d/%d oldest=%s ago newest=%s ago total=%s | taken=%d rolled=%d rate=%d combat=%d empty=%d last=%s | window built=%s shown=%s range=%s bars=%d draws=%d | total=sum(per) toons=%d per=%s")
+    local line = ("samples=%d/%d oldest=%s ago newest=%s ago total=%s | taken=%d rolled=%d rate=%d combat=%d empty=%d last=%s | window built=%s shown=%s range=%s bars=%d carried=%d of %d draws=%d | total=sum(per) toons=%d per=%s")
         :format(n, Floor(cap), n > 0 and ago(hist[1]) or "-", n > 0 and ago(newest) or "-",
             n > 0 and T(type(newest) == "table" and newest.total) or "-",
             Floor(info.taken), Floor(info.rolled), Floor(info.limited), Floor(info.combat),
             Floor(info.empty), T(info.last), B(win.built), B(win.shown), T(win.range),
-            Floor(win.bars), Floor(win.draws), Floor(toons), perText)
+            Floor(win.bars), Floor(win.carried), Floor(win.points), Floor(win.draws),
+            Floor(toons), perText)
     if win.error then line = line .. " error=" .. T(win.error, 80) end
     return { line }, ("samples=%d oldest=%s ago"):format(n, n > 0 and ago(hist[1]) or "-")
 end
