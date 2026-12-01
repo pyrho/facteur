@@ -80,5 +80,14 @@ run from the repo. Nothing here touches the game install.
   (`Skin.TextBox(outlined, 8) == ceil(PhysPx(8)) + PhysPx(2)`, a plain face gets the line box and no more),
   and `[scan]` (static: no font-size literal in `src/` ends in `.5`, and `SetFont` is called only at
   `UI/Skin.lua` + `UI/Main.lua`). `mutate-qm061.py` carries 16 mutants, all of which must be caught.
+  QM-063 finishes the job on the page that was still excluded: `ctafit`'s `[audit]` block has NO skip list
+  any more (`converted == seen`, the GOLD page's six chip labels included), and a new `[gold]` block walks
+  `FacteurGoldGraph` as a TREE at every scale -- the window walk only ever reaches labels attached as
+  `.label`, so the page's other 35 strings were invisible to it. It asserts all 41 strings the page's 16
+  creation sites build state a physical size, that size * uiScale is whole, and that the 8 strings owning an
+  explicit box reserve the line box (`box >= ceil(PhysPx(px))`). `python tools/harness/mutate-qm063.py`
+  proves it: a site reverted to the bare template size and the page's `FS()` helper made a no-op must both
+  FAIL at all five scales, and freezing the box helper at the old 12 UI units must FAIL at 0.5 / 0.64 (where
+  12 is under the line box) and pass above.
 - fengari runs 5.3, WoW runs 5.1: number formatting differs (`100` vs `100.0`), so UI text must
   not rely on `tostring(float)`.

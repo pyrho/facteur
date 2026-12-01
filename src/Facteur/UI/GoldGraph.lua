@@ -817,6 +817,57 @@ local function Tint(fs, col)
     ns.PaintText(fs, col)
 end
 
+--- QM-063: every string on this page states its size in PHYSICAL pixels, the
+--- way the window and the SETTINGS / VENDOR pages already do. A Blizzard
+--- template size is what the player saw clipped: GameFontNormalSmall is 10 UI
+--- px and GameFontNormal 12, so at his uiScale 0.64 (3840x1600) they rasterise
+--- at 6.4 and 7.68 DEVICE px -- fractional, and the client snaps the glyph quad
+--- and drops the bottom row. The role table is Skin.PX (title 10 / header 9 /
+--- body 8 / meta 7); Skin.TextPx divides by the live scale and re-applies every
+--- recorded size on UI_SCALE_CHANGED. Degrades to the plain template string
+--- without UI/Skin.lua -- tabs [10] pins that the window still builds with the
+--- skin out of the picture.
+local function PxFor(role)
+    local skin = ns.Skin
+    local px = type(skin) == "table" and type(skin.PX) == "table" and tonumber(skin.PX[role or "body"])
+    return px or 8
+end
+
+local function FS(parent, template, role)
+    local fs = ns.FontString(parent, nil, "OVERLAY", template)
+    local skin = ns.Skin
+    if fs and type(skin) == "table" and type(skin.TextPx) == "function" then
+        skin.TextPx(fs, PxFor(role))
+    end
+    return fs
+end
+
+--- QM-063: the box a label that owns one must reserve, in UI units, for the
+--- physical size it states: the line box the client computes from
+--- ceil(PhysPx(px)) PLUS the OUTLINE pixels EUI's face draws above and below it
+--- -- and the outline again, because a box that ends exactly where the ink ends
+--- still gives the bottom row away (ctafit states it as `ink <= box - 2`, and a
+--- box that clears it is line + 4 on an outlined face). Skin.TextBox is the
+--- line + outline half, in one place. The old literal 12 here was the QM-042
+--- clip pattern in reverse at uiScale 0.5, where a 7 px string is a 14-unit
+--- line box. No skin -> the plain 12 the page always used.
+local function Box(fs, role)
+    if type(fs) ~= "table" or type(fs.SetHeight) ~= "function" then return fs end
+    local skin = ns.Skin
+    if type(skin) == "table" and type(skin.PhysPx) == "function" then
+        local line = math.ceil(skin.PhysPx(PxFor(role)))
+        local outlined = type(skin.Outlined) == "function" and skin.Outlined(fs)
+        local need = line + (outlined and 4 or 2)
+        if type(skin.TextBox) == "function" then
+            need = math.max(need, skin.TextBox(fs, PxFor(role)))
+        end
+        fs:SetHeight(need)
+    else
+        fs:SetHeight(12)
+    end
+    return fs
+end
+
 local function InCombat()
     local fn = rawget(_G, "InCombatLockdown")
     if type(fn) ~= "function" then return false end
@@ -1377,8 +1428,9 @@ local function MakeChip(parent, key, x, onClick, idleCol, width)
     local bg = Solid(chip, "BACKGROUND", -2, C.panelAlt)
     bg:SetAllPoints(chip)
     Skin("Border", chip, idleCol or C.border)
-    chip.label = ns.FontString(chip, nil, "OVERLAY", "GameFontNormalSmall")
+    chip.label = FS(chip, "GameFontNormalSmall", "body")
     chip.label:SetPoint("CENTER", chip, "CENTER", 0, 0)
+    Box(chip.label, "body")
     chip.label:SetText(key)
     Skin("ChipPress", chip)
     chip:SetScript("OnClick", onClick or function() GoldGraph.SetRange(key) end)
@@ -1408,12 +1460,12 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     rule:SetHeight(1)
     Skin("FooterBar", f, FOOT_H)
 
-    local title = ns.FontString(f, nil, "OVERLAY", "GameFontNormal")
+    local title = FS(f, "GameFontNormal", "header")
     title:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -9)
     title:SetText("GOLD")
     Tint(title, C.text)
 
-    S.current = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
+    S.current = FS(f, "GameFontNormalSmall", "body")
     S.current:SetPoint("LEFT", title, "RIGHT", 12, 0)
     S.current:SetJustifyH("LEFT")
     S.current:SetTextColor(1.0, 0.82, 0.25)
@@ -1447,17 +1499,17 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     -- switch so "[target 90g - off chart] [TARGET] [MIN][0]" reads as one
     -- cluster. Explicit height + MIDDLE (a width with no height is the QM-042
     -- clip pattern); never wraps -- it is one short line.
-    local targetNote = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
+    local targetNote = FS(f, "GameFontNormalSmall", "meta")
     targetNote:SetPoint("RIGHT", targetChip, "LEFT", -8, 0)
     targetNote:SetWidth(240)
-    targetNote:SetHeight(12)
+    Box(targetNote, "meta")
     targetNote:SetJustifyH("RIGHT")
     targetNote:SetJustifyV("MIDDLE")
     targetNote:SetWordWrap(false)
     Tint(targetNote, C.textMuted)
     targetNote:Hide()
     S.targetNote = targetNote
-    local caption = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
+    local caption = FS(f, "GameFontNormalSmall", "meta")
     caption:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -(HEAD_H + 9))
     caption:SetText("account total")
     Tint(caption, C.textMuted)
@@ -1471,11 +1523,11 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     base:SetPoint("BOTTOMRIGHT", S.plot, "BOTTOMRIGHT", 0, -1)
     base:SetHeight(1)
 
-    S.maxFS = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
+    S.maxFS = FS(f, "GameFontNormalSmall", "meta")
     S.maxFS:SetPoint("TOPRIGHT", S.plot, "TOPLEFT", -6, 0)
     S.maxFS:SetJustifyH("RIGHT")
     Tint(S.maxFS, C.textDim)
-    S.minFS = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
+    S.minFS = FS(f, "GameFontNormalSmall", "meta")
     S.minFS:SetPoint("BOTTOMRIGHT", S.plot, "BOTTOMLEFT", -6, 0)
     S.minFS:SetJustifyH("RIGHT")
     Tint(S.minFS, C.textDim)
@@ -1494,22 +1546,22 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     end
     -- the label: right-aligned inside the plot, dim, with an explicit height and
     -- MIDDLE justification (a width with no height is the QM-042 clip pattern).
-    S.targetFS = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
+    S.targetFS = FS(f, "GameFontNormalSmall", "meta")
     S.targetFS:SetWidth(160)
-    S.targetFS:SetHeight(12)
+    Box(S.targetFS, "meta")
     S.targetFS:SetJustifyH("RIGHT")
     S.targetFS:SetJustifyV("MIDDLE")
     Tint(S.targetFS, C.textDim)
     S.targetFS:Hide()
 
-    S.emptyFS = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
+    S.emptyFS = FS(f, "GameFontNormalSmall", "body")
     S.emptyFS:SetPoint("CENTER", S.plot, "CENTER", 0, 0)
     S.emptyFS:SetWidth(PLOT_W - 20)
     S.emptyFS:SetJustifyH("CENTER")
     S.emptyFS:SetWordWrap(true)
     Tint(S.emptyFS, C.textMuted)
 
-    S.footer = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
+    S.footer = FS(f, "GameFontNormalSmall", "meta")
     S.footer:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", PAD, 7)
     S.footer:SetJustifyH("LEFT")
     S.footer:SetWordWrap(false)
@@ -1528,11 +1580,11 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     detRule:SetPoint("BOTTOMLEFT", det, "TOPLEFT", PAD, 4)
     detRule:SetPoint("BOTTOMRIGHT", det, "TOPRIGHT", -PAD, 4)
     detRule:SetHeight(1)
-    S.detSummary = ns.FontString(det, nil, "OVERLAY", "GameFontNormalSmall")
+    S.detSummary = FS(det, "GameFontNormalSmall", "meta")
     S.detSummary:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD, DET_NOTE_H + 2)
     S.detSummary:SetJustifyH("LEFT")
     Tint(S.detSummary, C.textDim)
-    S.detNote = ns.FontString(det, nil, "OVERLAY", "GameFontNormalSmall")
+    S.detNote = FS(det, "GameFontNormalSmall", "meta")
     S.detNote:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD, 0)
     S.detNote:SetJustifyH("LEFT")
     S.detNote:SetText(GoldGraph.FULL_NOTE)   -- QM-043: the gap clause rides here
@@ -1544,22 +1596,22 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
         row.swatch = Solid(det, "ARTWORK", 1, C.text)
         row.swatch:SetSize(8, 8)
         row.swatch:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD, y + 2)
-        row.name = ns.FontString(det, nil, "OVERLAY", "GameFontNormalSmall")
+        row.name = FS(det, "GameFontNormalSmall", "body")
         row.name:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD + 14, y)
         row.name:SetWidth(180)
         row.name:SetJustifyH("LEFT")
         Tint(row.name, C.text)
-        row.gold = ns.FontString(det, nil, "OVERLAY", "GameFontNormalSmall")
+        row.gold = FS(det, "GameFontNormalSmall", "body")
         row.gold:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", 220, y)
         row.gold:SetWidth(140)
         row.gold:SetJustifyH("RIGHT")
         Tint(row.gold, C.textDim)
-        row.share = ns.FontString(det, nil, "OVERLAY", "GameFontNormalSmall")
+        row.share = FS(det, "GameFontNormalSmall", "meta")
         row.share:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", 366, y)
         row.share:SetWidth(80)
         row.share:SetJustifyH("RIGHT")
         Tint(row.share, C.textMuted)
-        row.seen = ns.FontString(det, nil, "OVERLAY", "GameFontNormalSmall")
+        row.seen = FS(det, "GameFontNormalSmall", "meta")
         row.seen:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", 452, y)
         row.seen:SetWidth(150)
         row.seen:SetJustifyH("LEFT")

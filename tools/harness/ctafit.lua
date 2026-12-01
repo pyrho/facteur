@@ -38,9 +38,15 @@
 --           one goes back to the top, and an oversized one stops at the floor
 --   [scale] a UI_SCALE_CHANGED moves the live scale AND re-applies the sizes the
 --           window already drew (the cvar is not read once and forgotten)
---   [audit] every label the window builds carries a physical-pixel size, its
---           size * uiScale is whole, none clips its ink, and every one of them
---           carries the outline headroom its own face and scale need
+--   [audit] every label the window builds -- the GOLD page's chips included, no
+--           skip list -- carries a physical-pixel size, its size * uiScale is
+--           whole, none clips its ink, and every one of them carries the
+--           outline headroom its own face and scale need
+--   [gold]  QM-063: the GOLD page as a TREE -- all 41 strings its 16 creation
+--           sites build (the window walk only reaches `.label`) state their
+--           sizes in physical pixels, their size * uiScale is whole, and the
+--           labels that own an explicit box reserve the line box plus the
+--           outline at every scale
 --   [pages] QM-061 round 2: the SETTINGS (22 strings) and VENDOR (7) pages --
 --           the ones the player also saw clipped -- state their sizes in
 --           physical pixels, their size * uiScale is whole, and any box they own
@@ -432,9 +438,9 @@ end
 --- units of box where a 1.0-scale client needed 9, which is why the low scales
 --- are in SCALES at all.
 ---
---- Returns a report table, or nil when the label states no physical size (the
---- GOLD page keeps template sizes while QM-060 owns it -- that is counted, not
---- silently skipped).
+--- Returns a report table, or nil when the label states no physical size (a
+--- template-sized string -- the GOLD page was the last one, until QM-063 --
+--- is counted by the caller, never silently skipped here).
 local function headroom(fs, S)
     local px = tonumber(rawget(fs, "__qmPx"))
     if not px or px <= 0 then return nil end
@@ -766,26 +772,24 @@ local function run(files)
         local tag = tostring(S)
         local ns = world(files, 26, true, S)
         local win = _G.FacteurFrame
-        -- QM-060 is live on UI/GoldGraph.lua while this card runs, so that page
-        -- keeps its template sizes: its strings are COUNTED and named, never
-        -- converted here (a follow-up card owns them). Everything else in the
-        -- window must state its size in physical pixels.
-        local foreign, foreignCount = {}, 0
+        -- QM-063: the GOLD page used to be EXCLUDED here (QM-060 owned its file
+        -- while QM-061 converted the rest of the window, so its labels were
+        -- counted as `foreign` and the pass condition read `converted == seen -
+        -- skipped`). It states its sizes in physical pixels now, so its labels
+        -- are counted like every other one: `converted == seen`, and there is no
+        -- skip list left for a later card to inherit.
+        local goldLabels = 0
         local gold = rawget(_G, "FacteurGoldGraph")
         if type(gold) == "table" then
             walk(gold, function(w)
-                local fs = rawget(w, "label")
-                if type(fs) == "table" and not foreign[fs] then
-                    foreign[fs] = true
-                    foreignCount = foreignCount + 1
-                end
+                if type(rawget(w, "label")) == "table" then goldLabels = goldLabels + 1 end
             end)
         end
-        -- Positive control for the exclusion: the GOLD page really does build
-        -- labels in this fixture, so "skipped" is a real number, not zero.
-        check((("[audit %s] the GOLD page's labels are out of scope (%d found)"):format(tag, foreignCount)),
-            foreignCount >= 1, foreignCount)
-        local seen, converted, fractional, clipped, skipped = 0, 0, 0, 0, 0
+        -- Positive control: those labels are part of `seen` below, so a page that
+        -- failed to build cannot make `converted == seen` pass on a smaller set.
+        check((("[audit %s] the GOLD page's chip labels are in scope (%d found)"):format(tag, goldLabels)),
+            goldLabels >= 1, goldLabels)
+        local seen, converted, fractional, clipped = 0, 0, 0, 0
         local badPx, badInk
         local headChecked, badBox, badInkFit, badModel = 0, 0, 0, 0
         local badHead
@@ -813,17 +817,13 @@ local function run(files)
             local fs = rawget(w, "label")
             if type(fs) == "table" then
                 seen = seen + 1
-                if foreign[fs] then
-                    skipped = skipped + 1
-                else
-                    local px = tonumber(rawget(fs, "__qmPx"))
-                    if px then converted = converted + 1 end
-                    local size = tonumber((select(2, fs:GetFont()))) or 0
-                    if not whole(size * S) then
-                        fractional = fractional + 1
-                        badPx = badPx or ((fs:GetText() or "?") .. (" size=%s px=%s")
-                            :format(tostring(size), tostring(size * S)))
-                    end
+                local px = tonumber(rawget(fs, "__qmPx"))
+                if px then converted = converted + 1 end
+                local size = tonumber((select(2, fs:GetFont()))) or 0
+                if not whole(size * S) then
+                    fractional = fractional + 1
+                    badPx = badPx or ((fs:GetText() or "?") .. (" size=%s px=%s")
+                        :format(tostring(size), tostring(size * S)))
                 end
                 local ih, h = tonumber(fs:GetStringHeight()) or 0, tonumber(fs:GetHeight()) or 0
                 if h > 0 and ih > h then
@@ -847,9 +847,9 @@ local function run(files)
         end)
         check(("[audit %s] every label the window builds was inspected (positive control)"):format(tag),
             seen > 8, seen)
-        check(("[audit %s] every label outside the GOLD page states its size in PHYSICAL pixels"):format(tag),
-            converted == seen - skipped and converted > 8,
-            ("%d of %d (%d gold-page)"):format(converted, seen - skipped, skipped))
+        check((("[audit %s] every label the window builds -- the GOLD page included -- states its size in PHYSICAL pixels"):format(tag)),
+            converted == seen and converted > 8,
+            ("%d of %d (%d gold chips)"):format(converted, seen, goldLabels))
         check(("[audit %s] every converted label's size * uiScale is a whole pixel"):format(tag),
             fractional == 0, badPx)
         check((("[audit %s] no label with an explicit box clips its ink"):format(tag)),
@@ -863,6 +863,72 @@ local function run(files)
             badInkFit == 0, ("%d short :: %s"):format(badInkFit, tostring(badHead)))
         check((("[audit %s] the ink measured on every label carries the outline (the +2 is in the model)"):format(tag)),
             badModel == 0, ("%d off :: %s"):format(badModel, tostring(badHead)))
+    end
+
+    -- ==================================== [gold] the GOLD page, every string
+    -- QM-063: the window walk above only reaches labels attached as `.label`
+    -- (buttons and chips); the page's other strings hang off GoldGraph's own
+    -- state table (S.current, S.maxFS, the det rows), so no walk over the
+    -- window can see them. This walks the PAGE as a tree and holds all of its
+    -- creation sites to the same rule: state a physical size, land on a whole
+    -- device pixel at every scale. GOLD_STRINGS is what those 16 creation sites
+    -- build -- the detail table is 6 rows x 4 columns, so 16 sites are 41
+    -- strings -- and it is a FLOOR: a string that silently stops being created
+    -- is a FAIL, and adding one without sizing it is a FAIL too.
+    local GOLD_STRINGS = 41
+    for _, S in ipairs(SCALES) do
+        local tag = tostring(S)
+        local ns = world(files, 8, true, S)
+        pcall(ns.Tabs.Select, "gold")
+        local page = rawget(_G, "FacteurGoldGraph")
+        local total, stated, frac, boxed, boxBad, inkBad = 0, 0, 0, 0, 0, 0
+        local bad
+        if type(page) == "table" then
+            walk(page, function(w)
+                if rawget(w, "__kind") ~= "FontString" then return end
+                if type(w.GetFont) ~= "function" then return end
+                local okF, face, size = pcall(w.GetFont, w)
+                if not okF or type(face) ~= "string" or face == "" then return end
+                total = total + 1
+                size = tonumber(size) or 0
+                local px = tonumber(rawget(w, "__qmPx"))
+                if px then stated = stated + 1 else
+                    bad = bad or ("%q size=%s"):format(tostring(w:GetText()), tostring(size))
+                end
+                if not whole(size * S) then
+                    frac = frac + 1
+                    bad = bad or ("%q size=%s -> %s device px"):format(tostring(w:GetText()),
+                        tostring(size), tostring(size * S))
+                end
+                -- Only a string the page gave an EXPLICIT box is held to the
+                -- headroom rule: a label with no height is sized by the client
+                -- from its own text, and the page states no box for it.
+                if rawget(w, "__h") ~= nil then
+                    local hr = headroom(w, S)
+                    if hr then
+                        boxed = boxed + 1
+                        local ink, h = tonumber(w:GetStringHeight()) or 0, tonumber(w:GetHeight()) or 0
+                        if not hr.boxOk then boxBad = boxBad + 1 end
+                        if ink > h then inkBad = inkBad + 1 end
+                        if not hr.boxOk or ink > h then
+                            bad = bad or ("%q box=%s ink=%s px=%s"):format(tostring(w:GetText()),
+                                tostring(hr.box), tostring(hr.ink), tostring(hr.px))
+                        end
+                    end
+                end
+            end)
+        end
+        out(("[gold %s] %d strings, %d state a physical size, %d own an explicit box")
+            :format(tag, total, stated, boxed))
+        check((("[gold %s] the page builds every string it creates (%d)"):format(tag, GOLD_STRINGS)),
+            total >= GOLD_STRINGS, total)
+        check((("[gold %s] every GOLD string states its size in PHYSICAL pixels"):format(tag)),
+            stated == total, ("%d of %d :: %s"):format(stated, total, tostring(bad)))
+        check((("[gold %s] every GOLD string's size * uiScale is a whole pixel"):format(tag)),
+            frac == 0, tostring(bad))
+        check((("[gold %s] every boxed GOLD string reserves the line box plus the outline (positive control)"):format(tag)),
+            boxed >= 3 and boxBad == 0 and inkBad == 0,
+            ("%d boxed, %d short of the rule, %d clipping"):format(boxed, boxBad, inkBad))
     end
 
     -- ===================== [pages] the two pages the player reported clipping on

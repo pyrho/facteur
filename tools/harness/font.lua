@@ -213,9 +213,10 @@ local ACTION_SIZE = 10.5    -- re-read from Skin.ACTION * PhysPx at the top of r
 
 --- QM-061: a string that states its size in PHYSICAL pixels records it
 --- (`__qmPx`, set by Skin.TextPx); everything else keeps its template's size
---- (the SETTINGS and GOLD pages still do). This fixture plants no C_CVar, so the
---- live scale is 1 and PhysPx(px) == px -- the SIZE SPREAD the checks print is
---- the role table itself: 7 meta / 8 body / 9 header / 10 title.
+--- (the SETTINGS, VENDOR and GOLD pages all state theirs since QM-061 round 2 /
+--- QM-063). This fixture plants no C_CVar, so the live scale is 1 and
+--- PhysPx(px) == px -- the SIZE SPREAD the checks print is the role table
+--- itself: 7 meta / 8 body / 9 header / 10 title.
 local function wantSize(fs)
     local px = tonumber(rawget(fs, "__qmPx"))
     if px then return px end
