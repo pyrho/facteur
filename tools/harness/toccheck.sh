@@ -58,7 +58,7 @@ while IFS= read -r f; do
     rel="${f#"$DIR"/}"
     printf '%s\n' "$listed" | grep -qxF "$rel" \
         || { echo "FAIL  .lua not listed in the toc: $rel"; bad=1; }
-done < <(find "$DIR" -name '*.lua' | sort)
+done < <(find "$DIR" -name '*.lua' -not -name '*.bak*' -not -path '*/backups/*' -not -path '*/scratch/*' | sort)
 
 if [ "$bad" = 0 ]; then
     echo "OK    toc: $BASE.toc, Title/SavedVariables identity, $(grep -c '\.lua$' "$TOC") files listed, every one on disk, every .lua listed"

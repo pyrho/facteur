@@ -22,3 +22,12 @@ for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm
 done
 out="$(node run.js "$REPO" harness.lua 2>&1)"
 echo "== harness.lua :: PASS=$(printf '%s\n' "$out" | grep -c '^PASS') FAIL=$(printf '%s\n' "$out" | grep -c '^FAIL') =="
+
+# QM-068: the deploy script's own gate. deploy.sh must make the install a MIRROR
+# of the tree -- every file the release dropped is backed up and then pruned --
+# and the diff must be a gate, not a note. Bash-only, no node; fixtures under
+# scratch/qm068, the real install is never touched.
+echo "== prunecheck.sh (deploy prune gate) =="
+pc="$(bash "$HERE/prunecheck.sh" 2>&1)"; prc=$?
+printf '%s\n' "$pc" | grep -E '^(FAIL|INVALID|SURVIVED|APPLY FAILED|MUTANTS )' | head -10
+echo "== prunecheck.sh :: ok=$(printf '%s\n' "$pc" | grep -c '^PASS') fail=$(printf '%s\n' "$pc" | grep -c '^FAIL') exit=$prc =="

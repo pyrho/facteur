@@ -24,6 +24,22 @@ run from the repo. Nothing here touches the game install.
   - Rule: any file that fails either check is not deployable, whatever the suites say. `mutate-*.sh` count
     SYNTAX / LOAD FAILED as caught, so run `check.js` first.
 
+- `prunecheck.sh` (bash, QM-068): the deploy gate. `bash prunecheck.sh` proves `deploy.sh` makes the
+  install a MIRROR of the tree -- a file the release dropped is copied into `backups/installed-<suffix>/`
+  and then removed, the report names it (`pruned Logic/Ghost.lua -> backups/installed-0.27.0/...`), and the
+  verify `diff` is a GATE (`exit!=0` fails the deploy). 36 checks on throwaway fixtures under
+  `scratch/qm068/`: prune + backup + diff 1->0, a deletion-free release prunes nothing, `*.bak-*` and
+  `backups/` survive untouched, a junction and a `../` candidate are REFUSED (never read through, exit 7),
+  a second run is a no-op exiting 0, and a leftover still reads diff=1 and fails. Four mutants must be
+  caught (prune without backing up, prune following `..`, the diff forced to 0, the backup dir written
+  outside `backups/`). Wired into `runall.sh`; `deploy.sh --src/--dst/--prune-list` are the fixture hooks,
+  so the real install is never read or written by it. `ln -s` COPIES on this host -- the link fixture is a
+  `mklink /J` junction, which MSYS `find` reports as `-type l` and does not descend. Because a deploy now
+  leaves `backups/installed-<suffix>/` INSIDE the install, `check.js` and `toccheck.sh` skip `backups/`,
+  `scratch/` and `*.bak*`: proved on a fixture carrying an unparseable rollback `.lua` -- HEAD's `check.js`
+  says `22 ok, 1 failed` and HEAD's `toccheck.sh` says "not listed in the toc", both now read `22 ok, 0
+  failed` / `OK`. A post-deploy gate run against the install must judge the shipped bytes, not the
+  rollback of the previous release.
 - `harness.lua`: strict WoW API stub + module wiring/routing checks.
 - `autocomplete.lua`: the behaviour suite (replaces RUN; includes the gold / per-toon keep checks).
 - `debug.lua`: the `/fac debug` suite (QM-006; replaces RUN, so run it on its own):

@@ -21,11 +21,17 @@ if (selfProblems.length) {
   console.log('OK    upvalue counter selftest (ok60=60 bad61=61 outer=3 inner=3 shadow=1/2 globals=0 method=0)');
 }
 
+// Deploy rollback folders (deploy.sh writes backups/installed-<suffix>/ inside
+// the install) and scratch work are not shipped code: a gate run against the
+// INSTALL must not parse the old bytes that live there, or it certifies a tree
+// nobody is running (QM-068).
+const SKIP_DIRS = new Set(['backups', 'scratch']);
 function walk(dir) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) walk(p);
-    else if (e.name.endsWith('.lua')) {
+    if (e.isDirectory()) {
+      if (!SKIP_DIRS.has(e.name) && !e.name.includes('.bak')) walk(p);
+    } else if (e.name.endsWith('.lua') && !e.name.includes('.bak')) {
       const rel = path.relative(root, p);
       const src = fs.readFileSync(p, 'utf8');
       try {
