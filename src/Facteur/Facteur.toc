@@ -2,7 +2,7 @@
 ## Title: Facteur
 ## Notes: Tells you what to do with every item in your bags: keep it, vendor it, sell it on the auction house or mail it to the toon who needs it - and where each alt's purse stands.
 ## Author: pyrho
-## Version: 0.26.3
+## Version: 0.26.4
 ## SavedVariables: FacteurDB
 ## OptionalDeps: EllesmereUI, Syndicator, Pawn
 ## IconTexture: Interface\AddOns\Facteur\Media\FacteurIcon32
@@ -12,6 +12,7 @@ Data\Professions.lua
 Data\Prices.lua
 Logic\Alts.lua
 Logic\Gold.lua
+Logic\Transfers.lua
 Logic\Scan.lua
 Logic\Disenchant.lua
 Logic\Judge.lua

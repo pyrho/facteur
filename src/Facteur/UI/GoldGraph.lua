@@ -37,13 +37,39 @@
 -- A flat series (min == max, or every purse zero) still gets a span: the
 -- scale pads the ceiling by a gold above its floor instead of dividing by 0.
 --
+-- QM-057: the target gets a TARGET switch in the header, left of MIN | 0.
+--   off (default) = today's rule: a target more than twice the data maximum is
+--   not followed (the bars would be a sliver), the line is pinned to the plot's
+--   top edge -- and now the header SAYS so: "target 90g - off chart". A line
+--   that vanishes with no explanation is the bug this switch answers.
+--   on = the ceiling carries the target (max(hi, target) * (1 + AXIS_PAD)) and
+--   the dotted line sits at its true height. Bars get short; that is the
+--   player's choice and it stays proportional.
+--   No target set -> the switch is HIDDEN, because a switch that appears to act
+--   and does nothing is worse than no switch. The choice lives in
+--   ns.db.goldGraph.showTargetScale, per character, exactly like the axis.
+--
 -- QM-044: inside one bar the segments stack by PURSE -- the biggest on the
 -- baseline, the smallest on top -- and that order is per bar (two bars may
--- stack the same toon in different places). The white ramp is six steps spread
--- .90 .. .10 (.16 apart, so adjacent slots are told apart at slot width), and
--- hovering a bar lists THAT sample's characters: colour chip, name, gold and
--- share of the sample. Chip, segment and detail-row swatch all come from the
--- one resolver (SegColor), never from a second palette table.
+-- stack the same toon in different places).
+--
+-- QM-058: the segment palette is ONE hue -- the live accent -- in five
+-- lightness steps: step 1 (the biggest purse, on the baseline) IS the accent,
+-- each step above it is the same hue mixed evenly toward white. Five
+-- characters stay distinct; a sixth starts the ramp again and a 1px
+-- ground-coloured hairline marks the restart. The mapping is position ->
+-- shade (never a per-character slot), and the tooltip chip, the segment and
+-- the detail-row swatch all come from the one resolver (SegColor), so the name
+-- a player reads is always the colour they see.
+--
+-- QM-060: a transfer between your own characters is not a loss. The bucket's
+-- total already carries the money in transit (Gold.Sample adds it), so the
+-- solid stack is the purses and a hollow CAP sits on top of it for the copper
+-- that has left one purse and not landed in another yet -- accent at alpha .10
+-- with a 1px accent outline, one accent wash plus a 1px top rule when the cap
+-- would be under 4px tall. The footer's account line says the number in words
+-- ("account 21g 77s (incl. 14g 50s in transit)") and the cap's tooltip names the
+-- destination. It is not a character: no segment, no swatch, no legend entry.
 --
 -- CreateFrame is a global, not a frame method.
 
@@ -79,6 +105,10 @@ local W, H = 618, 497                 -- QM-032: the page under the title band +
 local HEAD_H, FOOT_H = 30, 24
 local PAD = 10
 local CHIP_W, CHIP_H, CHIP_GAP = 38, 18, 4
+-- QM-057: the TARGET switch is wider than a range chip -- the word does not fit
+-- 38px at GameFontNormalSmall, and a clipped label on a control is the QM-042
+-- bug class again.
+local TARGET_W = 52
 local AXIS_GAP = 10                  -- QM-040: between the axis pair and the range chips
 local PLOT_L, PLOT_R = 70, 12        -- room for the min / max labels on the left
 local PLOT_TOP = 62                  -- from the window top
@@ -103,6 +133,11 @@ local DASH_ON, DASH_OFF = 2, 3
 local DASH_PITCH = DASH_ON + DASH_OFF
 local DASH_COUNT = math.ceil(PLOT_W / DASH_PITCH)
 local TARGET_FLIP = 12               -- px: closer than this to an edge, the label flips
+-- QM-060: the in-transit cap. Under CAP_MIN_H px an outline is four textures of
+-- noise, so the cap becomes one accent wash plus a 1px rule on its top edge.
+local CAP_MIN_H = 4
+local CAP_FILL_ALPHA = 0.10          -- the outline branch's barely-there fill
+local CAP_SOLID_ALPHA = 0.22         -- the sub-4px branch's wash
 
 GoldGraph.DASH_ON, GoldGraph.DASH_OFF = DASH_ON, DASH_OFF
 GoldGraph.DASH_PITCH = DASH_PITCH
@@ -118,7 +153,12 @@ GoldGraph.FOOT_H = FOOT_H
 GoldGraph.DET_H = DET_H
 GoldGraph.DET_NOTE_H = DET_NOTE_H
 GoldGraph.MIN_BAR_H = MIN_BAR_H
+-- QM-060: the cap's geometry, pinned by the suite (both height branches).
+GoldGraph.CAP_MIN_H = CAP_MIN_H
+GoldGraph.CAP_FILL_ALPHA, GoldGraph.CAP_SOLID_ALPHA = CAP_FILL_ALPHA, CAP_SOLID_ALPHA
 GoldGraph.SLOT_MIN, GoldGraph.SLOT_MAX = SLOT_MIN, SLOT_MAX
+GoldGraph.CHIP_W, GoldGraph.CHIP_GAP = CHIP_W, CHIP_GAP
+GoldGraph.TARGET_W = TARGET_W
 GoldGraph.EMPTY_TEXT = "Not enough history yet - one sample every 15 minutes."
 GoldGraph.EMPTY_NOTE = "History starts now; nothing earlier can be backfilled."
 
@@ -139,6 +179,9 @@ GoldGraph.AXIS_ORDER = { "min", "zero" }
 GoldGraph.AXIS_LABEL = { min = "MIN", zero = "0" }
 GoldGraph.AXIS_PAD = 0.02      -- 2% of headroom above the max and under the min
 GoldGraph.FLAT_PAD = 10000     -- 1 gold of span when the whole series is zero
+-- QM-057: the target switch's key (it is a view switch, not a range: its label
+-- is a word, so it lives outside AXIS_LABEL and its own width applies).
+GoldGraph.TARGET_LABEL = "TARGET"
 
 --- The saved mode. "zero" only when the save says exactly so; anything else
 --- (no key, an older save, a typo) is "min", which is today's look.
@@ -147,6 +190,14 @@ function GoldGraph.Axis()
     local mode = type(cfg) == "table" and cfg.axis or nil
     if mode == "zero" then return "zero" end
     return "min"
+end
+
+--- QM-057: does the scale follow the target? Only an explicit `true` says yes;
+--- no key, an older save or a typo is OFF, which is today's behaviour (bars
+--- readable, target pinned, and the header says it is off chart).
+function GoldGraph.ShowTarget()
+    local cfg = type(ns.db) == "table" and ns.db.goldGraph or nil
+    return type(cfg) == "table" and cfg.showTargetScale == true or false
 end
 
 --- Store the chosen axis and redraw what is on screen. The page is not
@@ -162,6 +213,17 @@ function GoldGraph.SetAxis(mode)
     return true
 end
 
+--- QM-057: store the TARGET switch and redraw in place -- same one path as
+--- SetAxis: no rebuild, no range change, nothing drawn while the page is away.
+function GoldGraph.SetShowTarget(on)
+    if type(ns.db) ~= "table" then return false end
+    local cfg = ns.db.goldGraph
+    if type(cfg) ~= "table" then cfg = {}; ns.db.goldGraph = cfg end
+    cfg.showTargetScale = on and true or false
+    if S.frame and S.frame:IsShown() then GoldGraph.Draw() end
+    return true
+end
+
 --- Floor and ceiling of the y-axis for a series whose lowest and highest
 --- values are `lo` / `hi` (copper), in the chosen mode.
 ---   "min"  floor = lo * 0.98, ceiling = hi * 1.02   (today's look)
@@ -173,7 +235,11 @@ end
 --- when the chart can show it, so the dotted reference line lands inside the
 --- plot. A target more than twice the data maximum is NOT followed (that would
 --- flatten the chart): the data ceiling stays and the line is pinned instead.
-function GoldGraph.Scale(lo, hi, mode, target)
+--- QM-057: `showTarget` (the TARGET switch) overrides that rule and always
+--- carries the target: ceiling = max(hi, target) * (1 + AXIS_PAD), so the line
+--- is drawn at its true height and the bars are short but proportional. The
+--- reader chose it; nothing is clamped and nothing is dropped.
+function GoldGraph.Scale(lo, hi, mode, target, showTarget)
     local axis = (mode == "zero") and "zero" or "min"
     lo, hi = tonumber(lo), tonumber(hi)
     if not lo or not hi then return 0, 0, axis end
@@ -181,8 +247,12 @@ function GoldGraph.Scale(lo, hi, mode, target)
     local floor = (axis == "zero") and 0 or lo * (1 - GoldGraph.AXIS_PAD)
     local ceiling = hi * (1 + GoldGraph.AXIS_PAD)
     target = tonumber(target) or 0
-    if target > 0 and not GoldGraph.TargetPinned(target, hi) then
-        ceiling = math.max(hi, target)
+    if target > 0 then
+        if showTarget then
+            ceiling = math.max(hi, target) * (1 + GoldGraph.AXIS_PAD)
+        elseif not GoldGraph.TargetPinned(target, hi) then
+            ceiling = math.max(hi, target)
+        end
     end
     if ceiling <= floor then ceiling = floor + GoldGraph.FLAT_PAD end
     return floor, ceiling, axis
@@ -220,6 +290,17 @@ function GoldGraph.TargetText(target, pinned)
     return "target " .. ns.Gold.Coin(target) .. (pinned and " ↑" or "")
 end
 
+--- QM-057: the header line that explains a target the scale left behind. It
+--- exists in exactly one state -- a target is set, it is above the ceiling (so
+--- the TARGET switch is off) -- and says where the line went instead of leaving
+--- the reader to wonder. nil in every other state: no target, target in scale,
+--- or the switch on.
+function GoldGraph.TargetNote(target, pinned)
+    target = tonumber(target) or 0
+    if target <= 0 or not pinned then return nil end
+    return "target " .. ns.Gold.Coin(target) .. " - off chart"
+end
+
 --- QM-043: does this bucket stand for a sample at all? A bucket that carries a
 --- numeric total (or a per-character breakdown) is a sample -- even when that
 --- total is 0, which is "I had nothing", not "nothing was recorded". Anything
@@ -237,6 +318,20 @@ function GoldGraph.HasSample(bar)
     return false
 end
 
+--- Where one value sits in px above the plot's baseline, from ONE floor/ceiling
+--- pair (`minH` is the sliver a value on the floor still gets). Heights uses it
+--- for a whole series and QM-060 uses it for the solid part of a bar whose top is
+--- money in transit, so the stack and its cap are measured by the same formula.
+function GoldGraph.HeightOf(value, floor, ceiling, plotH, minH)
+    plotH = tonumber(plotH) or PLOT_H
+    minH = tonumber(minH) or MIN_BAR_H
+    value, floor, ceiling = tonumber(value), tonumber(floor), tonumber(ceiling)
+    if not value or not floor or not ceiling or ceiling <= floor then return minH end
+    local frac = (value - floor) / (ceiling - floor)
+    if frac < 0 then frac = 0 elseif frac > 1 then frac = 1 end
+    return minH + frac * (plotH - minH)
+end
+
 --- Bar heights (px) for `bars` ({ total = copper, ... }) in a plot `plotH`
 --- tall. Every bar's bottom sits on the plot's baseline, which IS the axis
 --- floor the mode chose; its height is its distance from that floor in the
@@ -244,7 +339,7 @@ end
 --- still gets). QM-040: one floor/ceiling pair drives every bar, so switching
 --- MIN <-> 0 changes the whole plot and nothing else.
 --- Returns heights, lo, hi, floor, ceiling, mode.
-function GoldGraph.Heights(bars, plotH, minH, mode, target)
+function GoldGraph.Heights(bars, plotH, minH, mode, target, showTarget)
     local out = {}
     plotH = tonumber(plotH) or PLOT_H
     minH = tonumber(minH) or MIN_BAR_H
@@ -262,16 +357,14 @@ function GoldGraph.Heights(bars, plotH, minH, mode, target)
         end
     end
     if not lo then return out, 0, 0, 0, 0, "min" end
-    local floor, ceiling, axis = GoldGraph.Scale(lo, hi, mode, target)
-    local span = ceiling - floor      -- > 0 by construction (Scale's FLAT_PAD)
+    local floor, ceiling, axis = GoldGraph.Scale(lo, hi, mode, target, showTarget)
     for i, b in ipairs(bars) do
         if not GoldGraph.HasSample(b) then
             out[i] = 0                -- QM-043: no sample, no bar -- just the tick
         else
-            local v = tonumber(b.total) or 0
-            local frac = (v - floor) / span
-            if frac < 0 then frac = 0 elseif frac > 1 then frac = 1 end
-            out[i] = minH + frac * (plotH - minH)
+            -- one formula for the whole file (QM-060 reuses it for a bar's solid
+            -- part, so the stack and its cap can never be measured differently)
+            out[i] = GoldGraph.HeightOf(tonumber(b.total) or 0, floor, ceiling, plotH, minH)
         end
     end
     return out, lo, hi, floor, ceiling, axis
@@ -291,6 +384,35 @@ function GoldGraph.TipText(bar)
     return line, more
 end
 
+--- QM-060: the cap's one line -- "in transit · 14g 50s → Amelia Bankerson". The
+--- destination is named only when the ledger's open set is exactly this
+--- bucket's amount: an older bucket keeps the bare number rather than borrowing
+--- today's names. nil when the bucket carries nothing in transit.
+function GoldGraph.TransitText(bar)
+    if type(bar) ~= "table" then return nil end
+    local transit = tonumber(bar.inTransit) or 0
+    -- a settled transfer is not in transit any more (see Paint): the tooltip
+    -- follows the same clip, so the line never outlives the cap
+    local live = 0
+    if type(ns.Gold.InTransit) == "function" then
+        local okT, v = pcall(ns.Gold.InTransit)
+        if okT then live = math.max(0, math.floor(tonumber(v) or 0)) end
+    end
+    if transit > live then transit = live end
+    if transit <= 0 then return nil end
+    local names, total
+    local transfers = ns.Transfers
+    if type(transfers) == "table" and type(transfers.Destinations) == "function" then
+        local ok, list, sum = pcall(transfers.Destinations)
+        if ok then names, total = list, tonumber(sum) end
+    end
+    local tail = ""
+    if type(names) == "table" and #names > 0 and total == transit then
+        tail = " → " .. table.concat(names, ", ")
+    end
+    return ("in transit · %s%s"):format(ns.Gold.Coin(transit), tail)
+end
+
 --- The footer: "min X · max Y · avg Z · N samples".
 function GoldGraph.FooterText(stats)
     stats = stats or {}
@@ -302,17 +424,43 @@ function GoldGraph.FooterText(stats)
 end
 
 -- ------------------------------------------------- QM-039: the stacked bars
+-- ------------------------------------- QM-058: the accent ramp
 
---- The fixed white-alpha steps a character's segment wears. A fixed step per
---- slot (assigned alphabetically, see Slots), so the same toon is the same
---- shade on every redraw. The accent -- not a step -- marks the toon you are on.
---- QM-044: the old ramp {.55,.42,.30,.20,.14,.10} put four of its six steps in
---- the dark end, so neighbouring bars were indistinguishable at slot width.
---- Six steps spread evenly from .90 to .10: RULE -- adjacent slots must differ
---- by at least MIN_STEP_DELTA alpha (six slots wrap; slot 1 is the brightest,
---- slot 6 the dimmest), so a redraw can never move a toon's shade.
-GoldGraph.MIN_STEP_DELTA = 0.15
-GoldGraph.PALETTE = { 0.90, 0.74, 0.58, 0.42, 0.26, 0.10 }
+--- WCAG relative luminance of a colour ({ r, g, b } in 0..1). The ramp's
+--- spacing is stated in this measure, so it is derived here once instead of
+--- eyeballed from hex values.
+function GoldGraph.RelLum(col)
+    local function ch(v)
+        v = tonumber(v) or 0
+        if v <= 0 then return 0 end
+        if v <= 0.04045 then return v / 12.92 end
+        return ((v + 0.055) / 1.055) ^ 2.4
+    end
+    return 0.2126 * ch(col and col[1]) + 0.7152 * ch(col and col[2]) + 0.0722 * ch(col and col[3])
+end
+
+--- How much BRIGHTER `b` is than `a`, as a fraction (WCAG's contrast ratio
+--- minus 1). QM-058's rule is "12% relative luminance", and this is that
+--- number: adjacent ramp steps must answer >= RAMP_MIN_LUM here.
+function GoldGraph.RelLumGap(a, b)
+    return (GoldGraph.RelLum(b) + 0.05) / (GoldGraph.RelLum(a) + 0.05) - 1
+end
+
+--- QM-058: ONE hue, five lightness steps. Step 1 is the accent itself; each
+--- step above it mixes the same fraction of white into every channel, which
+--- lifts the lightness and leaves the hue exactly where it was (all three
+--- channels move the same fraction of their own distance to white, so the
+--- channel ratios that define the hue do not move).
+--- The fractions clear the >= 12% relative-luminance rule at every neighbour
+--- (measured with RelLumGap) and the palest step is still a colour on the
+--- warm-black ground, never a white smudge.
+GoldGraph.RAMP_STEPS = 5
+GoldGraph.RAMP_TINT = { 0.00, 0.20, 0.38, 0.54, 0.68 }
+GoldGraph.RAMP_MIN_LUM = 0.12
+--- The "no breakdown known" band (a sample written before QM-039, and a
+--- sample whose purses sum to zero): white, NOT a ramp step, so it can never
+--- be mistaken for a character's share.
+GoldGraph.NEUTRAL_ALPHA = 0.58
 
 --- One step of the skin's white ramp (Skin.TextAlpha), with the fallback the
 --- skin itself uses when EllesmereUI is not there. "primary" is the accent's
@@ -341,41 +489,75 @@ local function AccentRGB()
     return C.accent
 end
 
---- Stable colour slots: every character the caller hands over, alphabetically,
---- one palette step each, wrapping after six. Returns name -> slot (1..6).
-function GoldGraph.Slots(names)
-    local slots, order = {}, {}
-    for _, name in ipairs(names or {}) do
-        if type(name) == "string" and name ~= "" then order[#order + 1] = name end
+--- QM-058: the live accent token, alpha included. Skin.T.accent is rewritten
+--- IN PLACE by Skin.Derive (QM-035), so reading it per draw is what makes a
+--- theme change repaint the bars; AccentRGB covers a load with no skin layer.
+local function LiveAccent()
+    local skin = ns.Skin
+    local t = type(skin) == "table" and type(skin.T) == "table" and skin.T.accent
+    if type(t) == "table" and type(t[1]) == "number" then
+        return { t[1], t[2], t[3], tonumber(t[4]) or 1 }
     end
-    table.sort(order, function(a, b)
-        local la, lb = a:lower(), b:lower()
-        if la == lb then return a < b end
-        return la < lb
-    end)
-    local steps = #GoldGraph.PALETTE
-    for i, name in ipairs(order) do slots[name] = (i - 1) % steps + 1 end
-    return slots
+    return AccentRGB()
 end
 
---- Colour and alpha of one segment (and of its detail-row swatch).
----   name == nil  -> a sample written before QM-039: one neutral band (the
----                   middle palette step, so it reads as "no breakdown known").
----   the toon you are on -> the accent, at the primary text alpha.
----   anyone else  -> their palette step on white.
---- A toon whose last-seen epoch is older than the chart window (`span`; false
---- for "all") draws at HALF its assigned alpha: the band is still there, it is
---- just cold. Returns col, alpha.
-function GoldGraph.SegColor(name, slots, me, seenAt, now, span)
-    if name == nil then return C.text, GoldGraph.PALETTE[3] end
-    local slot = type(slots) == "table" and slots[name] or 1
-    local col, alpha = C.text, GoldGraph.PALETTE[(slot - 1) % #GoldGraph.PALETTE + 1] or 1
-    if type(me) == "string" and me ~= "" and ns.SameToon(name, me) then
-        col, alpha = AccentRGB(), TextAlpha("primary")
+--- Mix `t` (0..1) of white into a colour, keeping its alpha. The one
+--- operation the whole ramp is built from.
+function GoldGraph.TintCol(accent, t)
+    accent = type(accent) == "table" and accent or C.accent
+    t = tonumber(t) or 0
+    if t < 0 then t = 0 elseif t > 1 then t = 1 end
+    local r, g, b = tonumber(accent[1]) or 0, tonumber(accent[2]) or 0, tonumber(accent[3]) or 0
+    local a = tonumber(accent[4]) or 1
+    return { r + (1 - r) * t, g + (1 - g) * t, b + (1 - b) * t, a }
+end
+
+--- The ramp step a segment at `index` in a stack wears. The stack is purse
+--- order, so the mapping really is "position -> shade"; past five characters
+--- the ramp starts again ((index - 1) % 5 + 1).
+function GoldGraph.RampStep(index)
+    local i = math.floor(tonumber(index) or 1)
+    if i < 1 then i = 1 end
+    return (i - 1) % GoldGraph.RAMP_STEPS + 1
+end
+
+--- True where a bar's stack RESTARTS the ramp (segment 6, 11, ...): the one
+--- place a band needs the 1px ground hairline, because above it sits the same
+--- shade the baseline wears.
+function GoldGraph.RampRestart(index)
+    local i = math.floor(tonumber(index) or 0)
+    return i > GoldGraph.RAMP_STEPS and ((i - 1) % GoldGraph.RAMP_STEPS) == 0
+end
+
+--- The five colours the ramp wears RIGHT NOW, derived from the live accent on
+--- every call -- nothing is cached at build, so Skin:RefreshTheme repaints the
+--- bars with no rebuild.
+function GoldGraph.SegRamp()
+    local accent = LiveAccent()
+    local out = {}
+    for i = 1, GoldGraph.RAMP_STEPS do
+        out[i] = GoldGraph.TintCol(accent, GoldGraph.RAMP_TINT[i] or 0)
     end
+    return out
+end
+
+--- Colour and alpha of the segment at `index` (1 = the largest purse, on the
+--- baseline) and of the tooltip chip that names it. `index` is the segment's
+--- POSITION in its stack, never a per-character slot: the shade says how big
+--- this purse is in THIS sample, which is exactly what the stack shows.
+---   index == nil -> a sample written before QM-039 (no breakdown): one
+---                   neutral white band, not a ramp step.
+--- A toon whose last-seen epoch is older than the chart window (`span`; false
+--- for "all") draws at HALF its alpha: the band is still there, it is just
+--- cold. Returns col, alpha.
+function GoldGraph.SegColor(index, seenAt, now, span)
+    if index == nil then return C.text, GoldGraph.NEUTRAL_ALPHA end
+    local col = GoldGraph.SegRamp()[GoldGraph.RampStep(index)]
+    local alpha = type(col[4]) == "number" and col[4] or 1
     if span and seenAt and now and (now - seenAt) > span then alpha = alpha / 2 end
     return col, alpha
 end
+
 
 --- One bar's stack: one segment per character, bottom-up, ordered by PURSE --
 --- the biggest on the baseline and the smallest on top (QM-044; equal purses
@@ -437,9 +619,10 @@ function GoldGraph.Stack(bar, barH)
 end
 
 --- The rows a bar's tooltip lists: one per character of THAT sample, richest
---- first, each carrying the colour `SegColor` gives its own segment (same slot
---- map, same seen ledger, same window, so a cold toon is cold in both), its
---- copper and its share OF THE SAMPLE. `you` flags the logged-in character.
+--- first, each carrying the colour `SegColor` gives its own segment (the same
+--- position -> ramp step the bar drew, so a chip can never name a colour the
+--- bar does not wear), its copper and its share OF THE SAMPLE. `you` flags the
+--- logged-in character.
 --- A sample with no breakdown (history before QM-039) has no rows.
 function GoldGraph.TipRows(bar, model)
     model = type(model) == "table" and model or {}
@@ -459,11 +642,12 @@ function GoldGraph.TipRows(bar, model)
         if a.copper == b.copper then return a.name < b.name end
         return a.copper > b.copper
     end)
-    for _, row in ipairs(rows) do
+    for i, row in ipairs(rows) do
         row.share = total > 0 and (row.copper / total * 100) or 0
         row.you = type(me) == "string" and me ~= "" and ns.SameToon(row.name, me) or false
-        row.col, row.alpha = GoldGraph.SegColor(row.name, model.slots, me,
-            at[row.name], model.now, model.span)
+        -- QM-058: the colour is the row's POSITION, which is the segment's
+        -- position -- a re-sort moves both together.
+        row.col, row.alpha = GoldGraph.SegColor(i, at[row.name], model.now, model.span)
     end
     return rows
 end
@@ -508,8 +692,16 @@ end
 function GoldGraph.SummaryText(model, total)
     model = model or {}
     local n = tonumber(type(model.stats) == "table" and model.stats.count) or 0
+    -- QM-060: the account number is the purses PLUS the money in transit, and
+    -- the addition is spelled out instead of folded in -- the rows above stay
+    -- each character's own purse, so the difference has to be readable.
+    local transit = tonumber(model.inTransit) or 0
+    local money = ns.Gold.Coin((tonumber(total) or 0) + transit)
+    if transit > 0 then
+        money = ("%s (incl. %s in transit)"):format(money, ns.Gold.Coin(transit))
+    end
     return ("account %s · %d sample%s · %s · as of Syndicator"):format(
-        ns.Gold.Coin(total or 0), n, n == 1 and "" or "s", tostring(model.range or "all"))
+        money, n, n == 1 and "" or "s", tostring(model.range or "all"))
 end
 
 -- QM-046: the footnote says what is now true. There is no "last-known" age any
@@ -537,6 +729,10 @@ function GoldGraph.Model(range, now)
     local rows, stats = ns.Gold.History(range, now)
     local bars = ns.Gold.Bucket(rows, MAX_BARS)
     local axis = GoldGraph.Axis()
+    -- QM-057: the TARGET switch, read from the same per-character db every
+    -- draw (no cached copy), so a range click, a theme refresh or a reopen all
+    -- see the same choice.
+    local showScale = GoldGraph.ShowTarget()
     -- QM-048: the saved target (0 = off). It goes into the SAME Scale the bars
     -- use, so the line and the bars can never disagree about where a value is.
     local target = 0
@@ -544,8 +740,13 @@ function GoldGraph.Model(range, now)
         local okT, v = pcall(ns.Gold.Target)
         if okT and tonumber(v) then target = math.max(0, math.floor(tonumber(v))) end
     end
-    local heights, lo, hi, floor, ceiling = GoldGraph.Heights(bars, PLOT_H, MIN_BAR_H, axis, target)
-    local pinned = target > 0 and GoldGraph.TargetPinned(target, hi) or false
+    local heights, lo, hi, floor, ceiling = GoldGraph.Heights(bars, PLOT_H, MIN_BAR_H, axis, target, showScale)
+    -- QM-057: the switch decides which rule runs. With it on, the ceiling
+    -- already carries the target, so nothing is pinned: the line is at its true
+    -- height. With it off, a target past 2x the data stays pinned AND the header
+    -- says "off chart" (TargetNote) -- the two answers to the same question.
+    local pinned = false
+    if target > 0 and not showScale then pinned = GoldGraph.TargetPinned(target, hi) end
     local targetY
     if target > 0 then
         targetY = GoldGraph.TargetY(target, floor, ceiling, PLOT_H, MIN_BAR_H, pinned)
@@ -558,38 +759,36 @@ function GoldGraph.Model(range, now)
         local ok, got = pcall(ns.Gold.Snapshot)
         if ok and type(got) == "table" then snap = got end
     end
-    -- the alphabetical union of every toon the chart can meet (the snapshot's
-    -- characters and every name a recorded sample still carries): that is the
-    -- slot source, so a toon keeps its shade between redraws. QM-050: the
-    -- characters are the whole set -- no synthetic name joins them.
-    local names, seen = {}, {}
-    local function add(name)
-        if type(name) ~= "string" or name == "" or seen[name] then return end
-        seen[name] = true
-        names[#names + 1] = name
+    -- QM-058: no alphabetical slot map any more. A segment's colour is its
+    -- POSITION in the stack (purse order), resolved per draw by SegColor from
+    -- the live accent -- so a theme change repaints without a rebuild and the
+    -- chart never keeps a stale palette.
+    -- QM-060: money the account has mailed to itself and not collected. The
+    -- header number and the details summary carry it; the per-character rows do
+    -- not (each purse is still exactly what the source says).
+    local inTransit = 0
+    if type(ns.Gold.InTransit) == "function" then
+        local okT, v = pcall(ns.Gold.InTransit)
+        if okT then inTransit = math.max(0, math.floor(tonumber(v) or 0)) end
     end
-    for _, row in ipairs(type(snap.rows) == "table" and snap.rows or {}) do add(row.name) end
-    for _, bar in ipairs(bars) do
-        if type(bar.per) == "table" then
-            for name in pairs(bar.per) do add(name) end
-        end
-    end
-    table.sort(names, function(a, b)
-        local la, lb = a:lower(), b:lower()
-        if la == lb then return a < b end
-        return la < lb
-    end)
-    local slots = GoldGraph.Slots(names)
     return {
         range = range, rows = rows, stats = stats, bars = bars, heights = heights,
         lo = lo, hi = hi, floor = floor, ceiling = ceiling, axis = axis,
         -- QM-048: the reference line (nil = the feature is off)
         target = target > 0 and target or nil,
         targetPinned = pinned, targetY = targetY,
+        -- QM-057: the switch in force and whether the line it explains is off
+        -- the chart (the header note's one condition).
+        showTarget = (showScale and target > 0) or false,
+        targetOffChart = pinned,
         empty = stats.count < 2,
         now = now, span = ns.Gold.RANGES[range], at = {},
-        ledger = snap.per, names = names, slots = slots,
-        snapshot = snap, off = not snap.ok, total = tonumber(snap.total) or 0,
+        -- QM-060: `total` is the account as a reader understands it (purses plus
+        -- transit); `known` is the purses alone, exactly what Gold.Snapshot said.
+        snapshot = snap, off = not snap.ok,
+        known = tonumber(snap.total) or 0,
+        inTransit = inTransit,
+        total = (tonumber(snap.total) or 0) + inTransit,
     }
 end
 
@@ -676,12 +875,15 @@ end
 --- The hit frame for bar slot `i` (made once, reused) plus its segment pool.
 --- QM-039: a bar is a STACK -- one texture per character -- so the pool grows
 --- as new toons appear and shrinks by hiding, never by destroying.
+--- QM-058: the frame is NAMED ("FacteurGoldBar<i>") so the theme audit
+--- (tools/harness/euitheme.lua [2]) can name the accent-painted baseline band
+--- instead of calling it a stray; `hair` is the 1px separator pool.
 local function BarAt(i)
     local b = S.bars[i]
     if b then return b end
-    local hit = CreateFrame("Frame", nil, S.plot)
+    local hit = CreateFrame("Frame", "FacteurGoldBar" .. i, S.plot)
     hit:EnableMouse(true)
-    b = { hit = hit, segs = {}, paint = {} }
+    b = { hit = hit, segs = {}, paint = {}, hair = {} }
     hit:SetScript("OnEnter", function(self)
         -- QM-043: a no-sample bucket is a tick, not a sample -- there is no time
         -- to stamp and no breakdown to list, so it says nothing.
@@ -707,6 +909,13 @@ local function BarAt(i)
         end
         if more then
             GameTooltip:AddLine(more, 0.6, 0.6, 0.65)
+            n = n + 1
+        end
+        -- QM-060: the cap explains itself on the same hover, with NO swatch: it
+        -- is money on its way, not a character with a share.
+        local transitLine = GoldGraph.TransitText(self.__bar)
+        if transitLine then
+            GameTooltip:AddLine(transitLine, 1, 1, 1)
             n = n + 1
         end
         -- QM-044: one line per character OF THIS SAMPLE -- chip, name, gold,
@@ -743,6 +952,72 @@ local function SegAt(b, k)
     return tex
 end
 
+--- QM-060: the in-transit cap's own frame inside bar `b`, made once and reused.
+--- A frame rather than a loose pile of textures because the outline is the
+--- file's existing border idiom -- Skin("Border", cap, ...), the same helper the
+--- axis chips use -- and that helper hangs four 1px edges on a target. It never
+--- takes the mouse (no EnableMouse), so a bar's own hover still owns the slot.
+local function CapAt(b)
+    local cap = b.cap
+    if cap then return cap end
+    local frame = CreateFrame("Frame", nil, b.hit)
+    cap = {
+        frame = frame,
+        fill = Solid(frame, "ARTWORK", 0, C.accent),
+        rule = Solid(frame, "OVERLAY", 1, C.accent),
+    }
+    cap.edges = Skin("Border", frame, C.accent, 1)
+    if type(cap.edges) ~= "table" then cap.edges = nil end
+    b.cap = cap
+    return cap
+end
+
+local function HideCap(b)
+    local cap = b.cap
+    if cap and cap.frame then cap.frame:Hide() end
+end
+
+--- Draw the cap over bar `b` from `y` (the top of the solid stack) `height` px
+--- tall, in the live accent (SegRamp()[1] IS the accent, at its own alpha).
+--- Two shapes, one meaning:
+---   height >= CAP_MIN_H  a hollow box: accent wash at .10 + the 1px outline
+---   height <  CAP_MIN_H  four edges at 1px are noise, so: accent wash at .22
+---                        and a single 1px accent rule along the top edge.
+--- Returns true when something was drawn.
+local function DrawCap(b, y, height, slot)
+    if not b or not (height and height > 0) then return false end
+    local cap = CapAt(b)
+    local frame = cap.frame
+    frame:ClearAllPoints()
+    frame:SetPoint("BOTTOMLEFT", b.hit, "BOTTOMLEFT", 0, y)
+    frame:SetSize(math.max(1, slot - 1), height)
+    local accent = GoldGraph.SegRamp()[1]
+    local solid = height < CAP_MIN_H
+    ns.PaintTex(cap.fill, accent, solid and CAP_SOLID_ALPHA or CAP_FILL_ALPHA)
+    if solid then
+        if cap.edges then
+            for _, edge in ipairs(cap.edges) do edge:Hide() end
+        end
+        cap.rule:ClearAllPoints()
+        cap.rule:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+        cap.rule:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
+        cap.rule:SetHeight(1)
+        ns.PaintTex(cap.rule, accent, accent[4] or 1)
+        cap.rule:Show()
+    else
+        cap.rule:Hide()
+        if cap.edges then
+            for _, edge in ipairs(cap.edges) do
+                ns.PaintTex(edge, accent, accent[4] or 1)
+                edge:Show()
+            end
+        end
+    end
+    frame:Show()
+    return true
+end
+GoldGraph.DrawCap = DrawCap
+
 --- QM-039: the details section -- one row per character (swatch · name · gold ·
 --- share of the account · provenance), then the summary line and the footnote.
 --- Reads the SAME model the bars do, so the swatch and the band are one colour.
@@ -763,7 +1038,6 @@ local function DrawDetails(model)
         return
     end
     local rows, total = GoldGraph.DetailRows(model)
-    local me = (ns.PlayerName and ns.PlayerName()) or ""
     S.detSummary:SetText(GoldGraph.SummaryText(model, total))
     S.detSummary:Show()
     S.detNote:Show()
@@ -777,7 +1051,9 @@ local function DrawDetails(model)
         if not r then break end
         if i <= shown then
             local row = rows[i]
-            local col, alpha = GoldGraph.SegColor(row.name, model.slots, me, nil, model.now, model.span)
+            -- QM-058: the swatch answers the row's POSITION in the ranking,
+            -- the same rule the bar segments and their chips follow.
+            local col, alpha = GoldGraph.SegColor(i, nil, model.now, model.span)
             ns.PaintTex(r.swatch, col, alpha)
             r.swatch:Show()
             r.name:SetText(row.name)
@@ -865,6 +1141,7 @@ local function Paint(model)
     local bars = model.bars
     local n = #bars
     S.draws = S.draws + 1
+    S.caps = 0
     S.model = model
 
     -- QM-048: the reference line draws before the branches below, so the empty,
@@ -892,6 +1169,30 @@ local function Paint(model)
         if chip then
             Skin("ChipActive", chip, mode == model.axis)
             Tint(chip.label, mode == model.axis and C.text or C.textMuted)
+        end
+    end
+    -- QM-057: the TARGET switch. It is shown only when there is something to
+    -- scale TO and a chart to scale (a target and a drawn plot): with no target
+    -- it would be a switch that appears to act and does not, and over the empty
+    -- or no-source message it would act on nothing.
+    local targetChip = S.targetChip
+    local chartable = (not model.off) and (not model.empty) and tonumber(model.target) ~= nil
+    if targetChip then
+        targetChip:SetShown(chartable and true or false)
+        if chartable then
+            Skin("ChipActive", targetChip, model.showTarget == true)
+            Tint(targetChip.label, model.showTarget and C.text or C.textMuted)
+        end
+    end
+    -- QM-057: and the header says where a target the scale left behind went.
+    local note = S.targetNote
+    if note then
+        local text = chartable and GoldGraph.TargetNote(model.target, model.targetOffChart) or nil
+        if text then
+            note:SetText(text)
+            note:Show()
+        else
+            note:Hide()
         end
     end
 
@@ -926,12 +1227,11 @@ local function Paint(model)
     -- padded floor (2% under the series minimum) in gold.
     S.minFS:SetText(model.floor == 0 and "0" or ns.Gold.Coin(model.floor, true))
 
-    local me = (ns.PlayerName and ns.PlayerName()) or ""
     local slot = math.max(SLOT_MIN, math.min(SLOT_MAX, math.floor(PLOT_W / n)))
     -- QM-043: the one white step the no-sample tick wears. "section" is the
     -- skin's dimmest text step (.41) and it still reads on the plot ground;
-    -- the zero-sample sliver below it is the neutral BAR step (the middle of
-    -- the QM-044 ramp), so a dash (nothing recorded) and a sliver (0g
+    -- the zero-sample sliver below it is the neutral band (GoldGraph.NEUTRAL_ALPHA),
+    -- so a dash (nothing recorded) and a sliver (0g
     -- recorded) are never the same mark.
     local gapAlpha = TextAlpha("section")
     for i = 1, n do
@@ -947,14 +1247,37 @@ local function Paint(model)
         -- how the player reported it). A sample whose total is 0 is a different
         -- thing: it keeps its MIN_BAR_H sliver (GoldGraph.Stack, neutral step).
         local gap = not GoldGraph.HasSample(bars[i])
-        -- QM-039: the bar is a stack, bottom-up, one band per character
-        local segs = gap and {} or GoldGraph.Stack(bars[i], h)
+        -- QM-060: a bucket that carries an open transfer has its height in two
+        -- parts: the solid stack is the purses (exactly what Stack draws) and
+        -- the cap above it is the money in transit, so stack + cap = the
+        -- bucket's total and the scale (built from that total) already carries
+        -- both -- the cap can never clip at the ceiling.
+        -- The cap is clipped by what the ledger holds NOW: once the destination's
+        -- purse has been read and covers the transfer, the money is no longer on
+        -- its way and no bucket keeps a ghost cap -- that bucket draws exactly as
+        -- it did before this card.
+        local rowTransit = tonumber(bars[i] and bars[i].inTransit) or 0
+        local transit = rowTransit
+        local live = tonumber(model.inTransit) or 0
+        if transit > live then transit = live end
+        local solidH = h
+        if transit > 0 and not gap then
+            local known = tonumber(bars[i].known)
+            if not known then known = (tonumber(bars[i].total) or 0) - transit end
+            solidH = GoldGraph.HeightOf(known, model.floor, model.ceiling, PLOT_H, MIN_BAR_H)
+            if solidH > h then solidH = h elseif solidH < 0 then solidH = 0 end
+        end
+        -- QM-058: the bar is a stack, bottom-up, one band per character; the
+        -- band's colour is its POSITION in that stack (1 = the accent).
+        local segs = gap and {} or GoldGraph.Stack(bars[i], solidH)
         local paint = {}
         for k, seg in ipairs(segs) do
             local tex = SegAt(b, k)
             if (seg.h or 0) > 0 then
                 local at = type(model.at) == "table" and model.at[seg.name] or nil
-                local col, alpha = GoldGraph.SegColor(seg.name, model.slots, me, at, model.now, model.span)
+                -- a sample with no breakdown (nil name) is the NEUTRAL band, not
+                -- a ramp step: SegColor answers white for a nil index.
+                local col, alpha = GoldGraph.SegColor(seg.name ~= nil and k or nil, at, model.now, model.span)
                 tex:ClearAllPoints()
                 -- QM-043: a bar never leaves its own hit frame (its slot) and is
                 -- never wider than it -- one slot per bucket, a gap is a gap.
@@ -973,6 +1296,36 @@ local function Paint(model)
             b.segs[k]:Hide()
             paint[k] = { tex = b.segs[k], shown = false }
         end
+        -- QM-058: past five characters the ramp restarts, and the band at the
+        -- restart wears the same shade as the baseline one. A 1px hairline in
+        -- the page's own ground colour marks that seam, so two bands a reader
+        -- would call "the same blue" are never read as one. Drawn at the
+        -- segment's base, full slot width minus the gutter, and not part of
+        -- `paint` -- a hover must not whiten the separator.
+        local hairShown = 0
+        for k, seg in ipairs(segs) do
+            if (seg.h or 0) > 0 and GoldGraph.RampRestart(k) then
+                hairShown = hairShown + 1
+                local tex = b.hair[hairShown]
+                if not tex then
+                    tex = Solid(hit, "ARTWORK", 1, C.bg)
+                    b.hair[hairShown] = tex
+                end
+                tex:ClearAllPoints()
+                tex:SetPoint("BOTTOMLEFT", hit, "BOTTOMLEFT", 0, math.floor(seg.y))
+                tex:SetSize(math.max(1, slot - 1), 1)
+                ns.PaintTex(tex, C.bg, 1)
+                tex:Show()
+            end
+        end
+        for k = hairShown + 1, #b.hair do b.hair[k]:Hide() end
+        -- QM-060: the cap over the solid stack. Only a bucket that carries an
+        -- open transfer gets one; every other bucket is drawn exactly as before.
+        local capShown = false
+        if not gap and transit > 0 and (h - solidH) > 0 then
+            capShown = DrawCap(b, solidH, h - solidH, slot)
+        end
+        if not capShown then HideCap(b) else S.caps = S.caps + 1 end
         if gap then
             -- QM-043 no-sample: a 2px tick on the baseline, the full slot width
             -- minus the 1px gutter, in the .41 white step. It is a MARK, not a
@@ -1015,10 +1368,11 @@ end
 --- One chip: a square button with its own label. `onClick` defaults to picking
 --- that range; `idleCol` is the outline it wears when it is not the one in
 --- force (QM-040: the axis chips use the control border, white .30, so they
---- read as a view switch next to the range chips).
-local function MakeChip(parent, key, x, onClick, idleCol)
+--- read as a view switch next to the range chips). QM-057: `width` is only for
+--- a label longer than a range key (the TARGET switch).
+local function MakeChip(parent, key, x, onClick, idleCol, width)
     local chip = CreateFrame("Button", nil, parent)
-    chip:SetSize(CHIP_W, CHIP_H)
+    chip:SetSize(width or CHIP_W, CHIP_H)
     chip:SetPoint("TOPRIGHT", parent, "TOPRIGHT", x, -(HEAD_H + 6))
     local bg = Solid(chip, "BACKGROUND", -2, C.panelAlt)
     bg:SetAllPoints(chip)
@@ -1079,6 +1433,30 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
             -(axBase + (#GoldGraph.AXIS_ORDER - j) * (CHIP_W + CHIP_GAP)),
             function() GoldGraph.SetAxis(mode) end, C.borderControl)
     end
+    -- QM-057: the TARGET switch, left of the axis pair -- one more view switch
+    -- in the same language (square, control border idle, accent box when on),
+    -- only wider because the word is longer. Hidden until a target is set: a
+    -- switch that cannot change anything must not look like it can.
+    local targetChip = MakeChip(f, GoldGraph.TARGET_LABEL,
+        -(axBase + #GoldGraph.AXIS_ORDER * (CHIP_W + CHIP_GAP)),
+        function() GoldGraph.SetShowTarget(not GoldGraph.ShowTarget()) end,
+        C.borderControl, TARGET_W)
+    S.targetChip = targetChip
+    targetChip:Hide()
+    -- the note that explains an off-chart target, right-aligned against the
+    -- switch so "[target 90g - off chart] [TARGET] [MIN][0]" reads as one
+    -- cluster. Explicit height + MIDDLE (a width with no height is the QM-042
+    -- clip pattern); never wraps -- it is one short line.
+    local targetNote = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
+    targetNote:SetPoint("RIGHT", targetChip, "LEFT", -8, 0)
+    targetNote:SetWidth(240)
+    targetNote:SetHeight(12)
+    targetNote:SetJustifyH("RIGHT")
+    targetNote:SetJustifyV("MIDDLE")
+    targetNote:SetWordWrap(false)
+    Tint(targetNote, C.textMuted)
+    targetNote:Hide()
+    S.targetNote = targetNote
     local caption = ns.FontString(f, nil, "OVERLAY", "GameFontNormalSmall")
     caption:SetPoint("TOPLEFT", f, "TOPLEFT", PAD, -(HEAD_H + 9))
     caption:SetText("account total")
@@ -1251,6 +1629,17 @@ function GoldGraph.Info()
         targetY = S.model and S.model.targetY,
         dashes = S.dashes and #S.dashes or 0,
         dashShown = S.dashShown or 0,
+        -- QM-057: the TARGET switch as the last draw saw it -- the saved
+        -- choice, whether the control is on screen at all (no target = hidden),
+        -- and whether the header is carrying the "off chart" note.
+        showTarget = GoldGraph.ShowTarget(),
+        targetSwitch = S.targetChip ~= nil and S.targetChip:IsShown() or false,
+        targetOffChart = S.model and S.model.targetOffChart or false,
+        -- QM-060: money in transit as the last draw saw it -- the copper, the
+        -- purses it sits on top of, and how many caps the plot actually drew.
+        inTransit = S.model and S.model.inTransit or 0,
+        known = S.model and S.model.known,
+        caps = S.caps or 0,
     }
 end
 
@@ -1271,10 +1660,54 @@ GoldGraph.boot = boot
 boot:RegisterEvent("PLAYER_LOGIN")
 boot:RegisterEvent("PLAYER_MONEY")
 pcall(boot.RegisterEvent, boot, "PLAYER_REGEN_ENABLED")
+-- QM-060: the transfer ledger's witnesses. All three exist on 16001
+-- (wow_api_event_search, flavor forever) and they ride THIS frame -- the gold
+-- module's own boot frame, made at file load -- so the addon creates no second
+-- frame and UI/Main.lua keeps its clean diff.
+pcall(boot.RegisterEvent, boot, "MAIL_SEND_SUCCESS")
+pcall(boot.RegisterEvent, boot, "MAIL_SEND_INFO_UPDATE")
+pcall(boot.RegisterEvent, boot, "MAIL_SHOW")
+pcall(boot.RegisterEvent, boot, "MAIL_CLOSED")
+
+--- QM-060: remember the send page's money before the client resets it.
+local function StashTransfer()
+    local transfers = ns.Transfers
+    if type(transfers) == "table" and type(transfers.Stash) == "function" then
+        pcall(transfers.Stash)
+    end
+end
+GoldGraph.StashTransfer = StashTransfer
 -- QM-046: PLAYER_LOGOUT is NOT registered any more. It was there only to write
 -- this character's purse into QM's ledger, and QM keeps no purse at all: the
 -- next login reads Syndicator's record plus the live purse instead.
 boot:SetScript("OnEvent", function(_, event)
+    -- QM-060: the mailbox is where a transfer is born. MAIL_SEND_INFO_UPDATE and
+    -- the Send button's own click are the last moments the amount is readable;
+    -- MAIL_SEND_SUCCESS is the event that says the money left the purse.
+    if event == "MAIL_SEND_INFO_UPDATE" or event == "MAIL_CLOSED" then
+        StashTransfer()
+        return
+    end
+    if event == "MAIL_SHOW" then
+        local transfers = ns.Transfers
+        if type(transfers) == "table" and type(transfers.Arm) == "function" then
+            pcall(transfers.Arm)
+        end
+        StashTransfer()
+        return
+    end
+    if event == "MAIL_SEND_SUCCESS" then
+        local transfers = ns.Transfers
+        if type(transfers) == "table" and type(transfers.Capture) == "function" then
+            pcall(transfers.Capture)
+            -- QM-060: PLAYER_MONEY and this event race. If the purse sample landed
+            -- first it wrote the drop with no transit -- the fake cliff the player
+            -- reported. Rewrite that row in place now that the ledger knows.
+            if type(ns.Gold.Refresh) == "function" then pcall(ns.Gold.Refresh) end
+        end
+        if S.frame and S.frame:IsShown() then pcall(GoldGraph.Draw) end
+        return
+    end
     if event == "PLAYER_REGEN_ENABLED" then
         -- a sample the fight refused is taken now, not lost
         if ns.Gold.pendingCombat and not InCombat() then GoldGraph.Take() end
@@ -1307,9 +1740,10 @@ end
 GoldGraph.HookSlash = HookSlash
 HookSlash()
 
--- QM-035/039: the accent is read at draw time (GoldGraph.SegColor), so a live
--- accent change needs one redraw, not a rebuild. The white steps are bound by
--- Skin.Tint; then the accent band is repainted with them.
+-- QM-035/058: the accent is read at draw time (GoldGraph.SegRamp ->
+-- Skin.T.accent), so a live accent change repaints the bars with no rebuild.
+-- The rest of the page's white steps are bound by Skin.Tint; then the ramp is
+-- re-derived and the bars repainted with it.
 if type(ns.Skin) == "table" and type(ns.Skin.OnRefresh) == "function" then
     pcall(ns.Skin.OnRefresh, function()
         if S.frame and S.frame:IsShown() then pcall(Paint, GoldGraph.Model(S.range)) end

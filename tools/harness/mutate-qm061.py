@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""QM-061 mutation sweep: every mutant below must turn ctafit.lua red.
+
+Each run copies the working tree's src/ into scratch/qm-mut/qm061-<tag>, applies
+ONE anchored replacement, and runs `node run.js <copy> harness.lua ctafit.lua`.
+CAUGHT = the output holds a real `FAIL  ` line (a RUN error alone is INVALID --
+it means the mutant broke the load instead of the rule).
+"""
+import os, re, shutil, subprocess, sys
+
+REPO = "C:/Users/black/wow-addons/quartermaster"
+HARNESS = REPO + "/tools/harness"
+MUT = REPO + "/scratch/qm-mut"
+NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
+NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
+
+MUTANTS = [
+    ("M1-physpx-no-division", "UI/Skin.lua",
+     "    return (tonumber(n) or 0) / Skin.Scale()",
+     "    return (tonumber(n) or 0)",
+     "PhysPx returns its argument (no division)"),
+    ("M2-scale-read-once", "UI/Skin.lua",
+     "    if refresh or not uiScale then",
+     "    if not uiScale then",
+     "the scale is read once at load and never on a scale change"),
+    ("M3-sizes-back-to-10.5", "UI/Skin.lua",
+     '    pcall(fs.SetFont, fs, face, Skin.PhysPx(px), type(flags) == "string" and flags or "")',
+     '    pcall(fs.SetFont, fs, face, 10.5, type(flags) == "string" and flags or "")',
+     "every physical size re-pinned to the old 10.5"),
+    ("M4-fit-pre-conversion", "UI/Main.lua",
+     "        local size = k * step",
+     "        local size = k",
+     "the height fit uses the pre-conversion number as the font size"),
+    ("M5-fullpx-noop", "UI/Main.lua",
+     "    return skin.TextPx(fs, px or 8)",
+     "    return fs",
+     "the role helper never applies its size"),
+    ("M6-event-unwired", "UI/Skin.lua",
+     '    watch:RegisterEvent("UI_SCALE_CHANGED")',
+     '    -- watch:RegisterEvent("UI_SCALE_CHANGED")',
+     "the scale watcher never registers the event"),
+    ("M7-spacing-literal", "UI/Main.lua",
+     "            b.label:SetSpacing(ctaSize * (tonumber(ACT.em) or 0.06))",
+     "            b.label:SetSpacing(0.63)",
+     "the letterspacing stays the old 0.63 literal instead of following the size"),
+    ("M8-site-reverted", "UI/Main.lua",
+     '        row.label = Main.Px(ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall"), "body")\n'
+     '        row.label:SetPoint("LEFT", 6, 0)\n'
+     '        row.label:SetWidth(190)',
+     '        row.label = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")\n'
+     '        row.label:SetPoint("LEFT", 6, 0)\n'
+     '        row.label:SetWidth(190)',
+     "one call site goes back to the bare template size"),
+    ("M9-tab-label-reverted", "UI/Tabs.lua",
+     '    if ns.Main and type(ns.Main.Px) == "function" then ns.Main.Px(b.label, "body") end',
+     '    -- mutant: the tab label keeps its template size',
+     "the tab labels keep the template size"),
+]
+
+
+def run(tag, relpath, old, new, why):
+    dst = os.path.join(MUT, "qm061-" + tag)
+    if os.path.exists(dst):
+        shutil.rmtree(dst)
+    shutil.copytree(REPO + "/src/Facteur", dst)
+    target = os.path.join(dst, relpath.replace("/", os.sep))
+    with open(target, "r", encoding="utf-8", newline="") as f:
+        text = f.read()
+    if text.count(old) != 1:
+        print("APPLY FAILED  %-24s (%d matches)  :: %s" % (tag, text.count(old), why))
+        return "INVALID"
+    with open(target, "w", encoding="utf-8", newline="") as f:
+        f.write(text.replace(old, new, 1))
+    env = dict(os.environ)
+    env["NODE_PATH"] = NODE_PATH
+    win_dst = dst.replace("/", "\\")
+    p = subprocess.run([NODE, "run.js", win_dst, "harness.lua", "ctafit.lua"],
+                       cwd=HARNESS, env=env, capture_output=True, text=True)
+    out = (p.stdout or "") + (p.stderr or "")
+    fails = [ln for ln in out.splitlines() if ln.startswith("FAIL")]
+    passes = len([ln for ln in out.splitlines() if ln.startswith("PASS")])
+    if fails:
+        verdict = "CAUGHT"
+    elif "RUN error" in out or "LOAD FAILED" in out or "SYNTAX" in out or passes == 0:
+        verdict = "INVALID (run error, no FAIL line)"
+    else:
+        verdict = "SURVIVED"
+    print("%-14s %-24s PASS=%d FAIL=%d  :: %s" % (verdict, tag, passes, len(fails), why))
+    if fails:
+        print("               first kill: " + fails[0][:150])
+    return verdict
+
+
+def main():
+    os.makedirs(MUT, exist_ok=True)
+    results = {}
+    for tag, relpath, old, new, why in MUTANTS:
+        results[tag] = run(tag, relpath, old, new, why)
+    caught = len([v for v in results.values() if v == "CAUGHT"])
+    print("\n%d/%d CAUGHT" % (caught, len(MUTANTS)))
+    if caught != len(MUTANTS):
+        sys.exit(1)
+
+
+main()

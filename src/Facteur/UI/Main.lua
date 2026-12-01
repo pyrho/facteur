@@ -32,6 +32,10 @@ local Main = {}
 -- QM-013: the live values come from UI/Skin.lua (Polestar Hairline tokens);
 -- the literal below stays as the fallback if that file is ever absent.
 local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
+-- QM-059: the addon's own mark, white ink on transparent, drawn 1:1 at 16x16 in
+-- the title band and tinted with the live accent token. Textures load by path;
+-- the .toc lists no Media\ line (it only names loadable Lua).
+local MARK16 = "Interface\\AddOns\\Facteur\\Media\\FacteurMark16-white"
 local C = {
     bg        = { 0.131, 0.137, 0.146, 0.94 }, -- #212325 @ 0.94
     panel     = { 0.150, 0.156, 0.165, 0.98 }, -- #26282A @ 0.98
@@ -327,7 +331,7 @@ local function MakeChip(parent, kind)
     chip.bg:SetAllPoints(chip)
     AddBorder(chip, C.borderControl, Pixel(chip))
 
-    chip.label = ns.FontString(chip, nil, "OVERLAY", "GameFontNormalSmall")
+    chip.label = Main.Px(ns.FontString(chip, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
     chip.label:SetPoint("CENTER", chip, "CENTER", 0, 0)
     chip.label:SetJustifyH("CENTER")
     chip.label:SetWordWrap(false)
@@ -418,7 +422,7 @@ local function RowAt(i)
         ChipTip(row.chip, { "Click: next verdict   Shift-click: previous",
             "Right-click: more choices" })
 
-        row.reason = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
+        row.reason = Main.Px(ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
         row.reason:SetPoint("RIGHT", row.chip, "LEFT", -8, 0)
         row.reason:SetWidth(REASON_W)
         row.reason:SetJustifyH("RIGHT")
@@ -427,7 +431,7 @@ local function RowAt(i)
         ns.PaintText(row.reason, C.textMuted)
         Shadow(row.reason)
 
-        row.label = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
+        row.label = Main.Px(ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall"), "body")
         row.label:SetPoint("LEFT", row.icon, "RIGHT", 8, 0)
         row.label:SetPoint("RIGHT", row.reason, "LEFT", -8, 0)
         row.label:SetJustifyH("LEFT")
@@ -439,7 +443,7 @@ local function RowAt(i)
         -- QM-012: what the destination already holds, under the item name. A
         -- hint only -- it never hides a row or blocks a click. Empty and hidden
         -- unless the last scan found a stocked target for this mail row.
-        row.hint = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
+        row.hint = Main.Px(ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
         row.hint:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -1)
         row.hint:SetPoint("RIGHT", row.reason, "LEFT", -8, 0)
         row.hint:SetJustifyH("LEFT")
@@ -542,7 +546,7 @@ local function HeaderAt(i)
         if ns.Skin and ns.Skin.Caret then
             h.caret = ns.Skin.Caret(h)
         else
-            h.caret = ns.FontString(h, nil, "OVERLAY", "GameFontNormal")
+            h.caret = Main.Px(ns.FontString(h, nil, "OVERLAY", "GameFontNormal"), "header")
             h.caret:SetPoint("LEFT", h, "LEFT", 12, 0)
             h.caret:SetWidth(12)
             h.caret:SetJustifyH("LEFT")
@@ -552,7 +556,7 @@ local function HeaderAt(i)
         h.chip = MakeChip(h, "Frame")
         h.chip:SetPoint("LEFT", h, "LEFT", 30, 0)
 
-        h.label = ns.FontString(h, nil, "OVERLAY", "GameFontNormal")
+        h.label = Main.Px(ns.FontString(h, nil, "OVERLAY", "GameFontNormal"), "header")
         h.label:SetPoint("LEFT", h.chip, "RIGHT", 12, 0)
         h.label:SetJustifyH("LEFT")
         h.label:SetWordWrap(false)
@@ -563,7 +567,7 @@ local function HeaderAt(i)
         ns.PaintText(h.label, C.accent)
         Shadow(h.label)
 
-        h.count = ns.FontString(h, nil, "OVERLAY", "GameFontNormalSmall")
+        h.count = Main.Px(ns.FontString(h, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
         h.count:SetPoint("LEFT", h.label, "RIGHT", 6, 0)
         h.count:SetJustifyH("LEFT")
         ns.PaintText(h.count, C.textDim)
@@ -1037,7 +1041,7 @@ local function MenuRow(i)
         row:SetHeight(MENU_ROW_H)
         row:SetPoint("TOPLEFT", 4, -(i - 1) * MENU_ROW_H - 4)
         row:SetPoint("TOPRIGHT", -4, -(i - 1) * MENU_ROW_H - 4)
-        row.label = ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall")
+        row.label = Main.Px(ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall"), "body")
         row.label:SetPoint("LEFT", 6, 0)
         row.label:SetWidth(190)
         row.label:SetJustifyH("LEFT")
@@ -1071,11 +1075,11 @@ OpenKeepPrompt = function(row)
         })
         keepPrompt:SetBackdropColor(0, 0, 0, 0.96)
 
-        local label = ns.FontString(keepPrompt, nil, "OVERLAY", "GameFontNormalSmall")
+        local label = Main.Px(ns.FontString(keepPrompt, nil, "OVERLAY", "GameFontNormalSmall"), "body")
         label:SetPoint("TOPLEFT", 10, -10)
         label:SetText("Keep how many on this character?")
 
-        local hint = ns.FontString(keepPrompt, nil, "OVERLAY", "GameFontNormalSmall")
+        local hint = Main.Px(ns.FontString(keepPrompt, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
         hint:SetPoint("TOPLEFT", 10, -26)
         hint:SetText("the rest goes to the bank alt")
         ns.PaintText(hint, C.textMuted)
@@ -1205,11 +1209,11 @@ function Main.BuildMinPrompt()
     })
     p:SetBackdropColor(0, 0, 0, 0.96)
 
-    local label = ns.FontString(p, nil, "OVERLAY", "GameFontNormalSmall")
+    local label = Main.Px(ns.FontString(p, nil, "OVERLAY", "GameFontNormalSmall"), "body")
     label:SetPoint("TOPLEFT", 10, -10)
     label:SetText("Everyone needs at least how many?")
 
-    local hint = ns.FontString(p, nil, "OVERLAY", "GameFontNormalSmall")
+    local hint = Main.Px(ns.FontString(p, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
     hint:SetPoint("TOPLEFT", 10, -26)
     hint:SetText("every character should hold this many")
     ns.PaintText(hint, C.textMuted)
@@ -1613,7 +1617,7 @@ local function OpenBulkMailMenu()
             r:SetHeight(MENU_ROW_H)
             r:SetPoint("TOPLEFT", 4, -(i - 1) * MENU_ROW_H - 4)
             r:SetPoint("TOPRIGHT", -4, -(i - 1) * MENU_ROW_H - 4)
-            r.label = ns.FontString(r, nil, "OVERLAY", "GameFontNormalSmall")
+            r.label = Main.Px(ns.FontString(r, nil, "OVERLAY", "GameFontNormalSmall"), "body")
             r.label:SetPoint("LEFT", 6, 0)
             r.label:SetWidth(160)
             r.label:SetJustifyH("LEFT")
@@ -1656,7 +1660,7 @@ local function EnsureGhost()
     local bg = Solid(ghost, "BACKGROUND", -5, C.panel)
     bg:SetAllPoints(ghost)
     AddBorder(ghost, C.accent, Pixel(ghost))
-    ghost.label = ns.FontString(ghost, nil, "OVERLAY", "GameFontNormalSmall")
+    ghost.label = Main.Px(ns.FontString(ghost, nil, "OVERLAY", "GameFontNormalSmall"), "body")
     ghost.label:SetPoint("LEFT", ghost, "LEFT", 8, 0)
     ghost.label:SetPoint("RIGHT", ghost, "RIGHT", -8, 0)
     ghost.label:SetJustifyH("LEFT")
@@ -2138,19 +2142,48 @@ local function RowSig(row)
     return tostring(row.verdict) .. "|" .. tostring(row.reason) .. "|" .. tostring(row.to)
 end
 
---- QM-042: a button label must FIT its own box -- measured, never assumed.
---- The label owns the button's inner height and is justified MIDDLE (build),
---- so the box is fixed and the one free variable is the type size: start from
---- the size the theme asked for and, when the string the client would actually
---- draw is taller than the box or wider than the label, step it down in half
---- points until it fits. That is what makes an OUTLINE face (EUI hands QM its
+--- QM-061: the live UI scale (1 when UI/Skin.lua is out of the picture -- the
+--- window still has to build), and a size stated in PHYSICAL pixels as the
+--- UI-unit number SetFont wants. Both hang off Main rather than becoming chunk
+--- locals: this file's chunk is at the 200-locals edge (check.js).
+function Main.Scale()
+    local skin = ns.Skin
+    if type(skin) == "table" and type(skin.Scale) == "function" then
+        local ok, n = pcall(skin.Scale)
+        n = ok and tonumber(n) or nil
+        if n and n > 0 then return n end
+    end
+    return 1
+end
+
+function Main.PhysPx(n)
+    return (tonumber(n) or 0) / Main.Scale()
+end
+
+--- QM-061: size ONE string from the skin's physical-pixel role table (Skin.PX:
+--- title / header / body / meta). Returns the string, so a creation site stays
+--- one line. A no-op without UI/Skin.lua.
+function Main.Px(fs, role)
+    local skin = ns.Skin
+    if type(skin) ~= "table" or type(skin.TextPx) ~= "function" then return fs end
+    local px = type(skin.PX) == "table" and tonumber(skin.PX[role]) or nil
+    return skin.TextPx(fs, px or 8)
+end
+
+--- QM-042 + QM-061: a button label must FIT its own box -- measured, never
+--- assumed. The label owns the button's inner height and is justified MIDDLE
+--- (build), so the box is fixed and the one free variable is the type size:
+--- start from the size the design asked for and, when the string the client
+--- would actually draw is taller than the box or wider than the label, step it
+--- down until it fits. That is what makes an OUTLINE face (EUI hands QM its
 --- flag) or a line-spacing that inflates the glyph box SHRINK the string
---- instead of cutting its bottom off -- the bug the player saw on the 10.5px
---- CTA. Steady state costs one measurement and no font churn: the current size
---- is tested first, and only a string that does not fit is re-set.
---- Returns the size the string is left wearing, or nil when this client cannot
---- measure (no GetStringHeight/GetStringWidth) or the label has no box yet.
-function Main.FitLabel(fs, maxSize, minSize)
+--- instead of cutting its bottom off.
+--- QM-061: the step is ONE PHYSICAL PIXEL (1/uiScale UI units), not half a
+--- point -- a 9.5 step renders 6.08 px at uiScale 0.64 and clips again -- and
+--- `maxPx` / `minPx` are stated in PHYSICAL pixels. Returns the UI-unit size
+--- the string is left wearing, or nil when this client cannot measure (no
+--- GetStringHeight/GetStringWidth) or the label has no box yet.
+function Main.FitLabel(fs, maxPx, minPx)
     if type(fs) ~= "table" or type(fs.SetFont) ~= "function"
         or type(fs.GetStringHeight) ~= "function" or type(fs.GetStringWidth) ~= "function"
         or type(fs.GetFont) ~= "function" then
@@ -2159,7 +2192,7 @@ function Main.FitLabel(fs, maxSize, minSize)
     local h = tonumber(fs.GetHeight and fs:GetHeight()) or 0
     local w = tonumber(fs.GetWidth and fs:GetWidth()) or 0
     if h <= 0 or w <= 0 then return nil end          -- no box to fit into yet
-    local okFace, face, cur, flags = pcall(fs.GetFont, fs)
+    local okFace, face, _, flags = pcall(fs.GetFont, fs)
     if not okFace or type(face) ~= "string" or face == "" then return nil end
     flags = type(flags) == "string" and flags or ""
 
@@ -2169,22 +2202,17 @@ function Main.FitLabel(fs, maxSize, minSize)
         return okH and okW and (tonumber(sh) or 0) <= h and (tonumber(sw) or 0) <= w
     end
 
-    cur = tonumber(cur)
-    local target = tonumber(maxSize) or cur
-    if target and cur ~= target then                 -- back to the theme's size first
-        fs:SetFont(face, target, flags)
-        cur = target
-    end
-    if cur and fits() then return cur end            -- it fits: touch nothing else
-    local floor = tonumber(minSize) or 8
-    local size = cur or floor
-    while size - 0.5 >= floor do
-        size = size - 0.5
+    local step = 1 / Main.Scale()                    -- one PHYSICAL pixel, in UI units
+    local top = math.floor((tonumber(maxPx) or 8) + 1e-6)
+    local low = math.max(1, math.floor((tonumber(minPx) or 6) + 1e-6))
+    if top < low then top = low end
+    for k = top, low, -1 do
+        local size = k * step
         fs:SetFont(face, size, flags)
         if fits() then return size end
     end
-    fs:SetFont(face, floor, flags)
-    return floor
+    fs:SetFont(face, low * step, flags)
+    return low * step
 end
 
 --- The primary action (QM-037): `FILL . <n>` while there is a pile -- the count
@@ -2197,7 +2225,7 @@ local function PaintMailButton(d)
     if not mailButton then return end
     local act = (ns.Skin and ns.Skin.ACTION) or {
         fill = 0.75, hover = 0.90, press = 0.65,
-        off = 0.11, offInk = 0.41, ghostInk = 0.70, size = 10.5, spacing = 0.63,
+        off = 0.11, offInk = 0.41, ghostInk = 0.70, size = 8, em = 0.06,
     }
     local to = d.targets[1]
     if to == "?" then to = nil end
@@ -2207,7 +2235,7 @@ local function PaintMailButton(d)
     mailButton.label:SetText(live and (("FILL %s %d"):format(DOT, count)) or "FILL MAIL")
     -- QM-042: the label states the count, so the fit is re-run on every paint:
     -- a wider string gets a smaller step, never a cut glyph.
-    Main.FitLabel(mailButton.label, act.size, 8)
+    Main.FitLabel(mailButton.label, act.size or 8, 6)   -- QM-061: PHYSICAL px
     mailButton.__to = to
     mailButton.__count = count
     mailButton:SetEnabled(live)
@@ -2739,7 +2767,7 @@ function Main.BuildHeader()
     closeHL:SetTexture(WHITE8X8)
     ns.PaintTex(closeHL, C.hover)
     closeHL:SetAllPoints(close)
-    close.label = ns.FontString(close, nil, "OVERLAY", "GameFontNormal")
+    close.label = Main.Px(ns.FontString(close, nil, "OVERLAY", "GameFontNormal"), "header")
     close.label:SetPoint("CENTER", close, "CENTER", 0, 0)
     close.label:SetText("X")
     ns.PaintText(close.label, C.textDim)
@@ -2758,8 +2786,23 @@ function Main.BuildHeader()
     end)
     close:SetScript("OnClick", function() frame:Hide() end)
 
-    titleFS = ns.FontString(frame, "FacteurTitle", "OVERLAY", "GameFontHighlightLarge")
-    titleFS:SetPoint("LEFT", frame, "TOPLEFT", 16, -HEAD_H / 2)
+    -- QM-059: the title band starts with the addon's own mark, top left, drawn
+    -- 1:1 at 16x16 (a 16 px mark scaled is a mushy mark). White ink tinted with
+    -- the live accent TOKEN -- ns.PaintTex puts it on the skin's repaint list,
+    -- so an EllesmereUI accent change moves it without a rebuild. Same 16 px
+    -- inset the title used, vertically centred in the 38 px band.
+    local mark = frame:CreateTexture("FacteurHeaderMark", "ARTWORK")
+    mark:SetTexture(MARK16)
+    mark:SetSize(16, 16)
+    mark:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -(HEAD_H / 2) - 8)
+    mark.__name = "FacteurHeaderMark"
+    ns.PaintTex(mark, C.accent)
+    Main.headerMark = mark
+
+    -- The title starts after the mark (16 px art + a 6 px gap): the band reads
+    -- [mark] Facteur, never mark-over-text.
+    titleFS = Main.Px(ns.FontString(frame, "FacteurTitle", "OVERLAY", "GameFontHighlightLarge"), "title")
+    titleFS:SetPoint("LEFT", frame, "TOPLEFT", 16 + 16 + 6, -HEAD_H / 2)
     titleFS:SetPoint("RIGHT", close, "LEFT", -8, 0)
     titleFS:SetJustifyH("LEFT")
     titleFS:SetWordWrap(false)
@@ -2772,7 +2815,7 @@ function Main.BuildHeader()
     -- window.
     if ns.Skin then ns.Skin.VersionChip(frame, close) end
 
-    hintFS = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")
+    hintFS = Main.Px(ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
     hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 16, FOOT_H + 9)
     hintFS:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, FOOT_H + 9)
     hintFS:SetJustifyH("LEFT")
@@ -2782,7 +2825,7 @@ function Main.BuildHeader()
     Shadow(hintFS)
 
     -- Summary bar: one live line under the title (written by Render).
-    summaryFS = ns.FontString(frame, "FacteurSummary", "OVERLAY", "GameFontNormalSmall")
+    summaryFS = Main.Px(ns.FontString(frame, "FacteurSummary", "OVERLAY", "GameFontNormalSmall"), "meta")
     summaryFS:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -(HEAD_H + ns.Tabs.H + 7))
     summaryFS:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16, -(HEAD_H + ns.Tabs.H + 7))
     summaryFS:SetHeight(SUM_H - 8)
@@ -2806,12 +2849,16 @@ function Main.BuildFilterRow(px)
     filterBox:SetAutoFocus(false)
     filterBox:SetMaxLetters(40)
     filterBox:SetFontObject(_G.GameFontHighlightSmall or "GameFontHighlightSmall")
+    -- QM-061: an EditBox is a font instance too -- the text the player types
+    -- clips at the same fractional scale, so it takes the body size in
+    -- physical pixels.
+    Main.Px(filterBox, "body")
     filterBox:SetTextInsets(6, 6, 0, 0)
     local fbBg = Solid(filterBox, "BACKGROUND", -4, C.footer)
     fbBg:SetAllPoints(filterBox)
     AddBorder(filterBox, C.borderControl, px)
 
-    filterHint = ns.FontString(filterBox, nil, "OVERLAY", "GameFontNormalSmall")
+    filterHint = Main.Px(ns.FontString(filterBox, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
     filterHint:SetPoint("LEFT", filterBox, "LEFT", 6, 0)
     ns.PaintText(filterHint, C.textMuted)
     filterHint:SetText("filter by name")
@@ -2895,7 +2942,7 @@ function Main.BuildList()
     pcall(StyleScrollBar, scroll)
 
     -- Empty states live in the content area (Render writes them).
-    emptyFS = ns.FontString(content, "FacteurEmpty", "OVERLAY", "GameFontNormal")
+    emptyFS = Main.Px(ns.FontString(content, "FacteurEmpty", "OVERLAY", "GameFontNormal"), "header")
     emptyFS:SetPoint("TOP", content, "TOP", 0, -36)
     emptyFS:SetWidth(CONTENT_W - 60)
     emptyFS:SetJustifyH("CENTER")
@@ -2921,7 +2968,7 @@ function Main.BuildBulkBar(px)
     bulkDiv:SetPoint("TOPRIGHT", bulkBar, "TOPRIGHT", 0, 0)
     bulkDiv:SetHeight(px)
 
-    bulkLabel = ns.FontString(bulkBar, nil, "OVERLAY", "GameFontNormalSmall")
+    bulkLabel = Main.Px(ns.FontString(bulkBar, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
     bulkLabel:SetPoint("LEFT", bulkBar, "LEFT", 16, 0)
     bulkLabel:SetWidth(90)
     bulkLabel:SetJustifyH("LEFT")
@@ -2945,7 +2992,7 @@ function Main.BuildBulkBar(px)
         ns.PaintTex(bHL, C.hover)
         bHL:SetAllPoints(b)
 
-        b.label = ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall")
+        b.label = Main.Px(ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall"), "body")
         b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
         b.label:SetWidth(width - 8)
         b.label:SetJustifyH("CENTER")
@@ -3046,7 +3093,7 @@ function Main.BuildFooter(px)
     -- like C above.
     local ACT = (ns.Skin and ns.Skin.ACTION) or {
         fill = 0.75, hover = 0.90, press = 0.65,
-        off = 0.11, offInk = 0.41, ghostInk = 0.70, size = 10.5, spacing = 0.63,
+        off = 0.11, offInk = 0.41, ghostInk = 0.70, size = 8, em = 0.06,
     }
 
     -- The secondary control (QM-037, the ghost): dark fill, white .30 outline,
@@ -3065,7 +3112,7 @@ function Main.BuildFooter(px)
         ns.PaintTex(bHL, C.hover)
         bHL:SetAllPoints(b)
 
-        b.label = ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall")
+        b.label = Main.Px(ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall"), "body")
         b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
         b.label:SetWidth(width - 12)
         b.label:SetJustifyH("CENTER")
@@ -3126,24 +3173,38 @@ function Main.BuildFooter(px)
         b.label:SetJustifyH("CENTER")
         b.label:SetJustifyV("MIDDLE")
         b.label:SetWordWrap(false)
+        -- QM-061: ACT.size is PHYSICAL pixels; the UI-unit size the client
+        -- wants is size / uiScale (8 physical is 12.5 at the player's 0.64).
+        local ctaPx = tonumber(ACT.size) or 8
+        local ctaSize = Main.PhysPx(ctaPx)
         if ns.Skin and type(ns.Skin.ActionFont) == "function" then
-            ns.Skin.ActionFont(b.label, ACT.size)
+            ns.Skin.ActionFont(b.label, ctaSize)
         else
             -- No UI/Skin.lua: keep the template's face and flags, take the CTA's
             -- size from ACT (the label is the one string whose size is a rule).
             local face, _, flags = b.label:GetFont()
             if type(face) == "string" and face ~= "" then
-                b.label:SetFont(face, ACT.size, flags or "")
+                b.label:SetFont(face, ctaSize, flags or "")
             end
         end
+        -- QM-061: remember the CTA's PHYSICAL size, so a UI scale change
+        -- re-applies it with the rest of the window (Skin.TextPx keeps the face
+        -- and the outline flag ActionFont just gave it).
+        if ns.Skin and type(ns.Skin.TextPx) == "function" then
+            ns.Skin.TextPx(b.label, ctaPx)
+        end
         -- FontString:SetSpacing takes PIXELS on 16001 (wow_api_search, flavor
-        -- forever), so the design language's .06em of a 10.5px label is 0.63.
+        -- forever) and the design language states letterspacing in em, so it is
+        -- re-derived from the label's own size now that the size moves with the
+        -- scale (QM-061): .06em of 12.5 UI px is 0.75, of 8 is 0.48.
         if type(b.label.SetSpacing) == "function" then
-            b.label:SetSpacing(ACT.spacing)
+            b.label:SetSpacing(ctaSize * (tonumber(ACT.em) or 0.06))
         end
         ns.PaintText(b.label, C.onAccent or C.text)
         b.label:SetText("FILL MAIL")
-        Main.FitLabel(b.label, ACT.size, 8)   -- QM-042: the disabled string fits too
+        -- QM-042: the disabled string fits too. QM-061: max/min are PHYSICAL
+        -- pixels, so the fit can only leave a whole-pixel size behind.
+        Main.FitLabel(b.label, ctaPx, 6)
 
         b:SetScript("OnEnter", function(self)
             self.__step = "hover"
@@ -3208,7 +3269,7 @@ function Main.BuildFooter(px)
 
     -- The mail summary, right aligned. Pinned between the ghost's right edge and
     -- the footer's right edge, so no count on the CTA can ever push into it.
-    local note = ns.FontString(footer, "FacteurFooterNote", "OVERLAY", "GameFontNormalSmall")
+    local note = Main.Px(ns.FontString(footer, "FacteurFooterNote", "OVERLAY", "GameFontNormalSmall"), "meta")
     note:SetPoint("LEFT", refreshButton, "RIGHT", 12, 0)
     note:SetPoint("RIGHT", footer, "RIGHT", -16, 0)
     note:SetJustifyH("RIGHT")

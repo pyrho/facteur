@@ -23,9 +23,9 @@
 --       ledger API gone, Bucket carries per.
 --   [7] QM-039 geometry: GoldGraph.Stack (segments sum to the bar, alphabetical,
 --       zero-copper has no band) and a legacy sample = one neutral band.
---   [8] QM-039 drawing: a stacked bar draws one segment per toon, palette alphas
---       by stable slot, the live toon on the accent, no invented age, the same
---       order on a redraw.
+--   [8] QM-039 drawing: a stacked bar draws one segment per toon, each band in
+--       its ramp step (accent on the biggest, tints above it), no invented age,
+--       the same steps on a redraw.
 --   [9] QM-046 details: one row per character of the source, share sums to 100%,
 --       provenance live/syndicator (never an age), the summary line and the .41
 --       footnote, and a legacy sample that is never rewritten.
@@ -39,6 +39,10 @@
 --       without the readers.
 --  [18] no write path: a source scan of every shipped addon file, plus the
 --       retired account-bank word (QM-050) appearing nowhere in the tree.
+--  [21] QM-058: the accent ramp -- three toons = three steps of one hue with
+--       >= 12% relative luminance between neighbours, six toons = 5 + a repeat
+--       behind a ground hairline, a live accent change repaints every band,
+--       and the tooltip's name -> colour mapping follows a re-sort.
 
 unpack = unpack or table.unpack
 
@@ -955,34 +959,43 @@ local function run(files)
         for _, s in ipairs(b.segs) do if s.shown then segSum = segSum + s.h end end
         check("[8] ...and the drawn segments sum to the bar's own height",
             math.abs(segSum - b.h) < 1e-6 and b.h > 0, segSum .. "/" .. b.h)
-        -- palette (QM-044 re-pin): the stack is PURSE order now, so segment 1 is
-        -- the richest toon -- Nocturne (600g), which is also YOU -- and 2..4 are
-        -- Brigid / Mara / Ghost. The alphabetical SLOTS did not move: Brigid=1,
-        -- Ghost=2, Mara=3, Nocturne=4 (accent, not a step). Steps are read from
-        -- GG.PALETTE so moving the ramp again does not need a new literal here.
-        local ar, ag, ab = ns.Skin.Accent()
-        check("[8] the slot-1 toon wears palette step 1 (read from PALETTE)",
-            b.segs[2].vc and math.abs(b.segs[2].vc[4] - GG.PALETTE[1]) < 1e-9, b.segs[2].vc and b.segs[2].vc[4])
-        check("[8] a toon with no per-money age draws at its FULL step (QM-046: no invented age)",
-            b.segs[3].vc and math.abs(b.segs[3].vc[4] - GG.PALETTE[3]) < 1e-9,
-            b.segs[3].vc and b.segs[3].vc[4])
-        check("[8] the character you are on takes the accent, at the primary text alpha",
-            b.segs[1].vc ~= nil and math.abs(b.segs[1].vc[1] - ar) < 1e-6
-            and math.abs(b.segs[1].vc[2] - ag) < 1e-6 and math.abs(b.segs[1].vc[3] - ab) < 1e-6
-            and math.abs(b.segs[1].vc[4] - ns.Skin.TextAlpha("primary")) < 1e-9,
+        -- palette (QM-058 re-pin): the stack is PURSE order, so segment 1 is
+        -- the richest toon -- Nocturne (600g) -- and wears the accent itself;
+        -- 2..4 are the ramp's white-mixed steps. Colours are read from
+        -- SegRamp() (a fresh derivation from the live token), never from a
+        -- hardcoded list here.
+        local ramp = GG.SegRamp()
+        local tok = ns.Skin.T.accent
+        check("[8] the biggest purse sits on the BASELINE in the full accent (step 1)",
+            b.segs[1].vc and math.abs(b.segs[1].vc[1] - tok[1]) < 1e-9
+            and math.abs(b.segs[1].vc[2] - tok[2]) < 1e-9
+            and math.abs(b.segs[1].vc[3] - tok[3]) < 1e-9
+            and math.abs(b.segs[1].vc[4] - tok[4]) < 1e-9,
             b.segs[1].vc and (b.segs[1].vc[1] .. "/" .. b.segs[1].vc[4]))
-        -- the ORDER is stable across a redraw (colour slots do not jump)
+        check("[8] the second band wears ramp step 2 (derived from the token, not a literal)",
+            b.segs[2].vc and math.abs(b.segs[2].vc[1] - ramp[2][1]) < 1e-9
+            and math.abs(b.segs[2].vc[2] - ramp[2][2]) < 1e-9
+            and math.abs(b.segs[2].vc[4] - ramp[2][4]) < 1e-9,
+            b.segs[2].vc and (b.segs[2].vc[1] .. "/" .. b.segs[2].vc[4]))
+        check("[8] a toon with no per-money age draws its step at FULL alpha (QM-046: no invented age)",
+            b.segs[3].vc and math.abs(b.segs[3].vc[1] - ramp[3][1]) < 1e-9
+            and math.abs(b.segs[3].vc[4] - ramp[3][4]) < 1e-9,
+            b.segs[3].vc and (b.segs[3].vc[1] .. "/" .. b.segs[3].vc[4]))
+        -- the ORDER is stable across a redraw (a band does not jump shade)
         local before = {}
-        for k, s in ipairs(b.segs) do before[k] = s.vc and s.vc[4] end
+        for k, s in ipairs(b.segs) do before[k] = s.vc end
         ns.Tabs.Select("items")
         ns.Tabs.Select("gold")
         local again = drawnBars()[1]
         local sameOrder = #again.segs == #b.segs
         for k = 1, #before do
             local vc = again.segs[k] and again.segs[k].vc
-            if not vc or math.abs(vc[4] - before[k]) > 1e-9 then sameOrder = false end
+            if not vc or not before[k] or math.abs(vc[4] - before[k][4]) > 1e-9
+                or math.abs(vc[1] - before[k][1]) > 1e-9
+                or math.abs(vc[2] - before[k][2]) > 1e-9
+                or math.abs(vc[3] - before[k][3]) > 1e-9 then sameOrder = false end
         end
-        check("[8] a redraw keeps every toon on the same shade", sameOrder)
+        check("[8] a redraw keeps every band on the same ramp step", sameOrder)
 
         -- ---------------------------------------------------------- [9] details
         local det = _G.FacteurGoldDetail
@@ -1400,8 +1413,8 @@ local function run(files)
         check("[13] a zero-total sample keeps its MIN_BAR_H sliver, never the gap tick",
             #zeroBands == 1 and zeroBands[1].gap == nil and s2[2].h == GG.MIN_BAR_H,
             #zeroBands .. "/" .. tostring(s2[2].h))
-        check("[13] ...in the neutral bar step (.30), so 'I had nothing' and 'nothing recorded' differ",
-            zvc ~= nil and math.abs(zvc[4] - GG.PALETTE[3]) < 1e-9
+        check("[13] ...in the neutral band (NEUTRAL_ALPHA), so 'I had nothing' and 'nothing recorded' differ",
+            zvc ~= nil and math.abs(zvc[4] - GG.NEUTRAL_ALPHA) < 1e-9
             and gapAlpha ~= nil and math.abs(zvc[4] - gapAlpha) >= 0.10,
             tostring(zvc and zvc[4]) .. " vs tick " .. tostring(gapAlpha))
 
@@ -1562,51 +1575,101 @@ local function run(files)
         check("[14] two consecutive redraws produce identical segment positions", same,
             table.concat(first, " "))
 
-        -- ---- the ramp: six steps, >= .15 apart, read from the shipped table
-        local P = GG.PALETTE
-        local minDelta, atPos = 99, 0
-        for i = 2, #P do
-            local d = math.abs(P[i] - P[i - 1])
-            if d < minDelta then minDelta, atPos = d, i end
+        -- ---- the ramp (QM-058 re-pin): five steps of ONE hue, step 1 = the
+        -- accent, every step above it the same hue mixed toward white. Values
+        -- come from SegRamp(), i.e. a FRESH derivation from the live token --
+        -- never from a hardcoded list in this file.
+        local ramp = GG.SegRamp()
+        local tok = ns.Skin.T.accent
+        local stepOK, stepDetail = true, {}
+        for i = 1, GG.RAMP_STEPS do
+            local c, t = ramp[i], GG.RAMP_TINT[i]
+            local ok = type(c) == "table" and t ~= nil
+            for ch = 1, 3 do
+                local want = tok[ch] + (1 - tok[ch]) * t
+                if not ok or math.abs((c[ch] or -9) - want) > 1e-9 then ok = false end
+            end
+            if not ok then stepDetail[#stepDetail + 1] = tostring(i) .. "=" .. tostring(c and c[1]) end
+            stepOK = stepOK and ok
         end
-        check("[14] the ramp is six steps, brightest .90 down to dimmest .10",
-            #P == 6 and math.abs(P[1] - 0.90) < 1e-9 and math.abs(P[#P] - 0.10) < 1e-9,
-            table.concat(P, " / "))
-        check("[14] every adjacent slot differs by at least .15 alpha (measured minimum)",
-            minDelta >= GG.MIN_STEP_DELTA - 1e-9,
-            ("min delta %.2f between slots %d and %d"):format(minDelta, atPos - 1, atPos))
-        local six = { "Anna", "Bela", "Cleo", "Dora", "Elin", "Fenn" }
-        local slots6 = GG.Slots(six)
-        local assigned, ramped = {}, true
-        for i, name in ipairs(six) do
-            local _, alpha = GG.SegColor(name, slots6, "", nil, nil, nil)
-            assigned[i] = alpha
-            if math.abs(alpha - P[i]) > 1e-9 then ramped = false end
+        check("[14] the ramp is FIVE steps and step 1 IS the live accent token",
+            GG.RAMP_STEPS == 5 and #ramp == 5 and tok ~= nil
+            and math.abs(ramp[1][1] - tok[1]) < 1e-9 and math.abs(ramp[1][2] - tok[2]) < 1e-9
+            and math.abs(ramp[1][3] - tok[3]) < 1e-9 and math.abs(ramp[1][4] - tok[4]) < 1e-9,
+            tostring(ramp[1] and ramp[1][1]))
+        check("[14] ...every step above it is the accent mixed t% toward white (derived, not a literal)",
+            stepOK, table.concat(stepDetail, " / "))
+        -- "one hue, differing only in lightness": a white mix moves every
+        -- channel by the same fraction of its distance to white, so the HSL
+        -- hue is unchanged. Pin that (a second hue in the ramp would fail).
+        local function hueOf(c)
+            local mx = math.max(c[1], c[2], c[3])
+            local mn = math.min(c[1], c[2], c[3])
+            local d = mx - mn
+            if d <= 0 then return 0 end
+            local h
+            if mx == c[1] then h = ((c[2] - c[3]) / d) % 6
+            elseif mx == c[2] then h = (c[3] - c[1]) / d + 2
+            else h = (c[1] - c[2]) / d + 4 end
+            return h / 6
         end
-        for i = 2, #six do
-            if math.abs(assigned[i] - assigned[i - 1]) < GG.MIN_STEP_DELTA - 1e-9 then ramped = false end
+        local h0, hueOK = hueOf(ramp[1]), true
+        for i = 2, #ramp do
+            local d = math.abs(hueOf(ramp[i]) - h0)
+            if d > 0.5 then d = 1 - d end            -- wrap at red
+            if d > 1e-6 then hueOK = false end
         end
-        check("[14] the six assigned slots walk the ramp in order and stay >= .15 apart",
-            ramped and #assigned == 6, table.concat(assigned, " / "))
-        local accentInRamp = false
-        for _, v in ipairs(P) do
-            if math.abs(v - ns.Skin.TextAlpha("primary")) < 1e-9 then accentInRamp = true end
+        check("[14] all five steps share the accent's HUE (only lightness moves)", hueOK,
+            ("step1 %.4f step5 %.4f"):format(h0, hueOf(ramp[#ramp])))
+        -- the card's rule, measured: each neighbour is >= 12% brighter
+        local minGap, atPos = 99, 0
+        for i = 2, #ramp do
+            local d = GG.RelLumGap(ramp[i - 1], ramp[i])
+            if d < minGap then minGap, atPos = d, i end
         end
-        check("[14] the accent is NOT one of the six steps (the logged-in toon keeps its own mark)",
-            not accentInRamp, ns.Skin.TextAlpha("primary"))
-        local ar, ag, ab = ns.Skin.Accent()
-        local topName, topY, accentName = nil, nil, nil
+        check("[14] every adjacent step is >= 12% brighter (relative luminance, measured)",
+            minGap >= GG.RAMP_MIN_LUM - 1e-9,
+            ("min %.3f between steps %d and %d"):format(minGap, atPos - 1, atPos))
+        -- the palest step is still a COLOUR on the warm-black ground: it stays
+        -- clearly short of white (the player's complaint was white/grey bands).
+        check("[14] the palest step is still a colour, not white (one channel stays well under white)",
+            math.min(ramp[#ramp][1], ramp[#ramp][2], ramp[#ramp][3]) < 0.85,
+            ("step5 %.3f/%.3f/%.3f"):format(ramp[#ramp][1], ramp[#ramp][2], ramp[#ramp][3]))
+        -- what the BAR drew answers that ramp: baseline = accent, tints = not.
+        local drawnOK, drawnDetail = true, {}
         for k, seg in ipairs(st) do
             local vc = segMap[seg.name]
             if (seg.h or 0) > 0 and vc then
-                if not topY or seg.y > topY then topY, topName = seg.y, seg.name end
-                if math.abs(vc[1] - ar) < 1e-6 and math.abs(vc[2] - ag) < 1e-6
-                    and math.abs(vc[3] - ab) < 1e-6 then accentName = seg.name end
+                local want = ramp[k]
+                if not want or math.abs(vc[1] - want[1]) > 1e-9
+                    or math.abs(vc[2] - want[2]) > 1e-9 or math.abs(vc[3] - want[3]) > 1e-9 then
+                    drawnOK = false
+                    drawnDetail[#drawnDetail + 1] = seg.name .. "@" .. k
+                end
             end
         end
-        check("[14] the logged-in toon rides on top AND wears the accent (the order rule applies to you)",
-            topName == "Nocturne" and accentName == "Nocturne",
-            tostring(topName) .. " / accent " .. tostring(accentName))
+        check("[14] the drawn bands answer the ramp by POSITION (Mara accent, Brigid step 2, Nocturne step 3)",
+            drawnOK and segMap["Mara"] ~= nil and segMap["Brigid"] ~= nil and segMap["Nocturne"] ~= nil,
+            table.concat(drawnDetail, "; "))
+        local accentName, tintsAccent, topName, topY = nil, 0, nil, nil
+        for k, seg in ipairs(st) do
+            local vc = segMap[seg.name]
+            if (seg.h or 0) > 0 then
+                if not topY or seg.y > topY then topY, topName = seg.y, seg.name end
+                if vc then
+                    local isAccent = math.abs(vc[1] - tok[1]) < 1e-9 and math.abs(vc[2] - tok[2]) < 1e-9
+                        and math.abs(vc[3] - tok[3]) < 1e-9
+                    if k == 1 and isAccent then accentName = seg.name end
+                    if k > 1 and isAccent then tintsAccent = tintsAccent + 1 end
+                end
+            end
+        end
+        -- QM-058 re-pin: the accent marks the BASELINE (the biggest purse), not
+        -- the logged-in toon. Nocturne is you and is the smallest purse here, so
+        -- it rides on top in a tint -- the tip's "(you)" is the only mark left.
+        check("[14] only the baseline band wears the accent; the logged-in toon on top wears a tint",
+            accentName == "Mara" and tintsAccent == 0 and topName == "Nocturne",
+            tostring(accentName) .. " / tints " .. tintsAccent .. " / top " .. tostring(topName))
 
         -- ---- the per-bar tooltip, its chips, and the details swatches
         local det = _G.FacteurGoldDetail
@@ -1704,12 +1767,8 @@ local function run(files)
 
         -- ---- bar B: a different set, and no chip left from bar A
         clearTip()
-        local hitB = drawnBars()[2].hit
-        hitB.__scripts.OnEnter(hitB)
-        check("[14] hovering bar B lists B's own set (Brigid, Demetrius), not A's",
-            #tipLines == 3 and has(tipLines[2], "Brigid") and has(tipLines[3], "Demetrius")
-            and not has(tipLines[2], "Mara") and not has(tipLines[3], "Ghost"),
-            table.concat(tipLines, " | "))
+        -- QM-058: read the DRAWN bands BEFORE the hover -- a hovered stack
+        -- lights up white on purpose, and the bands' rgb now carries the step.
         local bSegs = {}
         local barsB = drawnBars()[2]
         local stB = GG.Stack(barsB.hit.__bar, barsB.h)
@@ -1717,13 +1776,21 @@ local function run(files)
             local vc = barsB.segs[k] and rawget(barsB.segs[k].tex, "__vc")
             if (seg.h or 0) > 0 and vc then bSegs[seg.name] = vc end
         end
+        local hitB = barsB.hit
+        hitB.__scripts.OnEnter(hitB)
+        check("[14] hovering bar B lists B's own set (Brigid, Demetrius), not A's",
+            #tipLines == 3 and has(tipLines[2], "Brigid") and has(tipLines[3], "Demetrius")
+            and not has(tipLines[2], "Mara") and not has(tipLines[3], "Ghost"),
+            table.concat(tipLines, " | "))
         local demoChip = chipOnLine(3)
         local demoVc = demoChip and rawget(demoChip, "__vc") or {}
         local demoSeg = bSegs["Demetrius"]
         check("[14] ...its chip is anchored on Demetrius's line and wears that segment's colour",
             demoSeg ~= nil and math.abs((demoVc[4] or -1) - demoSeg[4]) < 1e-9
-            and math.abs((demoVc[1] or -1) - demoSeg[1]) < 1e-6,
-            tostring(demoVc[4]) .. " vs " .. tostring(demoSeg and demoSeg[4]))
+            and math.abs((demoVc[1] or -1) - demoSeg[1]) < 1e-6
+            and math.abs((demoVc[2] or -1) - demoSeg[2]) < 1e-6,
+            ("%.4f,%.4f,%.4f vs %.4f,%.4f,%.4f"):format(demoVc[1] or -1, demoVc[2] or -1, demoVc[3] or -1,
+                demoSeg and demoSeg[1] or -1, demoSeg and demoSeg[2] or -1, demoSeg and demoSeg[3] or -1))
         check("[14] ...and bar A's extra chips are hidden (a quick sweep leaves no ghost chip)",
             shownChips() == 2 and chipOnLine(4) ~= nil
             and rawget(chipOnLine(4), "__shown") == false, shownChips())
@@ -2003,11 +2070,16 @@ local function run(files)
             end
             return list
         end
-        --- the on-screen "target ..." label (nil when hidden, even though its
-        --- last text is still there -- a hidden fontstring is not a label)
+        --- the on-screen "target ..." label IN THE PLOT (nil when hidden, even
+        --- though its last text is still there -- a hidden fontstring is not a
+        --- label). QM-057 added a header note that also starts with "target ",
+        --- so the plot label is told apart by its anchor (it hangs off the
+        --- plot's right edge; the note is anchored RIGHT of the TARGET chip).
         local function shownLabel(f)
             for _, t in ipairs(texts(f)) do
+                local pt = rawget(t.fs, "__pt") or {}
                 if type(t.text) == "string" and t.text:find("^target ") ~= nil
+                    and (pt[1] == "BOTTOMRIGHT" or pt[1] == "TOPRIGHT")
                     and rawget(t.fs, "__shown") ~= false then
                     return t.fs, t.text
                 end
@@ -2274,6 +2346,569 @@ local function run(files)
         ns3.Tabs.Select("gold")
         check("[19] ...and the chart comes up with the line already drawn",
             #shownDashes(win()) == 108 and shownLabel(win()) ~= nil, #shownDashes(win()))
+    end
+
+    -- ==================== [20] QM-057: the TARGET switch (include the target
+    -- in the scale, and say when the line is off chart)
+    -- The player's live numbers: samples 18g 62s .. 21g 69s, target 90g. With
+    -- the switch OFF the target is more than twice the data max, so the scale
+    -- leaves it out (bars readable), the line is pinned to the top edge and the
+    -- HEADER says "target 90g - off chart". With it ON the ceiling carries the
+    -- target -- max(hi, target) * (1 + AXIS_PAD) -- and the line is drawn at its
+    -- true height. No target: the switch is not on screen at all.
+    do
+        local ns = world(files)
+        local GG = ns.GoldGraph
+        local now = clock
+        local MINV, MAXV, GOAL = 186200, 216900, 900000   -- 18g 62s, 21g 69s, 90g
+
+        --- every texture under `f`, recursively (the stub keeps __children)
+        local function allTextures(f, acc)
+            acc = acc or {}
+            for _, kid in ipairs(rawget(f, "__children") or {}) do
+                if rawget(kid, "__kind") == "Texture" then acc[#acc + 1] = kid end
+                allTextures(kid, acc)
+            end
+            return acc
+        end
+        --- the dashes actually drawn, in pitch order
+        local function shownDashes(f)
+            local list = {}
+            for _, tex in ipairs(allTextures(f)) do
+                local sz = rawget(tex, "__size") or {}
+                local pt = rawget(tex, "__pt") or {}
+                if sz[2] == 1 and (sz[1] == 1 or sz[1] == 2) and pt[4] ~= nil
+                    and rawget(tex, "__shown") ~= false then
+                    list[#list + 1] = tex
+                end
+            end
+            table.sort(list, function(a, b)
+                return (rawget(a, "__pt")[4] or 0) < (rawget(b, "__pt")[4] or 0)
+            end)
+            return list
+        end
+        --- the in-plot "target ..." label (its anchor is the plot's right edge)
+        local function plotLabel(f)
+            for _, t in ipairs(texts(f)) do
+                local pt = rawget(t.fs, "__pt") or {}
+                if type(t.text) == "string" and t.text:find("^target ") ~= nil
+                    and (pt[1] == "BOTTOMRIGHT" or pt[1] == "TOPRIGHT")
+                    and rawget(t.fs, "__shown") ~= false then
+                    return t.fs, t.text
+                end
+            end
+        end
+        --- the HEADER note that explains an off-chart target (nil when hidden)
+        local function headerNote(f)
+            for _, t in ipairs(texts(f)) do
+                if type(t.text) == "string" and t.text:find("off chart", 1, true) ~= nil
+                    and rawget(t.fs, "__shown") ~= false then
+                    return t.fs, t.text
+                end
+            end
+        end
+        --- n hourly rows rising from `from` to `to` copper
+        local function series(from, to, n)
+            local rows = {}
+            for i = 1, n do
+                rows[i] = { t = now - (n - i) * HOUR, chars = 2,
+                    total = math.floor(from + (to - from) * (i - 1) / (n - 1)) }
+            end
+            return rows
+        end
+        local function page()
+            ns.Tabs.Select("items")
+            ns.Tabs.Select("gold")
+            return win(), GG.Model("7d", now)
+        end
+        --- the bar formula, so every expected y is computed the way Paint does
+        local function barY(v, floor, ceiling)
+            return 2 + (v - floor) / (ceiling - floor) * (GG.PLOT_H - 2)
+        end
+
+        -- ---- the header control exists, in the axis switch's language
+        ns.db.goldHistory = series(MINV, MAXV, 10)
+        ns.db.goldTarget = GOAL                       -- 90g, no goldGraph key yet
+        ns.Settings:Open()
+        ns.Tabs.Select("gold")
+        local page0 = win()
+        local targetChip = chipFor(page0, "TARGET")
+        check("[20] the GOLD page builds a TARGET switch in the header", targetChip ~= nil
+            and rawget(targetChip, "__kind") == "Button" and targetChip.label:GetText() == "TARGET",
+            tostring(targetChip and targetChip.label and targetChip.label:GetText()))
+        check("[20] ...wide enough for the word (52px), sat left of the axis pair on the same row", (function()
+            if type(targetChip) ~= "table" then return false end
+            local sz, pt = rawget(targetChip, "__size") or {}, rawget(targetChip, "__pt") or {}
+            local minChip = chipFor(page0, "MIN")
+            local minPt = minChip and rawget(minChip, "__pt") or {}
+            -- TARGET's right edge is 618 - 230 = 388; MIN's left edge 392 -> a 4px gap
+            return sz[1] == GG.TARGET_W and sz[2] == 18 and pt[1] == "TOPRIGHT" and pt[4] == -230
+                and pt[5] == -(30 + 6) and minPt[4] == -188
+                and (GG.W - 230) + GG.CHIP_GAP == GG.W - 188 - GG.CHIP_W
+        end)(), tostring(targetChip and targetChip.__pt and targetChip.__pt[4]))
+        -- one control, one border: four 1px edges in the same control step MIN | 0
+        -- wears, no template art of its own (Skin.Border builds exactly that).
+        local function borderEdges(chip)
+            local n = 0
+            for _, kid in ipairs(rawget(chip or {}, "__children") or {}) do
+                local vc = rawget(kid, "__vc") or {}
+                if rawget(kid, "__kind") == "Texture"
+                    and math.abs((vc[4] or -1) - ns.Skin.T.borderControl[4]) < 1e-9 then
+                    n = n + 1
+                end
+            end
+            return n
+        end
+        check("[20] ...wearing the same square control border as MIN | 0 (4 hairlines, control step)",
+            borderEdges(targetChip) == 4 and borderEdges(chipFor(page0, "MIN")) == 4,
+            tostring(borderEdges(targetChip)) .. "/" .. tostring(borderEdges(chipFor(page0, "MIN"))))
+        check("[20] ...with the word intact inside the chip (a measured label, not a clipped one)",
+            targetChip.label:GetStringWidth() <= GG.TARGET_W - 8,
+            tostring(targetChip.label:GetStringWidth()) .. " in " .. tostring(GG.TARGET_W))
+        check("[20] ...and the off-chart note's box clears the 'account total' caption to its left", (function()
+            local capFS = findText(page0, "account total")
+            local noteFS = headerNote(page0)
+            if not capFS or not noteFS then return false end
+            local noteLeft = GG.W - 230 - GG.TARGET_W - 8 - noteFS:GetWidth()
+            return noteFS:GetWidth() == 240 and noteLeft > 10 + capFS:GetStringWidth() + 4
+                and noteLeft + noteFS:GetWidth() <= GG.W - 230
+        end)(), "note/caption geometry")
+        check("[20] the default is OFF: no saved key means the data scale (today's behaviour)",
+            ns.db.goldGraph == nil and GG.ShowTarget() == false, tostring(ns.db.goldGraph))
+
+        -- ---- A: OFF -- the data ceiling, the line pinned, the header says so
+        local off1 = GG.Model("7d", now)
+        check("[20] off: the ceiling is the DATA maximum + the 2% pad (221,238 = 22g 12s)",
+            math.abs(off1.ceiling - MAXV * 1.02) < 1e-6
+            and math.abs(off1.floor - MINV * 0.98) < 1e-6,
+            tostring(off1.ceiling) .. "/" .. tostring(off1.floor))
+        check("[20] off: the model says the target is off chart and the switch is off",
+            off1.target == GOAL and off1.targetPinned == true and off1.targetOffChart == true
+            and off1.showTarget == false,
+            tostring(off1.target) .. "/" .. tostring(off1.targetPinned) .. "/" .. tostring(off1.showTarget))
+        local trueYoff = barY(GOAL, off1.floor, off1.ceiling)
+        local doff = shownDashes(page0)
+        check("[20] off: the line is NOT at the target's true height (true y is above the plot, "
+            .. "every dash sits on the pinned top edge)", trueYoff > GG.PLOT_H and #doff == 108
+            and doff[1].__pt[5] == GG.PLOT_H - 1,
+            tostring(trueYoff) .. "/" .. tostring(doff[1] and doff[1].__pt and doff[1].__pt[5]))
+        local fsOff, textOff = plotLabel(page0)
+        check("[20] off: the in-plot label still says it is above the scale ('target 900g ↑' style)",
+            fsOff ~= nil and textOff == "target 90g ↑", tostring(textOff))
+        local noteFS, noteText = headerNote(page0)
+        check("[20] off: the HEADER carries the explanation -- 'target 90g - off chart'",
+            noteFS ~= nil and noteText == "target 90g - off chart", tostring(noteText))
+        check("[20] off: ...in the muted text step, not the accent (it is a note, not a warning)",
+            math.abs(((rawget(noteFS or {}, "__tc") or {})[4] or -1) - ns.Skin.T.textMuted[4]) < 1e-9
+            and math.abs(((rawget(noteFS or {}, "__tc") or {})[4] or -1) - ns.Skin.T.accent[4]) > 0.05,
+            tostring((rawget(noteFS or {}, "__tc") or {})[4]))
+        local offBars = off1.heights
+        check("[20] off: the bars keep the data scale (the tallest lands near the plot top)", (function()
+            if not offBars[10] then return false end
+            return math.abs(offBars[10] - barY(MAXV, off1.floor, off1.ceiling)) < 1e-6
+                and offBars[10] > GG.PLOT_H * 0.85
+        end)(), tostring(offBars[10]))
+        check("[20] off: the switch is on screen (there IS a target) and wears no accent box",
+            targetChip:IsShown() == true and chipOn(targetChip) == false,
+            tostring(targetChip:IsShown()) .. "/" .. tostring(chipOn(targetChip)))
+
+        -- ---- B: ON -- the ceiling carries the target, the line at its true y
+        local clicked, err = press(targetChip)
+        local pageOn, on1 = page()
+        check("[20] clicking TARGET stores the choice in ns.db (no rebuild needed)",
+            clicked and ns.db.goldGraph ~= nil and ns.db.goldGraph.showTargetScale == true
+            and GG.ShowTarget() == true, tostring(err) .. "/" .. tostring(ns.db.goldGraph and ns.db.goldGraph.showTargetScale))
+        check("[20] on: the ceiling becomes max(hi, target) * (1 + AXIS_PAD) = 918,000 (91g 80s)",
+            math.abs(on1.ceiling - GOAL * 1.02) < 1e-6 and on1.floor == off1.floor,
+            tostring(on1.ceiling) .. "/" .. tostring(on1.floor))
+        check("[20] on: nothing is pinned any more -- the line is at its true height", (function()
+            local want = barY(GOAL, on1.floor, on1.ceiling)
+            return on1.targetPinned == false and on1.targetOffChart == false
+                and on1.showTarget == true and want < GG.PLOT_H
+                and math.abs(on1.targetY - want) < 1e-6
+        end)(), tostring(on1.targetY))
+        local dOn = shownDashes(pageOn)
+        check("[20] on: the dashed line is DRAWN at that y, full width (108 dashes, 5px pitch)",
+            #dOn == GG.DASH_COUNT and dOn[1].__pt[5] == on1.targetY
+            and dOn[#dOn].__pt[4] == (GG.DASH_COUNT - 1) * GG.DASH_PITCH,
+            tostring(#dOn) .. "/" .. tostring(dOn[1] and dOn[1].__pt and dOn[1].__pt[5]))
+        local fsOn, textOn = plotLabel(pageOn)
+        check("[20] on: the label is back to a plain amount (no '↑' -- it is not above the scale)",
+            fsOn ~= nil and textOn == "target 90g", tostring(textOn))
+        check("[20] on: the header note is gone", headerNote(pageOn) == nil)
+        check("[20] on: the switch wears the accent box", chipOn(targetChip) == true)
+        check("[20] on: the bars are short but PROPORTIONAL (never clamped, never a sliver of zero)",
+            math.abs(on1.heights[10] - barY(MAXV, on1.floor, on1.ceiling)) < 1e-6
+            and on1.heights[10] > GG.MIN_BAR_H and on1.heights[10] < offBars[10] / 2,
+            tostring(on1.heights[10]) .. " vs " .. tostring(offBars[10]))
+        check("[20] on: the switch stays toggleable -- a second click is off again", (function()
+            press(chipFor(win(), "TARGET"))
+            local ok = ns.db.goldGraph.showTargetScale == false and GG.ShowTarget() == false
+            press(chipFor(win(), "TARGET"))                     -- back on for the rest
+            return ok and GG.ShowTarget() == true
+        end)(), tostring(ns.db.goldGraph and ns.db.goldGraph.showTargetScale))
+
+        -- ---- C: a target INSIDE the data (20g) -- visible in both states
+        ns.db.goldTarget = 200000
+        local pageC, c1 = page()
+        check("[20] in-scale target (20g, between 18g 62s and 21g 69s): the switch on is not pinned",
+            c1.targetPinned == false and c1.targetOffChart == false
+            and math.abs(c1.ceiling - MAXV * 1.02) < 1e-6,
+            tostring(c1.ceiling) .. "/" .. tostring(c1.targetPinned))
+        local dC = shownDashes(pageC)
+        check("[20] ...and the line shows in BOTH states, at the true y of each state's own pair",
+            #dC == 108 and math.abs(dC[1].__pt[5] - barY(200000, c1.floor, c1.ceiling)) < 1e-6
+            and headerNote(pageC) == nil, tostring(dC[1] and dC[1].__pt and dC[1].__pt[5]))
+        press(chipFor(pageC, "TARGET"))                          -- switch off
+        local pageC2, c2 = page()
+        check("[20] ...with the switch on the target only put the 2% pad back; off is max(hi,target) = 216,900",
+            math.abs(c2.ceiling - MAXV) < 1e-6 and c2.target == 200000
+            and math.abs(c2.targetY - barY(200000, c2.floor, c2.ceiling)) < 1e-6,
+            tostring(c2.ceiling) .. "/" .. tostring(c2.targetY))
+        local fsC, textC = plotLabel(pageC2)
+        check("[20] ...and the line's VALUE never changes with the switch (label + model: 20g)",
+            c2.target == 200000 and textC == "target 20g" and headerNote(pageC2) == nil, tostring(textC))
+
+        -- ---- D: a target BELOW the floor (5g) -- drawn on the sliver in both states
+        ns.db.goldTarget = 50000
+        local pageD, d1 = page()
+        check("[20] target under the floor (5g): not pinned, no header note, drawn on the baseline sliver",
+            d1.targetPinned == false and headerNote(pageD) == nil and #shownDashes(pageD) == 108
+            and shownDashes(pageD)[1].__pt[5] == GG.MIN_BAR_H
+            and math.abs(d1.targetY - GG.MIN_BAR_H) < 1e-6, tostring(d1.targetY))
+        press(chipFor(pageD, "TARGET"))
+        local pageD2, d2 = page()
+        check("[20] ...and the same with the switch on (a target under the data is never 'off chart')",
+            d2.targetPinned == false and headerNote(pageD2) == nil
+            and math.abs(d2.ceiling - MAXV * 1.02) < 1e-6
+            and math.abs(d2.targetY - GG.MIN_BAR_H) < 1e-6, tostring(d2.ceiling))
+
+        -- ---- E: no target -- the switch is not on screen at all
+        ns.db.goldTarget = 0
+        local pageE, e1 = page()
+        check("[20] no target: the TARGET switch is HIDDEN (never a switch that acts on nothing)",
+            chipFor(pageE, "TARGET"):IsShown() == false and GG.Info().targetSwitch == false,
+            tostring(chipFor(pageE, "TARGET"):IsShown()))
+        check("[20] no target: no note, no line, and the ceiling is the no-target ceiling", (function()
+            return headerNote(pageE) == nil and #shownDashes(pageE) == 0 and e1.target == nil
+                and math.abs(e1.ceiling - MAXV * 1.02) < 1e-6 and e1.targetY == nil
+        end)(), tostring(e1.ceiling))
+        check("[20] no target: the switch is hidden even with the saved choice ON", (function()
+            ns.db.goldGraph.showTargetScale = true
+            local p, m = page()
+            local hidden = chipFor(p, "TARGET"):IsShown() == false
+            ns.db.goldGraph.showTargetScale = false                 -- leave it off
+            return hidden and math.abs(m.ceiling - MAXV * 1.02) < 1e-6 and m.showTarget == false
+        end)(), "hidden with no target")
+
+        -- ---- F: the choice survives everything a player does
+        ns.db.goldTarget = GOAL
+        local pageF = page()
+        press(chipFor(pageF, "TARGET"))                            -- on
+        press(chipFor(pageF, "30d"))
+        local pageR = page()
+        press(chipFor(pageR, "all"))
+        local pageA = page()
+        press(chipFor(pageA, "7d"))
+        local _, afterRange = page()
+        check("[20] survives a range switch (30d -> all -> 7d): the switch keeps its value", (function()
+            local chip = chipFor(win(), "TARGET")
+            return GG.ShowTarget() == true and chipOn(chip) == true and afterRange.showTarget == true
+                and math.abs(afterRange.ceiling - GOAL * 1.02) < 1e-6
+        end)(), tostring(afterRange.ceiling))
+        check("[20] survives a THEME refresh (Skin.RefreshTheme -> one repaint, same state)", (function()
+            if type(ns.Skin) ~= "table" or type(ns.Skin.RefreshTheme) ~= "function" then return false end
+            local before = GG.Info().draws
+            pcall(ns.Skin.RefreshTheme)
+            local chip = chipFor(win(), "TARGET")
+            local m = GG.Model("7d", now)
+            return GG.Info().draws > before and chipOn(chip) == true
+                and math.abs(m.ceiling - GOAL * 1.02) < 1e-6 and headerNote(win()) == nil
+        end)(), "theme refresh")
+        check("[20] survives closing the window (tab away + back: no rebuild, still on)", (function()
+            local before = GG.Info().built
+            ns.Tabs.Select("items")
+            ns.Tabs.Select("gold")
+            local chip = chipFor(win(), "TARGET")
+            return GG.Info().built == before and chipOn(chip) == true
+                and GG.Model("7d", now).showTarget == true
+        end)(), "tab away")
+        check("[20] and survives a /reload: the saved db drives the first draw", (function()
+            local ns3 = world(files)
+            ns3.db.goldGraph = { axis = "min", showTargetScale = true }   -- FacteurDB after the reload
+            ns3.db.goldTarget = GOAL
+            ns3.db.goldHistory = series(MINV, MAXV, 10)
+            ns3.Settings:Open()
+            ns3.Tabs.Select("gold")
+            local m = ns3.GoldGraph.Model("7d", clock)
+            local chip = chipFor(win(), "TARGET")
+            return ns3.GoldGraph.ShowTarget() == true and chip ~= nil and chip:IsShown() == true
+                and chipOn(chip) == true and math.abs(m.ceiling - GOAL * 1.02) < 1e-6
+                and #shownDashes(win()) == 108 and headerNote(win()) == nil
+        end)(), "reload")
+
+        -- ---- G: the pure text rules, both directions
+        check("[20] TargetNote: only a set, above-the-ceiling, switch-off target gets a note",
+            GG.TargetNote(GOAL, true) == "target 90g - off chart"
+            and GG.TargetNote(GOAL, false) == nil
+            and GG.TargetNote(0, true) == nil and GG.TargetNote(nil, true) == nil,
+            tostring(GG.TargetNote(GOAL, true)))
+        check("[20] TargetText: the arrow belongs to the pinned state only",
+            GG.TargetText(GOAL, true) == "target 90g ↑" and GG.TargetText(GOAL, false) == "target 90g",
+            tostring(GG.TargetText(GOAL, false)))
+        check("[20] Scale: the switch is the only thing that turns the target into the ceiling", (function()
+            local f, c0 = GG.Scale(MINV, MAXV, "min", GOAL)
+            local fS, c1 = GG.Scale(MINV, MAXV, "min", GOAL, true)
+            local fN, cN = GG.Scale(MINV, MAXV, "min", GOAL, false)
+            return math.abs(c0 - MAXV * 1.02) < 1e-6 and math.abs(c1 - GOAL * 1.02) < 1e-6
+                and math.abs(cN - MAXV * 1.02) < 1e-6 and f == fS
+        end)(), tostring(GG.Scale(MINV, MAXV, "min", GOAL, true)))
+        check("[20] Info(): the switch, its visibility and the note state are readable for /fac debug",
+            (function()
+                local info = GG.Info()
+                return info.showTarget == true and info.targetSwitch == true
+                    and info.targetOffChart == false and info.target == GOAL
+            end)(), tostring(GG.Info().showTarget))
+    end
+
+    -- ============ [21] QM-058: the accent ramp -- one hue, five steps, live
+    do
+        local ns = world(files)
+        local GG = ns.GoldGraph
+        local now = clock
+        purse = 100
+        local bg = ns.Skin.T.bg
+
+        local function sameRGB(a, b)
+            return type(a) == "table" and type(b) == "table"
+                and math.abs((a[1] or -9) - b[1]) < 1e-9
+                and math.abs((a[2] or -9) - b[2]) < 1e-9
+                and math.abs((a[3] or -9) - b[3]) < 1e-9
+        end
+
+        --- HSL hue of one colour (0..1). A white mix leaves it untouched, so
+        --- "one hue, differing only in lightness" is this number, not a slogan.
+        local function hueOf(c)
+            local mx = math.max(c[1], c[2], c[3])
+            local mn = math.min(c[1], c[2], c[3])
+            local d = mx - mn
+            if d <= 0 then return 0 end
+            local h
+            if mx == c[1] then h = ((c[2] - c[3]) / d) % 6
+            elseif mx == c[2] then h = (c[3] - c[1]) / d + 2
+            else h = (c[1] - c[2]) / d + 4 end
+            return h / 6
+        end
+
+        --- Is this colour a grey / white (no hue of its own)? The old QM-044
+        --- palette answered yes for four of its six steps -- the player's
+        --- "white, grey and blue look weird".
+        local function isNeutral(c)
+            return math.abs(c[1] - c[2]) < 0.02 and math.abs(c[2] - c[3]) < 0.02
+        end
+
+        --- The bands a bar actually drew, split from its 1px separators (the
+        --- separators are the page's ground colour and exactly one pixel tall).
+        local function readBar(bar)
+            local segs, hairs = {}, {}
+            for _, kid in ipairs(rawget(bar.hit, "__children") or {}) do
+                if rawget(kid, "__kind") == "Texture" and rawget(kid, "__shown") ~= false then
+                    local size = rawget(kid, "__size") or {}
+                    local vc = rawget(kid, "__vc")
+                    local pt = rawget(kid, "__pt") or {}
+                    local rec = { tex = kid, vc = vc, h = size[2] or 0, w = size[1] or 0, y = pt[5] }
+                    if vc ~= nil and size[2] == 1 and sameRGB(vc, bg) then
+                        hairs[#hairs + 1] = rec
+                    else
+                        segs[#segs + 1] = rec
+                    end
+                end
+            end
+            return segs, hairs
+        end
+
+        --- Put `per` in two hourly rows (same sample time every call, so a
+        --- re-sort moves the purses and not the buckets), redraw, and answer
+        --- the newest bar.
+        local function setPer(per)
+            local total, n = 0, 0
+            for _, v in pairs(per) do total = total + v; n = n + 1 end
+            local rows = {}
+            for i = 1, 2 do
+                rows[i] = { t = now - (2 - i) * HOUR, total = total, chars = n, per = per }
+            end
+            ns.db.goldHistory = rows
+            if not GG.Info().built then ns.Settings:Open() end
+            ns.Tabs.Select("items")
+            ns.Tabs.Select("gold")
+            local bars = drawnBars()
+            return bars[#bars], bars
+        end
+
+        local function chipOnLine(i)
+            local fs = _G["GameTooltipTextLeft" .. i]
+            for _, kid in ipairs(rawget(_G.GameTooltip, "__children") or {}) do
+                local pt = rawget(kid, "__pt")
+                if rawget(kid, "__kind") == "Texture" and type(pt) == "table"
+                    and pt[1] == "LEFT" and fs ~= nil and pt[2] == fs then
+                    return kid
+                end
+            end
+        end
+
+        local function hover(bar)
+            for i in pairs(tipLines) do tipLines[i] = nil end
+            bar.hit.__scripts.OnEnter(bar.hit)
+        end
+
+        -- ---- A: three characters -> three distinct ramp steps of ONE hue
+        local three = { Nocturne = 300000, Brinwen = 200000, Amelia = 100000 }
+        local barA = setPer(three)
+        local segsA = readBar(barA)
+        local rampA = GG.SegRamp()
+        local tokA = ns.Skin.T.accent
+        -- the order the first stack drew (held before the later re-sorts reuse
+        -- the same hit frame and can no longer answer it)
+        local orderA = {}
+        local stA = GG.Stack(barA.hit.__bar, barA.h)
+        for k = 1, #stA do orderA[k] = stA[k].name end
+        check("[21] three characters draw three bands", #segsA == 3, #segsA)
+        local byPos = true
+        for k = 1, 3 do
+            if not (segsA[k] and sameRGB(segsA[k].vc, rampA[k])) then byPos = false end
+        end
+        check("[21] ...band 1 IS the accent token and 2..3 are its next steps",
+            byPos and sameRGB(segsA[1].vc, tokA),
+            tostring(segsA[1] and segsA[1].vc and segsA[1].vc[1]))
+        local distinct, neutral = true, {}
+        for i = 1, 3 do
+            if not (segsA[i] and segsA[i].vc) then
+                distinct = false
+            else
+                if isNeutral(segsA[i].vc) then neutral[#neutral + 1] = tostring(i) end
+                for j = i + 1, 3 do
+                    if sameRGB(segsA[i].vc, segsA[j] and segsA[j].vc) then distinct = false end
+                end
+            end
+        end
+        check("[21] ...three DISTINCT colours, none of them grey or white (the old palette's bug)",
+            distinct and #neutral == 0, "neutral bands: " .. table.concat(neutral, ","))
+        local h0, hueOK, hueDetail = hueOf(tokA), true, {}
+        for k = 1, 3 do
+            local c = segsA[k] and segsA[k].vc
+            local d = c and math.abs(hueOf(c) - h0) or 1
+            if d > 0.5 then d = 1 - d end
+            if d > 1e-6 then hueOK = false; hueDetail[#hueDetail + 1] = ("step %d off by %.4f"):format(k, d) end
+        end
+        check("[21] ...all sharing the accent's hue (only lightness differs)", hueOK,
+            table.concat(hueDetail, "; "))
+        local minGap = 99
+        for k = 2, 3 do
+            local d = GG.RelLumGap(segsA[k - 1].vc, segsA[k].vc)
+            if d < minGap then minGap = d end
+        end
+        check("[21] ...neighbours differ by >= 12% relative luminance (measured on the DRAWN bands)",
+            minGap >= GG.RAMP_MIN_LUM - 1e-9, ("min %.3f"):format(minGap))
+        local topLum = GG.RelLum(segsA[3].vc)
+        check("[21] ...and the palest (smallest) band is still a colour, not a half-lit smudge",
+            topLum > 0.2 and topLum < 0.95, ("%.3f"):format(topLum))
+
+        -- ---- A2: the tooltip names each band's character against THAT colour
+        hover(barA)
+        local chipsA, chipsDetail = true, {}
+        for k = 1, 3 do
+            local chip = chipOnLine(k + 1)
+            local name = (GG.Stack(barA.hit.__bar, barA.h) or {})[k]
+            name = name and name.name or "?"
+            local line = tipLines[k + 1] or ""
+            if not chip or not line:find(name, 1, true) or not sameRGB(rawget(chip, "__vc"), segsA[k].vc) then
+                chipsA = false
+                chipsDetail[#chipsDetail + 1] = k .. ":" .. name
+            end
+        end
+        check("[21] the tooltip chips name each toon against the band it drew (accent on the biggest)",
+            chipsA and #tipLines == 4, table.concat(chipsDetail, "; ") .. " lines=" .. #tipLines)
+        barA.hit.__scripts.OnLeave(barA.hit)
+
+        -- ---- B: six characters -> 5 distinct + 1 repeat + the hairline
+        local six = { Alfa = 600000, Bela = 500000, Cleo = 400000, Dora = 300000,
+            Elin = 200000, Fenn = 100000 }
+        local barB = setPer(six)
+        local segsB, hairsB = readBar(barB)
+        check("[21] six characters draw six bands, all visible", #segsB == 6, #segsB)
+        local distinct6, seenRGB = 0, {}
+        for k = 1, 6 do
+            local c = segsB[k] and segsB[k].vc
+            local dup = false
+            for _, other in ipairs(seenRGB) do if sameRGB(c, other) then dup = true end end
+            if not dup then distinct6 = distinct6 + 1; seenRGB[#seenRGB + 1] = c end
+        end
+        check("[21] ...five distinct shades: band 6 repeats band 1 (the ramp restarts)",
+            distinct6 == 5 and sameRGB(segsB[6].vc, segsB[1].vc), distinct6)
+        local touching = true
+        for k = 2, 6 do
+            if sameRGB(segsB[k].vc, segsB[k - 1].vc) then touching = false end
+        end
+        check("[21] ...no two TOUCHING bands share a shade", touching)
+        local hairOK = #hairsB == 1 and segsB[6] ~= nil
+            and math.abs((hairsB[1].y or -9) - math.floor(segsB[6].y or -8)) < 1.1
+            and hairsB[1].h == 1 and hairsB[1].w > 1
+        check("[21] ...and a 1px ground-coloured hairline separates the repeat (at band 6's base)",
+            hairOK, ("hairs %d y=%s vs band6 y=%s"):format(#hairsB,
+                tostring(hairsB[1] and hairsB[1].y), tostring(segsB[6] and segsB[6].y)))
+
+        -- ---- C: a live accent change repaints EVERY band, with no rebuild
+        local beforeC = {}
+        for k = 1, 6 do beforeC[k] = segsB[k].vc end
+        local oldAccent = { tokA[1], tokA[2], tokA[3] }
+        local drawsBefore = GG.Info().draws
+        local frameBefore = GG.Info().built
+        ns.Eui.S = { GetAccentColor = function() return 0.20, 0.90, 0.40 end }
+        local okT = pcall(ns.Skin.RefreshTheme)
+        check("[21] Skin:RefreshTheme with a new accent repaints without a rebuild",
+            okT and GG.Info().draws > drawsBefore and GG.Info().built == frameBefore,
+            tostring(okT) .. " draws " .. tostring(GG.Info().draws - drawsBefore))
+        local segsC = readBar(drawnBars()[#drawnBars()])
+        local newRamp = GG.SegRamp()
+        local moved, kept, mapped = 0, 0, true
+        for k = 1, #segsC do
+            if sameRGB(segsC[k].vc, newRamp[k]) then moved = moved + 1 end
+            if k <= #beforeC and sameRGB(segsC[k].vc, beforeC[k]) then kept = kept + 1 end
+            if k > GG.RAMP_STEPS and not sameRGB(segsC[k].vc, newRamp[k - GG.RAMP_STEPS]) then mapped = false end
+        end
+        check("[21] ...every band answers the NEW ramp (the repeat still repeats)", mapped and moved >= 5,
+            moved .. " of " .. #segsC)
+        check("[21] ...and no band kept the old colour", kept == 0, kept .. " stale")
+        check("[21] ...the new baseline is the new accent (the ramp left the old hue)",
+            sameRGB(segsC[1].vc, newRamp[1]) and not sameRGB(newRamp[1], oldAccent),
+            tostring(segsC[1] and segsC[1].vc and segsC[1].vc[2]))
+
+        -- ---- D: a re-sort moves the names AND the shades together
+        local flipped = { Amelia = 900000, Brinwen = 50000, Nocturne = 50000 }
+        local barD = setPer(flipped)
+        local stD = GG.Stack(barD.hit.__bar, barD.h)
+        check("[21] the re-sort really flips the order (control: Nocturne floored the first stack)",
+            orderA[1] == "Nocturne" and stD[1].name == "Amelia" and stD[3].name == "Nocturne",
+            tostring(orderA[1]) .. " -> " .. tostring(stD[1].name))
+        local segsD = readBar(barD)
+        hover(barD)
+        local mapOK, mapDetail = true, {}
+        for k = 1, 3 do
+            local name = stD[k] and stD[k].name or "?"
+            local chip = chipOnLine(k + 1)
+            local line = tipLines[k + 1] or ""
+            if not chip or not line:find(name, 1, true) or not sameRGB(rawget(chip, "__vc"), segsD[k].vc) then
+                mapOK = false
+                mapDetail[#mapDetail + 1] = k .. ":" .. name
+            end
+        end
+        check("[21] after a re-sort the tooltip names the new order AND wears the new bands' colours",
+            mapOK and #tipLines == 4, table.concat(mapDetail, "; "))
+        check("[21] ...and the new baseline is the toon the re-sort put there (Amelia, the accent)",
+            sameRGB(segsD[1].vc, GG.SegRamp()[1]) and segsD[3] ~= nil
+            and sameRGB(segsD[3].vc, GG.SegRamp()[3]),
+            tostring(segsD[1] and segsD[1].vc and segsD[1].vc[2]))
+        barD.hit.__scripts.OnLeave(barD.hit)
     end
 
     out((("\n%d passed, %d failure(s)"):format(passes, failures)))

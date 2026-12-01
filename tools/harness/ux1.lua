@@ -875,9 +875,15 @@ local function run(files)
             ink ~= nil and ink[4] == 1 and ink[1] < 0.13 and ink[2] < 0.13 and ink[3] < 0.13
             and math.abs(ink[1] - CTA[1] * 0.086) < 1e-3,
             ink and table.concat({ ink[1], ink[2], ink[3], ink[4] }, ", "))
-        check("[7] the CTA label is 10.5px with .06em letterspacing",
-            cta and cta.label.__font and math.abs(cta.label.__font[2] - ACT.size) < 1e-6
-            and math.abs((rawget(cta.label, "__spacing") or 0) - ACT.spacing) < 1e-6,
+        -- QM-061 re-pin: the CTA states its size in PHYSICAL pixels, so the
+        -- string wears PhysPx(Skin.ACTION.size) and the letterspacing follows the
+        -- size (em x size) instead of the retired 0.63 literal. This fixture has
+        -- no C_CVar, so the live scale is 1 -- the numbers are 8 and 0.48.
+        local ctaSize = ns.Skin.PhysPx(tonumber(ACT.size) or 8)
+        local ctaEm = tonumber(ACT.em) or 0.06
+        check("[7] the CTA label wears the 8 physical px size with .06em letterspacing",
+            cta and cta.label.__font and math.abs(cta.label.__font[2] - ctaSize) < 1e-6
+            and math.abs((rawget(cta.label, "__spacing") or 0) - ctaSize * ctaEm) < 1e-6,
             cta and cta.label.__font and tostring(cta.label.__font[2])
             or tostring(rawget(cta.label, "__spacing")))
 

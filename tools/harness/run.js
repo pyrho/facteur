@@ -12,6 +12,7 @@ const files = [
   'Data/Prices.lua',
   'Logic/Alts.lua',
   'Logic/Gold.lua',
+  'Logic/Transfers.lua',
   'Logic/Scan.lua',
   'Logic/Disenchant.lua',
   'Logic/Judge.lua',
@@ -87,7 +88,7 @@ srcText.forEach((f, i) => {
 lua.lua_setglobal(L, to_luastring('SRC_TEXT'));
 
 lua.lua_newtable(L);
-for (const rel of ['Media/FacteurIcon32.tga', 'Media/FacteurIcon64.tga']) {
+for (const rel of ['Media/FacteurIcon32.tga', 'Media/FacteurIcon64.tga', 'Media/FacteurMark16-white.tga']) {
   let hex = null;
   try { hex = fs.readFileSync(path.join(addonDir, rel)).toString('hex'); } catch (e) { hex = null; }
   if (hex === null) continue;

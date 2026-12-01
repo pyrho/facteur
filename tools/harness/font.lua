@@ -201,14 +201,26 @@ local TMPL = {
 local TEMPLATE_FACE = _G.STUB_TEMPLATE_FONT   -- "Fonts\\FRIZQT__.TTF"
 
 -- QM-037: the Fill CTA's label is the ONE string whose size is a rule of its
--- own (10.5px, uppercase, letterspaced). The audit recognises it by the button
--- it labels -- that button carries __count, like every other suite finds it --
--- and block [1] pins both the exemption and the value it carries.
+-- own (its size lives in Skin.ACTION, in PHYSICAL pixels since QM-061). The
+-- audit recognises it by the button it labels -- that button carries __count,
+-- like every other suite finds it -- and block [1] pins both the exemption and
+-- the value it carries.
 local function isActionLabel(fs)
     local parent = rawget(fs, "__parent")
     return type(parent) == "table" and rawget(parent, "__count") ~= nil
 end
-local ACTION_SIZE = 10.5    -- re-read from Skin.ACTION at the top of run()
+local ACTION_SIZE = 10.5    -- re-read from Skin.ACTION * PhysPx at the top of run()
+
+--- QM-061: a string that states its size in PHYSICAL pixels records it
+--- (`__qmPx`, set by Skin.TextPx); everything else keeps its template's size
+--- (the SETTINGS and GOLD pages still do). This fixture plants no C_CVar, so the
+--- live scale is 1 and PhysPx(px) == px -- the SIZE SPREAD the checks print is
+--- the role table itself: 7 meta / 8 body / 9 header / 10 title.
+local function wantSize(fs)
+    local px = tonumber(rawget(fs, "__qmPx"))
+    if px then return px end
+    return TMPL[rawget(fs, "__tmpl")] or 12
+end
 
 --- Read every fontstring back: how many, wrong face, wrong size, size spread.
 --- `list` defaults to everything QM has created so far; pass a subtree to audit
@@ -224,7 +236,7 @@ local function audit(expected, list)
         elseif path ~= expected then
             wrongPath = wrongPath + 1
         end
-        local want = TMPL[rawget(fs, "__tmpl")] or 12
+        local want = wantSize(fs)
         if isActionLabel(fs) then want = ACTION_SIZE end
         if size ~= want then wrongSize = wrongSize + 1 end
         local n = tonumber(size) or 0
@@ -249,6 +261,8 @@ local function run(files)
             override("EllesmereUI", { EXPRESSWAY = EUI })
         end)
         ACTION_SIZE = tonumber(ns.Skin and ns.Skin.ACTION and ns.Skin.ACTION.size) or ACTION_SIZE
+        -- QM-061: Skin.ACTION.size is PHYSICAL pixels; the string wears size/uiScale.
+        ACTION_SIZE = ns.Skin.PhysPx(ACTION_SIZE)
         local ok, err = pcall(ns.Main.Toggle, ns.Main)
         local total, wrongPath, wrongSize, spread, unreadable = audit(EUI)
         check("[1] the window builds with EllesmereUI present", ok and _G.FacteurFrame ~= nil, err)
@@ -256,7 +270,7 @@ local function run(files)
         check("[1] every fontstring carries EllesmereUI's EXPRESSWAY face", wrongPath == 0,
             ("%d of %d wrong; %s"):format(wrongPath, total, spread))
         check("[1] ...and no string was left without a readable face", unreadable == 0, unreadable)
-        check("[1] ...each at its template's size, the CTA label alone at 10.5",
+        check("[1] ...each at its PHYSICAL-pixel size (or its template's when it states none)",
             wrongSize == 0, ("%d of %d; %s"):format(wrongSize, total, spread))
         -- QM-037: the exemption is exactly one string and it carries the rule's
         -- number -- a helper that re-sized the tree would make this wide.
@@ -271,14 +285,15 @@ local function run(files)
         end
         check("[1] ...and exactly one string answers that rule (positive control)",
             actionStrings == 1, actionStrings)
-        -- Three distinct sizes are on the window (10 small / 12 normal / 16
-        -- title): a helper that forced one size would collapse them.
+        -- QM-061 re-pin: the spread is the role table (7 meta / 8 body / 9
+        -- header / 10 title) on top of whatever the untouched pages still wear
+        -- from their templates: a helper that forced one size would collapse it.
         local sizes, distinct = {}, 0
         for _, fs in ipairs(fontStrings()) do
             local _, size = fs:GetFont()
             if not sizes[size] then sizes[size] = true; distinct = distinct + 1 end
         end
-        check("[1] the 10 / 12 / 16 spread survives the re-font", distinct >= 3, spread)
+        check("[1] the 7 / 8 / 9 / 10 role spread survives the re-font", distinct >= 3, spread)
         check("[1] the helper knows the face it resolved (Skin.FontPath)",
             ns.Skin.FontPath() == EUI, tostring(ns.Skin.FontPath()))
     end
@@ -303,7 +318,7 @@ local function run(files)
                 wrongPath, total, tostring(_G.EllesmereUI.EXPRESSWAY), spread))
         check("[2] ...it is asked for THIS addon's key", asked[1] == "facteur",
             tostring(asked[1]))
-        check("[2] ...and the sizes still come from the templates", wrongSize == 0,
+        check("[2] ...and the sizes still come from the rule (or the template)", wrongSize == 0,
             ("%d of %d; %s"):format(wrongSize, total, spread))
     end
 
@@ -316,8 +331,8 @@ local function run(files)
         check("[3] without EUI every fontstring keeps the Blizzard template face",
             total >= 20 and wrongPath == 0,
             ("%d of %d wrong; %s"):format(wrongPath, total, spread))
-        check("[3] ...at its template size (byte-identical to before QM-033)",
-            wrongSize == 0, ("%d of %d; %s"):format(wrongSize, total, spread))
+        check("[3] ...at its recorded physical size (or its template's)", wrongSize == 0,
+            ("%d of %d; %s"):format(wrongSize, total, spread))
         check("[3] ...and the helper reports no face at all", ns.Skin.FontPath() == nil,
             tostring(ns.Skin.FontPath()))
     end

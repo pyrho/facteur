@@ -121,6 +121,61 @@ MUTANTS = [
      "        TipHide()\n        GameTooltip:Hide()\n    end)",
      "        TipHide()\n    end)",
      "the tooltip stays up after the mouse leaves a bar"),
+    # --- QM-057: the TARGET switch. The four the card names, plus two that pin
+    # the save path and the note's one-state rule.
+    ("M23 target-switch-ignored", U,
+     "        if showTarget then\n            ceiling = math.max(hi, target) * (1 + GoldGraph.AXIS_PAD)",
+     "        if false then\n            ceiling = math.max(hi, target) * (1 + GoldGraph.AXIS_PAD)",
+     "the switch changes nothing: the ceiling stays the data maximum"),
+    ("M24 toggle-on-line-still-pinned", U,
+     "    if target > 0 and not showScale then pinned = GoldGraph.TargetPinned(target, hi) end",
+     "    if target > 0 then pinned = GoldGraph.TargetPinned(target, hi) end",
+     "the switch scales the axis but the line is still clamped to the top edge"),
+    ("M25 off-chart-note-dropped", U,
+     '    return "target " .. ns.Gold.Coin(target) .. " - off chart"',
+     "    return nil",
+     "a target off the chart disappears again with no explanation"),
+    ("M26 toggle-shown-without-target", U,
+     "    local chartable = (not model.off) and (not model.empty) and tonumber(model.target) ~= nil",
+     "    local chartable = (not model.off) and (not model.empty)",
+     "a TARGET switch on screen that cannot act (no target set)"),
+    ("M27 toggle-click-saves-nothing", U,
+     "    cfg.showTargetScale = on and true or false",
+     "    cfg.showTargetScale = false",
+     "the click is not persisted: the switch never turns on"),
+    ("M28 note-shown-when-switch-on", U,
+     "        local text = chartable and GoldGraph.TargetNote(model.target, model.targetOffChart) or nil",
+     "        local text = chartable and GoldGraph.TargetNote(model.target, model.target ~= nil) or nil",
+     "the header still says 'off chart' while the line is drawn inside the plot"),
+    # --- QM-058: the accent ramp. The four the card names.
+    ("M29 old-contrast-palette", U,
+     '''    local col = GoldGraph.SegRamp()[GoldGraph.RampStep(index)]
+    local alpha = type(col[4]) == "number" and col[4] or 1''',
+     '''    local steps = { 0.90, 0.74, 0.58, 0.42, 0.26 }
+    local col, alpha = C.text, steps[GoldGraph.RampStep(index)]   -- MUTANT: the QM-044 white ramp
+    local unused_alpha = 1''',
+     "the white / grey / accent palette the player complained about is back"),
+    ("M30 ramp-computed-once", U,
+     '''    local accent = LiveAccent()
+    local out = {}''',
+     '''    local accent = GoldGraph.__acc or LiveAccent()
+    GoldGraph.__acc = accent   -- MUTANT: the tints are built once, from the first accent seen
+    local out = {}''',
+     "a theme change never repaints the bars (the ramp is frozen at the first draw)"),
+    ("M31 one-shade-for-all", U,
+     "GoldGraph.RAMP_TINT = { 0.00, 0.20, 0.38, 0.54, 0.68 }",
+     "GoldGraph.RAMP_TINT = { 0.00, 0.00, 0.00, 0.00, 0.00 }   -- MUTANT: every step is the accent",
+     "all five steps collapse into one shade"),
+    ("M32 tooltip-stale-after-resort", U,
+     "        row.col, row.alpha = GoldGraph.SegColor(i, at[row.name], model.now, model.span)",
+     '''        S.tipCache = S.tipCache or {}   -- MUTANT: the chip colour is remembered per sample time
+        local tkey = tostring(type(bar) == "table" and bar.t) .. ":" .. tostring(row.name)
+        if not S.tipCache[tkey] then
+            local c, a = GoldGraph.SegColor(i, at[row.name], model.now, model.span)
+            S.tipCache[tkey] = { c, a }
+        end
+        row.col, row.alpha = S.tipCache[tkey][1], S.tipCache[tkey][2]''',
+     "the tooltip keeps the colours of the order it first saw (a re-sort leaves it lying)"),
 ]
 # M5 needs its own text check: the cap must drop the OLDEST row.
 MUTANTS[4] = ("M5 cap-drops-newest", G,

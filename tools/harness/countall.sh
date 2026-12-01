@@ -8,7 +8,7 @@ OUT="${2:-/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/gate
 : > "$OUT"
 cd "$H" || exit 2
 total_p=0; total_f=0
-for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 qm020a qm020b ux4 api16001 qm021 qm022 qm029 prices goldgraph tabs font euitheme ctafit tooltip identity refresh pricesgate upgrade upgrade_pawn media; do
+for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 qm020a qm020b ux4 api16001 qm021 qm022 qm029 prices goldgraph goldtransfers tabs font euitheme ctafit tooltip identity refresh pricesgate upgrade upgrade_pawn media; do
   node run.js "$R" harness.lua "$s.lua" > "$OUT.$s" 2>&1
   p=$(grep -c '^PASS' "$OUT.$s"); f=$(grep -c '^FAIL' "$OUT.$s")
   printf '%s ok=%s fail=%s\n' "$s" "$p" "$f" >> "$OUT"

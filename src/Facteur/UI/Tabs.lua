@@ -202,6 +202,10 @@ local function MakeTab(bar, key, index)
     local hl = Solid(b, "HIGHLIGHT", 0, C.hover)
     hl:SetAllPoints(b)
     b.label = ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall")
+    -- QM-061: tab labels are small text like the rest of the window, so their
+    -- size is stated in PHYSICAL pixels (Skin.PX.body) rather than taken from
+    -- the template -- a 10 UI px template label renders 6.4 px at uiScale 0.64.
+    if ns.Main and type(ns.Main.Px) == "function" then ns.Main.Px(b.label, "body") end
     b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
     b.label:SetText(Tabs.LABELS[key])
     -- the active tab's underline: two pixels of accent along the bar's bottom edge

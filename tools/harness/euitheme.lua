@@ -596,6 +596,72 @@ local function run(files)
         check("[2] a mute chip starts off (control)", chip ~= nil and before == false, tostring(before))
         check("[2] pressed, its on-state box is the accent", onOK, #edges)
 
+        -- QM-058: the gold bars wear the ACCENT RAMP, so the page has to be
+        -- built BEFORE the audit below -- otherwise the audit walks a window
+        -- with no segment in it and the new owner branch is never exercised.
+        -- A planted source + two samples is the whole fixture the GOLD page
+        -- needs to draw (no Syndicator = the honest "no source" message).
+        local NOW = 1796000000
+        override("time", function() return NOW end)
+        override("GetMoney", function() return 400000 end)
+        override("SYNDICATOR_DATA", { Characters = {} })
+        local syncData = _G.SYNDICATOR_DATA
+        local function putChar(full, money) syncData.Characters[full] = { money = money } end
+        putChar("Nocturne-Forever", 400000)      -- you, read live
+        putChar("Bram-Forever", 900000)
+        putChar("Cora-Forever", 120000)
+        override("Syndicator", { API = {
+            GetAllCharacters = function()
+                return { "Bram-Forever", "Cora-Forever", "Nocturne-Forever" }
+            end,
+            GetByCharacterFullName = function(n) return syncData.Characters[n] end,
+        } })
+        local rampPer = { Bram = 900000, Nocturne = 400000, Cora = 120000 }
+        ns.db.goldHistory = {
+            { t = NOW - 3600, total = 1420000, chars = 3, per = rampPer },
+            { t = NOW, total = 1420000, chars = 3, per = rampPer },
+        }
+        local goldOK, goldErr = pcall(ns.Tabs.Show, "gold")
+        local goldBar = _G.FacteurGoldBar1
+        local bands = {}
+        if goldBar then
+            for _, k in ipairs(kids(goldBar)) do
+                if rawget(k, "__kind") == "Texture" and rawget(k, "__vc") ~= nil then
+                    bands[#bands + 1] = k
+                end
+            end
+        end
+        check("[2] the GOLD page drew its stacked bar (control: a named FacteurGoldBar frame)",
+            goldOK == true and goldBar ~= nil and #bands >= 2,
+            tostring(goldErr) .. " bands " .. #bands)
+        -- the baseline band (created first, on the bottom) IS the fake accent
+        check("[2] the gold stack's BASELINE band is the accent (an on-chart job, not a stray)",
+            #bands >= 1 and sameRGB(rawget(bands[1], "__vc"), { 1, 0, 0 }),
+            bands[1] and fmt(rawget(bands[1], "__vc")))
+        -- ...and every band above it is a TINT: same hue, never the accent
+        local tintsOff = 0
+        for i = 2, #bands do
+            if not sameRGB(rawget(bands[i], "__vc"), { 1, 0, 0 }) then tintsOff = tintsOff + 1 end
+        end
+        check("[2] ...and the bands above it are tints of the accent, NOT the accent itself",
+            tintsOff >= 1 and tintsOff == #bands - 1,
+            ("%d of %d"):format(tintsOff, #bands - 1))
+        -- the details section lists the same ranking: only its FIRST row swatch
+        -- may be the accent (the rest are tints, the divider is a hairline).
+        local detFrame = _G.FacteurGoldDetail
+        local accSwatches, detTex = 0, 0
+        if detFrame then
+            for _, k in ipairs(kids(detFrame)) do
+                if rawget(k, "__kind") == "Texture" and rawget(k, "__vc") ~= nil then
+                    detTex = detTex + 1
+                    if sameRGB(rawget(k, "__vc"), { 1, 0, 0 }) then accSwatches = accSwatches + 1 end
+                end
+            end
+        end
+        check("[2] ...and exactly ONE detail-row swatch wears the accent (row 1, the biggest purse)",
+            accSwatches == 1 and detTex >= 3, ("%d of %d"):format(accSwatches, detTex))
+        pcall(ns.Tabs.Select, ns.Tabs, "items")   -- back to the page [2] browses
+
         -- audit: every accent-coloured texture belongs to one of the three jobs
         local stray, allowed = {}, 0
         for _, f in ipairs(frames) do
@@ -617,7 +683,21 @@ local function run(files)
                     -- accent -- a fourth accent job (an on-state control), so the
                     -- audit names it instead of calling it stray.
                     elseif rawget(f, "__name") == "FacteurTooltipToggleBox" then
-                        owner = "tooltip switch on-state" end
+                        owner = "tooltip switch on-state"
+                    -- QM-059: the window header's 16 px mark wears the accent, so
+                    -- the addon's own identity follows the player's theme.
+                    elseif rawget(k, "__name") == "FacteurHeaderMark" then
+                        owner = "header mark"
+                    -- QM-058: the gold stack's BASELINE band is the live accent
+                    -- (the tints above it are white mixes, so they never enter
+                    -- this audit). The bar's container is the named frame.
+                    elseif type(rawget(f, "__name")) == "string"
+                        and rawget(f, "__name"):match("^FacteurGoldBar") then
+                        owner = "gold ramp baseline"
+                    -- ...and the details section's FIRST row swatch is the same
+                    -- accent, because row 1 is the same "biggest purse" band.
+                    elseif rawget(f, "__name") == "FacteurGoldDetail" then
+                        owner = "gold ramp swatch" end
                     if owner == "?" then
                         stray[#stray + 1] = (rawget(f, "__name") or rawget(f, "__kind") or "?") .. "@"
                             .. fmt(vc)
@@ -641,6 +721,17 @@ local function run(files)
         end
         check("[2] the Item tooltip switch's on-square is the accent (an on-state)",
             swBox ~= nil and swFill ~= nil, swBox and fmt(swFill and rawget(swFill, "__vc")))
+        -- QM-059: the title-band mark is named and accent-tinted -- a stray
+        -- hardcoded colour there would be an identity that ignores the theme.
+        local hdrMark
+        for _, f in ipairs(frames) do
+            for _, k in ipairs(kids(f)) do
+                if rawget(k, "__name") == "FacteurHeaderMark" then hdrMark = k end
+            end
+        end
+        check("[2] the header mark IS the accent (the addon's identity follows the theme)",
+            hdrMark ~= nil and sameRGB(rawget(hdrMark, "__vc"), { 1, 0, 0 }),
+            hdrMark and fmt(rawget(hdrMark, "__vc")) or "no FacteurHeaderMark")
     end
 
     -- ========================================== [3] OnLooksChanged, window built
@@ -695,6 +786,16 @@ local function run(files)
         local hc3 = heads3[1] and rawget(heads3[1].label, "__tc")
         check("[3] the section header followed the accent change (it is a bound token)",
             hc3 ~= nil and sameRGB(hc3, { 0, 1, 0 }), fmt(hc3))
+        -- QM-059: the header mark is bound to the same token, so it follows too.
+        local hdr3
+        for _, f in ipairs(frames) do
+            for _, k in ipairs(kids(f)) do
+                if rawget(k, "__name") == "FacteurHeaderMark" then hdr3 = k end
+            end
+        end
+        check("[3] the header mark followed the accent change (bound through ns.PaintTex)",
+            hdr3 ~= nil and sameRGB(rawget(hdr3, "__vc"), { 0, 1, 0 }),
+            hdr3 and fmt(rawget(hdr3, "__vc")) or "no FacteurHeaderMark")
         local ground = texturesIn(win, { 0.2, 0.3, 0.4, 0.8 }, true)
         check("[3] the window ground followed the panel change",
             #ground >= 1, #ground)

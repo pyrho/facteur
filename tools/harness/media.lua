@@ -26,6 +26,12 @@
 --        at radius 80 from the remembered angle, left-click opens the bag
 --        verdicts, right-click the settings page, drag and tooltip handlers
 --        still installed.
+--   [6]  QM-059: the WINDOW's title band carries the same mark, 16x16 at 1:1,
+--        anchored TOPLEFT at the title's own 16 px inset and vertically centred;
+--        its vertex colour IS the live accent token, a live accent change
+--        repaints it (bound through ns.PaintTex, no rebuild), the title starts
+--        to the RIGHT of it (no overlap), and the shipped file is a
+--        16x16 / 32-bit / type-2 TGA.
 
 unpack = unpack or table.unpack
 
@@ -46,6 +52,8 @@ local function has(text, needle)
 end
 
 local MARK = "Interface\\AddOns\\Facteur\\Media\\FacteurIcon32"
+-- QM-059: the window header's 16 px mark (white ink, tinted with the accent).
+local MARK16 = "Interface\\AddOns\\Facteur\\Media\\FacteurMark16-white"
 
 -- ----------------------------------------------------------------- the world
 local baseline = {}
@@ -96,12 +104,40 @@ local function instrument()
         local w = base(kind, name, parent, template)
         frames[#frames + 1] = w
         local ct = w.CreateTexture
-        w.CreateTexture = function(self, ...)
-            local t = ct(self, ...)
+        w.CreateTexture = function(self, n, layer, ...)
+            local t = ct(self, n, layer, ...)
+            rawset(t, "__texname", n)
+            rawset(t, "__layer", layer)
             t.SetTexture = function(s, path) rawset(s, "__tex", path) end
             t.SetTexCoord = function(s, ...) rawset(s, "__tc", { ... }) end
             t.SetAllPoints = function(s, target) rawset(s, "__all", target) end
+            -- QM-059: the mark's anchor has to be readable -- a texture's methods
+            -- come off its own __index, not the frame's, so wrap it here.
+            t.SetPoint = function(s, ...)
+                local pts = rawget(s, "__pts") or {}
+                pts[#pts + 1] = { ... }
+                rawset(s, "__pts", pts)
+            end
+            -- QM-059: what the header mark is TINTED with, and how many times a
+            -- refresh repainted it.
+            t.SetVertexColor = function(s, r, g, b, a)
+                rawset(s, "__vc", { r, g, b, a })
+                rawset(s, "__vcn", (rawget(s, "__vcn") or 0) + 1)
+            end
             return t
+        end
+        -- QM-059: the title has to sit to the RIGHT of the mark, so the suite
+        -- needs the points the fontstring was anchored with (the strict stub
+        -- records none).
+        local cfs = w.CreateFontString
+        w.CreateFontString = function(self, ...)
+            local f = cfs(self, ...)
+            f.SetPoint = function(s, ...)
+                local pts = rawget(s, "__pts") or {}
+                pts[#pts + 1] = { ... }
+                rawset(s, "__pts", pts)
+            end
+            return f
         end
         w.SetPoint = function(s, ...)
             local pts = rawget(s, "__pts") or {}
@@ -382,6 +418,110 @@ local function run(files)
             okR and ns.Tabs.Current() == "settings", okR and ns.Tabs.Current() or okR)
         local okT = pcall(button.__scripts.OnEnter, button)
         check("[5] the tooltip handler still runs", okT, okT)
+    end
+
+    -- ======================================= [6] the window header carries the mark
+    do
+        local ns = world(files)
+        local okW, errW = pcall(ns.Main.Toggle, ns.Main)
+        local win = _G.FacteurFrame
+        check("[6] the window builds (control)", okW and win ~= nil and win:IsShown() == true,
+            errW or tostring(win))
+        local kids = win and rawget(win, "__children") or {}
+        check("[6] ...and it has children to search (positive control)", #kids >= 10, #kids)
+        local mark, title
+        for _, kid in ipairs(kids) do
+            if rawget(kid, "__kind") == "Texture" and rawget(kid, "__name") == "FacteurHeaderMark" then
+                mark = kid
+            end
+            if rawget(kid, "__kind") == "FontString" and rawget(kid, "__name") == "FacteurTitle" then
+                title = kid
+            end
+        end
+        check("[6] the title fontstring is on the header (control)", title ~= nil)
+        -- (a) it exists, on ARTWORK, drawn 1:1 from the shipped 16 px mark
+        check("[6] the header carries a named mark texture (FacteurHeaderMark)", mark ~= nil)
+        -- nil-safe: a mutant that never creates the mark must be a named FAIL, not
+        -- a RUN error on the first rawget.
+        local m = mark or {}
+        local tfs = title or {}
+        check("[6] it is drawn at exactly 16x16 (1:1 with the asset, never scaled)",
+            mark ~= nil and rawget(m, "__w") == 16 and rawget(m, "__h") == 16,
+            (tostring(rawget(m, "__w")) .. "x" .. tostring(rawget(m, "__h"))))
+        check("[6] it sits on the ARTWORK layer", mark ~= nil and rawget(m, "__layer") == "ARTWORK",
+            tostring(rawget(m, "__layer")))
+        check("[6] it asks for the addon's own 16 px mark (no extension, forward-slashed data path)",
+            mark ~= nil and rawget(m, "__tex") == MARK16, tostring(rawget(m, "__tex")))
+        check("[6] ...and no SetTexCoord crop", mark ~= nil and rawget(m, "__tc") == nil)
+        local mp = (rawget(m, "__pts") or {})[1]
+        check("[6] anchored TOPLEFT of the window at the title's 16 px inset",
+            mp ~= nil and mp[1] == "TOPLEFT" and mp[2] == win and mp[3] == "TOPLEFT"
+            and mp[4] == 16, mp and ("%s/%s %s,%s"):format(tostring(mp[1]), tostring(mp[3]),
+                tostring(mp[4]), tostring(mp[5])))
+        -- the 38 px band centres on y = -19; a 16 px mark centred there starts at -27
+        check("[6] ...vertically centred in the title band (top at -19 - 8 = -27)",
+            mp ~= nil and mp[5] == -27, mp and tostring(mp[5]))
+        -- (b) the ink is the live accent token, not a baked colour
+        local T = ns.Skin.T
+        local vc = rawget(m, "__vc")
+        local function same3(a, b, tol)
+            if type(a) ~= "table" or type(b) ~= "table" then return false end
+            for i = 1, 3 do
+                if math.abs((a[i] or 0) - (b[i] or 0)) > (tol or 0.004) then return false end
+            end
+            return true
+        end
+        check("[6] its vertex colour IS the live accent token (white ink tinted at draw time)",
+            vc ~= nil and same3(vc, T.accent)
+            and math.abs((vc[4] or 0) - (T.accent[4] or 0)) < 0.004,
+            vc and ("%s vs accent %s"):format(table.concat({ vc[1], vc[2], vc[3] }, ","),
+                table.concat({ T.accent[1], T.accent[2], T.accent[3] }, ",")))
+        -- (c) a live accent change repaints it -- the repaint path, not the build
+        local paintedBefore = rawget(m, "__vcn")
+        local before = { vc and vc[1], vc and vc[2], vc and vc[3] }
+        local GREEN = { 0.10, 0.90, 0.40 }
+        ns.Eui.S = {
+            GetAccentColor = function() return GREEN[1], GREEN[2], GREEN[3] end,
+            GetPanelColor = function() return 0.07, 0.07, 0.07, 1 end,
+        }
+        local okR, errR = pcall(ns.Skin.RefreshTheme, ns.Skin)
+        local after = rawget(m, "__vc")
+        check("[6] a live accent change repaints the mark (no rebuild)",
+            okR and after ~= nil and same3(after, GREEN) and not same3(before, GREEN),
+            errR or (after and table.concat({ after[1], after[2], after[3] }, ",")))
+        check("[6] ...through the skin's bound repaint list (the paint ran again)",
+            rawget(m, "__vcn") ~= nil and paintedBefore ~= nil
+            and rawget(m, "__vcn") > paintedBefore,
+            tostring(paintedBefore) .. " -> " .. tostring(rawget(m, "__vcn")))
+        -- (d) no overlap: the title starts to the right of the mark
+        local tp = (rawget(tfs, "__pts") or {})[1]
+        local markRight = (mp and mp[4] or 0) + (rawget(m, "__w") or 0)
+        check("[6] the title starts to the RIGHT of the mark (no overlap)",
+            tp ~= nil and tp[1] == "LEFT" and tp[2] == win and tp[4] ~= nil and tp[4] >= markRight,
+            tp and ("title left=%s, mark right=%s"):format(tostring(tp[4]), tostring(markRight)))
+        check("[6] ...on the same vertical centre line as the mark",
+            tp ~= nil and tp[5] == -19 and mp ~= nil and (mp[5] + 8) == -19,
+            tp and tostring(tp[5]))
+        -- (e) the shipped file: a real 16x16 / 32-bit / type-2 TGA
+        local hex = (_G.MEDIA_HEX or {})["Media/FacteurMark16-white.tga"]
+        check("[6] src/Facteur/Media/FacteurMark16-white.tga is shipped",
+            type(hex) == "string" and #hex > 0,
+            tostring(hex == nil and "missing" or #tostring(hex)))
+        local h = tgaHeader(hex)
+        check("[6] its TGA header parses", h ~= nil)
+        if h then
+            check("[6] ...imageType 2 (uncompressed true colour)", h.imageType == 2, h.imageType)
+            check("[6] ...16x16 pixels", h.width == 16 and h.height == 16,
+                h.width .. "x" .. h.height)
+            check("[6] ...32 bits per pixel (BGRA), descriptor 0x28",
+                h.bits == 32 and h.descriptor == 0x28, h.bits .. "/" .. ("0x%02X"):format(h.descriptor))
+            check("[6] ...body of exactly 16*16*4 = 1024 bytes",
+                h.body == 1024 and h.body == h.expectedBody,
+                ("body=%d expected=%d"):format(h.body, h.expectedBody))
+        end
+        local rel = MARK16:gsub("^Interface\\AddOns\\[^\\]+\\", ""):gsub("\\", "/") .. ".tga"
+        check("[6] ...and it is the file the header path names",
+            rel == "Media/FacteurMark16-white.tga" and (_G.MEDIA_HEX or {})[rel] ~= nil, rel)
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

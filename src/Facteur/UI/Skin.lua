@@ -123,18 +123,132 @@ Skin.source = "EllesmereUI skin contract (RegisterSkin), Hairline fallback"
 Skin.tokenCount = #NAMES
 Skin.stats = { readerErrors = 0, refreshes = 0 }
 
+-- ------------------------------------------------------- QM-061: the pixel rule
+-- Text is stated in WHOLE PHYSICAL PIXELS and divided by the live UI scale
+-- before it reaches SetFont. The client rasterises a string at
+-- `size * uiScale` device pixels: when that product is fractional the glyph
+-- quad is snapped to a whole pixel while the advance keeps the fraction, and
+-- the bottom row of every glyph is dropped. The player runs 3840x1600 at
+-- `uiScale 0.64` (WTF/Config.wtf), so 1 UI unit is 1.5625 device px and the old
+-- 10.5 px CTA rendered 6.72 px tall -- clipped. The same clip showed up on
+-- Polestar's labels, which is the tell that it is the client, not our layout.
+--
+-- Never hardcode the scale: it is the user's preference, the addon adapts.
+local uiScale
+
+local function ReadScale()
+    -- 16001 has no bare `GetCVar` (wow_api_diff: NOT AVAILABLE on every
+    -- flavor); the cvar is `C_CVar.GetCVar`, which is what Blizzard's own
+    -- shipped UI calls. The legacy global stays as a fallback for shells that
+    -- still publish it.
+    local cvar = rawget(_G, "C_CVar")
+    local get = type(cvar) == "table" and rawget(cvar, "GetCVar") or nil
+    if type(get) ~= "function" then get = rawget(_G, "GetCVar") end
+    if type(get) == "function" then
+        local ok, v = pcall(get, "uiScale")
+        local n = ok and tonumber(v) or nil
+        if n and n > 0 then return n end
+    end
+    -- No readable cvar: the parent frame's own scale IS the UI scale.
+    local ui = rawget(_G, "UIParent")
+    if type(ui) == "table" and type(ui.GetScale) == "function" then
+        local ok, n = pcall(ui.GetScale, ui)
+        n = ok and tonumber(n) or nil
+        if n and n > 0 then return n end
+    end
+    return 1
+end
+
+--- The live UI scale as a divisor. Cached because it is read on every string
+--- QM sizes; `true` re-reads it (a scale change does not re-run our builders).
+--- Clamped to a sane client range and rounded to 4 decimals so the divisor
+--- stays exact -- 8 / 0.64 is 12.5, not 12.499999999.
+function Skin.Scale(refresh)
+    if refresh or not uiScale then
+        local s = ReadScale()
+        if s ~= s or s < 0.25 then s = 0.25 elseif s > 4 then s = 4 end
+        uiScale = math.floor(s * 10000 + 0.5) / 10000
+    end
+    return uiScale
+end
+
+--- `n` PHYSICAL pixels as the UI-unit size SetFont wants at the live scale.
+function Skin.PhysPx(n)
+    return (tonumber(n) or 0) / Skin.Scale()
+end
+
+--- QM-061: the window's type scale, in PHYSICAL pixels. One place, so the
+--- RELATIVE sizes (title > header > action/body > meta) survive the unit
+--- change instead of drifting site by site.
+Skin.PX = {
+    title  = 10,   -- the window title (was the template's 16 UI px)
+    header = 9,    -- section headers, popup titles, the empty state
+    body   = 8,    -- item names, ghost / button / tab labels
+    meta   = 7,    -- reasons, hints, counts, chips, summary and footer note
+}
+-- The primary action's label is its own rule (Skin.ACTION.size, same unit).
+
+--- Every string sized through TextPx, re-applied on a UI scale change. Weak
+--- keys: a string the window drops does not stay alive in here.
+local pxed = setmetatable({}, { __mode = "k" })
+
+local function ApplyPx(fs, px)
+    local ok, face, _, flags = pcall(fs.GetFont, fs)
+    if not ok or type(face) ~= "string" or face == "" then return false end
+    pcall(fs.SetFont, fs, face, Skin.PhysPx(px), type(flags) == "string" and flags or "")
+    return true
+end
+
+--- QM-061: state ONE string's size in PHYSICAL pixels, on the face and flags it
+--- already wears (EUI's or the template's), and remember it so a UI scale
+--- change re-applies it without a rebuild.
+function Skin.TextPx(fs, px)
+    if type(fs) ~= "table" or type(fs.SetFont) ~= "function" then return fs end
+    local n = tonumber(px) or 0
+    if n <= 0 then return fs end
+    rawset(fs, "__qmPx", n)   -- what the string states, so a suite can audit it
+    pxed[fs] = n
+    ApplyPx(fs, n)
+    return fs
+end
+
+--- Re-apply every physical-pixel size at the current scale (QM-061,
+--- UI_SCALE_CHANGED). Returns how many strings moved.
+function Skin.RefreshSizes()
+    local moved = 0
+    for fs, px in pairs(pxed) do
+        if type(fs) == "table" and type(fs.SetFont) == "function" and ApplyPx(fs, px) then
+            moved = moved + 1
+        end
+    end
+    return moved
+end
+
+-- A UI scale change does not rebuild our frames, so the sizes are re-applied
+-- here. UI_SCALE_CHANGED is a real 16001 event (wow_api_event_search, flavor
+-- forever, no payload); Blizzard's own shipped UI registers it too.
+do
+    local watch = CreateFrame("Frame", "FacteurScaleWatch", rawget(_G, "UIParent"))
+    watch:RegisterEvent("UI_SCALE_CHANGED")
+    watch:SetScript("OnEvent", function()
+        Skin.Scale(true)
+        Skin.RefreshSizes()
+    end)
+    Skin.scaleWatch = watch
+end
+
 -- QM-037: the numbers of the primary action (the Fill mail button), in one
 -- place. `fill` / `hover` / `press` are the accent fill's alphas; `off` /
 -- `offInk` are the disabled surface and ink (no accent at all); `ghostInk` is
--- the secondary control's text; `size` / `spacing` are the CTA's label type
--- (the letterspacing is em -- 0.06em of 10.5px -- because 16001's
--- FontString:SetSpacing takes pixels). No colour lives here: the hues come from
--- the tokens.
+-- the secondary control's text; `size` is the CTA's label in PHYSICAL pixels
+-- (QM-061) and `em` is its letterspacing -- 16001's FontString:SetSpacing takes
+-- pixels, so the call site multiplies `em` by the label's UI-unit size. No
+-- colour lives here: the hues come from the tokens.
 local ACTION_INK = 0.086
 Skin.ACTION = {
     fill = 0.75, hover = 0.90, press = 0.65,
     off = 0.11, offInk = 0.41, ghostInk = 0.70,
-    size = 10.5, spacing = 0.63,
+    size = 8, em = 0.06,
 }
 
 -- ------------------------------------------------------------ the reader layer
@@ -589,6 +703,9 @@ function Skin.VersionChip(parent, anchorTo)
     Skin.Border(chip, T.rowLine, Pixel(chip))
 
     local label = ns.FontString(chip, nil, "OVERLAY", "GameFontNormalSmall")
+    -- QM-061: the version chip is small text in the title band, so it states
+    -- its size in PHYSICAL pixels like the rest of the window.
+    Skin.TextPx(label, Skin.PX.meta)
     label:SetPoint("CENTER", chip, "CENTER", 0, 0)
     label:SetJustifyH("CENTER")
     label:SetWordWrap(false)

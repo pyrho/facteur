@@ -262,7 +262,7 @@ Gold.RANGES = { ["7d"] = 7 * 86400, ["30d"] = 30 * 86400, all = false }
 Gold.RANGE_ORDER = { "7d", "30d", "all" }
 
 -- What Sample did lately, read-only for /fac debug.
-Gold.sampleInfo = { taken = 0, rolled = 0, limited = 0, combat = 0, empty = 0, last = "none yet" }
+Gold.sampleInfo = { taken = 0, rolled = 0, limited = 0, combat = 0, empty = 0, refreshed = 0, last = "none yet" }
 
 local function InCombat()
     local fn = rawget(_G, "InCombatLockdown")
@@ -305,6 +305,18 @@ local function RecordMoney(api, fullName)
     local money = tonumber(record.money)
     if not money then return nil end
     return math.floor(money)
+end
+
+--- QM-060: has this character already been counted? The same toon reaches this
+--- file as "Brinwen", "Brinwen Stonecursed" or "Brinwen-Forever" depending on
+--- the source, and one toon is one toon (SameToon's rule: the first word
+--- decides). A strict string compare let a surname double-count the purse the
+--- player is carrying.
+function Gold.SeenName(seen, name)
+    if type(seen) ~= "table" or type(name) ~= "string" or name == "" then return false end
+    if seen[name:lower()] then return true end
+    local first = name:match("^(%S+)")
+    return first ~= nil and seen[first:lower()] == true
 end
 
 --- QM-046: the account's gold, read fresh from Syndicator every call. One read
@@ -364,10 +376,23 @@ function Gold.Snapshot()
     end
     -- Syndicator with no record for the character you are on is not a reason to
     -- invent one, but the purse IS readable: a live row, flagged as such.
-    if me ~= "" and purse and not seen[me:lower()] then
+    -- QM-060: the comparison is SameToon's, not a string equality -- a character
+    -- with a surname ("Brinwen Stonecursed") answered a Syndicator key of
+    -- "Brinwen-Forever" as a DIFFERENT character and the purse was counted
+    -- twice, which reads as an account total 17g too high.
+    if me ~= "" and purse and not Gold.SeenName(seen, me) then
         live = live + 1
         snap.per[me] = math.floor(purse)
         snap.rows[#snap.rows + 1] = { name = me, copper = math.floor(purse), live = true }
+    end
+    -- QM-060: the ledger's own "next purse read". A destination whose purse now
+    -- covers what was mailed to it has received it, so that transfer is done and
+    -- leaves the ledger; one whose mail would have expired is dropped with a
+    -- chat line. Both live here because this is the file's ONE purse-read path
+    -- (chart, details rows, /fac gold and /fac debug all come through it), so no
+    -- two surfaces can disagree about whether a transfer is still open.
+    if type(ns.Transfers) == "table" and type(ns.Transfers.Settle) == "function" then
+        ns.Silent(ns.Transfers.Settle, snap.per)
     end
     local total = 0
     for _, copper in pairs(snap.per) do total = total + copper end
@@ -411,6 +436,19 @@ function Gold.Total()
     return snap.total, snap.chars
 end
 
+--- QM-060: copper the account has mailed to itself and not collected yet, read
+--- from the transfer ledger (Logic/Transfers.lua). Zero when that module is not
+--- there, so every caller keeps working on a tree without it.
+function Gold.InTransit(now)
+    local transfers = ns.Transfers
+    if type(transfers) ~= "table" or type(transfers.InTransit) ~= "function" then return 0 end
+    local ok, copper = pcall(transfers.InTransit, now)
+    if not ok then return 0 end
+    copper = math.floor(tonumber(copper) or 0)
+    if copper < 0 then copper = 0 end
+    return copper
+end
+
 --- Take one sample of the account total. Dot-declared like the rest of this
 --- table: a colon call (`ns.Gold:Sample(now)`) lands the module in `now`, so a
 --- table there is read as "the real argument is the second one".
@@ -446,7 +484,12 @@ function Gold.Sample(now, second)
         return nil, "rate"
     end
     Gold.pendingCombat = false
-    local row = { t = now, total = total, chars = chars, per = per, source = snap.source }
+    -- QM-060: the sampled total carries money the account has mailed to itself.
+    -- `per` stays the purses as read -- a character's own number is true -- and
+    -- the difference is what the chart draws as a cap on top of the stack.
+    local transit = Gold.InTransit(now)
+    local row = { t = now, total = total + transit, known = total, inTransit = transit,
+        chars = chars, per = per, source = snap.source }
     local how = "new"
     if lastT and math.floor(now / Gold.ROLLUP) == math.floor(lastT / Gold.ROLLUP) then
         hist[#hist] = row            -- same clock hour: replace, never append
@@ -459,6 +502,33 @@ function Gold.Sample(now, second)
     while #hist > Gold.HISTORY_MAX do table.remove(hist, 1) end
     info.last = how
     return row, how
+end
+
+--- QM-060: the transfer ledger just changed (a send was recorded). The newest
+--- row may have been written a moment BEFORE it -- the purses already down, the
+--- transit not known yet -- which is exactly the fake cliff the player reported
+--- (PLAYER_MONEY and MAIL_SEND_SUCCESS race, and either can arrive first). So
+--- re-read the source and rewrite that row IN PLACE: the same `t`, so history
+--- does not move; a transfer does not change the adjusted total, only how it is
+--- split between purses and money in transit. Outside the sample gap nothing is
+--- touched -- an older row is a picture of its own moment, and the next sample
+--- tells the truth in its own bucket.
+function Gold.Refresh(now)
+    now = tonumber(now) or Epoch()
+    local hist = type(ns.db) == "table" and ns.db.goldHistory or nil
+    if type(hist) ~= "table" then return nil, "no history" end
+    local last = hist[#hist]
+    local lastT = type(last) == "table" and tonumber(last.t) or nil
+    if not lastT then return nil, "no row" end
+    if (now - lastT) > Gold.SAMPLE_GAP then return nil, "old row" end
+    local snap = Gold.Snapshot()
+    if not snap.ok then return nil, "no source" end
+    local transit = Gold.InTransit(now)
+    local row = { t = lastT, total = snap.total + transit, known = snap.total,
+        inTransit = transit, chars = snap.chars, per = snap.per, source = snap.source }
+    hist[#hist] = row
+    Gold.sampleInfo.refreshed = (Gold.sampleInfo.refreshed or 0) + 1
+    return row, "refreshed"
 end
 
 --- Rows inside `range` ("7d" / "30d" / "all", default "all"), oldest first,
@@ -503,7 +573,8 @@ function Gold.Bucket(rows, n)
     if n < 1 or count == 0 then return out end
     if count <= n then
         for i, row in ipairs(rows) do
-            out[i] = { t = row.t, total = row.total, chars = row.chars, per = row.per, merged = 1 }
+            out[i] = { t = row.t, total = row.total, chars = row.chars, per = row.per, merged = 1,
+                known = row.known, inTransit = row.inTransit }
         end
         return out
     end
@@ -513,7 +584,7 @@ function Gold.Bucket(rows, n)
         if upto < from then upto = from end
         local row = rows[upto]
         out[#out + 1] = { t = row.t, total = row.total, chars = row.chars, per = row.per,
-            merged = upto - from + 1 }
+            merged = upto - from + 1, known = row.known, inTransit = row.inTransit }
         from = upto + 1
     end
     return out

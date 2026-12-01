@@ -752,7 +752,15 @@ local function GoldSource()
     end
     local source = T(snap.source or "off")
     local line = ("source=%s toons=%d"):format(source, Floor(snap.chars))
-    return { line }, line
+    -- QM-060: the transfer ledger on its own line -- an entry that never clears
+    -- locally (a mail that came back, a toon deleted) must be visible instead of
+    -- quietly inflating the account total for a month.
+    local transfers = "transfers: module missing"
+    if type(ns.Transfers) == "table" and type(ns.Transfers.Line) == "function" then
+        local okT, text = Quiet(ns.Transfers.Line)
+        transfers = okT and T(text) or "transfers: <line failed>"
+    end
+    return { line, transfers }, line
 end
 
 local SECTIONS = {
