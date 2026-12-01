@@ -59,6 +59,18 @@
 --           Skin.TextBox(outlined, 8) == ceil(PhysPx(8)) + PhysPx(2) and a plain
 --           face gets the line box and no more -- the +2 used to be a coincidence
 --           of the CTA's 30-unit padding and no mutant could drop it
+--   [band]  QM-070, the rule the two footer controls live under: FILL and
+--           REFRESH may differ in FILL, ink and letterspacing and in NOTHING
+--           else -- same face, same flags, same physical size at uiScale 0.5 /
+--           0.64 / 0.75 / 1.0 (the CTA used to wear EUI's OUTLINE while the
+--           ghost beside it was plain: 10 px of ink next to 8 at the same stated
+--           8 px). Both ink boxes fit their own buttons, both labels sit on the
+--           button's vertical centre, the two buttons are 132x32 and 92x26 and
+--           their text centres coincide, the letterspacing is the only text
+--           difference, and a theme that publishes an OUTLINE flag cannot reach
+--           either label (the "ActionFont no longer reads Skin.FontFlags" pin).
+--           The separator glyph is ONE constant (`Main.DOT`), shared with the
+--           summary line and the footer note.
 --   [scan]  static: no font-size literal in src/ is a half pixel (a .5 size is
 --           fractional at EVERY scale), and SetFont is called only at the two
 --           conversion choke points (Skin's face swap, Main.FitLabel's step-down)
@@ -257,12 +269,13 @@ end
 --- state when n == 0), a `withEui` face, and the player's `uiScale`:
 ---   * EUI: a fake EllesmereUI planted BEFORE the load, its skin callback fired
 ---     before the window builds, GetFont answering an OUTLINE flag -- exactly
----     the face the player reported (that flag is also why the string reads
----     heavier than the ghost);
+---     the face the player reported, and (QM-070) the flag that used to make
+---     the CTA heavier than its ghost. `euiFlags` swaps that flag, so a case can
+---     demand the footer labels do NOT inherit it;
 ---   * no EUI: nothing registered, Skin keeps the template face.
 ---   * QM-061: C_CVar.GetCVar("uiScale") answers `scale` -- 16001 has no bare
 ---     GetCVar (wow_api_diff), so that is the reader the addon uses.
-local function world(files, n, withEui, scale)
+local function world(files, n, withEui, scale, euiFlags)
     reset()
     scaleCvar = tostring(scale or 1)
     installBags(0)
@@ -281,7 +294,7 @@ local function world(files, n, withEui, scale)
             Button = function() end, CloseButton = function() end,
             GetAccentColor = function() return 1, 0, 0 end,
             GetPanelColor = function() return 0.5, 0.5, 0.5, 0.9 end,
-            GetFont = function() return "Fonts\\FAKE.TTF", "OUTLINE" end,
+            GetFont = function() return "Fonts\\FAKE.TTF", euiFlags or "OUTLINE" end,
             OnLooksChanged = function() end,
         }
         override("EllesmereUI", {
@@ -360,14 +373,16 @@ local DOT = "\194\183"   -- U+00B7, the CTA's separator
 local SCALES = { 0.5, 0.64, 0.75, 1.0, 1.25 }
 
 --- The CTA's ink in the stub's metric model, per scale, DELIBERATELY re-pinned
---- for QM-061/062: ink = ceil(size) + 2 (EUI's OUTLINE) and the label is 8
---- PHYSICAL px, so the UI-unit size is 8 / scale:
----   0.5  -> 16.0 UI px -> ceil 16 + 2 = 18
----   0.64 -> 12.5 UI px -> ceil 13 + 2 = 15
----   0.75 -> 10.67 UI px -> ceil 11 + 2 = 13
----   1.0  ->  8.0 UI px -> ceil  8 + 2 = 10
----   1.25 ->  6.4 UI px -> ceil  7 + 2 =  9
-local CTA_INK = { ["0.5"] = 18, ["0.64"] = 15, ["0.75"] = 13, ["1.0"] = 10, ["1.25"] = 9 }
+--- for QM-070: ink = ceil(size) and NO outline, because the CTA's label wears
+--- the band's plain flags now (EUI's OUTLINE was the defect: it added 2 px of
+--- ink that the ghost never had). The label is 8 PHYSICAL px, so the UI-unit
+--- size is 8 / scale:
+---   0.5  -> 16.0 UI px -> ceil 16 = 16
+---   0.64 -> 12.5 UI px -> ceil 13 = 13
+---   0.75 -> 10.67 UI px -> ceil 11 = 11
+---   1.0  ->  8.0 UI px -> ceil  8 =  8
+---   1.25 ->  6.4 UI px -> ceil  7 =  7
+local CTA_INK = { ["0.5"] = 16, ["0.64"] = 13, ["0.75"] = 11, ["1.0"] = 8, ["1.25"] = 7 }
 
 --- A string length that does NOT fit at the top size and DOES at one physical
 --- pixel below it, per scale (the stub's width model is
@@ -520,13 +535,15 @@ local function run(files)
                     if ghost then
                         local gs = tonumber((select(2, ghost.label:GetFont()))) or 0
                         -- QM-061 re-pin: the two controls deliberately SHARE the
-                        -- 8 physical px label size; the hierarchy is the accent
-                        -- fill and EUI's outline, not a bigger number.
+                        -- 8 physical px label size. QM-070: and that is the END
+                        -- of the type difference -- the hierarchy is the accent
+                        -- FILL, not a heavier string (the CTA used to carry
+                        -- EUI's outline, 2 px of ink the ghost never had).
                         check(("[EUI %s] the CTA and the ghost share the 8 physical px label size"):format(tag),
                             near(gs, 8 / S) and near(size, 8 / S),
                             ("cta=%s ghost=%s"):format(tostring(size), tostring(gs)))
-                        check(("[EUI %s] hierarchy: the CTA's outlined ink is taller than the ghost's"):format(tag),
-                            tonumber(btn.label:GetStringHeight()) > tonumber(ghost.label:GetStringHeight()),
+                        check(("[EUI %s] one text rule per band: the CTA's ink is the ghost's ink"):format(tag),
+                            tonumber(btn.label:GetStringHeight()) == tonumber(ghost.label:GetStringHeight()),
                             ("cta=" .. tostring(btn.label:GetStringHeight()) .. " ghost="
                                 .. tostring(ghost.label:GetStringHeight())))
                         check(("[EUI %s] hierarchy: the CTA's box is taller than the ghost's"):format(tag),
@@ -598,9 +615,11 @@ local function run(files)
 
     -- ============================ [headroom] the OUTLINE pixels a label needs
     -- QM-062's own assertion, at every scale, on the window the addon really
-    -- builds: the CTA is the one OUTLINED face (EUI's skin hands it the flag),
-    -- so it is where the +2 has to be reserved; a plain meta label of the same
-    -- window is the control that shows the rule is not "always +2".
+    -- builds. QM-070 moved it off the CTA: the CTA no longer wears an outline
+    -- (that was the defect), so what this block now pins on the REAL window is
+    -- that both footer labels are plain and reserve nothing they do not draw --
+    -- while the outline rule itself stays pinned on a synthetic outlined string
+    -- in [rule] below, where an outlined band would still need it.
     for _, S in ipairs(SCALES) do
         local tag = tostring(S)
         local ns = world(files, 26, true, S)
@@ -611,17 +630,17 @@ local function run(files)
             btn and tostring(rawget(btn.label, "__qmPx")))
         if btn then
             local r = headroom(btn.label, S)
-            check((("[headroom %s] the CTA wears the OUTLINED face the +2 is for"):format(tag)),
-                r ~= nil and r.outlined == true and r.head == 2, r and tostring(r.outlined))
-            check((("[headroom %s] the CTA box >= ceil(PhysPx(8)) + 2 = %d"):format(tag, r and (r.line + r.head) or 0)),
+            check((("[headroom %s] the CTA wears the band's PLAIN face (no outline only it paid for)"):format(tag)),
+                r ~= nil and r.outlined == false and r.head == 0, r and tostring(r.outlined))
+            check((("[headroom %s] the CTA box >= ceil(PhysPx(8)) = %d (the line box, no +2)"):format(tag, r and r.line or 0)),
                 r ~= nil and r.boxOk,
-                r and ("box=%s need=%s"):format(tostring(r.box), tostring(r.line + r.head)))
-            check((("[headroom %s] ...and its ink <= box - 2 (the outline gets its pixels back)"):format(tag)),
+                r and ("box=%s need=%s"):format(tostring(r.box), tostring(r.line)))
+            check((("[headroom %s] ...and its ink <= the box (nothing to give back)"):format(tag)),
                 r ~= nil and r.inkOk,
                 r and ("ink=%s box=%s"):format(tostring(r.ink), tostring(r.box)))
-            check((("[headroom %s] the ink the suite measured carries the outline (no model that drops it)"):format(tag)),
+            check((("[headroom %s] the ink the suite measured carries no outline (the model matches the face)"):format(tag)),
                 r ~= nil and r.inkRule,
-                r and ("ink=%s ceil(size)+2=%s"):format(tostring(r.ink), tostring(math.ceil(r.size) + 2)))
+                r and ("ink=%s ceil(size)=%s"):format(tostring(r.ink), tostring(math.ceil(r.size))))
         end
         -- The control: a plain 7 px meta label of the SAME window at the SAME
         -- scale. It reserves a line box and nothing more, so if the rule were
@@ -713,9 +732,9 @@ local function run(files)
             check(("[fit %s] ...and the measured ink is still inside the box's height"):format(tag),
                 tonumber(fs:GetStringHeight()) <= tonumber(fs:GetHeight()),
                 ("h=%s/%s"):format(tostring(fs:GetStringHeight()), tostring(fs:GetHeight())))
-            check(("[fit %s] the step down preserved the face and the outline flag"):format(tag),
+            check((("[fit %s] the step down preserved the face and the string's own (plain) flags"):format(tag)),
                 select(1, fs:GetFont()) == "Fonts\\FAKE.TTF"
-                and tostring(select(3, fs:GetFont())):find("OUTLINE", 1, true) ~= nil,
+                and tostring(select(3, fs:GetFont())) == "",
                 tostring(select(1, fs:GetFont())) .. " / " .. tostring(select(3, fs:GetFont())))
             fs:SetText(string.rep("A", MID_CHARS[tag]))
             local mid = ns.Main.FitLabel(fs, 8, 6)
@@ -1057,34 +1076,229 @@ local function run(files)
     -- ================== [rule] the OUTLINE box rule as PRODUCTION answers it
     -- Round 2: the +2 used to be a coincidence of the CTA's 30-unit box, which
     -- is why no mutant could "drop" it. It is now Skin.TextBox, and this pins its
-    -- arithmetic on the live labels: an OUTLINED string needs
-    -- ceil(PhysPx(px)) + PhysPx(2) UI units, a plain one exactly the line box.
+    -- arithmetic per scale AND per face -- on a SYNTHETIC pair of strings since
+    -- QM-070, because the real footer is plain on both sides now: an OUTLINED
+    -- string needs ceil(PhysPx(px)) + PhysPx(2) UI units, a plain one exactly
+    -- the line box. A band that ever wants the outline must still get this right
+    -- on BOTH of its labels, so the rule is pinned independently of who wears it.
     for _, S in ipairs(SCALES) do
         local tag = tostring(S)
         local ns = world(files, 8, true, S)
         local btn = findButton(_G.FacteurFrame, function(t) return t:find("^FILL") ~= nil end)
-        local plain
-        walk(_G.FacteurFrame, function(w)
-            local fs = rawget(w, "label")
-            if not plain and type(fs) == "table" and fs ~= (btn and btn.label) then
-                if not ns.Skin.Outlined(fs) then plain = fs end
-            end
-        end)
-        check((("[rule %s] the CTA is outlined and a plain control exists"):format(tag)),
-            btn ~= nil and plain ~= nil, tostring(plain ~= nil))
-        if btn and plain then
-            local line = math.ceil(8 / S - 1e-9)
-            local want = line + 2 / S
-            check((("[rule %s] Skin.TextBox(CTA, 8) is ceil(PhysPx(8)) + PhysPx(2) = %s"):format(tag, want)),
-                near(ns.Skin.TextBox(btn.label, 8), want), tostring(ns.Skin.TextBox(btn.label, 8)))
-            check((("[rule %s] ...the CTA is genuinely outlined (the +2 is asked for)"):format(tag)),
-                ns.Skin.Outlined(btn.label) == true, tostring(ns.Skin.Outlined(btn.label)))
-            check((("[rule %s] a PLAIN label's box is the line box and no more"):format(tag)),
-                near(ns.Skin.TextBox(plain, 8), line), tostring(ns.Skin.TextBox(plain, 8)))
-            check((("[rule %s] the CTA's own box clears the rule it states"):format(tag)),
-                (tonumber(btn.label:GetHeight()) or 0) >= ns.Skin.TextBox(btn.label, 8),
-                ("box=%s need=%s"):format(tostring(btn.label:GetHeight()), tostring(ns.Skin.TextBox(btn.label, 8))))
+        local ghost = findButton(_G.FacteurFrame, function(t) return t == "REFRESH" end)
+        local line = math.ceil(8 / S - 1e-9)
+        local want = line + 2 / S
+        local outlinedFs = { GetFont = function() return "Fonts\\FAKE.TTF", 8 / S, "OUTLINE" end }
+        local plainFs = { GetFont = function() return "Fonts\\FAKE.TTF", 8 / S, "" end }
+        check((("[rule %s] Skin.TextBox(an outlined string, 8) is ceil(PhysPx(8)) + PhysPx(2) = %s"):format(tag, want)),
+            near(ns.Skin.TextBox(outlinedFs, 8), want), tostring(ns.Skin.TextBox(outlinedFs, 8)))
+        check((("[rule %s] ...an outlined string is genuinely asked for the +2"):format(tag)),
+            ns.Skin.Outlined(outlinedFs) == true, tostring(ns.Skin.Outlined(outlinedFs)))
+        check((("[rule %s] a PLAIN string's box is the line box and no more"):format(tag)),
+            near(ns.Skin.TextBox(plainFs, 8), line), tostring(ns.Skin.TextBox(plainFs, 8)))
+        -- QM-070: the real footer's two labels are PLAIN, so neither pays a
+        -- per-button outline reserve -- the old "the CTA is the outlined one"
+        -- pin was the defect written down as a rule.
+        check((("[rule %s] the footer CTA's own box rule is the PLAIN line box (no per-button outline)"):format(tag)),
+            btn ~= nil and near(ns.Skin.TextBox(btn.label, 8), line),
+            btn and tostring(ns.Skin.TextBox(btn.label, 8)))
+        check((("[rule %s] ...and so is the ghost's (one rule, two labels)"):format(tag)),
+            ghost ~= nil and near(ns.Skin.TextBox(ghost.label, 8), line),
+            ghost and tostring(ns.Skin.TextBox(ghost.label, 8)))
+        check((("[rule %s] the CTA's own box clears the rule it states"):format(tag)),
+            btn ~= nil and (tonumber(btn.label:GetHeight()) or 0) >= ns.Skin.TextBox(btn.label, 8),
+            btn and ("box=%s need=%s"):format(tostring(btn.label:GetHeight()), tostring(ns.Skin.TextBox(btn.label, 8))))
+    end
+
+    -- ================================================ [band] QM-070 band parity
+    -- The player's report, twice: "the CTA still looking funny". The measurement:
+    -- the Fill label wore EUI's OUTLINE (+1 px of ink above and below) while the
+    -- REFRESH ghost beside it was plain -- 10 px of ink next to 8 px at the SAME
+    -- stated 8 physical px, in buttons of the same band. The rule this block
+    -- pins, at the scales the player uses: a band's neighbouring controls may
+    -- not differ in SIZE, FACE or FLAGS. Only fill, ink and letterspacing may
+    -- differ. A box is never grown again to pay for one label's heavier face.
+    local BAND_SCALES = { 0.5, 0.64, 0.75, 1.0 }
+
+    --- Where a control's VERTICAL CENTRE sits, read from the anchor chain AS
+    --- WRITTEN (QM-069's rule: the anchor's point decides whether the offset is
+    --- a top edge, a bottom edge or a centre). Only the footer band's own idiom
+    --- is understood -- CENTER / LEFT / RIGHT chains that bottom out at the
+    --- footer -- and anything else answers nil, so a case fails by name instead
+    --- of measuring a number the test invented.
+    local function centreY(w, root, depth)
+        depth = depth or 0
+        if depth > 6 or type(w) ~= "table" then return nil end
+        if w == root then return 0 end
+        local pts = rawget(w, "__pts") or {}
+        local p = pts[#pts]
+        if type(p) ~= "table" then return nil end
+        local point, rel = p[1], p[2]
+        if point ~= "LEFT" and point ~= "RIGHT" and point ~= "CENTER" then return nil end
+        local up = centreY(rel, root, depth + 1)
+        if up == nil then return nil end
+        return up + (tonumber(p[5]) or 0)
+    end
+
+    --- The ink box (line box + whatever outline reserve the string owns) inside
+    --- its own button, with the footer's one-pixel padding: the stub has no
+    --- PixelUtil, so Pixel() answered 1 when the window was built.
+    local function boxFits(b)
+        local px = 1
+        local box = tonumber(b.label:GetHeight()) or 0
+        local h = tonumber(b:GetHeight()) or 0
+        return box > 0 and h > 0 and box <= h - 2 * px, box, h
+    end
+
+    for _, S in ipairs(BAND_SCALES) do
+        local tag = tostring(S)
+        local ns = world(files, 7, true, S)
+        local win = _G.FacteurFrame
+        local cta = findButton(win, function(t) return t:find("^FILL") ~= nil end)
+        local ghost = findButton(win, function(t) return t == "REFRESH" end)
+        check((("[band %s] both footer controls exist"):format(tag)), cta ~= nil and ghost ~= nil)
+        if cta and ghost then
+            local cf, cs, cflags = cta.label:GetFont()
+            local gf, gs, gflags = ghost.label:GetFont()
+            local cpx = tonumber(rawget(cta.label, "__qmPx"))
+            local gpx = tonumber(rawget(ghost.label, "__qmPx"))
+
+            -- 1. same face, same flags, same physical size
+            check((("[band %s] FILL and REFRESH wear the SAME face"):format(tag)),
+                type(cf) == "string" and cf ~= "" and cf == gf,
+                ("cta=%s ghost=%s"):format(tostring(cf), tostring(gf)))
+            check((("[band %s] ...the SAME flags (the outline belongs to the string, not to the CTA)"):format(tag)),
+                tostring(cflags) == tostring(gflags),
+                ("cta=%q ghost=%q"):format(tostring(cflags), tostring(gflags)))
+            check((("[band %s] ...and the SAME stated physical size (__qmPx)"):format(tag)),
+                cpx ~= nil and cpx == gpx, ("cta=%s ghost=%s"):format(tostring(cpx), tostring(gpx)))
+            check((("[band %s] ...which is what SetFont was handed too (one rule, two numbers)"):format(tag)),
+                near(cs, gs) and whole(cs * S), ("cta=%s ghost=%s"):format(tostring(cs), tostring(gs)))
+
+            -- 2. each label's ink box fits inside its own button
+            local cOk, cBox, cH = boxFits(cta)
+            local gOk, gBox, gH = boxFits(ghost)
+            check((("[band %s] the CTA's label box fits its button (%.2f <= %s - 2)"):format(tag, cBox, tostring(cH))),
+                cOk, ("box=%s h=%s"):format(tostring(cBox), tostring(cH)))
+            check((("[band %s] the ghost's label box fits its button (%.2f <= %s - 2)"):format(tag, gBox, tostring(gH))),
+                gOk, ("box=%s h=%s"):format(tostring(gBox), tostring(gH)))
+
+            -- 3. both labels on the button's vertical centre; the press nudge is
+            -- the only thing that may move them, and it moves both the same way
+            local band = rawget(cta, "__parent")     -- the footer frame both buttons hang off
+            local cIdle = centreY(cta.label, band, 0)
+            local gIdle = centreY(ghost.label, band, 0)
+            check((("[band %s] the CTA's label sits on its button's vertical centre"):format(tag)),
+                cIdle ~= nil and near(cIdle, centreY(cta, band, 0)), ("label=%s btn=%s")
+                :format(tostring(cIdle), tostring(centreY(cta, band, 0))))
+            check((("[band %s] the ghost's label sits on its button's vertical centre"):format(tag)),
+                gIdle ~= nil and near(gIdle, centreY(ghost, band, 0)), ("label=%s btn=%s")
+                :format(tostring(gIdle), tostring(centreY(ghost, band, 0))))
+            cta.__scripts.OnMouseDown(cta)
+            ghost.__scripts.OnMouseDown(ghost)
+            local cPressed = centreY(cta.label, band, 0)
+            local gPressed = centreY(ghost.label, band, 0)
+            check((("[band %s] a press nudges BOTH labels down and nothing else"):format(tag)),
+                cPressed ~= nil and gPressed ~= nil and cPressed < cIdle and gPressed < gIdle,
+                ("cta=%s ghost=%s"):format(tostring(cPressed), tostring(gPressed)))
+            cta.__scripts.OnMouseUp(cta)
+            ghost.__scripts.OnMouseUp(ghost)
+            check((("[band %s] releasing puts both labels back on the centre"):format(tag)),
+                near(centreY(cta.label, band, 0), cIdle) and near(centreY(ghost.label, band, 0), gIdle),
+                ("cta=%s ghost=%s"):format(tostring(centreY(cta.label, band, 0)),
+                    tostring(centreY(ghost.label, band, 0))))
+            if type(cta.__scripts.OnLeave) == "function" then cta.__scripts.OnLeave(cta) end
+            if type(ghost.__scripts.OnLeave) == "function" then ghost.__scripts.OnLeave(ghost) end
+
+            -- 4. the buttons are the intended sizes and share a baseline: their
+            -- text centres are in the same band position, within 1 px
+            check((("[band %s] the CTA is 132x32 and the ghost 92x26"):format(tag)),
+                near(cta:GetWidth(), 132) and near(cta:GetHeight(), 32)
+                and near(ghost:GetWidth(), 92) and near(ghost:GetHeight(), 26),
+                ("cta=%sx%s ghost=%sx%s"):format(tostring(cta:GetWidth()), tostring(cta:GetHeight()),
+                    tostring(ghost:GetWidth()), tostring(ghost:GetHeight())))
+            check((("[band %s] the two text centres share a baseline (<= 1 px apart)"):format(tag)),
+                cIdle ~= nil and gIdle ~= nil and math.abs(cIdle - gIdle) <= 1,
+                ("cta=%s ghost=%s"):format(tostring(cIdle), tostring(gIdle)))
+
+            -- letterspacing: the ONLY text difference in the band
+            check((("[band %s] the CTA keeps its .06 em letterspacing"):format(tag)),
+                near(tonumber(rawget(cta.label, "__spacing")), cs * 0.06),
+                tostring(rawget(cta.label, "__spacing")))
+            check((("[band %s] ...and the ghost is at 0 (the difference is stated, not inherited)"):format(tag)),
+                near(tonumber(rawget(ghost.label, "__spacing")) or 0, 0),
+                tostring(rawget(ghost.label, "__spacing")))
         end
+
+        -- 5. the theme's flag cannot reach a footer label. Build the SAME window
+        -- with a theme that publishes a different flag and demand NOTHING moves:
+        -- that is "Skin.ActionFont no longer reads Skin.FontFlags", made
+        -- observable instead of asserted in prose.
+        local ns2 = world(files, 7, true, S, "THICKOUTLINE")
+        local win2 = _G.FacteurFrame
+        local cta2 = findButton(win2, function(t) return t:find("^FILL") ~= nil end)
+        local ghost2 = findButton(win2, function(t) return t == "REFRESH" end)
+        check((("[band %s] the fixture's theme really publishes a flag (positive control)"):format(tag)),
+            ns2.Skin.FontFlags() == "THICKOUTLINE", tostring(ns2.Skin.FontFlags()))
+        if cta2 and ghost2 then
+            check((("[band %s] the theme's flag reaches NEITHER footer label"):format(tag)),
+                tostring((select(3, cta2.label:GetFont()))) == ""
+                and tostring((select(3, ghost2.label:GetFont()))) == "",
+                ("cta=%q ghost=%q"):format(tostring((select(3, cta2.label:GetFont()))),
+                    tostring((select(3, ghost2.label:GetFont())))))
+            -- ...and the call itself never hands a string a flag it did not wear,
+            -- whatever the theme says (the contract ApplyPx keeps).
+            local function fakeString(face, flags)
+                local fs = {
+                    GetShadowColor = function() return 0, 0, 0, 0 end,
+                    GetShadowOffset = function() return 0, 0 end,
+                }
+                fs.GetFont = function(self)
+                    local f = rawget(self, "__font") or { face, 10, flags }
+                    return f[1], f[2], f[3]
+                end
+                fs.SetFont = function(self, p, sz, fl) rawset(self, "__font", { p, sz, fl }) end
+                return fs
+            end
+            local probe = fakeString("Fonts\\FAKE.TTF", "")
+            ns2.Skin.ActionFont(probe, 8)
+            local _, psize, pflags = probe.GetFont(probe)
+            check((("[band %s] Skin.ActionFont keeps a plain string plain (it does not read Skin.FontFlags)"):format(tag)),
+                tostring(pflags) == "" and near(psize, 8),
+                ("flags=%q size=%s"):format(tostring(pflags), tostring(psize)))
+            local marked = fakeString("Fonts\\FAKE.TTF", "OUTLINE")
+            ns2.Skin.ActionFont(marked, 8)
+            check((("[band %s] ...and keeps a string that DOES wear an outline wearing it"):format(tag)),
+                tostring((select(3, marked.GetFont(marked)))) == "OUTLINE",
+                tostring((select(3, marked.GetFont(marked)))))
+        end
+    end
+
+    -- ============================== the separator is ONE constant (QM-070)
+    -- A middot in the footer and a bullet in the summary is the same defect as
+    -- two font flags in one band, in miniature: Main.DOT is the constant both
+    -- the CTA string and the summary line are built from, so the suite reads it
+    -- back and refuses a second glyph in the tree.
+    do
+        local ns = world(files, 7, true, 0.64)
+        check("[dot] Main.DOT is the one separator constant (U+00B7)", ns.Main.DOT == DOT, tostring(ns.Main.DOT))
+        local cta = findButton(_G.FacteurFrame, function(t) return t:find("^FILL") ~= nil end)
+        check("[dot] the CTA's drawn string is built from Main.DOT",
+            cta ~= nil and cta.label:GetText() == "FILL " .. ns.Main.DOT .. " 7",
+            cta and tostring(cta.label:GetText()))
+        local note = cta and rawget(cta, "note")
+        check("[dot] the footer note uses the SAME constant",
+            type(note) == "table" and tostring(note:GetText()):find(ns.Main.DOT, 1, true) ~= nil,
+            note and tostring(note:GetText()))
+        -- Static: the bullet (U+2022) must not appear anywhere in src/. Its bytes
+        -- are absent from the tree today, so a second separator cannot be added
+        -- without this line going red.
+        local BULLET = "\226\128\162"
+        local found
+        for _, f in ipairs(type(SRC_TEXT) == "table" and SRC_TEXT or files) do
+            if not found and tostring(f.code):find(BULLET, 1, true) then found = f.name end
+        end
+        check("[dot] no second separator glyph (U+2022) exists in src/", found == nil, tostring(found))
     end
 
     -- ============================================ [scan] the static guard (QM-061)

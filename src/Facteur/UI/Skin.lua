@@ -238,11 +238,12 @@ end
 
 --- QM-061: does this string's face carry OUTLINE? An outlined glyph draws one
 --- pixel ABOVE and one BELOW its line box, so a box that is exactly the line
---- height cuts the bottom row -- which is the report. EUI hands QM an OUTLINE
---- face (`Skin.FontFlags`); a template face is plain and gets no extra room.
+--- height cuts the bottom row -- which is the report. This is a property of the
+--- STRING's own flags (QM-070: no band hands the outline to one control only),
+--- so a plain string gets no extra room however the theme is configured.
 --- When the flags cannot be read at all (no GetFont, or the call fails) the
 --- answer is "outlined" whenever the skin supplies the face, because that is
---- the flag the skin passes -- reserving nothing on a guess is the bug.
+--- the flag the skin would pass -- reserving nothing on a guess is the bug.
 function Skin.Outlined(fs)
     if type(fs) == "table" and type(fs.GetFont) == "function" then
         local ok, _, _, flags = pcall(fs.GetFont, fs)
@@ -256,7 +257,9 @@ end
 
 --- QM-061: the box height a label needs for `px` PHYSICAL pixels on its own
 --- face, in UI units (the unit SetHeight takes): the line box the client lays
---- out, rounded UP to a whole UI unit, plus the outline's pixel a side.
+--- out, rounded UP to a whole UI unit, plus the outline's pixel a side for a
+--- string that actually wears the outline (QM-070: a plain string answers its
+--- line box and no more -- the +2 is the outlined face's cost, never a CTA's).
 --- The outline is a DEVICE-pixel cost and does not scale, so the +2 is stated
 --- in physical pixels and converted like everything else: at the player's 0.64
 --- that is 3.125 UI units, not 2 -- which is exactly why uiScale 0.5 made his
@@ -549,9 +552,15 @@ function Skin.Font(fs, size, flags)
     return fs
 end
 
---- QM-037: EUI's outline flag for the user's UI font (S.GetFont's 2nd return).
+--- QM-037 + QM-070: EUI's flag for the user's UI font (S.GetFont's 2nd return).
 --- 16001 has no font-weight API, so this is the only "heavier" lever the skin
 --- contract offers; nil when EUI is absent or publishes none.
+--- QM-070: NO band applies this PER CONTROL. It made the Fill CTA draw an
+--- outline while the REFRESH ghost beside it stayed plain -- 10 px of ink next
+--- to 8 px at the same stated 8 physical px -- and every box "fix" that
+--- followed tuned the outlined string instead of asking why only it was
+--- outlined. A band that wants the outline gives it to every label in the
+--- band; a single control inside a band does not get a flag of its own.
 function Skin.FontFlags()
     local s = Facade()
     if s and type(s.GetFont) == "function" then
@@ -562,23 +571,31 @@ function Skin.FontFlags()
     return nil
 end
 
---- Re-font ONE string as the primary action's label: the theme face at `size`,
---- wearing EUI's own outline flag when there is one. Without EllesmereUI the
---- template's face is kept and only the size moves -- this one string's size is
---- a rule of its own, not the template's (QM-037).
+--- QM-037 + QM-070: re-font ONE string as a label of its BAND: the theme FACE
+--- at `size`, on the string's OWN flags. The face and the size are the band's
+--- rules; the FLAGS belong to the string -- the same contract `ApplyPx` keeps
+--- for every other string QM sizes. Forcing EUI's `Skin.FontFlags()` here is
+--- what made the CTA 25 % heavier than the ghost beside it at an identical 8
+--- physical px (QM-070), so it no longer reads that reader at all. Without
+--- EllesmereUI the template's face is kept and only the size moves.
 function Skin.ActionFont(fs, size)
     if type(fs) ~= "table" or type(fs.SetFont) ~= "function" then return fs end
-    local flags = Skin.FontFlags()
-    if not Skin.FontPath() then
-        if type(fs.GetFont) == "function" then
-            local ok, face, _, fl = pcall(fs.GetFont, fs)
-            if ok and type(face) == "string" and face ~= "" then
-                fs:SetFont(face, size, flags or fl or "")
-            end
+    -- Read the string's own face and flags exactly as ApplyPx does: "" is a
+    -- real answer (a plain template face), not a missing one.
+    local face, flags
+    if type(fs.GetFont) == "function" then
+        local ok, f, _, fl = pcall(fs.GetFont, fs)
+        if ok then
+            face = (type(f) == "string" and f ~= "") and f or nil
+            flags = type(fl) == "string" and fl or ""
         end
+    end
+    flags = type(flags) == "string" and flags or ""
+    if not Skin.FontPath() then
+        if face then fs:SetFont(face, size, flags) end
         return fs
     end
-    return Skin.Font(fs, size, flags or nil)
+    return Skin.Font(fs, size, flags)
 end
 
 --- QM-033: re-read EUI's face and re-apply it to every string QM owns. EUI can

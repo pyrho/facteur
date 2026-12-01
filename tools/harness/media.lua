@@ -26,12 +26,21 @@
 --        at radius 80 from the remembered angle, left-click opens the bag
 --        verdicts, right-click the settings page, drag and tooltip handlers
 --        still installed.
---   [6]  QM-059: the WINDOW's title band carries the same mark, 16x16 at 1:1,
---        anchored TOPLEFT at the title's own 16 px inset and vertically centred;
---        its vertex colour IS the live accent token, a live accent change
---        repaints it (bound through ns.PaintTex, no rebuild), the title starts
---        to the RIGHT of it (no overlap), and the shipped file is a
---        16x16 / 32-bit / type-2 TGA.
+--   [6]  QM-059/QM-064/QM-069: the WINDOW's title band carries the same mark,
+--        16x16 at uiScale 1.0 (>= 16 PHYSICAL px at every scale), anchored by
+--        its CENTRE 16 px in from the window's left edge and centred in the
+--        band Skin.HeaderBar built; its vertex colour is WHITE -- brand art
+--        with its own palette, never the live accent (a theme change must not
+--        paint it flat blue) -- the title starts to the RIGHT of it with its
+--        6 px gap intact, and the shipped file is a 16x16 / 32-bit / type-2 TGA.
+--   [7]  QM-069: the mark's WHOLE rect lies inside that band at uiScale
+--        0.5 / 0.64 / 0.75 / 1.0 -- the band read from HeaderBar's own anchor
+--        and height, the rect read from the anchor AS WRITTEN (a wrongly
+--        anchored mark is measured where it is drawn, which is what the
+--        pre-QM-069 check could not do) -- it does not overlap the title's
+--        anchor (right + 6 <= left), it is ARTWORK over the band's BACKGROUND,
+--        it is centred in the band rather than merely inside it, and /fac
+--        debug's `header` line states the same rect and the same device px.
 
 unpack = unpack or table.unpack
 
@@ -242,6 +251,42 @@ local function srcText(name)
         if f.name == name then return f.code end
     end
     return nil
+end
+
+--- QM-069: the rect a region OCCUPIES, from the point the strict stub recorded
+--- and the size it was given. An anchor is read AS WRITTEN -- a TOPLEFT pair IS
+--- the top-left corner, a CENTER pair is the middle -- which is what lets a
+--- wrongly-anchored mark be measured as DRAWN instead of as intended. (The old
+--- block [7] took the anchor's Y as the top unconditionally: exactly the
+--- assumption the bug made, which is why it stayed green.)
+local function rectOf(pt, w, h)
+    if type(pt) ~= "table" then return nil end
+    w, h = tonumber(w) or 0, tonumber(h) or 0
+    local x, y = tonumber(pt[4]) or 0, tonumber(pt[5]) or 0
+    local point = tostring(pt[1])
+    local left, top
+    if point:find("LEFT", 1, true) then left = x
+    elseif point:find("RIGHT", 1, true) then left = x - w
+    else left = x - w / 2 end                   -- CENTER / TOP / BOTTOM
+    if point:find("TOP", 1, true) then top = y
+    elseif point:find("BOTTOM", 1, true) then top = y - h
+    else top = y + h / 2 end                    -- CENTER / LEFT / RIGHT
+    return { point = point, w = w, h = h, x = x, y = y,
+        left = left, right = left + w, top = top, bottom = top - h }
+end
+
+--- QM-069: the title band AS Skin.HeaderBar BUILT IT -- its own anchor and its
+--- own height off the frame it drew on, never HEAD_H re-derived here. The band
+--- starts at the anchor's Y (one physical pixel down: `px`) and is `h` tall.
+local function bandRect(win)
+    local bar = win and rawget(win, "__qmHeaderBar")
+    if not bar then return nil end
+    local pt = (rawget(bar, "__pts") or {})[1]
+    local h = rawget(bar, "__h")
+    if type(pt) ~= "table" or type(h) ~= "number" then return nil end
+    local top = tonumber(pt[5]) or 0
+    return { top = top, bottom = top - h, h = h, px = -top,
+        layer = rawget(bar, "__layer"), point = tostring(pt[1]) }
 end
 
 -- ===========================================================================
@@ -465,13 +510,24 @@ local function run(files)
             mark ~= nil and rawget(m, "__w") == 16 and rawget(m, "__h") == 16,
             (tostring(rawget(m, "__w")) .. "x" .. tostring(rawget(m, "__h"))))
         local mp = (rawget(m, "__pts") or {})[1]
-        check("[6] anchored TOPLEFT of the window at the title's 16 px inset",
-            mp ~= nil and mp[1] == "TOPLEFT" and mp[2] == win and mp[3] == "TOPLEFT"
-            and mp[4] == 16, mp and ("%s/%s %s,%s"):format(tostring(mp[1]), tostring(mp[3]),
-                tostring(mp[4]), tostring(mp[5])))
-        -- the 38 px band centres on y = -19; a 16 px mark centred there starts at -27
-        check("[6] ...vertically centred in the title band (top at -19 - 8 = -27)",
-            mp ~= nil and mp[5] == -27, mp and tostring(mp[5]))
+        local mw, mh = rawget(m, "__w") or 0, rawget(m, "__h") or 0
+        local mr = rectOf(mp, mw, mh) or {}
+        local band = bandRect(win) or {}
+        -- QM-069: the pair is the quad's CENTRE (that is what the old
+        -- "-(HEAD_H/2 + markPx/2)" offset was computing all along); the left
+        -- edge lands on the title's own 16 px inset.
+        check("[6] anchored by its CENTRE, 16 px in from the window's left edge",
+            mp ~= nil and mp[1] == "CENTER" and mp[2] == win and mp[3] == "TOPLEFT"
+            and mr.left ~= nil and math.abs(mr.left - 16) < 1e-6,
+            mp and ("%s/%s %s,%s -> left %s"):format(tostring(mp[1]), tostring(mp[3]),
+                tostring(mp[4]), tostring(mp[5]), tostring(mr.left)))
+        -- QM-069: centred in the BAND Skin.HeaderBar drew (which insets by px),
+        -- not on the frame's own midline: at uiScale 1.0 that is -11.5 .. -27.5.
+        check("[6] ...vertically centred in the band HeaderBar built (-11.5 .. -27.5 at 1.0)",
+            band.top ~= nil and mr.top ~= nil
+            and math.abs(((mr.top + mr.bottom) / 2) - ((band.top + band.bottom) / 2)) < 1e-6,
+            band.top and ("mark centre %.2f, band centre %.2f"):format(
+                (mr.top + mr.bottom) / 2, (band.top + band.bottom) / 2) or "no band recorded")
         -- QM-064: the badge keeps its own palette. White is the identity tint --
         -- the plate is already yellow + a dark F, so the vertex colour must NOT
         -- be the accent (a theme change would paint the logo flat blue).
@@ -503,13 +559,17 @@ local function run(files)
             errR or (after and table.concat({ after[1], after[2], after[3] }, ",")))
         -- (d) no overlap: the title starts to the right of the mark
         local tp = (rawget(tfs, "__pts") or {})[1]
-        local markRight = (mp and mp[4] or 0) + (rawget(m, "__w") or 0)
+        local titleLeft = tp and tonumber(tp[4]) or nil
         check("[6] the title starts to the RIGHT of the mark (no overlap)",
-            tp ~= nil and tp[1] == "LEFT" and tp[2] == win and tp[4] ~= nil and tp[4] >= markRight,
-            tp and ("title left=%s, mark right=%s"):format(tostring(tp[4]), tostring(markRight)))
-        check("[6] ...on the same vertical centre line as the mark",
-            tp ~= nil and tp[5] == -19 and mp ~= nil and (mp[5] + 8) == -19,
-            tp and tostring(tp[5]))
+            tp ~= nil and tp[1] == "LEFT" and tp[2] == win and titleLeft ~= nil
+            and mr.right ~= nil and titleLeft >= mr.right,
+            tp and ("title left=%s, mark right=%s"):format(tostring(titleLeft), tostring(mr.right)))
+        check("[6] ...on the mark's line, and both inside the band",
+            tp ~= nil and tp[5] ~= nil and band.top ~= nil
+            and math.abs(tp[5] - (mr.top + mr.bottom) / 2) <= band.px + 1e-6
+            and tp[5] <= band.top + 1e-6 and tp[5] >= band.bottom - 1e-6,
+            tp and ("title y=%s, mark centre=%.2f, band %.2f..%.2f"):format(
+                tostring(tp[5]), (mr.top + mr.bottom) / 2, band.top or 0, band.bottom or 0))
         -- (e) the shipped file: the badge is a 32x32 / 32-bit / type-2 TGA
         local hex = (_G.MEDIA_HEX or {})["Media/FacteurIcon32.tga"]
         check("[6] src/Facteur/Media/FacteurIcon32.tga is shipped",
@@ -529,14 +589,21 @@ local function run(files)
         end
     end
 
-    -- ================== [7] QM-064: the badge is legible at every ui scale
-    -- The player runs uiScale 0.64 on a 3840x1600 panel: a 16 UI-UNIT draw is
-    -- 10 physical pixels there, which is why he asked for "the logo I already
-    -- have". The mark is sized in PHYSICAL pixels, so 0.5 / 0.64 / 1.0 all have
-    -- to land at >= 16 device px, inside the 38-unit title band, with the title
-    -- text still to its right. Each scale needs its own world: Skin.Scale is
-    -- cached per load and the header is built once.
-    for _, scale in ipairs({ 0.5, 0.64, 1.0 }) do
+    -- ============ [7] QM-069: the badge is INSIDE the band, at every ui scale
+    -- QM-064 asked only how BIG the mark was, so the suite stayed green while
+    -- the mark sat half its own height too low (TOPLEFT anchor fed a centre
+    -- offset) and the player reported the logo missing for the second time.
+    -- These checks measure the rect the anchor ACTUALLY produces against the
+    -- band Skin.HeaderBar ACTUALLY built -- its own anchor and height, never
+    -- HEAD_H re-derived here -- at the four scales the card names.
+    --
+    -- The player runs uiScale 0.64 on a 3840x1600 panel: 1 UI unit is 1.5625
+    -- device px there, so a 16 UI-UNIT draw was 10 px of nothing. The mark is
+    -- sized in PHYSICAL pixels, so 0.5 / 0.64 / 0.75 / 1.0 all land at >= 16
+    -- device px AND inside the band. Each scale needs its own world: Skin.Scale
+    -- is cached per load and the header is built once.
+    local LAYERS = { BACKGROUND = 1, BORDER = 2, ARTWORK = 3, OVERLAY = 4, HIGHLIGHT = 5 }
+    for _, scale in ipairs({ 0.5, 0.64, 0.75, 1.0 }) do
         local nsS = world(files, scale)
         local okS, errS = pcall(nsS.Main.Toggle, nsS.Main)
         local winS = _G.FacteurFrame
@@ -546,27 +613,65 @@ local function run(files)
             if rawget(kid, "__name") == "FacteurTitle" then titleS = kid end
         end
         local label = ("[7] uiScale %.2f:"):format(scale)
-        check(label .. " the window builds with the badge (control)",
-            okS and winS ~= nil and markS ~= nil, errS or tostring(markS))
+        local bandS = bandRect(winS)
+        check(label .. " the window builds with the badge and the band (control)",
+            okS and winS ~= nil and markS ~= nil and bandS ~= nil and bandS.top ~= nil,
+            errS or ("mark=" .. tostring(markS) .. " band=" .. tostring(bandS)))
         local w = markS and rawget(markS, "__w") or 0
+        local h = markS and rawget(markS, "__h") or 0
         local physical = w * scale
         check(label .. " the badge is drawn at >= 16 PHYSICAL px", physical >= 16 - 1e-6,
             ("%.2f UI units -> %.2f device px"):format(w, physical))
-        -- inside the title band: the band is y in [-38, 0], the mark is centred
-        -- on -19, so its top must not cross either edge.
-        local mpS = markS and (rawget(markS, "__pts") or {})[1] or {}
-        local top, bottom = mpS[5] or 99, (mpS[5] or 99) + w
-        check(label .. " it sits inside the title band", top >= -38 and bottom <= 0,
-            ("top %.2f bottom %.2f"):format(top, bottom))
-        -- the card's own sentence: title:GetLeft() >= mark:GetRight(). Both
-        -- regions anchor straight to the window, so in the window's coordinate
-        -- space the anchors ARE the answers the client gives.
+        -- (1) CONTAINMENT: the whole quad inside the band HeaderBar drew. The
+        -- band's top edge is `px` below the frame's, its bottom is -(HEAD_H).
+        local mpS = markS and (rawget(markS, "__pts") or {})[1]
+        local mrS = rectOf(mpS, w, h) or {}
+        local bandTop = bandS and bandS.top or -1
+        local bandBottom = bandS and bandS.bottom or -39
+        check(label .. " the whole badge rect is INSIDE the header band",
+            mrS.top ~= nil and mrS.top <= bandTop + 1e-6 and mrS.bottom >= bandBottom - 1e-6,
+            ("mark %.2f..%.2f, band %.2f..%.2f (%s anchor)"):format(
+                mrS.top or 99, mrS.bottom or 99, bandTop, bandBottom, tostring(mrS.point)))
+        check(label .. " ...and it is centred in that band, not merely overlapping it",
+            mrS.top ~= nil and math.abs(((mrS.top + mrS.bottom) / 2) - ((bandTop + bandBottom) / 2)) < 1e-6,
+            ("mark centre %.3f, band centre %.3f"):format(
+                ((mrS.top or 0) + (mrS.bottom or 0)) / 2, (bandTop + bandBottom) / 2))
+        check(label .. " ...and it is inside the window horizontally",
+            mrS.left ~= nil and mrS.left >= 0
+            and mrS.right <= (rawget(winS, "__w") or 620) + 1e-6,
+            ("left %.2f right %.2f"):format(mrS.left or -99, mrS.right or 999))
+        -- (2) NO OVERLAP: the 6 px gap the title's own anchor leaves stays 6 px.
         local tpS = titleS and (rawget(titleS, "__pts") or {})[1] or {}
-        local titleLeft = tpS[4] or -1
-        local markRight = (mpS[4] or 0) + w
-        check(label .. " title:GetLeft() >= mark:GetRight() (text starts after the badge)",
-            titleS ~= nil and titleLeft >= markRight,
-            ("title left %.2f, mark right %.2f"):format(titleLeft, markRight))
+        local titleLeft = tonumber(tpS[4])
+        check(label .. " mark right edge + 6 <= title left edge (text clear of the badge)",
+            titleS ~= nil and titleLeft ~= nil and mrS.right ~= nil
+            and mrS.right + 6 <= titleLeft + 1e-6,
+            ("mark right %.2f + 6 vs title left %s"):format(mrS.right or 999, tostring(titleLeft)))
+        -- (3) LAYER: an ARTWORK mark over a BACKGROUND band. A future skin could
+        -- paint the band after Build and swallow the mark again -- the layer
+        -- pair, not the drawing order, is what this pins.
+        local markLayer = markS and rawget(markS, "__layer")
+        local bandLayer = bandS and bandS.layer
+        check(label .. " the badge is ARTWORK over the band's BACKGROUND",
+            markLayer == "ARTWORK" and bandLayer == "BACKGROUND"
+            and (LAYERS[markLayer] or 0) > (LAYERS[bandLayer] or 0),
+            ("mark=%s band=%s"):format(tostring(markLayer), tostring(bandLayer)))
+        -- (4) THE DUMP: /fac debug answers the next "I can't see it" with these
+        -- numbers -- size in UI units, top-left in window coordinates, size in
+        -- device px -- and it must agree with the rect measured above.
+        local okD, dump = pcall(nsS.Debug.Build)
+        -- same rounding rule the dump uses: whole device px print as "16",
+        -- a uiScale that leaves a half pixel prints as "16.5" (0.75 here).
+        local function devicePx(v)
+            local whole = math.floor(v + 0.5)
+            if math.abs(v - whole) < 0.05 then return ("%d"):format(whole) end
+            return ("%.1f"):format(v)
+        end
+        local want = ("mark %.1fx%.1f UI at (%.1f, %.1f) -> %s device px"):format(
+            w, h, mrS.left or 0, mrS.top or 0, devicePx(physical))
+        check(label .. " /fac debug prints " .. want,
+            okD and type(dump) == "string" and has(dump, "\nheader     : " .. want),
+            okD and tostring(dump:match("header     : ([^\n]*)")) or dump)
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

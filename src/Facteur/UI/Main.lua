@@ -130,6 +130,11 @@ local FALLBACK_ICON = 134400        -- INV_Misc_QuestionMark
 -- Non-ASCII bytes are written as escapes so this file stays plain ASCII.
 local DOT = "\194\183"              -- U+00B7 middle dot
 local DASH = "\226\128\148"         -- U+2014 em dash
+-- QM-070: the separator is ONE constant, and it is readable from the outside so
+-- a suite can demand that the footer CTA, the footer note, the summary line and
+-- the hint all draw THIS glyph. A middot in the footer and a bullet in the
+-- summary is the same defect as two font flags in one band, in miniature.
+Main.DOT = DOT
 
 -- The order a chip click walks, and the section names the list uses.
 local CYCLE = { "keep", "mail", "auction", "vendor", "look" }
@@ -2179,6 +2184,34 @@ function Main.Px(fs, role)
     return skin.TextPx(fs, px or 8)
 end
 
+--- QM-070: one text rule per band. Every label in the footer band is built
+--- HERE, so the CTA and its ghost can differ in fill, ink and letterspacing and
+--- in nothing else: same face, same physical size, same flags. The rule exists
+--- because the CTA used to get EUI's OUTLINE flag while the ghost beside it
+--- stayed plain -- 10 px of ink next to 8 px at the same stated size -- and two
+--- rounds of "fix the box" only made that difference more obvious.
+---   `width` is the label's width in UI units; `px` is the band's physical
+---   size (default: Skin.PX.body). Callers add only their own letterspacing.
+function Main.FooterLabel(button, width, px)
+    local fs = ns.FontString(button, nil, "OVERLAY", "GameFontNormalSmall")
+    button.label = fs
+    Main.Px(fs, "body")                     -- the band's size role, on the string's own flags
+    fs:SetPoint("CENTER", button, "CENTER", 0, 0)
+    fs:SetWidth(width)
+    fs:SetJustifyH("CENTER")
+    fs:SetJustifyV("MIDDLE")
+    fs:SetWordWrap(false)
+    Shadow(fs)
+    -- Skin.TextPx records the band's PHYSICAL size on the string itself, so a
+    -- UI_SCALE_CHANGED re-applies it (and a suite can audit `__qmPx`). A `px`
+    -- that differs from the role above is exactly the mismatch this removed.
+    local body = (ns.Skin and type(ns.Skin.PX) == "table" and tonumber(ns.Skin.PX.body)) or 8
+    if ns.Skin and type(ns.Skin.TextPx) == "function" then
+        ns.Skin.TextPx(fs, tonumber(px) or body)
+    end
+    return fs
+end
+
 --- QM-042 + QM-061: a button label must FIT its own box -- measured, never
 --- assumed. The label owns the button's inner height and is justified MIDDLE
 --- (build), so the box is fixed and the one free variable is the type size:
@@ -2466,6 +2499,30 @@ Main.Refresh = Refresh
 --- mailButton, footNote, mailEnabled }. nil until the window has drawn once.
 --- Read-only, for /fac debug.
 function Main.LayoutInfo() return layout end
+
+--- QM-069: where the header mark is drawn, for /fac debug -- its size in UI
+--- units, its top-left corner in WINDOW coordinates and that size in device
+--- pixels. No geometry is re-derived: the size comes from the built texture
+--- when the client answers it, the corner from the pose BuildHeader recorded
+--- (a texture's own GetLeft/GetTop answer SCREEN coordinates, not the window's,
+--- so they are deliberately not used for x/y). nil until the window is built.
+function Main.HeaderMarkInfo()
+    local mark = Main.headerMark
+    local pose = Main.headerMarkPose
+    if type(mark) ~= "table" or type(pose) ~= "table" then return nil end
+    local function size(fn, fallback)
+        if type(fn) == "function" then
+            local ok, v = pcall(fn, mark)
+            v = ok and tonumber(v) or nil
+            if v and v > 0 then return v end
+        end
+        return fallback
+    end
+    local w = size(mark.GetWidth, pose.px)
+    local h = size(mark.GetHeight, pose.px)
+    local scale = Main.Scale()
+    return { w = w, h = h, left = pose.left, top = pose.top, device = w * scale }
+end
 
 --- True while the mailbox is what put the window up (QM-010). Read-only, for
 --- /fac debug; MAIL_CLOSED clears it when it takes the window back down.
@@ -2812,14 +2869,27 @@ function Main.BuildHeader()
     -- sized in PHYSICAL pixels -- never a 16 UI-unit draw, which is 10 px of
     -- nothing at uiScale 0.64. `markPx` is that same number as UI units (what
     -- SetSize/SetPoint want), ceil'd so the snapped quad never lands under 16
-    -- device px. Same 16 px inset the title used, vertically centred in the
-    -- band: top = -(HEAD_H/2 + markPx/2).
+    -- device px.
+    -- QM-069: centred in the BAND, not in the frame. Skin.HeaderBar insets the
+    -- band by one physical pixel on every side (`px`), so the band's own centre
+    -- sits px/2 below the frame's midline -- 0.78 UI units at uiScale 0.64, half
+    -- a device pixel at every scale, and it makes the two margins equal
+    -- (at 0.64: -7.28 .. -32.28 in a -1.56 .. -38 band). Anchored by CENTRE,
+    -- because that is what "vertically centred" means: QM-064 shipped a TOPLEFT
+    -- anchor fed the centre formula, so the quad's TOP edge sat on the midline
+    -- and its bottom (0.64: -56.5) cleared the band into the tab strip -- the
+    -- player's "the logo is still not showing up in the header".
+    local bandPx = Pixel(frame)
+    local markY = -(HEAD_H / 2) - bandPx / 2
     local markPx = math.ceil(Main.PhysPx(MARK_PHYS) - 1e-9)
     local mark = frame:CreateTexture("FacteurHeaderMark", "ARTWORK")
     mark:SetTexture(BADGE)
     mark:SetSize(markPx, markPx)
-    mark:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -(HEAD_H / 2) - markPx / 2)
+    mark:SetPoint("CENTER", frame, "TOPLEFT", 16 + markPx / 2, markY)
     mark.__name = "FacteurHeaderMark"
+    -- What /fac debug prints about it: window coordinates (a screenshot's
+    -- corner), recorded once at build -- /fac debug does not re-derive them.
+    Main.headerMarkPose = { left = 16, top = markY + markPx / 2, px = markPx }
     -- The badge carries its own palette (yellow plate, dark F, blue rim): a
     -- white vertex colour is the identity tint, so a theme change cannot turn
     -- the logo into a blue rectangle. Brand art, not an accent-painted widget.
@@ -3139,14 +3209,15 @@ function Main.BuildFooter(px)
         ns.PaintTex(bHL, C.hover)
         bHL:SetAllPoints(b)
 
-        b.label = Main.Px(ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall"), "body")
-        b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
-        b.label:SetWidth(width - 12)
-        b.label:SetJustifyH("CENTER")
-        b.label:SetWordWrap(false)
+        -- QM-070: the ghost's label comes from the SAME builder as the CTA's,
+        -- so the two can never wear different flags again.
+        Main.FooterLabel(b, width - 12)
         ns.PaintText(b.label, C.text, ACT.ghostInk)
-        Shadow(b.label)
         b.label:SetText(labelText)
+        -- Letterspacing is the ONE text difference in this band: the ghost is
+        -- mixed case, so it stays at 0 while the uppercase CTA tracks its own
+        -- letters. Stated explicitly, so a suite can see which one moved.
+        if type(b.label.SetSpacing) == "function" then b.label:SetSpacing(0) end
 
         b:SetScript("OnMouseDown", function(self)
             self.label:SetPoint("CENTER", self, "CENTER", 0, -1)
@@ -3186,45 +3257,23 @@ function Main.BuildFooter(px)
         -- QM-042: the label owns the button's inner box and is justified
         -- MIDDLE. It used to carry a WIDTH and nothing else, so the box was
         -- whatever the theme's line metric said while the glyphs the client
-        -- draws are taller than that (EUI hands QM its OUTLINE flag, +1px a
-        -- side) -- the bottoms were cut and the string read heavier than the
-        -- ghost beside it. The press nudge is capped by the margin the box
-        -- leaves, so the glyph box never leaves the button either.
+        -- draws are taller than that -- the bottoms were cut. QM-061 stabilised
+        -- the box rule; QM-070 is why the string still read heavier than the
+        -- ghost: it wore an OUTLINE the ghost did not. It is built by the band's
+        -- own helper now, so face, size and flags are the ghost's.
         local box = 32 - 2 * px
         rawset(b, "pressY", -math.max(0, math.min(1, (32 - box) / 2)))
 
-        b.label = ns.FontString(b, nil, "OVERLAY", "GameFontNormalSmall")
-        b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
-        b.label:SetWidth(width - 14)
-        b.label:SetJustifyH("CENTER")
-        b.label:SetJustifyV("MIDDLE")
-        b.label:SetWordWrap(false)
         -- QM-061: ACT.size is PHYSICAL pixels; the UI-unit size the client
         -- wants is size / uiScale (8 physical is 12.5 at the player's 0.64).
         local ctaPx = tonumber(ACT.size) or 8
         local ctaSize = Main.PhysPx(ctaPx)
-        if ns.Skin and type(ns.Skin.ActionFont) == "function" then
-            ns.Skin.ActionFont(b.label, ctaSize)
-        else
-            -- No UI/Skin.lua: keep the template's face and flags, take the CTA's
-            -- size from ACT (the label is the one string whose size is a rule).
-            local face, _, flags = b.label:GetFont()
-            if type(face) == "string" and face ~= "" then
-                b.label:SetFont(face, ctaSize, flags or "")
-            end
-        end
-        -- QM-061: remember the CTA's PHYSICAL size, so a UI scale change
-        -- re-applies it with the rest of the window (Skin.TextPx keeps the face
-        -- and the outline flag ActionFont just gave it).
-        if ns.Skin and type(ns.Skin.TextPx) == "function" then
-            ns.Skin.TextPx(b.label, ctaPx)
-        end
-        -- QM-061 round 2: the box is the OUTLINE RULE's answer, not a magic 30.
+        Main.FooterLabel(b, width - 14, ctaPx)
+        -- QM-061 round 2: the box is the text rule's answer, not a magic 30.
         -- Skin.TextBox gives the line box ceil()'d to a whole UI unit plus the
-        -- outline's device pixel a side; the footer's own padding is the floor,
-        -- so a shorter button can never cut the glyph's bottom row again. The
-        -- old `32 - 2*px` cleared the requirement by luck (30 units against 15)
-        -- and nothing said so in code.
+        -- outline's device pixel a side -- and on a PLAIN string (which is what
+        -- this one is now) it gives the line box alone, so the CTA can never
+        -- grow its box to pay for a flag only it wore.
         if ns.Skin and type(ns.Skin.TextBox) == "function" then
             local need = ns.Skin.TextBox(b.label, ctaPx)
             if need > box then box = need end

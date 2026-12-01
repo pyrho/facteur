@@ -143,7 +143,7 @@ end
 
 local SECTION_HEADERS = {
     "client     :", "player     :", "zone       :", "roles      :", "keep       :",
-    "minimums   :", "scan       :", "verdicts   :", "wear       :", "upgrade    :", "sections   :", "prices     :", "mail       :",
+    "minimums   :", "scan       :", "verdicts   :", "wear       :", "upgrade    :", "sections   :", "header     :", "prices     :", "mail       :",
     "vendor     :", "money      :", "gold       :", "goldgraph  :", "tooltip    :",
     "frames     :", "overrides  :", "errors     :",
 }
@@ -197,6 +197,11 @@ local function run(files)
         text = ok and text or ""
         local ordered, why = inOrder(text)
         check("[1] every section header, in the card's order", ordered, why)
+        -- QM-069: the header-mark line exists before the window is up, and says
+        -- so instead of inventing a rect nobody drew.
+        check("[1] the header line says the window is not built yet",
+            has(text, "\nheader     : mark: window not built yet - open /fac, then /fac debug"),
+            tostring(text:match("header     : ([^\n]*)")))
         -- QM-062: a FLOOR, not a snapshot. The old form compared the parsed
         -- major/minor to the literals 0 and 12, which would go red for a SHIP
         -- that ever reaches 1.0.0 -- the same "the gate is red for shipping"
@@ -706,6 +711,13 @@ local function run(files)
         slash("debug wat")
         check("[7] an unknown argument prints usage", has(table.concat(chat, "\n"), "/fac debug [mail | settings | open]"))
         check("[7] /fac (no args) still toggles the main window", pcall(slash, ""))
+        -- QM-069: with the window up, the header line carries the REAL rect --
+        -- 16 px badge, 16 px inset, 16 device px at uiScale 1.0 -- so the next
+        -- "I can't see the logo" is answered by a paste, not a screenshot.
+        local built = ns.Debug.Build()
+        check("[7] /fac debug reports the header mark's size, place and device px",
+            has(built, "\nheader     : mark 16.0x16.0 UI at (16.0, -11.5) -> 16 device px"),
+            tostring(built:match("header     : ([^\n]*)")))
     end
 
     _G.print = out

@@ -773,9 +773,42 @@ local function GoldSource()
     return { line, credits }, line
 end
 
+--- QM-069: a device-pixel count for the dump -- "16" when it is whole, "16.5"
+--- when uiScale leaves it fractional (a rounded "17" would be a lie the next
+--- reader has to re-derive).
+local function DevicePx(v)
+    v = tonumber(v) or 0
+    local whole = math.floor(v + 0.5)
+    if math.abs(v - whole) < 0.05 then return ("%d"):format(whole) end
+    return ("%.1f"):format(v)
+end
+
+--- QM-069: where the header mark actually is -- the one line that answers "I
+--- still can't see the logo" from a paste instead of a screenshot. Size in UI
+--- units, top-left corner in window coordinates, and the size in DEVICE pixels
+--- (the unit the player's uiScale eats). READ-ONLY: it reads what BuildHeader
+--- recorded and the built texture's own size; it never builds, moves or redraws.
+local function HeaderMark()
+    local main = ns.Main
+    if type(main) ~= "table" or type(main.HeaderMarkInfo) ~= "function" then
+        return { "mark: no header module" }, "no module"
+    end
+    local ok, info = pcall(main.HeaderMarkInfo)
+    if not ok or type(info) ~= "table" then
+        return { "mark: " .. (ok and "window not built yet - open /fac, then /fac debug" or "unreadable") },
+            "not built"
+    end
+    local line = ("mark %.1fx%.1f UI at (%.1f, %.1f) -> %s device px"):format(
+        tonumber(info.w) or 0, tonumber(info.h) or 0,
+        tonumber(info.left) or 0, tonumber(info.top) or 0,
+        DevicePx(info.device))
+    return { line }, line
+end
+
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
     { "keep", Keep }, { "minimums", Minimums }, { "scan", Scan }, { "verdicts", Verdicts }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
+    { "header", HeaderMark },
     { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "money", Money },
     { "gold", GoldSource }, { "goldgraph", GoldGraphLine },
     { "tooltip", TooltipState }, { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },
@@ -900,7 +933,7 @@ end
 
 --- The dump as one multi-line string. Never throws; section order is fixed:
 --- client, player, zone, roles, keep, minimums, scan, verdicts, sections,
---- prices, mail, money, gold, goldgraph, frames, overrides, errors.
+--- header, prices, mail, money, gold, goldgraph, frames, overrides, errors.
 function Debug.Build(arg)
     local ok, text = pcall(function() return Join(Collect(arg)) end)
     if ok and type(text) == "string" then return text end
