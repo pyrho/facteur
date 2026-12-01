@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """mutate-qm032.py -- prove the QM-032 checks are not vacuous.
 
+-- anchors: Logic/Debug.lua: Tabs
+-- anchors: UI/Tabs.lua: Tabs
+
 QM-032: one window, three tabs (UI/Tabs.lua). The settings page and the gold graph
 are pages of FacteurFrame. Each mutant copies src/Facteur into
 scratch/qm-mut/qm032-<n>, changes ONE thing, and runs tabs.lua (the suite that owns
@@ -25,7 +28,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "tabs.lua"
 
 TABS = os.path.join("UI", "Tabs.lua")
@@ -127,6 +130,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, rel, old, new, expect, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm032-%02d" % i)
         if os.path.isdir(work):
@@ -137,7 +141,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-34s INVALID  (pattern not found in %s)" % (name, rel))
-            missed.append(name)
+            invalid.append(name)
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -149,7 +153,7 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if named:
@@ -167,10 +171,13 @@ def main():
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
         print("not caught: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":

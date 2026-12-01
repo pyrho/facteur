@@ -167,14 +167,20 @@ local function instrument()
     wrapWidget(_G.GameTooltip)
 end
 
+-- QM-086: ONE load funnel (harness.lua's LoadFile). It names a file that
+-- throws OR that loads and defines no module, and marks the run failed; the
+-- fallback keeps the same contract for a suite run without harness.lua.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function loadFresh(files)
     local ns = {}
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
-    end
+    for _, f in ipairs(files) do LoadFile(f, ns) end
     return ns
 end
 
@@ -1075,7 +1081,9 @@ local function run(files)
                 for _, t in ipairs(detTexts()) do all[#all + 1] = t.text end
                 return table.concat(all, " | ")
             end)())
-        local noteFS, noteText = findText(det, "figures read from your own purses")
+        -- QM-076: the footnote is the foot band's top row now -- read it off the
+        -- page, not off the details frame it used to live in.
+        local noteFS, noteText = findText(_G.FacteurGoldGraph, "figures read from your own purses")
         -- QM-043 re-pin: the footnote now carries the gap clause too, so the
         -- exact string is FULL_NOTE (the base sentence + the one clause).
         -- QM-050 re-pin: the base sentence speaks of characters only.
@@ -1085,9 +1093,13 @@ local function run(files)
             and noteText:find("one row per character", 1, true) ~= nil
             and not noteText:lower():find(BAND:lower(), 1, true), tostring(noteText))
         local noteCol = noteFS and rawget(noteFS, "__tc")
-        check("[9] ...in the .41 white step of the skin ramp",
-            noteCol ~= nil and math.abs(noteCol[4] - ns.Skin.T.textSection[4]) < 1e-9
-            and math.abs(noteCol[4] - 0.41) < 1e-9, noteCol and noteCol[4])
+        -- QM-076 re-pin: the band wears ONE ink, chosen by the contrast number
+        -- (the .41 step the note used to wear answers 3.9:1 on this ground and is
+        -- no longer allowed). See the goldfoot suite for the ratio itself.
+        check("[9] ...in the foot band's own ink, the step the contrast number picks (QM-076)",
+            noteCol ~= nil and type(GG.FOOT_INK) == "table"
+            and math.abs(noteCol[4] - GG.FOOT_INK[4]) < 1e-9
+            and GG.FOOT_RATIO >= GG.FOOT_CONTRAST_MIN, noteCol and noteCol[4])
         -- more toons than the section has rows: an overflow line, never a clip.
         -- QM-067: these nine ARE the ledger now (the four above are replaced).
         local bigPer = {}
@@ -1418,11 +1430,19 @@ local function run(files)
         ns.Settings:Open()
         ns.Tabs.Select("gold")
         local slot = math.max(GG.SLOT_MIN, math.min(GG.SLOT_MAX, math.floor(GG.PLOT_W / 30)))
+        -- QM-073: the slot is now a DEVICE-pixel pitch and the group is
+        -- CENTRED, so the row starts on the slack half, not on 0: at uiScale 1,
+        -- 30 slots of 16 leave 536 - 480 = 56 device px, so startDev = 28 and
+        -- bar i sits at 28 + (i-1) * 16. The bar itself is slot - GAP_DEV wide.
+        local startDev = math.floor((GG.PLOT_W - 30 * slot) / 2)
+        local barW = slot - (GG.GAP_DEV or 1)
         local s = slots()
         check("[13] a hole in the middle still draws one slot per bucket", #s == 30, #s)
-        check("[13] ...evenly spaced by the 16px clamp (slot 1 at 0, slot 2 at 16, slot 30 at 29*16)",
-            #s == 30 and s[1].x == 0 and s[2].x == slot and s[30].x == 29 * slot,
-            tostring(s[1] and s[1].x) .. "/" .. tostring(s[2] and s[2].x) .. "/" .. tostring(s[30] and s[30].x))
+        check("[13] ...evenly spaced by the 16px clamp, in a CENTRED group (slot 1 at 28, slot 2 at 44, slot 30 at 28+29*16)",
+            #s == 30 and s[1].x == startDev and s[2].x == startDev + slot
+            and s[30].x == startDev + 29 * slot,
+            tostring(s[1] and s[1].x) .. "/" .. tostring(s[2] and s[2].x) .. "/" .. tostring(s[30] and s[30].x)
+            .. " wanted " .. tostring(startDev))
 
         local gapBands = bands(s[2].hit)
         local gtex = gapBands[1] and gapBands[1].tex
@@ -1432,7 +1452,7 @@ local function run(files)
             #gapBands == 1 and gapBands[1].gap == true and rawget(gtex, "__shown") ~= false,
             #gapBands)
         check("[13] ...2px high on the baseline, the full slot width minus the 1px gutter",
-            gtex ~= nil and sizeOf(gtex)[1] == slot - 1 and sizeOf(gtex)[2] == GG.MIN_BAR_H
+            gtex ~= nil and sizeOf(gtex)[1] == barW and sizeOf(gtex)[2] == GG.MIN_BAR_H
             and xOf(gtex) == 0,
             tostring(sizeOf(gtex)[1]) .. "x" .. tostring(sizeOf(gtex)[2]) .. " @" .. tostring(gtex and xOf(gtex)))
         check("[13] ...in the skin's dimmest text step (.41) on white, not a bar step",
@@ -1491,7 +1511,7 @@ local function run(files)
             for _, seg in ipairs(rawget(bar.hit, "__segs") or {}) do
                 if seg.shown then
                     local w = tonumber(sizeOf(seg.tex)[1]) or 0
-                    if xOf(seg.tex) ~= 0 or w > slot - 1 then spread = spread + 1 end
+                    if xOf(seg.tex) ~= 0 or w > barW then spread = spread + 1 end
                 end
             end
         end
@@ -1508,20 +1528,34 @@ local function run(files)
             tostring(GG.Info().ceiling) .. " vs " .. tostring(hiNoHole))
 
         -- the legend says what the mark means, and the layout did not grow
-        local det = _G.FacteurGoldDetail
-        local noteFS, noteText = findText(det, "no sample")
+        local page = _G.FacteurGoldGraph
+        -- QM-076: the footnote is the FOOT BAND's top row now (its old 13-unit
+        -- row inside the details block could not hold an 8 px box), so it is read
+        -- off the page, not off the details frame.
+        local noteFS, noteText = findText(page, "no sample")
         check("[13] the footnote names the gap mark", noteFS ~= nil and noteText == GG.FULL_NOTE,
             tostring(noteText))
         local ntc = noteFS and rawget(noteFS, "__tc")
-        check("[13] ...in the .41 text step, fitting one note row inside the section",
-            ntc ~= nil and math.abs(ntc[4] - 0.41) < 1e-9
-            and noteFS:GetStringWidth() <= GG.W - 2 * 10
-            and noteFS:GetStringHeight() <= GG.DET_NOTE_H,
-            tostring(noteFS and noteFS:GetStringWidth()) .. "px in " .. GG.W .. " (row " .. GG.DET_NOTE_H .. "px)")
-        check("[13] footer, details block and plot keep their numbers (no layout growth)",
-            GG.PLOT_W == 536 and GG.PLOT_H == 283 and GG.FOOT_H == 24
-            and GG.DET_H == 114 and GG.DET_NOTE_H == 13 and GG.MIN_BAR_H == 2,
-            GG.PLOT_W .. "x" .. GG.PLOT_H .. " foot " .. GG.FOOT_H .. " det " .. GG.DET_H)
+        local ink = GG.FOOT_INK
+        check("[13] ...in the foot band's own ink (QM-076: the step the contrast number picks), block-sized and wrapped inside the page",
+            ntc ~= nil and type(ink) == "table"
+            and math.abs((ntc[1] or -1) - (ink[1] or 0)) < 1e-9
+            and math.abs((ntc[4] or -1) - (ink[4] or 1)) < 1e-9
+            and (tonumber(rawget(noteFS, "__h")) or 0) >= (tonumber(noteFS:GetStringHeight()) or 0)
+            and rawget(noteFS, "__w") == GG.W - 2 * 10,
+            tostring(noteFS and rawget(noteFS, "__h")) .. " in " .. tostring(noteFS and rawget(noteFS, "__w")))
+        -- QM-076: the band is measured, so the old literals are gone on purpose:
+        -- the plot sits on the band's RESERVE, the details on the same block, and
+        -- the band's height is the sum of its rows (the goldfoot suite proves the
+        -- sum itself; this pins the chain the page is built from).
+        check("[13] the band, the details and the plot are one measured chain, not four literals (QM-076)",
+            GG.PLOT_W == 536 and GG.DET_H == 101 and GG.FOOT_H > 0
+            and GG.FOOT_RESERVE >= GG.FOOT_H
+            and GG.PLOT_BOTTOM == GG.FOOT_RESERVE + GG.FOOT_DET_AIR + GG.DET_H + GG.FOOT_PLOT_AIR
+            and GG.PLOT_H == GG.H - GG.PLOT_TOP - GG.PLOT_BOTTOM
+            and GG.FOOT_H ~= 24,
+            GG.PLOT_W .. "x" .. GG.PLOT_H .. " foot " .. GG.FOOT_H .. " reserve " .. GG.FOOT_RESERVE
+            .. " det " .. GG.DET_H)
 
         -- and with no hole at all the chart is byte-for-byte the old shape
         holes[2] = nil
@@ -2144,7 +2178,8 @@ local function run(files)
             for _, tex in ipairs(allTextures(f)) do
                 local sz = rawget(tex, "__size") or {}
                 local pt = rawget(tex, "__pt") or {}
-                if sz[2] == 1 and (sz[1] == 1 or sz[1] == 2) and pt[4] ~= nil then
+                if sz[2] == 1 and (sz[1] == 1 or sz[1] == 2) and pt[4] ~= nil
+                    and not tostring(rawget(tex, "__name") or ""):match("^FacteurGoldProj") then
                     list[#list + 1] = tex
                 end
             end
@@ -2297,7 +2332,7 @@ local function run(files)
         check("[19] ...the label says it is above the scale: 'target 900g ↑'",
             fs4 ~= nil and text4 == "target 900g ↑", tostring(text4))
         local d4 = shownDashes(page)
-        check("[19] ...the dashed rule itself stays inside the plot (top pixel row, 282)",
+        check("[19] ...the dashed rule itself stays inside the plot (its own top pixel row)",
             #d4 == 108 and d4[1].__pt[5] == GG.PLOT_H - 1, tostring(d4[1] and d4[1].__pt and d4[1].__pt[5]))
 
         -- ---- E: both axis modes position from their OWN floor/ceiling pair
@@ -2472,6 +2507,7 @@ local function run(files)
                 local sz = rawget(tex, "__size") or {}
                 local pt = rawget(tex, "__pt") or {}
                 if sz[2] == 1 and (sz[1] == 1 or sz[1] == 2) and pt[4] ~= nil
+                    and not tostring(rawget(tex, "__name") or ""):match("^FacteurGoldProj")
                     and rawget(tex, "__shown") ~= false then
                     list[#list + 1] = tex
                 end

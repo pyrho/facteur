@@ -4,8 +4,10 @@ const fs = require('fs');
 const path = require('path');
 const { lua, lauxlib, lualib, to_luastring, to_jsstring } = require('fengari');
 
-const addonDir = process.argv[2];
-const harnessPath = process.argv[3];
+const argv = process.argv.slice(2).filter((a) => a !== '--trace-load');
+const traceFlag = process.argv.includes('--trace-load');
+const onlyLoad = (process.env.LOAD || '').trim();
+const addonDir = argv[0];
 const files = [
   'Core/Core.lua',
   'Data/Professions.lua',
@@ -18,10 +20,14 @@ const files = [
   'Logic/Judge.lua',
   'Logic/Syndicator.lua',
   'Logic/Mail.lua',
+  'Logic/Recipes.lua',
+  'Logic/Orders.lua',
+  'Logic/Auctionator.lua',
   'Logic/Debug.lua',
   'UI/Eui.lua',
   'UI/Skin.lua',
   'UI/Vendor.lua',
+  'UI/Orders.lua',
   'UI/Settings.lua',
   'UI/DebugMenu.lua',
   'UI/Tabs.lua',
@@ -34,12 +40,89 @@ const files = [
   code: fs.readFileSync(path.join(addonDir, rel), 'utf8'),
 }));
 
+// ---------------------------------------------------------------- QM-086
+// The list above, the shipped manifest and the run must agree. A funnel handed
+// a SHORT list loads every file it was given, prints nothing, and the suite
+// reads a nil module three hundred checks later -- exactly the shape that
+// looked like "four files were skipped". They were never handed in: the run
+// used a frozen copy of this file that predates them. The .toc is the only
+// source of truth for what ships, so compare against it BEFORE loading, and
+// refuse the run by name when they disagree.
+const norm = (rel) => String(rel).replace(/\\/g, '/').replace(/^\.\//, '');
+
+function readToc(dir) {
+  let tocs;
+  try {
+    tocs = fs.readdirSync(dir).filter((n) => /\.toc$/i.test(n));
+  } catch (e) {
+    return { error: 'cannot read the addon dir ' + dir + ': ' + e.message };
+  }
+  if (tocs.length === 0) return { entries: null };
+  if (tocs.length > 1) return { error: 'more than one .toc in ' + dir + ': ' + tocs.join(', ') };
+  const text = fs.readFileSync(path.join(dir, tocs[0]), 'utf8');
+  const entries = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l !== '' && !l.startsWith('#'))
+    .map(norm);
+  return { toc: tocs[0], entries };
+}
+
+let selected = files;
+const trace = traceFlag || onlyLoad !== '';
+
+if (onlyLoad) {
+  // LOAD=<file> -- load ONE shipped file and trace it, the QM-085 hand-check
+  // turned into a flag: the rest of the list is named, never silently dropped.
+  const want = norm(onlyLoad);
+  selected = files.filter((f) => {
+    const n = norm(f.name);
+    return n === want || n.endsWith('/' + want);
+  });
+  for (const f of files) {
+    if (!selected.includes(f)) console.log('skipped ' + f.name + ' -> not selected by LOAD=' + onlyLoad);
+  }
+  if (selected.length === 0) {
+    console.error('RUN error: LOAD=' + onlyLoad + ' matches none of the ' + files.length + ' files in the list');
+    process.exit(1);
+  }
+  console.log('LOAD=' + onlyLoad + ': ' + selected.length + ' file(s) selected, trace-load on');
+} else {
+  const manifest = readToc(addonDir);
+  if (manifest.error) {
+    console.error('RUN error: ' + manifest.error);
+    process.exit(1);
+  }
+  if (manifest.entries) {
+    const listed = files.map((f) => norm(f.name));
+    const missing = manifest.entries.filter((e) => !listed.includes(e));
+    const extra = listed.filter((n) => !manifest.entries.includes(n));
+    if (missing.length || extra.length) {
+      console.error('RUN error: the file list and ' + manifest.toc + ' disagree');
+      if (missing.length) console.error('  never loaded (' + missing.length + '): ' + missing.join(', '));
+      if (extra.length) console.error('  loaded but not shipped (' + extra.length + '): ' + extra.join(', '));
+      process.exit(1);
+    }
+    console.log('toc coverage: ' + manifest.entries.length + '/' + manifest.entries.length
+      + ' files in ' + manifest.toc + ' handed to the funnel');
+  } else {
+    console.log('toc coverage: no .toc in ' + addonDir + ' -- manifest check skipped');
+  }
+}
+
+if (trace) {
+  console.log('trace-load: ' + selected.length + ' file(s) handed in, in order:');
+  selected.forEach((f, i) => {
+    console.log('  ' + String(i + 1).padStart(2) + '. ' + norm(f.name) + ' (' + Buffer.byteLength(f.code, 'utf8') + ' bytes)');
+  });
+}
+
 const L = lauxlib.luaL_newstate();
 lualib.luaL_openlibs(L);
 
 // Push the file list as a Lua table into the global FILES.
 lua.lua_newtable(L);
-files.forEach((f, i) => {
+selected.forEach((f, i) => {
   lua.lua_newtable(L);
   lua.lua_pushstring(L, to_luastring('name'));
   lua.lua_pushstring(L, to_luastring(f.name));
@@ -98,8 +181,10 @@ for (const rel of ['Media/FacteurIcon32.tga', 'Media/FacteurIcon64.tga', 'Media/
 lua.lua_setglobal(L, to_luastring('MEDIA_HEX'));
 lua.lua_pushstring(L, to_luastring(addonDir));
 lua.lua_setglobal(L, to_luastring('ADDON_DIR'));
+lua.lua_pushboolean(L, trace ? 1 : 0);
+lua.lua_setglobal(L, to_luastring('TRACE_LOAD'));
 
-const harnessPaths = process.argv.slice(3);
+const harnessPaths = argv.slice(1);
 for (const h of harnessPaths) {
   const harness = fs.readFileSync(h, 'utf8');
   if (lauxlib.luaL_dostring(L, to_luastring(harness)) !== lua.LUA_OK) {
@@ -113,5 +198,17 @@ lua.lua_getglobal(L, to_luastring('RUN'));
 lua.lua_getglobal(L, to_luastring('FILES'));
 if (lua.lua_pcall(L, 1, 0, 0) !== lua.LUA_OK) {
   console.error('RUN error: ' + to_jsstring(lua.lua_tostring(L, -1)));
+  process.exit(1);
+}
+
+// QM-085: a module that threw while it was being loaded is a FAILED RUN. The
+// loader printed `LOAD error: <file>: <why>` by name; this is the half that
+// makes it exit non-zero, so countall.sh's TOTAL cannot be green while a file
+// never loaded -- even when every remaining check happened to pass.
+lua.lua_getglobal(L, to_luastring('LOAD_FAIL_COUNT'));
+const loadFails = Number(lua.lua_tonumber(L, -1)) || 0;
+lua.lua_pop(L, 1);
+if (loadFails > 0) {
+  console.error('RUN error: ' + loadFails + ' file(s) failed to load');
   process.exit(1);
 }

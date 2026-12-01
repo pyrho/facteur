@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """mutate-goldcarry.py -- prove tools/harness/goldcarry.lua is not vacuous.
 
+-- anchors: Logic/Gold.lua: Gold.SeriesInfo, SlopePerHour
+-- anchors: UI/GoldGraph.lua: GoldGraph.Scale
+-- anchors: Logic/Debug.lua: goldgraph
+
 QM-065 (carry the last known gold across a logged-off gap). Six mutants, one
 broken tree each, one `goldcarry.lua` run:
 
@@ -36,7 +40,7 @@ import sys
 REPO = "C:/Users/black/wow-addons/quartermaster"
 HARNESS = REPO + "/tools/harness"
 SRC = REPO + "/src/Facteur"
-MUT = REPO + "/scratch/qm-mut"
+MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
 NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
 

@@ -74,6 +74,17 @@ local function reset()
 end
 
 local made = {}
+-- QM-086: ONE load funnel (harness.lua's LoadFile). It names a file that
+-- throws OR that loads and defines no module, and marks the run failed; the
+-- fallback keeps the same contract for a suite run without harness.lua.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function loadFresh(files)
     made = {}
     local realCreate = _G.CreateFrame
@@ -83,12 +94,7 @@ local function loadFresh(files)
         return w
     end)
     local ns = {}
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
-    end
+    for _, f in ipairs(files) do LoadFile(f, ns) end
     return ns
 end
 
@@ -288,6 +294,7 @@ local function run(files)
 
         -- The window: the row draws the hint, a keep row does not.
         ns.Main:Toggle()
+        OpenEverySection(ns)        -- QM-088: the window opens folded except LOOK
         local drawn = drawnRows()
         local clothRowWidget = hintFor(drawn, "You set this", "Linen Cloth")
         -- QM-017: the grouped Linen row now carries its stack subtext after the
@@ -412,6 +419,7 @@ local function run(files)
         ns.Judge:SetOverride(2589, "mail", "Coppergate")
 
         ns.Main:Toggle()
+        OpenEverySection(ns)        -- QM-088: the window opens folded except LOOK
         ns.Main.FillMail()
         w.pump()
 

@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""mutate-orders-auctionator.py -- prove the QM-081 Auctionator suite is not vacuous.
+
+-- anchors: Logic/Auctionator.lua: Sync, Wanted, Installed
+
+Five mutants, one broken tree each, one suite run -- `orders-auctionator`, the
+suite that owns the shared list (Logic/Auctionator.lua + its UI/Orders.lua face).
+
+  A  the record is found by POSITION (index 1) instead of by our name, so the
+     sync rewrites a list the player owns -- mutant (a).
+        -> must FAIL: [1] the player's other lists are byte-identical
+  B  a sync always INSERTS a new record instead of updating ours, so duplicates
+     pile up -- mutant (b).
+        -> must FAIL: [2] a second sync changes nothing (same records, same order)
+  C  an item whose name the client cannot answer is written as `item:<id>`, a
+     name Auctionator's search will never match -- mutant (c).
+        -> must FAIL: [7] the unresolved item is NOT written into the list
+  D  the quantity is expressed by REPEATING the name, so Auctionator shows five
+     identical rows to buy five stacks of -- mutant (d).
+        -> must FAIL: [1] two DISTINCT items, one entry each (three orders)
+  E  the "is Auctionator here?" guard removed, so the sync writes (and creates)
+     a saved table for an addon that is not installed -- mutant (e).
+        -> must FAIL: [5] the sync wrote nothing
+
+Run:  python tools/harness/mutate-orders-auctionator.py
+CAUGHT   = the run printed the ASSERTION the mutant was aimed at.
+CAUGHT?  = it printed some other FAIL -- a broken tree, not proof of this rule.
+SURVIVED = PASS lines and no FAIL.
+INVALID  = the suite never ran (no PASS/FAIL), e.g. a load error or a pattern
+           that moved (the sweep in mutations.sh treats that as a red gate).
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+REPO = "C:/Users/black/wow-addons/quartermaster"
+HARNESS = os.environ.get("QM_HARNESS", REPO + "/tools/harness")
+SRC = os.environ.get("QM_SRC", REPO + "/src/Facteur")
+MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
+NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
+NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
+
+A = "Logic/Auctionator.lua"
+SUITE = "orders-auctionator"
+
+FIND = ("    local at\n"
+        "    for i = 1, #lists do\n"
+        "        if lists[i].name == A.NAME then at = i break end\n"
+        "    end")
+
+INSERT = "    elseif not rec then"
+
+PENDING = ('            elseif not name then\n'
+           '                pending[#pending + 1] = id')
+
+NAME_ADD = "                names[#names + 1] = name"
+
+GUARD = "    if not A.Installed() then"
+
+MUTANTS = [
+    ("A-other-list-rewritten", [
+        (A, FIND,
+         "    local at = 1\n"
+         "    for i = 1, #lists do\n"
+         "        if false then at = i break end\n"
+         "    end"),
+    ], "the player's other lists are byte-identical"),
+    ("B-duplicates-per-sync", [
+        (A, INSERT, "    elseif true then"),
+    ], "exactly one record named 'Facteur orders'"),
+    ("C-unresolved-name-written", [
+        (A, PENDING,
+         '            elseif not name then\n'
+         '                names[#names + 1] = "item:" .. tostring(id)'),
+    ], "[7] the unresolved item is NOT written into the list"),
+    ("D-quantity-by-repetition", [
+        (A, NAME_ADD,
+         NAME_ADD + "\n"
+         "                -- mutant: the count expressed by repeating the name\n"
+         "                for _ = 2, math.max(1, tonumber(row.requested) or 1) do\n"
+         "                    names[#names + 1] = name\n"
+         "                end"),
+    ], "[1] two DISTINCT items, one entry each (three orders)"),
+    ("E-writes-without-auctionator", [
+        (A, GUARD, "    if false then"),
+    ], "[5] the sync wrote nothing"),
+]
+
+
+def run_node(addon_dir, suite):
+    env = dict(os.environ)
+    env["NODE_PATH"] = NODE_PATH
+    proc = subprocess.run(
+        [NODE, HARNESS + "/run.js", addon_dir, HARNESS + "/harness.lua",
+         HARNESS + "/" + suite + ".lua"],
+        cwd=HARNESS, env=env, capture_output=True, text=True, encoding="utf-8",
+        errors="replace",
+    )
+    return proc.stdout + proc.stderr
+
+
+def fresh_copy(tag):
+    dst = MUT + "/qm081-" + tag
+    if os.path.isdir(dst):
+        shutil.rmtree(dst)
+    os.makedirs(dst)
+    shutil.copytree(SRC, dst + "/src")
+    return dst + "/src"
+
+
+def apply(root, rel, old, new):
+    path = os.path.join(root, rel)
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    if text.count(old) != 1:
+        return False
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text.replace(old, new, 1))
+    return True
+
+
+def main():
+    if not os.path.isdir(MUT):
+        os.makedirs(MUT)
+    caught = survived = invalid = 0
+    for tag, edits, must in MUTANTS:
+        root = fresh_copy(tag)
+        ok = True
+        for rel, old, new in edits:
+            if not apply(root, rel, old, new):
+                print("APPLY FAILED %-28s (pattern gone from %s)" % (tag, rel))
+                ok = False
+                break
+        if not ok:
+            invalid += 1
+            continue
+        out = run_node(root, SUITE)
+        lines = out.splitlines()
+        passes = [l for l in lines if l.startswith("PASS")]
+        fails = [l for l in lines if l.startswith("FAIL")]
+        run_error = [l for l in lines if l.startswith("RUN error") or "LOAD FAILED" in l
+                     or l.startswith("SYNTAX") or "load error" in l]
+        if not passes and not fails:
+            print("INVALID  %-28s suite did not run (%d output lines)" % (tag, len(lines)))
+            if run_error:
+                print("         " + run_error[0][:170])
+            invalid += 1
+            continue
+        named = [l for l in fails if must in l]
+        if fails:
+            caught += 1
+            state = "CAUGHT  " if named else "CAUGHT? "
+            print("%s %-28s %d PASS / %d FAIL  (%s)"
+                  % (state, tag, len(passes), len(fails),
+                     "named assertion" if named else "NOT the named assertion: " + must))
+            for l in (named or fails)[:3]:
+                print("         " + l[:170])
+        else:
+            survived += 1
+            print("SURVIVED %-28s %d PASS / 0 FAIL" % (tag, len(passes)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, survived, invalid, len(MUTANTS)))
+    return 0 if (survived == 0 and invalid == 0 and caught == len(MUTANTS)) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

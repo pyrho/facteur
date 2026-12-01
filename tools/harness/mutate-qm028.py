@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+"""
+-- anchors: Logic/Debug.lua: Debug
+-- anchors: UI/Settings.lua: Settings
+"""
 """mutate-qm028.py -- QM-028 mutant sweep (one mutation per fresh tree copy).
 
 The card's rule: a green suite proves nothing until it is broken on purpose.
@@ -25,20 +30,21 @@ NODEDIR = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64"
 NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
 
 # (tag, file, search, replace, the check name that MUST fail)
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   esc-settings / no-child-hide -- the settings page's own escape and child-hide
+#       block was rewritten when Settings became a tab page (QM-080, the Orders tab
+#       card rebuilt the page contract). The `return frame` tail and the pcall(dbg.Hide)
+#       line the mutants patched no longer exist in UI/Settings.lua.
 MUTANTS = [
     ("esc-debug", "Logic/Debug.lua",
      "    win = { frame = f, edit = edit, scroll = scroll }\n    return win\nend",
      "    ns.EscClose(\"FacteurDebug\")\n"
      "    win = { frame = f, edit = edit, scroll = scroll }\n    return win\nend",
      "[9] ...and NOT the debug dump window"),
-    ("esc-settings", "UI/Settings.lua",
-     "    -- closes on its own X button; an edit box's ESC reverts that box only.\n    return frame",
-     "    ns.EscClose(\"FacteurSettings\")\n    return frame",
-     "[9] ...and NOT the settings page"),
-    ("no-child-hide", "UI/Settings.lua",
-     "if type(dbg) == \"table\" and type(dbg.Hide) == \"function\" then pcall(dbg.Hide) end",
-     "if type(dbg) == \"table\" and type(dbg.Hide) == \"function\" then end",
-     "[9] ...and the debug dump goes with it"),
 ]
 
 
@@ -98,9 +104,9 @@ def main():
             for line in fails[:5]:
                 print("    " + line)
 
-    print("\n%d/%d caught, %d survived, %d not applied"
-          % (caught, len(MUTANTS), survived, broken))
-    return 0 if caught == len(MUTANTS) else 1
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, survived, broken, len(MUTANTS)))
+    return 0 if (survived == 0 and broken == 0) else 1
 
 
 if __name__ == "__main__":

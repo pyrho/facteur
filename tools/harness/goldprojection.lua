@@ -24,6 +24,12 @@
 --       fits beside the sample stats with a six-toon six-figure account.
 --   [5] purity: the call writes nothing (the db is deep-compared before and
 --       after), and it is the shipped tree's own function.
+--   [6] QM-089's PROJ switch: with it OFF the page is exactly QM-072's (the axis
+--       is the history window, the line is clipped with its arrowhead); with it
+--       ON the x-domain grows to the fit's crossing -- capped at 4x the selected
+--       range -- the line ends on the target's own y with no arrowhead, a 1
+--       device px "now" divider marks the boundary, only the real buckets are
+--       bars, and the y-axis carries the target without the TARGET chip moving.
 
 unpack = unpack or table.unpack
 
@@ -69,6 +75,28 @@ local function countTextures(frame)
     end
     walk(frame)
     return n
+end
+
+--- QM-072: every 1x1 texture the page is SHOWING with `alpha` on it -- the
+--- projection's dots, then its arrowhead. The alpha filter is what keeps the
+--- target rule's LAST dash out of the list: it is a 2px dash clipped to the one
+--- column left on the plot, so it is a shown 1x1 too, in the dim text step. Read
+--- off the draw calls the page made, never off the model.
+local function shownPixels(frame, alpha)
+    local list = {}
+    local function walk(f)
+        for _, kid in ipairs(rawget(f, "__children") or {}) do
+            local sz, vc = rawget(kid, "__size"), rawget(kid, "__vc")
+            if rawget(kid, "__kind") == "Texture" and rawget(kid, "__shown") ~= false
+                and type(sz) == "table" and sz[1] == 1 and sz[2] == 1
+                and type(vc) == "table" and near(vc[4], alpha, 1e-9) then
+                list[#list + 1] = kid
+            end
+            walk(kid)
+        end
+    end
+    walk(frame)
+    return list
 end
 
 -- ----------------------------------------------------------------- the world
@@ -158,14 +186,20 @@ local function instrument()
     wrapWidget(_G.GameTooltip)
 end
 
+-- QM-086: ONE load funnel (harness.lua's LoadFile). It names a file that
+-- throws OR that loads and defines no module, and marks the run failed; the
+-- fallback keeps the same contract for a suite run without harness.lua.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function loadFresh(files)
     local ns = {}
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
-    end
+    for _, f in ipairs(files) do LoadFile(f, ns) end
     return ns
 end
 
@@ -208,6 +242,17 @@ local function world(files, purses, opts)
         if unit == "player" then return "Brinwen", "Stonecursed" end
         return nil
     end)
+    -- QM-072: the live uiScale the skin reads text against. Set AFTER reset (the
+    -- override table is wiped there), so a case can build the page at 0.5/0.64/
+    -- 0.75/1.0 and measure the physical-pixel rows it claims.
+    if opts.scale then
+        override("C_CVar", {
+            GetCVar = function(name)
+                if name == "uiScale" then return tostring(opts.scale) end
+                return nil
+            end,
+        })
+    end
     local tip = _G.GameTooltip
     local tipCount = 0
     rawset(tip, "__children", {})
@@ -553,15 +598,18 @@ do
     local fs, text = findText(win, "to 120g")
     check("[4] ...and it is a real string on the page, not just the model",
         fs ~= nil and shown(fs) and text == line, tostring(text))
-    check("[4] ...in the meta role (7 physical px)",
-        fs and rawget(fs, "__qmPx") == ns.Skin.PX.meta,
+    check("[4] ...in the BODY role (8 physical px), not the meta 7 it shipped at",
+        fs and rawget(fs, "__qmPx") == ns.Skin.PX.body,
         fs and tostring(rawget(fs, "__qmPx"))
     )
     local pt = fs and rawget(fs, "__pt") or {}
-    check("[4] ...right-aligned in the footer band, on the sample-stats line",
+    check("[4] ...right-aligned inside the FOOT BAND, on its own row above the stats (QM-076)",
         type(pt) == "table" and pt[1] == "BOTTOMRIGHT" and pt[2] == win
-        and pt[3] == "BOTTOMRIGHT" and pt[4] == -10 and pt[5] == 7,
-        type(pt) == "table" and table.concat({ tostring(pt[1]), tostring(pt[3]), tostring(pt[4]), tostring(pt[5]) }, "/"))
+        and pt[3] == "BOTTOMRIGHT" and pt[4] == -10 and pt[5] == GG.PROJ_Y
+        and GG.PROJ_Y > 0 and GG.PROJ_Y < GG.FOOT_H
+        and GG.PROJ_Y + (tonumber(rawget(fs, "__h")) or 0) <= GG.FOOT_H,
+        type(pt) == "table" and table.concat({ tostring(pt[1]), tostring(pt[3]), tostring(pt[4]),
+            tostring(pt[5]), "of " .. tostring(GG.FOOT_H) }, "/"))
     check("[4] ...tinted by the skin's text path, so a theme refresh repaints it",
         fs and rawget(fs, "__tc") and near(rawget(fs, "__tc")[4],
             (type(ns.Skin.TextAlpha) == "function" and ns.Skin.TextAlpha("dim")) or 0.53, 0.02),
@@ -628,37 +676,35 @@ do
     check("[11] ...and no hidden string is left saying it",
         strayFS == nil or not shown(strayFS))
 
-    -- ---- the plot keeps ONE rule: the target's own dotted line
-    ns.db.goldTarget = 1200000
+    -- ---- QM-072: the plot carries TWO marks now, and neither owns the other's
+    -- pool: the target rule keeps its 108 dashes, the forecast its own dots.
+    -- (The fixture's account is past 12g at this point -- the PLAYER_MONEY case
+    -- above banked 20g -- so the target is set past it, or the state is
+    -- "reached" and no line is drawn by design.)
+    ns.db.goldTarget = 3000000
     GG.SetRange("all")
     local plotted = GG.Info()
-    check("[4] the projection adds NO line to the plot: the dash pool is the target's own",
-        plotted.dashes == GG.DASH_COUNT and plotted.dashShown == GG.DASH_COUNT,
-        tostring(plotted.dashes) .. "/" .. tostring(plotted.dashShown) .. " shown=" .. tostring(plotted.dashShown))
-    -- ...and switching the LINE off changes nothing else on the page: two fresh
-    -- pages with the SAME target, one with ProjectionText forced to nil. A
-    -- projection that drew would show up as extra textures (a texture is
-    -- created once and never destroyed, so this is A/B on two pages, not two
-    -- draws on one).
+    check("[4] the plot carries the target's dashes AND the projection's own dots",
+        plotted.dashes == GG.DASH_COUNT and plotted.dashShown == GG.DASH_COUNT
+        and plotted.projDots == GG.PROJ_DOTS and plotted.projectionState == "ready"
+        and plotted.projDotsShown > 0 and plotted.projDotsShown <= plotted.projDots,
+        ("dashes=%s/%s dots=%s/%s state=%s"):format(tostring(plotted.dashes), tostring(plotted.dashShown),
+            tostring(plotted.projDots), tostring(plotted.projDotsShown), tostring(plotted.projectionState)))
+    -- ...and the pool is BUILT in BuildPage, not grown on demand: a page whose
+    -- model can never draw a line still holds the whole pool.
     local both = {
         { -40 * DAY, 400000 }, { -30 * DAY, 500000 }, { -14 * DAY, 1000000 },
         { -6 * DAY, 1000000 }, { -3 * DAY, 1020000 }, { -1 * DAY, 1030000 }, { 0, 1040000 },
     }
-    local nsA = world(files)
-    nsA.db.goldHistory = rows(both, 2)
-    nsA.db.goldTarget = 1200000
-    nsA.Tabs.Show("gold")
-    local withLine = countTextures(_G.FacteurGoldGraph)
     local nsB = world(files)
     nsB.db.goldHistory = rows(both, 2)
-    nsB.db.goldTarget = 1200000
-    nsB.GoldGraph.ProjectionText = function() return nil end   -- the line, switched off
+    nsB.db.goldTarget = nil
     nsB.Tabs.Show("gold")
-    local noLine = countTextures(_G.FacteurGoldGraph)
-    out(("[4] textures on a fresh page: %d with the projection line, %d with it switched off")
-        :format(withLine, noLine))
-    check("[4] ...and switching the projection line off adds no texture to the plot",
-        withLine == noLine and withLine > 0, tostring(withLine) .. " vs " .. tostring(noLine))
+    local infoB = nsB.GoldGraph.Info()
+    check("[4] ...and the pool is there with NO target too (built, never created by a draw)",
+        infoB.projDots == nsB.GoldGraph.PROJ_DOTS and infoB.projDotsShown == 0
+        and infoB.projArrowShown == 0,
+        tostring(infoB.projDots) .. "/" .. tostring(infoB.projDotsShown))
     -- back to the fixture the rest of the block uses
     ns = world(files)
     GG = ns.GoldGraph
@@ -667,7 +713,7 @@ do
     ns.Tabs.Show("gold")
     win = _G.FacteurGoldGraph
 
-    -- ---- the line fits beside the sample stats on a fat account
+    -- ---- the sentence owns its row, so it is measured against the ROW now
     local fat = {}
     for i = 0, 5 do
         fat[#fat + 1] = { t = T0 - (5 - i) * 5 * DAY, total = 1234567800 + i * 1234567, chars = 6 }
@@ -677,11 +723,12 @@ do
     GG.SetRange("all")
     local footFS = findText(win, "min ")
     local projFS = findText(win, "to 200,000g") or findText(win, "/day")
-    out(("[4] footer band widths at uiScale 1: stats %s px + projection %s px in %d px of row")
+    out(("[4] row widths at uiScale 1: stats %s px, projection %s px, row %d px")
         :format(tostring(footFS and footFS:GetStringWidth()), tostring(projFS and projFS:GetStringWidth()),
             GG.W - 20))
-    check("[4] a six-toon six-figure account still fits: stats + projection inside the footer band",
-        footFS and projFS and (footFS:GetStringWidth() + projFS:GetStringWidth() + 12) <= (GG.W - 20),
+    check("[4] a six-toon six-figure account's sentence still fits the full row on its own",
+        footFS and projFS and projFS:GetStringWidth() <= (GG.W - 20)
+        and footFS:GetStringWidth() <= (GG.W - 20),
         tostring(footFS and footFS:GetStringWidth()) .. "+" .. tostring(projFS and projFS:GetStringWidth()))
 
     -- ---- no readings at all: no chart, so no projection either
@@ -692,6 +739,721 @@ do
     check("[4] with no source the page draws no projection line",
         ns2.GoldGraph.Info().projectionText == nil,
         tostring(ns2.GoldGraph.Info().projectionText))
+end
+
+-- ========================================== [12] the drawn line (QM-072)
+-- The card's fixture, hand-computed. 10g / 11g / 12g at -48h / -24h / now: the
+-- drawn series is 49 hourly buckets -- one hour a bar -- so `slot` is
+-- floor(536/49) = 10 and the line's two ends are arithmetic, not a screenshot.
+-- The TARGET switch is ON so the target's y is an INTERIOR number; with it off
+-- the scale stops at the target and every crossing lands on the top edge.
+do
+    local ns = world(files)
+    ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
+    ns.db.goldTarget = 121000                  -- 1,000 copper short at 1g/day = 2.4h
+    ns.db.goldGraph = { showTargetScale = true }
+    ns.Tabs.Show("gold")
+    local GG = ns.GoldGraph
+    local win = _G.FacteurGoldGraph
+    local info = GG.Info()
+    local line = info.projLine
+    local floor, ceiling = info.floor, info.ceiling
+    local function handY(v)
+        return GG.MIN_BAR_H + (v - floor) / (ceiling - floor) * (GG.PLOT_H - GG.MIN_BAR_H)
+    end
+
+    check("[12] ready + an ETA inside the window draws one segment, unclipped",
+        info.projectionState == "ready" and line ~= nil and line.clipped == false,
+        tostring(info.projectionState) .. " line=" .. tostring(line ~= nil))
+    check("[12] ...on the hand-computed axis: floor 98,000 / ceiling 123,420 copper",
+        floor == 98000 and near(ceiling, 123420, 1e-6),
+        tostring(floor) .. "/" .. tostring(ceiling))
+    check("[12] ...49 hourly bars at the plot's own 10-unit pitch",
+        info.bars == 49 and info.projSlot == 10,
+        tostring(info.bars) .. " bars / slot " .. tostring(info.projSlot))
+    -- QM-073: the row is planned in DEVICE pixels and the group is CENTRED: 49
+    -- slots of 10 leave 536 - 490 = 46 device px, so startDev = floor(46/2) = 23.
+    -- Bar 49 runs 23 + 48*10 .. + 9 wide, and the line starts at its CENTRE:
+    -- 23 + 480 + 9/2 = 507.5.
+    check("[12] ...starting on the NEWEST measured bar's top edge (x 507.5, y = its height)",
+        line ~= nil and near(line.x0, 23 + 48 * 10 + 4.5, 1e-9) and near(line.y0, handY(G12), 1e-6),
+        line and (tostring(line.x0) .. "/" .. tostring(line.y0) .. " wanted 507.5/" .. tostring(handY(G12))))
+    -- 1,000 copper at 10,000 a day is 2.4 hours = 2.4 bars = 24 units along.
+    check("[12] ...ending where the fit crosses the target (x 531.5, y = the target's height)",
+        line ~= nil and near(line.x1, 531.5, 1e-9) and near(line.y1, handY(121000), 1e-6),
+        line and (tostring(line.x1) .. "/" .. tostring(line.y1) .. " wanted 531.5/" .. tostring(handY(121000))))
+
+    -- the marks themselves: one polyline, the target rule's pitch, 1 px, accent.
+    local px = shownPixels(win, GG.PROJ_ALPHA)
+    local xs = {}
+    for _, tex in ipairs(px) do
+        xs[#xs + 1] = math.floor((rawget(tex, "__pt") or {})[4] + 0.5)
+    end
+    local wantX = { 508, 509, 513, 514, 518, 519, 523, 524, 528, 529 }
+    local sameX = #xs == #wantX
+    for i = 1, math.min(#xs, #wantX) do
+        if xs[i] ~= wantX[i] then sameX = false end
+    end
+    check("[12] ...drawn as ONE dashed polyline: 10 kept steps at the target's 2-on/3-off pitch",
+        #px == 10 and sameX and info.projDotsShown == 10 and info.projArrowShown == 0,
+        table.concat(xs, ",") .. " shown=" .. tostring(info.projDotsShown)
+        .. "/" .. tostring(info.projArrowShown))
+    local oneDevicePx, accentOK = true, true
+    for _, tex in ipairs(px) do
+        local sz = rawget(tex, "__size")
+        local vc = rawget(tex, "__vc") or {}
+        if not sz or sz[1] ~= 1 or sz[2] ~= 1 then oneDevicePx = false end
+        if not near(vc[4], GG.PROJ_ALPHA, 1e-9) then accentOK = false end
+    end
+    check("[12] ...1 device px thick, in the accent at 0.55 (never the target's dim dashes)",
+        oneDevicePx and accentOK, "size/alpha")
+    check("[12] ...and the target's own 108 dashes are untouched",
+        info.dashes == GG.DASH_COUNT and info.dashShown == GG.DASH_COUNT,
+        tostring(info.dashes) .. "/" .. tostring(info.dashShown))
+end
+
+-- ================================ [13] an ETA past the plotted window (QM-072)
+do
+    local history = { { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }
+    local ns = world(files)
+    ns.db.goldHistory = rows(history, 1)
+    ns.db.goldTarget = G20                     -- 8 days at 1g/day on a 2-day plot
+    ns.db.goldGraph = { showTargetScale = true }
+    ns.Tabs.Show("gold")
+    local GG = ns.GoldGraph
+    local win = _G.FacteurGoldGraph
+    local info = GG.Info()
+    local line = info.projLine
+    local floor, ceiling = info.floor, info.ceiling
+    local function handY(v)
+        return GG.MIN_BAR_H + (v - floor) / (ceiling - floor) * (GG.PLOT_H - GG.MIN_BAR_H)
+    end
+    -- QM-073: 49 slots of 10 centred on the 536-unit plot: startDev = 23, so the
+    -- newest bar's centre is 23 + 48*10 + 4.5 = 507.5 -- not 484.5, which was
+    -- the flush-left arithmetic of a row that is now centred.
+    local x0, xFull = 507.5, 507.5 + (8 * DAY / HOUR) * 10
+    local wantY = handY(G12) + (GG.PLOT_W - 1 - x0) * (handY(G20) - handY(G12)) / (xFull - x0)
+
+    check("[13] an ETA outside the window still draws -- up to the plot's right edge",
+        line ~= nil and line.clipped == true and near(line.x1, GG.PLOT_W - 1, 1e-9),
+        line and (tostring(line.clipped) .. " x1=" .. tostring(line.x1)))
+    check("[13] ...ending ON that edge with the y the straight fit has there",
+        line ~= nil and near(line.y1, wantY, 1e-6),
+        line and (tostring(line.y1) .. " wanted " .. tostring(wantY)))
+    check("[13] ...the arrowhead is shown there", info.projArrowShown == 5,
+        tostring(info.projArrowShown) .. " of " .. tostring(info.projArrow))
+    check("[13] ...and the sentence trails off with an ellipsis",
+        has(info.projectionText, "8 days …"), tostring(info.projectionText))
+
+    -- the axis is the SAMPLES': the same history without a target draws the same
+    -- buckets at the same pitch, so a forecast never reseats the x-axis.
+    local xsA = {}
+    for i = 1, info.bars do
+        local hit = _G["FacteurGoldBar" .. i]
+        xsA[i] = hit and (rawget(hit, "__pt") or {})[4] or "?"
+    end
+    local nsB = world(files)
+    nsB.db.goldHistory = rows(history, 1)
+    nsB.db.goldTarget = nil
+    nsB.db.goldGraph = { showTargetScale = true }
+    nsB.Tabs.Show("gold")
+    local infoB = nsB.GoldGraph.Info()
+    local sameAxis = infoB.bars == info.bars and infoB.projSlot == info.projSlot
+    for i = 1, infoB.bars do
+        local hit = _G["FacteurGoldBar" .. i]
+        if not hit or (rawget(hit, "__pt") or {})[4] ~= xsA[i] then sameAxis = false end
+    end
+    check("[13] ...and the x-axis bounds are UNCHANGED from the same fixture without a projection",
+        sameAxis, ("bars %s/%s slot %s/%s"):format(tostring(info.bars), tostring(infoB.bars),
+            tostring(info.projSlot), tostring(infoB.projSlot)))
+end
+
+-- ======================= [14] every state but ready draws nothing (QM-072)
+do
+    local ns = world(files)
+    ns.Tabs.Show("gold")
+    local GG = ns.GoldGraph
+    local win = _G.FacteurGoldGraph
+    local cases = {
+        { name = "insufficient", target = G20, want = "need more history (2 samples",
+          history = { { -2 * DAY, G10 }, { 0, G12 } } },
+        { name = "flat", target = G20, want = "no growth in this range",
+          history = { { -2 * DAY, G10 }, { -1 * DAY, G10 }, { 0, G10 } } },
+        { name = "falling", target = G20, want = "falling - 1g/day",
+          history = { { -2 * DAY, G12 }, { -1 * DAY, G11 }, { 0, G10 } } },
+        { name = "reached", target = G20, want = "target reached",
+          history = { { -2 * DAY, 240000 }, { -1 * DAY, 245000 }, { 0, 250000 } } },
+    }
+    for _, case in ipairs(cases) do
+        ns.db.goldHistory = rows(case.history, 1)
+        ns.db.goldTarget = case.target
+        GG.SetRange("all")
+        GG.Draw()
+        local info = GG.Info()
+        check(("[14] %s: no line, no arrowhead, and the sentence carries the reason"):format(case.name),
+            info.projectionState == case.name and info.projLine == nil
+            and info.projDotsShown == 0 and info.projArrowShown == 0
+            and #shownPixels(win, GG.PROJ_ALPHA) == 0 and has(info.projectionText, case.want),
+            ("%s dots=%s/%s text=%s"):format(tostring(info.projectionState),
+                tostring(info.projDotsShown), tostring(info.projArrowShown),
+                tostring(info.projectionText)))
+    end
+end
+
+-- ================================== [15] no target, no line, no words (QM-072)
+do
+    local ns = world(files)
+    ns.db.goldHistory = rows({ { -2 * DAY, G10 }, { -1 * DAY, G11 }, { 0, G12 } }, 1)
+    ns.db.goldTarget = nil
+    ns.Tabs.Show("gold")
+    local info = ns.GoldGraph.Info()
+    check("[15] no target: no line, no arrowhead and no sentence",
+        info.projLine == nil and info.projectionText == nil
+        and info.projDotsShown == 0 and info.projArrowShown == 0
+        and #shownPixels(_G.FacteurGoldGraph, ns.GoldGraph.PROJ_ALPHA) == 0,
+        tostring(info.projectionText))
+end
+
+-- ===================== [16] a redraw never makes a texture (QM-072/QM-048)
+do
+    local ns = world(files)
+    ns.db.goldHistory = rows({
+        { -40 * DAY, 400000 }, { -30 * DAY, 500000 }, { -14 * DAY, 1000000 },
+        { -6 * DAY, 1000000 }, { -3 * DAY, 1020000 }, { -1 * DAY, 1030000 }, { 0, 1040000 },
+    }, 2)
+    ns.db.goldTarget = 1200000
+    ns.Tabs.Show("gold")
+    local GG = ns.GoldGraph
+    local win = _G.FacteurGoldGraph
+    -- warm the hover outline first: its frame and edges are built on the FIRST
+    -- enter, and that one enter is a build, not a redraw.
+    local function hover()
+        local bar = _G.FacteurGoldBar1
+        if bar and bar.__scripts and bar.__scripts.OnEnter then
+            bar.__scripts.OnEnter(bar)
+            bar.__scripts.OnLeave(bar)
+        end
+    end
+    hover()
+    local before = countTextures(win)
+    local pool = GG.Info().projDots
+    local drawn = GG.Info().projDotsShown
+    GG.SetRange("30d")                       -- a range change
+    GG.SetRange("7d")
+    clock = T0 + HOUR
+    ns.db.goldHistory[#ns.db.goldHistory + 1] = { t = clock, total = 1100000, chars = 2 }
+    GG.Draw()                                 -- a new sample
+    hover()                                   -- a hover
+    local after = countTextures(win)
+    check("[16] three redraws (range, new sample, hover) create no texture at all",
+        before == after and before > 0, tostring(before) .. " -> " .. tostring(after))
+    check("[16] ...and the projection pool is still the one BuildPage made",
+        pool == GG.PROJ_DOTS and GG.Info().projDots == pool and drawn > 0,
+        tostring(pool) .. "/" .. tostring(GG.Info().projDots))
+end
+
+-- ================================= [17] the sentence's row, four scales (QM-072)
+do
+    for _, scale in ipairs({ 0.5, 0.64, 0.75, 1.0 }) do
+        local ns = world(files, nil, { scale = scale })
+        ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
+        ns.db.goldTarget = G20
+        ns.Tabs.Show("gold")
+        local GG = ns.GoldGraph
+        local win = _G.FacteurGoldGraph
+        local fs = findText(win, "to 20g")
+        local foot = findText(win, "min ")
+        local tag = ("[17 @%s]"):format(scale)
+        local px = fs and rawget(fs, "__qmPx")
+        local size = fs and select(2, fs:GetFont())
+        check(tag .. " the sentence states 8 PHYSICAL px",
+            px == ns.Skin.PX.body and px == 8
+            and near((tonumber(size) or 0) * ns.Skin.Scale(), 8, 1e-6),
+            tostring(px) .. " px, font " .. tostring(size) .. " UI x " .. tostring(ns.Skin.Scale()))
+        local pt = fs and rawget(fs, "__pt") or {}
+        local hProj = tonumber(fs and rawget(fs, "__h")) or 0
+        local fpt = foot and rawget(foot, "__pt") or {}
+        local hFoot = tonumber(foot and rawget(foot, "__h")) or 0
+        local footTop = (tonumber(fpt[5]) or 0) + hFoot
+        local projBottom = tonumber(pt[5]) or 0
+        local projTop = projBottom + hProj
+        local det = _G.FacteurGoldDetail
+        local detBottom = tonumber(det and (rawget(det, "__pt") or {})[5]) or 0
+        local statsW = foot and tonumber(foot:GetStringWidth()) or 0
+        local projW = fs and tonumber(fs:GetStringWidth()) or 0
+        local projLeft = GG.W - 10 - projW
+        local sameRow = near(projBottom, fpt[5] or 0)
+        -- QM-076: the sentence shares the stats' row ONLY when the two fit
+        -- (statsW + projW + FOOT_SEP inside the band's row budget); otherwise it
+        -- owns the row above. Either way it never collides and never leaves the
+        -- band, and the details block still sits on the band's RESERVE.
+        check(tag .. " it never collides with the sample stats: their row when the widths fit, its own row when they do not",
+            hProj > 0 and hFoot > 0
+            and (sameRow and projLeft >= 10 + statsW + GG.FOOT_SEP - 1e-6
+                or (not sameRow and projBottom >= footTop))
+            and projTop <= GG.FOOT_H
+            and detBottom == GG.FOOT_RESERVE + GG.FOOT_DET_AIR,
+            ("proj %s..%s stats ..%s (w %s+%s) det %s of %s"):format(tostring(projBottom), tostring(projTop),
+                tostring(footTop), tostring(statsW), tostring(projW), tostring(detBottom),
+                tostring(GG.FOOT_RESERVE)))
+    end
+end
+
+-- ==================== [18] the line starts at a MEASURED bar, never a carried one
+do
+    local ns = world(files)
+    clock = T0 + 4 * HOUR                    -- four carried hours past the last reading
+    ns.db.goldHistory = rows({ { -52 * HOUR, G10 }, { -28 * HOUR, G11 }, { -4 * HOUR, G12 } }, 1)
+    ns.db.goldTarget = G20
+    ns.db.goldGraph = { showTargetScale = true }
+    ns.Tabs.Show("gold")
+    local GG = ns.GoldGraph
+    local info = GG.Info()
+    local line = info.projLine
+    local n, slot = info.bars, info.projSlot
+    -- QM-073: 57 slots of 9 device px (8 px bar + 1 px gap) span 57*9 - 1 = 512
+    -- device px (the trailing gap is not drawn), so startDev = floor((536-512)/2)
+    -- = 12 and bar i's centre is 12 + (i-1)*9 + 8/2.
+    local function centre(i) return 12 + (i - 1) * slot + 4 end
+    local last = _G["FacteurGoldBar" .. tostring(n)]
+    check("[18] the fixture's newest bar really is CARRIED (positive control)",
+        last and last.__bar and last.__bar.carried == true and n == 57,
+        last and last.__bar and tostring(last.__bar.carried) .. " n=" .. tostring(n))
+    check("[18] the line starts at the newest MEASURED bar, not the newest bar",
+        line ~= nil and info.projectionState == "ready"
+        and line.index == n - 8 and near(line.x0, centre(n - 8), 1e-9),
+        line and ("index " .. tostring(line.index) .. " of " .. tostring(n)
+            .. " x0 " .. tostring(line.x0) .. " wanted " .. tostring(centre(n - 8))))
+    check("[18] ...and not at the carried bar's own centre",
+        line ~= nil and not near(line.x0, centre(n), 1),
+        line and tostring(line.x0))
+end
+
+-- ============================== [19] /fac debug answers "where is it" (QM-072)
+do
+    local function lineOf(dump)
+        for l in tostring(dump):gmatch("[^\n]+") do
+            if l:find("goldgraph", 1, true) then return l end
+        end
+    end
+    local ns = world(files)
+    ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
+    ns.db.goldTarget = G20
+    -- ...before the page was ever opened: Info() answers from the pure fit, like
+    -- `carried`/`points` already did.
+    local line = lineOf(ns.Debug.Build())
+    out("[19] /fac debug goldgraph line: " .. tostring(line):sub(-160))
+    check("[19] /fac debug's goldgraph line carries proj=<state>/<samples>/(+<carried>)",
+        type(line) == "string" and line:find("proj=ready/3/(+", 1, true) ~= nil, tostring(line))
+    ns.Tabs.Show("gold")
+    local drawn = lineOf(ns.Debug.Build())
+    check("[19] ...and the same line after a draw (state, readings used, carried hours)",
+        type(drawn) == "string" and drawn:find("proj=ready/3/(+", 1, true) ~= nil, tostring(drawn))
+    ns.db.goldTarget = nil
+    ns.db.goldHistory = rows({ { -2 * DAY, G10 }, { 0, G12 } }, 1)
+    ns.GoldGraph.Draw()
+    local short = lineOf(ns.Debug.Build())
+    check("[19] ...and a refusal names its own state (insufficient), never a stale ready",
+        type(short) == "string" and short:find("proj=insufficient/2/(+", 1, true) ~= nil, tostring(short))
+end
+
+-- ==================================== [20] QM-089: the PROJ switch, OFF by default
+-- The player asked for a TOGGLE, so with it off QM-072's page must be untouched:
+-- the axis is the history window and the line runs to the edge with its arrow.
+-- (This block owns the "off" side of acceptance 1; the fixture is block [13]'s
+-- 8-days-of-ETA-on-a-2-day-plot, which is clipped by construction.)
+
+--- A chip by its label (the same shape goldgraph.lua's suite uses).
+local function chipFor(win, key)
+    for _, kid in ipairs(rawget(win, "__children") or {}) do
+        if rawget(kid, "__kind") == "Button" and kid.label and kid.label:GetText() == key then
+            return kid
+        end
+    end
+end
+
+local function press(btn)
+    if type(btn) ~= "table" or type(btn.__scripts) ~= "table"
+        or type(btn.__scripts.OnClick) ~= "function" then
+        return false, "no OnClick"
+    end
+    return pcall(btn.__scripts.OnClick, btn)
+end
+
+--- Is the chip wearing its accent outline? (ChipActive keeps its four edges in
+--- `__qmActive` and shows/hides them.)
+local function chipOn(chip)
+    local edges = type(chip) == "table" and rawget(chip, "__qmActive") or nil
+    if type(edges) ~= "table" or #edges == 0 then return false end
+    for _, e in ipairs(edges) do
+        if rawget(e, "__shown") ~= false then return true end
+    end
+    return false
+end
+
+--- Every SHOWN 1-device-px-wide, full-height texture whose x is `x` -- the
+--- "now" divider, read off the page instead of off the model.
+local function dividersAt(frame, x, plotH)
+    local list = {}
+    local function walk(f)
+        for _, kid in ipairs(rawget(f, "__children") or {}) do
+            local sz, pt = rawget(kid, "__size"), rawget(kid, "__pt")
+            if rawget(kid, "__kind") == "Texture" and rawget(kid, "__shown") ~= false
+                and type(sz) == "table" and near(sz[1], 1, 1e-9) and near(sz[2], plotH, 1e-6)
+                and type(pt) == "table" and near(pt[4], x, 1e-6) then
+                list[#list + 1] = kid
+            end
+            walk(kid)
+        end
+    end
+    walk(frame)
+    return list
+end
+
+do
+    local ns = world(files)
+    local history = { { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }
+    ns.db.goldHistory = rows(history, 1)
+    ns.db.goldTarget = G20                     -- 8 days at 1g/day on a 2-day plot
+    ns.Tabs.Show("gold")
+    local GG = ns.GoldGraph
+    local win = _G.FacteurGoldGraph
+    local info = GG.Info()
+    local line = info.projLine
+    check("[20] PROJ is off by default: no saved key, ShowProjection false, domain = history",
+        GG.ShowProjection() == false and info.showProjection == false
+        and info.domainBuckets == info.bars and info.bars == 49 and info.projExtra == 0,
+        tostring(info.domainBuckets) .. "/" .. tostring(info.bars))
+    check("[20] off: the line is still clipped at the plot's edge, with its arrowhead",
+        line ~= nil and line.clipped == true and near(line.x1, GG.PLOT_W - 1, 1e-9)
+        and info.projArrowShown == 5,
+        line and (tostring(line.clipped) .. " x1=" .. tostring(line.x1)
+            .. " arrow=" .. tostring(info.projArrowShown)))
+    check("[20] off: no 'now' divider and no 'now' label anywhere on the page",
+        info.nowShown == 0 and info.nowX == nil
+        and not shown(findText(win, "now")), tostring(info.nowShown))
+    -- the drawn bar geometry this block's numbers are compared against
+    local first = _G.FacteurGoldBar1
+    check("[20] off: 49 real buckets, 10-unit pitch, 9-unit bars, a 1-unit gap",
+        info.bars == 49 and info.projSlot == 10 and first ~= nil
+        and near(rawget(first, "__barW"), 9, 1e-9) and near(rawget(first, "__slot"), 10, 1e-9),
+        tostring(info.projSlot))
+    -- QM-089 acceptance 1's other half: the switch is on screen (there IS a
+    -- target), it just wears no accent box.
+    local chip = chipFor(win, "PROJ")
+    check("[20] off: the PROJ chip exists, is shown, and wears no accent box",
+        chip ~= nil and chip:IsShown() == true and chipOn(chip) == false,
+        tostring(chip ~= nil) .. "/" .. tostring(chip and chip:IsShown()))
+    -- ...and with no target there is nothing to expand, so it hides, exactly like
+    -- TARGET: a switch that cannot act must not look like it can.
+    local nsNT = world(files)
+    nsNT.db.goldHistory = rows(history, 1)
+    nsNT.db.goldTarget = nil
+    nsNT.db.goldGraph = { showProjection = true }
+    nsNT.Tabs.Show("gold")
+    local nt = nsNT.GoldGraph.Info()
+    check("[20] with no target the PROJ switch is hidden and the axis is the samples'",
+        nt.projSwitch == false and nt.domainBuckets == nt.bars and nt.nowShown == 0,
+        tostring(nt.projSwitch) .. " domain=" .. tostring(nt.domainBuckets))
+end
+
+-- ============================= [21] QM-089: ON -- the axis grows to the crossing
+-- The [12] fixture: 10g / 11g / 12g over two days, target 12g10s -- 1,000 copper
+-- at 1g/day is 2.4 hours of ETA. `ceil(2.4) = 3` future buckets of one hour, so
+-- the domain is 49 + 3 = 52 at the same 10-unit pitch (floor(536/52) = 10), and
+-- the line ends PAD in from the expanded plot's right edge, on the target.
+do
+    local ns = world(files)
+    ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
+    ns.db.goldTarget = 121000
+    ns.db.goldGraph = { showProjection = true }        -- the switch; the TARGET chip stays off
+    ns.Tabs.Show("gold")
+    local GG = ns.GoldGraph
+    local win = _G.FacteurGoldGraph
+    local info = GG.Info()
+    local line = info.projLine
+    local floor, ceiling = info.floor, info.ceiling
+    local function handY(v)
+        return GG.MIN_BAR_H + (v - floor) / (ceiling - floor) * (GG.PLOT_H - GG.MIN_BAR_H)
+    end
+    local targetY = handY(121000)
+
+    check("[21] on: the domain is history + ceil(eta / one bar) = 49 + 3 = 52",
+        info.bars == 49 and info.projExtra == 3 and info.domainBuckets == 52
+        and info.projectionState == "ready",
+        ("bars=%s extra=%s domain=%s"):format(tostring(info.bars),
+            tostring(info.projExtra), tostring(info.domainBuckets)))
+    check("[21] on: the line is drawn WHOLE -- end x is the plot's edge minus PAD (526)",
+        line ~= nil and line.clipped == false and near(line.x1, GG.PLOT_W - 10, 1e-9),
+        line and (tostring(line.x1) .. " clipped=" .. tostring(line.clipped)))
+    check("[21] on: it ends exactly on the target's own y (0 device px of slack)",
+        line ~= nil and math.abs(line.y1 - targetY) <= 0.5,
+        line and (tostring(line.y1) .. " wanted " .. tostring(targetY)))
+    check("[21] on: no arrowhead -- nothing is clipped, so nothing points past the edge",
+        info.projArrowShown == 0 and info.projDotsShown > 0,
+        tostring(info.projArrowShown) .. " dots=" .. tostring(info.projDotsShown))
+    check("[21] on: the sentence says the crossing (no '…' -- the line is whole)",
+        type(info.projectionText) == "string" and not has(info.projectionText, "…")
+        and has(info.projectionText, "to 12g 10s: "),
+        tostring(info.projectionText))
+    check("[21] on: the chip wears the accent box, from the switch the model carries",
+        (function()
+            local chip = chipFor(win, "PROJ")
+            return info.showProjection == true and chip ~= nil and chip:IsShown() == true
+                and chipOn(chip) == true
+        end)(), tostring(info.showProjection))
+    -- the pitch did not shrink (52 still fits 10-unit slots in 536), so the bars
+    -- are the same bars and the row is simply re-centred across the wider domain.
+    check("[21] on: the row is re-laid out (49 bars at slot 10, startDev 8), bars 9 wide",
+        info.projSlot == 10 and (function()
+            local first = _G.FacteurGoldBar1
+            local pt = first and rawget(first, "__pt")
+            return first ~= nil and near(rawget(first, "__barW"), 9, 1e-9)
+                and type(pt) == "table" and near(pt[4], 8, 1e-9)
+        end)(), tostring(info.projSlot))
+end
+
+-- ================================ [22] QM-089: only REAL buckets are bars
+-- The acceptance-3 answer: the future buckets have no bar, no dash, no hit
+-- frame, and the bars themselves keep the width and the 1 device px gap they had
+-- with the switch off.
+do
+    local history = { { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }
+    local function draw(cfg)
+        local ns = world(files)
+        ns.db.goldHistory = rows(history, 1)
+        ns.db.goldTarget = 121000
+        if cfg then ns.db.goldGraph = cfg end
+        ns.Tabs.Show("gold")
+        local hit, slots = 0, {}
+        for i = 1, 80 do
+            local f = _G["FacteurGoldBar" .. i]
+            local on = type(f) == "table" and rawget(f, "__shown") ~= false
+            if on then
+                hit = hit + 1
+                slots[i] = { w = rawget(f, "__barW"), slot = rawget(f, "__slot") }
+            end
+        end
+        return ns.GoldGraph.Info(), hit, slots, _G.FacteurGoldGraph
+    end
+    local infoOff, hitOff, slotsOff = draw(nil)
+    local infoOn, hitOn, slotsOn, winOn = draw({ showProjection = true })
+    local sameGeometry = true
+    for i = 1, 49 do
+        local a, b = slotsOff[i], slotsOn[i]
+        if not a or not b or not near(a.w, b.w, 1e-9) or not near(a.slot, b.slot, 1e-9) then
+            sameGeometry = false
+        end
+    end
+    check("[22] only the 49 real buckets have a hit frame, with the switch on or off",
+        hitOff == 49 and hitOn == 49 and infoOn.bars == 49,
+        tostring(hitOff) .. "/" .. tostring(hitOn))
+    check("[22] no hit frame exists past the history boundary (bucket 50 is not a bar)",
+        _G["FacteurGoldBar50"] == nil and _G["FacteurGoldBar52"] == nil,
+        tostring(_G["FacteurGoldBar50"]))
+    check("[22] bar widths and the 1 device px gap are unchanged from the switch-off draw",
+        sameGeometry and (function()
+            local s = slotsOn[1]
+            return s ~= nil and near(s.slot - s.w, 1, 1e-9)
+        end)(), "widths moved")
+    -- ...and the bar row stops at the history boundary: the last real bar's right
+    -- edge is left of the divider, and the wide domain is filled with nothing.
+    check("[22] ...and the bar row ends at the boundary (bar 49's right edge < the divider)",
+        (function()
+            local last = _G["FacteurGoldBar49"]
+            local pt = last and rawget(last, "__pt")
+            local w = last and rawget(last, "__barW")
+            return last ~= nil and type(pt) == "table" and type(w) == "number"
+                and type(infoOn.nowX) == "number" and (pt[4] + w) <= infoOn.nowX + 1e-9
+        end)(), (function()
+            local last = _G["FacteurGoldBar49"]
+            return tostring(last and rawget(last, "__pt") and rawget(last, "__pt")[4])
+                .. "+" .. tostring(last and rawget(last, "__barW")) .. " vs " .. tostring(infoOn.nowX)
+        end)())
+end
+
+-- ================================== [23] QM-089: the "now" divider, 1 device px
+do
+    local ns = world(files)
+    ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
+    ns.db.goldTarget = 121000
+    ns.db.goldGraph = { showProjection = true }
+    ns.Tabs.Show("gold")
+    local GG = ns.GoldGraph
+    local win = _G.FacteurGoldGraph
+    local info = GG.Info()
+    -- 52 slots of 10 centred on 536: extent 519, startDev = floor(17/2) = 8, so
+    -- the boundary between measured and predicted hours is 8 + 49*10 = 498.
+    local want = 498
+    local divs = dividersAt(win, want, GG.PLOT_H)
+    check("[23] the switch on draws ONE divider at the history's end (x 498), full height",
+        info.nowShown == 1 and #divs == 1 and near(info.nowX, want, 1e-9),
+        tostring(info.nowShown) .. " x=" .. tostring(info.nowX) .. " found=" .. tostring(#divs))
+    check("[23] ...in the skin's divider step, one DEVICE pixel wide",
+        (function()
+            local d = divs[1]
+            local sz, vc = d and rawget(d, "__size"), d and rawget(d, "__vc")
+            return d ~= nil and type(sz) == "table" and near(sz[1], 1, 1e-9)
+                and type(vc) == "table" and tonumber(vc[4]) ~= nil
+                and vc[4] > 0 and vc[4] <= 0.2        -- the divider step, not full ink
+        end)(), "divider ink")
+    local nowFS = findText(win, "now")
+    check("[23] ...and ONE 'now' label at its foot, only while the switch is on",
+        shown(nowFS) and (function()
+            local pt = nowFS and rawget(nowFS, "__pt")
+            return type(pt) == "table" and near(pt[4], want + 2, 1e-9) and near(pt[5], 0, 1e-9)
+        end)(), shown(nowFS) and tostring((rawget(nowFS, "__pt") or {})[4]) or "hidden")
+end
+
+-- ======================= [24] QM-089: the y-axis contains the target, implicitly
+-- 10g / 11g / 12g over six hours rising 1g/3h, target 30g: two and a half times
+-- the data maximum, so with the switch OFF the target is pinned to the plot's
+-- top edge and the ceiling stops at the data. With it ON the ceiling must carry
+-- the target for THIS draw -- without the TARGET chip's stored state moving.
+do
+    local history = { { -6 * HOUR, 114000 }, { -3 * HOUR, 117000 }, { 0, 120000 } }
+    local target = 450000                       -- 45g: nearly 4x the 12g data maximum
+    local function draw(cfg)
+        local ns = world(files)
+        ns.db.goldHistory = rows(history, 1)
+        ns.db.goldTarget = target
+        if cfg then ns.db.goldGraph = cfg end
+        ns.Tabs.Show("gold")
+        return ns, ns.GoldGraph.Info()
+    end
+    local nsOff, off = draw(nil)
+    local nsOn, on = draw({ showProjection = true })
+    check("[24] off (no TARGET chip): the target is pinned to the plot's top and the ceiling is the data's",
+        off.targetPinned == true and off.targetOffChart == true
+        and near(off.ceiling, 120000 * 1.02, 1e-6)
+        and near(off.targetY, nsOff.GoldGraph.PLOT_H, 1e-9)
+        and off.axisShown <= 1,
+        tostring(off.ceiling) .. " targetY=" .. tostring(off.targetY)
+            .. " step=" .. tostring(off.axisStep) .. " marks=" .. tostring(off.axisShown))
+    check("[24] on: the ceiling carries the target -- max(hi, target) * (1 + AXIS_PAD) = 459,000",
+        near(on.ceiling, target * 1.02, 1e-6) and near(on.floor, 114000 * 0.98, 1e-6)
+        and on.targetPinned == false and on.targetOffChart == false,
+        tostring(on.ceiling) .. "/" .. tostring(on.floor))
+    check("[24] on: the TARGET chip's stored state is untouched (it still reads off)",
+        nsOn.GoldGraph.ShowTarget() == false and on.showTarget == false
+        and (nsOn.db.goldGraph or {}).showTargetScale == nil,
+        tostring(on.showTarget))
+    check("[24] on: the 10g marks and their step recompute from the new ceiling (200g / 300g / 400g)",
+        on.axisStep == nsOn.GoldGraph.GOLD_STEP and on.axisShown == 3
+        and on.axisStep ~= off.axisStep,
+        tostring(on.axisStep) .. " marks=" .. tostring(on.axisShown) .. "/" .. tostring(off.axisShown))
+    check("[24] on: the line ends on that target's y, inside the plot (not on the top edge)",
+        on.projLine ~= nil and on.projLine.clipped == false
+        and on.projLine.y1 < nsOn.GoldGraph.PLOT_H
+        and math.abs(on.projLine.y1 - on.targetY) <= 0.5,
+        on.projLine and tostring(on.projLine.y1) .. " of " .. tostring(nsOn.GoldGraph.PLOT_H))
+end
+
+-- ============================================ [25] QM-089: the 4x cap holds
+-- 400 days of ETA on a selected 7d range: 4x the range is 28 days, so the axis
+-- stops there, the line falls back to the clip + arrowhead, and the sentence
+-- says WHY the dash is there.
+do
+    local ns = world(files)
+    ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
+    ns.db.goldTarget = 4120000                  -- 400 days at 1g/day from 12g
+    ns.db.goldGraph = { showProjection = true }
+    ns.Tabs.Show("gold")
+    local GG = ns.GoldGraph
+    local info = GG.Info()
+    local line = info.projLine
+    check("[25] a 400-day ETA is CAPPED at 4x the 7d range: 49 + 504 = 553 buckets",
+        info.projectionState == "ready" and info.projCapped == true
+        and info.projExtra == 504 and info.domainBuckets == 553,
+        tostring(info.projExtra) .. "/" .. tostring(info.domainBuckets))
+    check("[25] ...the cap is named in the sentence as 28d", info.projCapText == "28d",
+        tostring(info.projCapText))
+    check("[25] ...the line is clipped at the edge again, with the arrowhead",
+        line ~= nil and line.clipped == true and near(line.x1, GG.PLOT_W - 1, 1e-9)
+        and info.projArrowShown == 5,
+        line and (tostring(line.x1) .. " arrow=" .. tostring(info.projArrowShown)))
+    check("[25] ...and the sentence ends the ETA with '… (runs past 28d)'",
+        has(info.projectionText, "… (runs past 28d)"), tostring(info.projectionText))
+    check("[25] ...while the divider still marks where the measurements stop",
+        info.nowShown == 1, tostring(info.nowShown))
+end
+
+-- ================== [26] QM-089: a refusal is still a refusal, switch or not
+do
+    local ns = world(files)
+    ns.Tabs.Show("gold")
+    local GG = ns.GoldGraph
+    local win = _G.FacteurGoldGraph
+    local cases = {
+        { name = "insufficient", target = G20, history = { { -2 * DAY, G10 }, { 0, G12 } } },
+        { name = "flat", target = G20, history = { { -2 * DAY, G10 }, { -1 * DAY, G10 }, { 0, G10 } } },
+        { name = "falling", target = G20, history = { { -2 * DAY, G12 }, { -1 * DAY, G11 }, { 0, G10 } } },
+        { name = "reached", target = G20, history = { { -2 * DAY, 240000 }, { -1 * DAY, 245000 }, { 0, 250000 } } },
+    }
+    for _, case in ipairs(cases) do
+        ns.db.goldHistory = rows(case.history, 1)
+        ns.db.goldTarget = case.target
+        ns.db.goldGraph = { showProjection = true }        -- ON, and it must not help
+        GG.SetRange("all")
+        GG.Draw()
+        local info = GG.Info()
+        -- the axis' own bucket count for the same history, switch off
+        ns.db.goldGraph = nil
+        GG.Draw()
+        local plain = GG.Info()
+        ns.db.goldGraph = { showProjection = true }
+        check(("[26] %s: the switch does not expand the axis and does not draw a line"):format(case.name),
+            info.projectionState == case.name and info.domainBuckets == plain.domainBuckets
+            and info.projExtra == 0 and info.projLine == nil and info.projDotsShown == 0
+            and info.projArrowShown == 0 and info.nowShown == 0
+            and #shownPixels(win, GG.PROJ_ALPHA) == 0,
+            ("%s domain=%s/%s dots=%s"):format(tostring(info.projectionState),
+                tostring(info.domainBuckets), tostring(plain.domainBuckets),
+                tostring(info.projDotsShown)))
+    end
+    ns.db.goldGraph = nil
+end
+
+-- ================= [27] QM-089: the switch is saved, and a redraw is free
+do
+    local history = { { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }
+    local ns = world(files)
+    ns.db.goldHistory = rows(history, 1)
+    ns.db.goldTarget = 121000
+    ns.Tabs.Show("gold")
+    local GG = ns.GoldGraph
+    local win = _G.FacteurGoldGraph
+    local before = countTextures(win)
+    local offBuckets = GG.Info().domainBuckets
+    local chip = chipFor(win, "PROJ")
+    local clicked, err = press(chip)
+    local on = GG.Info()
+    check("[27] clicking PROJ stores the choice per character and redraws in place",
+        clicked == true and type(ns.db.goldGraph) == "table"
+        and ns.db.goldGraph.showProjection == true and GG.ShowProjection() == true
+        and on.domainBuckets == offBuckets + 3 and on.showProjection == true,
+        tostring(err) .. " domain=" .. tostring(on.domainBuckets) .. "/" .. tostring(offBuckets))
+    check("[27] ...without creating a single texture (the divider came from the pool)",
+        countTextures(win) == before,
+        tostring(countTextures(win)) .. "/" .. tostring(before))
+    -- pressing it twice is a toggle, not a one-way door
+    press(chip)
+    check("[27] ...and pressing it again puts the axis back where it was",
+        GG.ShowProjection() == false and ns.db.goldGraph.showProjection == false
+        and GG.Info().domainBuckets == offBuckets,
+        tostring(GG.Info().domainBuckets))
+    -- the /reload: a fresh load reads the saved db and the first draw follows it
+    local ns3 = world(files)
+    ns3.db.goldGraph = { showProjection = true }       -- FacteurDB after the reload
+    ns3.db.goldHistory = rows(history, 1)
+    ns3.db.goldTarget = 121000
+    ns3.Tabs.Show("gold")
+    local i3 = ns3.GoldGraph.Info()
+    check("[27] ...and survives a /reload: the saved db drives the first draw",
+        ns3.GoldGraph.ShowProjection() == true and i3.domainBuckets == 52
+        and i3.nowShown == 1 and i3.projSwitch == true
+        and chipOn(chipFor(_G.FacteurGoldGraph, "PROJ")) == true,
+        tostring(i3.domainBuckets) .. " now=" .. tostring(i3.nowShown))
 end
 
 -- ========================================================== [5] purity + tree

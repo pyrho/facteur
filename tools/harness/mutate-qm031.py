@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """mutate-qm031.py -- prove the QM-031 checks are not vacuous.
 
+-- anchors: Core/Core.lua: profession
+-- anchors: UI/Settings.lua: profession
+
 QM-031: the who-is-who is the bank alt alone. The profession role boxes, the
 client-side "fill the roles from this character's professions" machinery and the
 professions= column are gone. Each mutant copies src/Facteur into
@@ -22,7 +25,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 
 # The block QM-031 deleted from Core/Core.lua. Mutant C puts it back verbatim:
 # the roles it fills no longer exist, so the only thing that can print
@@ -140,6 +143,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, suite, rel, old, new, expect, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm031-%02d" % i)
         if os.path.isdir(work):
@@ -150,7 +154,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-26s INVALID  (pattern not found in %s)" % (name, rel))
-            missed.append(name)
+            invalid.append(name)
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -162,7 +166,7 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if named:
@@ -180,10 +184,13 @@ def main():
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
         print("not caught: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """mutate-qm039.py -- prove the QM-039 checks are not vacuous.
 
+-- anchors: Logic/Gold.lua: Snapshot
+-- anchors: UI/GoldGraph.lua: Scale
+
 QM-039 (gold chart): each bar is a stack of one segment per character, measured
 from the per-toon ledger, with a details section under the plot. The promises
 this script breaks on purpose, one at a time:
@@ -30,7 +33,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "goldgraph.lua"
 
 GOLD = os.path.join("Logic", "Gold.lua")
@@ -54,6 +57,15 @@ DRAW_SOURCE = """        local ok, got = pcall(ns.Gold.Snapshot)
 """
 
 # (name, file, original, replacement, expected FAIL text, what it breaks)
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   iv total-not-the-sum -- the snapshot row literal (t, total, chars, per, source)
+#       was replaced when QM-067 made Facteur's ledger the only source for purses
+#       (notes/thinking/QM-067.md). Logic/Gold.lua builds no such row any more;
+#       mutate-goldledger.py owns the reads that replaced it.
 MUTANTS = [
     ("i per-ignored-single-band", GRAPH,
      STACK_LEGACY,
@@ -73,14 +85,8 @@ MUTANTS = [
     ("iii stale-at-full-alpha", GRAPH,
      STALE,
      "    if not seenAt then alpha = alpha / 2 end   -- MUTANT: no age counts as cold\n",
-     "[8] a toon with no per-money age draws at its FULL step",
+     "[8] the biggest purse sits on the BASELINE in the full accent (step 1)",
      "a toon with no known age is drawn as if it were stale"),
-    ("iv total-not-the-sum", GOLD,
-     ROW,
-     "    local row = { t = now, total = tonumber(ns.Call(\"GetMoney\")) or total,\n"
-     "        chars = chars, per = per, source = snap.source }   -- MUTANT: a separate read\n",
-     "[6] ...and its total is exactly the sum of per",
-     "the number above the bars stops being the sum of the bands"),
     ("v draw-ignores-source", GRAPH,
      DRAW_SOURCE,
      "    end   -- MUTANT: the draw never reads the source\n",
@@ -125,6 +131,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, rel, old, new, expect, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm039-%02d" % i)
         if os.path.isdir(work):
@@ -135,7 +142,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-34s INVALID  (pattern not found in %s)" % (name, rel))
-            missed.append(name)
+            invalid.append(name)
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -147,7 +154,7 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if named:
@@ -165,14 +172,17 @@ def main():
                       % (name, passes, [l for l in out_text.splitlines() if "RUN error" in l][0][:140]))
             else:
                 print("%-34s SURVIVED (%d PASS) -- %s" % (name, passes, why))
-            missed.append(name)
+            invalid.append(name)
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
         print("not caught: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":

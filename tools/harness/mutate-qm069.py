@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """mutate-qm069.py -- prove the QM-069 containment suite is not vacuous.
 
+-- anchors: UI/Main.lua: Main.BuildHeader, MARK_SUBLEVEL
+
 QM-069 (the header mark drawn BELOW the title band: a TOPLEFT anchor fed a CENTRE
 offset). Four mutants the card names, plus one for the decision it left open
 (centre on the BAND, not the frame's midline). One broken tree each, one suite
@@ -14,8 +16,8 @@ run -- `media`, the suite that owns the window's mark.
      The 6 px gap is what the code reserves, so +2 already eats 2 of it; the
      quads begin to touch at +8, and the assertion is the GAP, so +2 is the
      smallest change the suite has to see.
-  C  the mark moved to BACKGROUND (behind the band it is centred in)
-        -> must FAIL: [7] the badge is ARTWORK over the band's BACKGROUND.
+  C  the mark behind the band it is centred in (BACKGROUND instead of OVERLAY)
+        -> must FAIL: [8] ...and the mark paints OVERLAY at sublevel 7 on it.
   D  a 16-UI-UNIT size (QM-064's regression: 10 device px at uiScale 0.64)
         -> must FAIL: [7] the badge is drawn at >= 16 PHYSICAL px.
   E  centred on the FRAME's midline (-HEAD_H/2) instead of the band's
@@ -38,7 +40,7 @@ import sys
 REPO = "C:/Users/black/wow-addons/quartermaster"
 HARNESS = REPO + "/tools/harness"
 SRC = REPO + "/src/Facteur"
-MUT = REPO + "/scratch/qm-mut"
+MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
 NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
 
@@ -57,9 +59,9 @@ MUTANTS = [
             "    mark:SetSize(markPx + 2, markPx + 2)"),
     ], "mark right edge + 6 <= title left edge"),
     ("C-mark-behind-the-band", "media", [
-        (M, '    local mark = frame:CreateTexture("FacteurHeaderMark", "ARTWORK")',
-            '    local mark = frame:CreateTexture("FacteurHeaderMark", "BACKGROUND")'),
-    ], "ARTWORK over the band"),
+        (M, '    local mark = markHost:CreateTexture("FacteurHeaderMark", "OVERLAY", nil, MARK_SUBLEVEL)',
+            '    local mark = markHost:CreateTexture("FacteurHeaderMark", "BACKGROUND", nil, MARK_SUBLEVEL)'),
+    ], "the mark paints OVERLAY at sublevel 7"),
     ("D-a-16-ui-unit-mark", "media", [
         (M, "    local markPx = math.ceil(Main.PhysPx(MARK_PHYS) - 1e-9)",
             "    local markPx = 16"),

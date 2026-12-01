@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """mutate-qm048.py -- prove the QM-048 checks are not vacuous.
 
+-- anchors: UI/GoldGraph.lua: Scale
+-- anchors: UI/Settings.lua: Settings
+
 QM-048: an optional gold target, drawn on the GOLD chart as a dotted reference
 line with a label, and a "Gold target" box in the settings page's GOLD column.
 The promises this script breaks on purpose, one at a time:
@@ -35,7 +38,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "goldgraph.lua"
 
 GRAPH = os.path.join("UI", "GoldGraph.lua")
@@ -46,13 +49,11 @@ GUARD = "    if not target or target <= 0 or not y then return end\n"
 GUARD_GONE = "    if not y then y = 100 end   -- MUTANT: a line with no target at all\n"
 
 # (ii) the ceiling never follows the target
-CEIL = """    if target > 0 and not GoldGraph.TargetPinned(target, hi) then
-        ceiling = math.max(hi, target)
-    end
+CEIL = """        elseif not GoldGraph.TargetPinned(target, hi) then
+            ceiling = math.max(hi, target)
 """
-CEIL_GONE = """    if false then   -- MUTANT: the target is ignored by the scale
-        ceiling = math.max(hi, target)
-    end
+CEIL_GONE = """        elseif false then   -- MUTANT: the target is ignored by the scale
+            ceiling = math.max(hi, target)
 """
 
 # (iii) a new texture per dash per draw (the pool is bypassed)
@@ -152,6 +153,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, rel, old, new, expect, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm048-%02d" % i)
         if os.path.isdir(work):
@@ -162,7 +164,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-30s INVALID  (pattern not found in %s)" % (name, rel))
-            missed.append(name)
+            invalid.append(name)
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -174,7 +176,7 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if named:
@@ -193,14 +195,17 @@ def main():
                       % (name, passes, abort[:140]))
             else:
                 print("%-30s SURVIVED (%d PASS) -- %s" % (name, passes, why))
-            missed.append(name)
+            invalid.append(name)
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
         print("not caught: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":

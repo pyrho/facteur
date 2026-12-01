@@ -35,6 +35,24 @@
 --   [5] D1 again where the slot is empty (a permissive CanWear would say keep)
 --   [6] the permissive fallback when the client cannot answer, and its counter
 --   [7] /fac debug prints the wear tally
+--   [8]  QM-077 A1: a hunter's BOW is not refused, and the bare id (false) vs
+--        the item link (true) is the shipped bug, in the open
+--   [9]  QM-077 A2: the same bow one level floor too high -> "requires level 45"
+--   [10] QM-077 A3: paladin + dagger still refused, sentence names both
+--   [11] QM-077 A4: hunter + two-hand axe refused, sentence names class + type
+--   [12] QM-077 A5: the stub refuses a bare itemID; production passes a link
+--   [13] QM-077 A6: /fac debug prints `use:` with minLevel and playerLevel
+--   [14] QM-077 A/D: the CONTRADICTION (class trains it, client refuses it) is
+--        named in the row and counted in the dump
+--   [15] QM-077 A: /fac test prints the same line for the hovered item
+--
+-- Mutants this suite must kill (tools/harness/mutate-upgrade.py, run against a
+-- copy of src/):
+--   (a) IsUsableItem asked with a bare id   (b) level refusal as "can't use"
+--   (c) paladin + dagger wearable again     (d) hunter + bow refused
+--   (e) the use: line without minLevel/playerLevel
+--   QM-083 adds the SHAPE mutants: (f) bare id only -- the shipped bug, (g) the
+--   first answer wins (id's false over link's true), (h) one false vetoes a true.
 
 unpack = unpack or table.unpack
 
@@ -92,14 +110,20 @@ local function reset()
     _G.FacteurDB = nil
 end
 
+-- QM-086: ONE load funnel (harness.lua's LoadFile). It names a file that
+-- throws OR that loads and defines no module, and marks the run failed; the
+-- fallback keeps the same contract for a suite run without harness.lua.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function loadFresh(files)
     local ns = {}
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
-    end
+    for _, f in ipairs(files) do LoadFile(f, ns) end
     return ns
 end
 
@@ -107,21 +131,24 @@ end
 -- `usable` is the CLIENT's answer for the logged-in class (C_Item.IsUsableItem):
 -- false for a dagger on a paladin, true for a two-handed mace. `sub` is the
 -- weapon/armour subclass the client reports (15 dagger, 5 two-hand mace,
--- 7 one-hand sword, 6 shield, 0 ring).
+-- 7 one-hand sword, 6 shield, 0 ring), `minLevel` the item's own level floor
+-- (QM-077: "requires level 45" and "can't use" are different answers).
 local DIRK, MACE2H, WORN2H = 5001, 5002, 5003
 local SWORD, BUCKLER = 5004, 5005
 local RING_GOOD, RING_BAD, WORN_RING0, WORN_RING1 = 5006, 5007, 5008, 5009
 local CRACKED = 5010   -- an unusable weapon the vendors refuse (no value)
+-- QM-077: the player's report, and the three gates a weapon can hit.
+local BOW, BOW_HIGH, AXE2H, BOW_BUG, WORN_BOW = 5011, 5012, 5013, 5014, 5015
 
 local ITEMS = {
     [DIRK]   = { name = "Shiny Dirk",         classID = 2, sub = 15, ilvl = 34, q = 2,
-                 sell = 900, equip = "INVTYPE_WEAPON", usable = false },
+                 sell = 900, equip = "INVTYPE_WEAPON", usable = false, minLevel = 1 },
     [MACE2H] = { name = "Massive Battlehammer", classID = 2, sub = 5, ilvl = 34, q = 2,
-                 sell = 1000, equip = "INVTYPE_2HWEAPON", usable = true },
+                 sell = 1000, equip = "INVTYPE_2HWEAPON", usable = true, minLevel = 1 },
     [WORN2H] = { name = "Verigan's Fist",     classID = 2, sub = 5, ilvl = 27, q = 3,
-                 sell = 1200, equip = "INVTYPE_2HWEAPON", usable = true },
+                 sell = 1200, equip = "INVTYPE_2HWEAPON", usable = true, minLevel = 1 },
     [SWORD]  = { name = "Broadsword",         classID = 2, sub = 7, ilvl = 40, q = 2,
-                 sell = 800, equip = "INVTYPE_WEAPON", usable = true },
+                 sell = 800, equip = "INVTYPE_WEAPON", usable = true, minLevel = 1 },
     [BUCKLER] = { name = "Painwalker Buckler", classID = 4, sub = 6, ilvl = 30, q = 2,
                  sell = 300, equip = "INVTYPE_SHIELD" },
     [RING_GOOD] = { name = "Heart of Agamaggan", classID = 4, sub = 0, ilvl = 30, q = 3,
@@ -133,7 +160,21 @@ local ITEMS = {
     [WORN_RING1] = { name = "Signet of Flame", classID = 4, sub = 0, ilvl = 25, q = 2,
                  sell = 400, equip = "INVTYPE_FINGER" },
     [CRACKED] = { name = "Cracked Dagger",    classID = 2, sub = 15, ilvl = 10, q = 1,
-                 sell = 0, equip = "INVTYPE_WEAPON", usable = false },
+                 sell = 0, equip = "INVTYPE_WEAPON", usable = false, minLevel = 1 },
+    -- QM-077: the hunter's bow from the report (classID 2, subclass 2 = bows,
+    -- INVTYPE_RANGED, its own level floor) and the two refusals it must not be
+    -- confused with: a level floor above the player, and a type the class never
+    -- trains.
+    [BOW]      = { name = "Naga Heartpiercer", classID = 2, sub = 2, ilvl = 40, q = 3,
+                 sell = 900, equip = "INVTYPE_RANGED", usable = true, minLevel = 40 },
+    [BOW_HIGH] = { name = "Naga Heartpiercer", classID = 2, sub = 2, ilvl = 45, q = 3,
+                 sell = 900, equip = "INVTYPE_RANGED", usable = false, minLevel = 45 },
+    [AXE2H]    = { name = "Grim Blade",       classID = 2, sub = 1, ilvl = 35, q = 2,
+                 sell = 500, equip = "INVTYPE_2HWEAPON", usable = false, minLevel = 1 },
+    [BOW_BUG]  = { name = "Naga Heartpiercer", classID = 2, sub = 2, ilvl = 40, q = 3,
+                 sell = 900, equip = "INVTYPE_RANGED", usable = false, minLevel = 20 },
+    [WORN_BOW] = { name = "Old Hunting Bow",  classID = 2, sub = 2, ilvl = 20, q = 2,
+                 sell = 300, equip = "INVTYPE_RANGED", usable = true, minLevel = 1 },
 }
 
 local function link(id)
@@ -147,13 +188,31 @@ local BODY = { HeadSlot = 1, ChestSlot = 5, Finger0Slot = 11, Finger1Slot = 12,
     MainHandSlot = 16, SecondaryHandSlot = 17, RangedSlot = 18 }
 local WORN = {}      -- body id -> worn item id
 local WEAR_OK = {}   -- item id -> the client's usable answer
+local PLAYER_LEVEL = 40   -- UnitLevel("player"): read live, never assumed (QM-077)
+
+--- QM-077: the client's real CONTRACT. `itemInfo` is a link or an ItemInfo
+--- table; a BARE NUMBER is the shape this client does not honour and answers
+--- false for. Production passing an id therefore fails A1 below instead of
+--- shipping a "can't use" on a hunter's bow.
+local function wearAnswer(arg)
+    if type(arg) == "number" then return false end
+    local id
+    if type(arg) == "string" then id = tonumber(arg:match("item:(%d+)"))
+    elseif type(arg) == "table" then id = tonumber(arg.itemID) end
+    if not id then return nil end
+    return WEAR_OK[id]
+end
 
 --- One world: bag contents + what is worn. `opts.noUsable` removes
 --- C_Item.IsUsableItem (the client cannot answer), `opts.noEquippable` does the
---- same for the fallback.
+--- same for the fallback; `opts.cls` / `opts.clsName` set the logged-in class
+--- and `opts.level` the player's level.
 local function world(bags, worn, opts)
     opts = opts or {}
     WORN, WEAR_OK = {}, {}
+    PLAYER_LEVEL = tonumber(opts.level) or 40
+    local clsName = opts.clsName or "Paladin"
+    local clsFile = opts.cls or "PALADIN"
     for slot, id in pairs(worn or {}) do WORN[BODY[slot]] = id end
     for id, it in pairs(ITEMS) do WEAR_OK[id] = it.usable ~= false end
     local ids = bags or {}
@@ -181,8 +240,11 @@ local function world(bags, worn, opts)
     override("print", function() return nil end)
     override("UnitName", function() return "Brinwen", nil end)
     override("UnitFactionGroup", function() return "Alliance", "Alliance" end)
-    -- THE player from the report: a paladin in a two-handed mace.
-    override("UnitClass", function() return "Paladin", "PALADIN" end)
+    -- THE player from the report: a paladin in a two-handed mace. QM-077 worlds
+    -- set the hunter instead.
+    override("UnitClass", function() return clsName, clsFile end)
+    -- QM-077: the "requires level N" comparison needs the player's own level.
+    override("UnitLevel", function() return PLAYER_LEVEL end)
     override("GetZoneText", function() return "Hillsbrad Foothills" end)
     override("GetRealmName", function() return "Forever-Test" end)
     override("C_GameRules", { GetCurrentGameModeRecordID = function() return 1 end })
@@ -193,28 +255,29 @@ local function world(bags, worn, opts)
         if not id then return nil end
         return link(id)
     end)
-    -- The client's 18 returns, in the client's order: the 9th is equipLoc.
+    -- The client's 18 returns, in the client's order: the 2nd is the link, the
+    -- 5th is itemMinLevel (QM-077) and the 9th is equipLoc.
     override("C_Item.GetItemInfo", function(id)
         local it = ITEMS[id]
         if not it then return nil end
-        return it.name, link(id), it.q, it.ilvl, 1, "x", "x", 1, it.equip or "",
-            "icon", it.sell, it.classID, it.sub or 0, 0, 0, 0, false, "fixture"
+        return it.name, link(id), it.q, it.ilvl, it.minLevel or 1, "x", "x", 1,
+            it.equip or "", "icon", it.sell, it.classID, it.sub or 0, 0, 0, 0, false, "fixture"
     end)
     override("C_Item.GetItemInfoInstant", function(id)
         local it = ITEMS[id]
         if not it then return nil end
         return id, "x", "x", it.equip or "", "icon", it.classID, it.sub or 0
     end)
-    -- PER ITEM: a dagger is false for this paladin, the maces are true.
-    override("C_Item.IsUsableItem", (not opts.noUsable) and function(id)
-        local answer = WEAR_OK[id]
+    -- QM-077: the client's CONTRACT, per item AND per argument shape. A bare
+    -- itemID is the shape it ignores (false); the link and the ItemInfo table
+    -- answer the fixture. QM-054's dagger stays false for a paladin.
+    override("C_Item.IsUsableItem", (not opts.noUsable) and function(itemInfo)
+        local answer = wearAnswer(itemInfo)
         if answer == nil then return nil end
         return answer, false
     end or nil)
-    override("C_Item.IsEquippableItem", (not opts.noEquippable) and function(id)
-        local answer = WEAR_OK[id]
-        if answer == nil then return nil end
-        return answer
+    override("C_Item.IsEquippableItem", (not opts.noEquippable) and function(itemInfo)
+        return wearAnswer(itemInfo)
     end or nil)
 end
 
@@ -249,8 +312,9 @@ do
     local dirk = rowFor(rows, DIRK)
     check("[1] D1: a dagger is NOT a keep for a paladin",
         dirk.verdict ~= "keep", tostring(dirk.verdict) .. "/" .. tostring(dirk.reason))
-    check("[1] ...the reason says it cannot be used",
-        has(dirk.reason, "can't use"), tostring(dirk.reason))
+    -- QM-077: the note names the gate -- class and weapon type, not "can't use".
+    check("[1] ...the reason says a paladin cannot use daggers",
+        has(dirk.reason, "a paladin cannot use daggers"), tostring(dirk.reason))
     check("[1] ...and never says Upgrade",
         not has(dirk.reason, "Upgrade"), tostring(dirk.reason))
 
@@ -348,8 +412,8 @@ do
     local dirk = rowFor(rows or {}, DIRK)
     check("[5] a dagger with a free slot is STILL not wearable",
         dirk.verdict ~= "keep", tostring(dirk.verdict) .. "/" .. tostring(dirk.reason))
-    check("[5] ...the reason says can't use", has(dirk.reason, "can't use"),
-        tostring(dirk.reason))
+    check("[5] ...the reason names the paladin and the dagger",
+        has(dirk.reason, "a paladin cannot use daggers"), tostring(dirk.reason))
     local wear = ns.Judge.wear
     check("[5] ...and the client's own answer is what refused it",
         wear and wear.usable == 1 and wear.fallback == 0,
@@ -368,7 +432,7 @@ do
         cracked.verdict == "mail" and cracked.to == "Coppergate",
         tostring(cracked.verdict) .. "/" .. tostring(cracked.to))
     check("[5] ...and the note rides the mail reason",
-        cracked.reason == "bank alt (can't use)", tostring(cracked.reason))
+        cracked.reason == "bank alt (a paladin cannot use daggers)", tostring(cracked.reason))
 end
 
 -- ====================================================================== 6
@@ -397,7 +461,7 @@ do
     check("[6] the equippable-only pass runs", rows2 ~= nil, err2)
     local dirk2 = rowFor(rows2 or {}, DIRK)
     check("[6] C_Item.IsEquippableItem alone still refuses the dagger",
-        dirk2.verdict ~= "keep" and has(dirk2.reason, "can't use"),
+        dirk2.verdict ~= "keep" and has(dirk2.reason, "a paladin cannot use daggers"),
         tostring(dirk2.verdict) .. "/" .. tostring(dirk2.reason))
     local wear2 = ns2.Judge.wear
     check("[6] ...and it is counted as the equippable answer",
@@ -421,6 +485,217 @@ do
     check("[7] ...with this pass's numbers",
         has(text, "wear       : usable=2 equippable=0 fallback=0"),
         (text:match("wear[^\n]*") or ""))
+end
+
+-- ====================================================================== 8
+-- QM-077 A1 (the player's report): a hunter, level 40, with the bow. It must not
+-- be refused -- and the proof that the CALL SHAPE was the bug is the probe: the
+-- client answered the bare id FALSE and the item LINK true. That is what the
+-- suite could not see while its stub accepted numbers.
+do
+    reset()
+    world({ BOW }, {}, { cls = "HUNTER", clsName = "Hunter", level = 40 })
+    local ns = loadFresh(files)
+    local rows, err = judge(ns)
+    check("[8] the hunter pass runs", rows ~= nil, err)
+    local bow = rowFor(rows or {}, BOW)
+    check("[8] A1: a hunter's bow at a sufficient level is NOT refused",
+        not has(bow.reason, "can't use") and not has(bow.reason, "cannot use")
+        and not has(bow.reason, "requires level"),
+        tostring(bow.verdict) .. "/" .. tostring(bow.reason))
+    check("[8] A1: ...it reads as an upgrade with its numbers, like any weapon",
+        bow.verdict == "keep" and bow.reason == "Upgrade: iLvl 40 (slot empty)",
+        tostring(bow.verdict) .. "/" .. tostring(bow.reason))
+    -- The shape, in the open: the strict stub refuses the bare id, honours the
+    -- link. A production call passing an id lands on the first half only.
+    local probe = ns.Judge.WearProbe({ itemID = BOW, link = link(BOW) }, true)
+    check("[8] A1: the bare id answered FALSE and the link answered TRUE",
+        probe.byID == false and probe.byLink == true,
+        ("id=%s link=%s table=%s"):format(tostring(probe.byID),
+            tostring(probe.byLink), tostring(probe.byTable)))
+    check("[8] A1: the standing answer came from the LINK, not the raw id",
+        probe.shape == "link" and probe.usable == true, tostring(probe.shape))
+
+    -- And INVTYPE_RANGED is a real slot: a worn bow is the comparison.
+    reset()
+    world({ BOW }, { RangedSlot = WORN_BOW }, { cls = "HUNTER", clsName = "Hunter", level = 40 })
+    local ns2 = loadFresh(files)
+    local rows2, err2 = judge(ns2)
+    check("[8] the worn-bow pass runs", rows2 ~= nil, err2)
+    local bow2 = rowFor(rows2 or {}, BOW)
+    check("[8] A1: a bow is compared against the worn RANGED slot",
+        bow2.verdict == "keep" and bow2.reason == "Upgrade: iLvl 40 vs 20 worn",
+        tostring(bow2.verdict) .. "/" .. tostring(bow2.reason))
+    check("[8] ...and nothing calls it unusable", not has(bow2.reason, "cannot use"),
+        tostring(bow2.reason))
+end
+
+-- ====================================================================== 9
+-- QM-077 A2: the same bow whose own level floor is above the player. The
+-- sentence names the LEVEL -- never "can't use", which is the answer the player
+-- could not tell apart from the class gate.
+do
+    reset()
+    world({ BOW_HIGH }, {}, { cls = "HUNTER", clsName = "Hunter", level = 40 })
+    local ns = loadFresh(files)
+    local rows, err = judge(ns)
+    check("[9] the too-high-level pass runs", rows ~= nil, err)
+    local bow = rowFor(rows or {}, BOW_HIGH)
+    check("[9] A2: a level-45 bow on a level-40 hunter is refused",
+        bow.verdict ~= "keep", tostring(bow.verdict) .. "/" .. tostring(bow.reason))
+    check("[9] A2: ...with \"(requires level 45)\" in the sentence",
+        has(bow.reason, "(requires level 45)"), tostring(bow.reason))
+    check("[9] A2: ...and NOT with the class sentence",
+        not has(bow.reason, "cannot use") and not has(bow.reason, "can't use"),
+        tostring(bow.reason))
+end
+
+-- ====================================================================== 10
+-- QM-077 A3 (QM-054's regression guard): a paladin still cannot wear a dagger --
+-- and the row now says WHICH class and WHICH type instead of "can't use".
+do
+    reset()
+    world({ DIRK }, { MainHandSlot = WORN2H })
+    local ns = loadFresh(files)
+    local rows, err = judge(ns)
+    check("[10] the paladin pass runs", rows ~= nil, err)
+    local dirk = rowFor(rows or {}, DIRK)
+    check("[10] A3: paladin + dagger is still refused",
+        dirk.verdict ~= "keep", tostring(dirk.verdict) .. "/" .. tostring(dirk.reason))
+    check("[10] A3: ...the sentence names the class and the type",
+        has(dirk.reason, "(a paladin cannot use daggers)"), tostring(dirk.reason))
+    check("[10] A3: ...and it is never an Upgrade",
+        not has(dirk.reason, "Upgrade"), tostring(dirk.reason))
+end
+
+-- ====================================================================== 11
+-- QM-077 A4: a two-hand axe on a hunter. A hunter CAN train them in Classic, so
+-- the client refusing one is the CONTRADICTION sentence -- and it still has to
+-- name the class and the weapon type, never a generic string.
+do
+    reset()
+    world({ AXE2H }, {}, { cls = "HUNTER", clsName = "Hunter", level = 40 })
+    local ns = loadFresh(files)
+    local rows, err = judge(ns)
+    check("[11] the two-hand-axe pass runs", rows ~= nil, err)
+    local axe = rowFor(rows or {}, AXE2H)
+    check("[11] A4: hunter + two-hand axe is refused",
+        axe.verdict ~= "keep", tostring(axe.verdict) .. "/" .. tostring(axe.reason))
+    check("[11] A4: ...the sentence names the class and the weapon type",
+        has(axe.reason, "(the client says Hunter cannot use two-hand axes)"),
+        tostring(axe.reason))
+    check("[11] A4: ...not a generic string",
+        not has(axe.reason, "(can't use)"), tostring(axe.reason))
+end
+
+-- ====================================================================== 12
+-- QM-077 A5: the STUB models the contract, and production obeys it. A bare
+-- itemID answers false here; only a link or an ItemInfo table answers the
+-- fixture -- so "Judge passed an id" fails block 8 instead of shipping.
+do
+    reset()
+    world({ BOW }, {}, { cls = "HUNTER", clsName = "Hunter", level = 40 })
+    local ns = loadFresh(files)
+    judge(ns)   -- the production pass, against the strict stub
+    check("[12] A5: the stub refuses a bare itemID",
+        (select(1, _G.C_Item.IsUsableItem(BOW))) == false,
+        tostring((select(1, _G.C_Item.IsUsableItem(BOW)))))
+    check("[12] A5: ...and answers the item LINK",
+        (select(1, _G.C_Item.IsUsableItem(link(BOW)))) == true,
+        tostring((select(1, _G.C_Item.IsUsableItem(link(BOW))))))
+    check("[12] A5: ...and the ItemInfo table",
+        (select(1, _G.C_Item.IsUsableItem({ itemID = BOW }))) == true,
+        tostring((select(1, _G.C_Item.IsUsableItem({ itemID = BOW })))))
+    local probe = ns.Judge.WearProbe({ itemID = BOW, link = link(BOW),
+        classID = 2, subclassID = 2, equipLoc = "INVTYPE_RANGED", reqLevel = 40 }, true)
+    check("[12] A5: production passes a link or a table, never the bare id",
+        probe.shape ~= nil and probe.shape ~= "id", tostring(probe.shape))
+end
+
+-- ====================================================================== 13
+-- QM-077 A6: /fac debug prints the `use:` line for the SELECTED row, with the
+-- client's real numbers -- including minLevel and the player's own level, which
+-- is what "requires level N" is computed from.
+do
+    reset()
+    world({ BOW, DIRK }, { RangedSlot = WORN_BOW }, { cls = "HUNTER", clsName = "Hunter", level = 40 })
+    local ns = loadFresh(files)
+    judge(ns)
+    -- the window's selection (Main owns it; the dump reads it, never sets it)
+    ns.Main.SelectedIDs = function() return { BOW } end
+    local ok, text = pcall(ns.Debug.Build)
+    text = ok and type(text) == "string" and text or ""
+    local line = text:match("use: [^\n]*") or ""
+    check("[13] A6: /fac debug prints a use: line", line ~= "", text:sub(1, 300))
+    local want = ("use: id=%d usable=true equippable=true minLevel=40 playerLevel=40"
+        .. " classID=2 subclassID=2 loc=INVTYPE_RANGED"):format(BOW)
+    check("[13] A6: ...for the SELECTED row, with the client's real values",
+        has(line, want), line)
+    check("[13] A6: ...and which argument shape answered",
+        has(line, "shapes id=false link=true"), line)
+    -- QM-083: ALL THREE answers on the line, not just the winner -- the next
+    -- "why is this refused" question is answered from this line, and a bare
+    -- `usable=false` repeats the confusion the card was opened about.
+    check("[13] A6: ...with all THREE shapes, not just the winner",
+        has(line, "shapes id=false link=true table=true"), line)
+    check("[13] A6: ...and the shape line on a GEAR row names id, link and table",
+        has(line, "shapes id=") and has(line, " link=") and has(line, " table="), line)
+end
+
+-- ====================================================================== 14
+-- QM-077 A/D: the CONTRADICTION. A bow whose minLevel the hunter passes and
+-- whose type the class trains, and the client still says no: the row says so in
+-- words and the dump counts it, instead of a silent "can't use".
+do
+    reset()
+    world({ BOW_BUG }, {}, { cls = "HUNTER", clsName = "Hunter", level = 40 })
+    local ns = loadFresh(files)
+    local rows, err = judge(ns)
+    check("[14] the contradiction pass runs", rows ~= nil, err)
+    local bow = rowFor(rows or {}, BOW_BUG)
+    check("[14] A/D: a hunter's bow the CLIENT refuses is refused, and says so",
+        bow.verdict ~= "keep" and has(bow.reason, "(the client says Hunter cannot use bows)"),
+        tostring(bow.verdict) .. "/" .. tostring(bow.reason))
+    check("[14] A/D: ...not as a level gate (minLevel 20 <= level 40)",
+        not has(bow.reason, "requires level"), tostring(bow.reason))
+    check("[14] A/D: ...counted once for /fac debug",
+        ns.Judge.wear.contradiction == 1, tostring(ns.Judge.wear.contradiction))
+    local ok, text = pcall(ns.Debug.Build)
+    text = ok and type(text) == "string" and text or ""
+    check("[14] A/D: ...and the dump's wear line carries the count",
+        has(text, "contradiction=1"), (text:match("wear[^\n]*") or ""))
+    check("[14] ...the use: line names the gate",
+        has(text, "gate=client_class"), (text:match("use: [^\n]*") or ""))
+    -- QM-083: a REFUSED gear row carries all three answers as well -- that is
+    -- the line the player is told to paste when a row says "can't use".
+    check("[14] ...and a refused gear row prints all three shapes too",
+        has(text, "shapes id=false link=false table=false"),
+        (text:match("use: [^\n]*") or ""))
+end
+
+-- ====================================================================== 15
+-- QM-077 A: the SAME line for the item under the mouse, through /fac test --
+-- "hover the item, run /fac test, paste the use: line" is the instruction the
+-- player gets, so the path has to work, not just the dump.
+do
+    reset()
+    world({ BOW }, {}, { cls = "HUNTER", clsName = "Hunter", level = 40 })
+    local ns = loadFresh(files)
+    judge(ns)
+    -- the cursor is on the bow: the game tooltip answers its link
+    override("GameTooltip", { GetItem = function() return "Naga Heartpiercer", link(BOW) end })
+    local said = {}
+    local realPrint = ns.Print
+    ns.Print = function(t) said[#said + 1] = tostring(t) end
+    local ok, err = pcall(function() _G.SlashCmdList.FACTEUR("test") end)
+    ns.Print = realPrint
+    check("[15] /fac test runs with an item hovered", ok, err)
+    local text = table.concat(said, "\n")
+    check("[15] ...and prints the use: line for it",
+        has(text, ("use: id=%d usable=true equippable=true minLevel=40 playerLevel=40"):format(BOW)),
+        text:sub(1, 400))
+    check("[15] ...with the argument shapes too",
+        has(text, "shapes id=false link=true table=true"), text:sub(1, 400))
 end
 
 out(("== upgrade.lua :: %d PASS / %d FAIL =="):format(passes, failures))

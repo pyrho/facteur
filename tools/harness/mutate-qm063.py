@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """QM-063 mutation sweep: the GOLD page's physical-pixel text.
 
+-- anchors: UI/GoldGraph.lua: skin.TextBox, FS
+-- anchors: UI/Skin.lua: Skin.TextBox
+
 NUMBERING COLLISION -- this file belongs to card t_6ef1d326 (the GOLD page's physical-pixel text,
 shipped in 0.26.6), NOT to the later card that re-used the QM-063 label (time-to-target projection,
 t_2993e6a8). The projection's sweep is `tools/harness/mutate-goldprojection.py`; its note is
@@ -41,7 +44,7 @@ import sys
 REPO = "C:/Users/black/wow-addons/quartermaster"
 HARNESS = REPO + "/tools/harness"
 SRC = REPO + "/src/Facteur"
-MUT = REPO + "/scratch/qm-mut"
+MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
 NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
 

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """mutate-qm064.py -- prove the QM-064 suites are not vacuous.
 
+-- anchors: UI/GoldGraph.lua: GoldGraph.TipText, GoldGraph.Scale
+-- anchors: UI/Main.lua: MARK_PHYS
+
 QM-064 (readable ramp, a hover that keeps its hue, a visible header badge).
 Five mutants, one broken tree each, one suite run. They are the five the card
 names, in the card's own words:
@@ -30,7 +33,7 @@ import sys
 REPO = "C:/Users/black/wow-addons/quartermaster"
 HARNESS = REPO + "/tools/harness"
 SRC = REPO + "/src/Facteur"
-MUT = REPO + "/scratch/qm-mut"
+MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
 NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
 

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """mutate-qm041.py -- prove the QM-041 checks are not vacuous.
 
+-- anchors: Data/Prices.lua: TriedText
+-- anchors: Logic/Judge.lua: Judge
+
 QM-041 (Auctionator as a FALLBACK price source):
   * CJ wins whenever it has the item; Auctionator answers only when CJ has not;
   * the access path is the public v1 API first, Database:GetPrice second, both
@@ -27,7 +30,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "prices.lua"
 
 PRICES = os.path.join("Data", "Prices.lua")
@@ -60,6 +63,14 @@ QUOTE_BODY_NEW = (
 )
 
 # (name, file, original, replacement, expected FAIL text, what it breaks)
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   iv look-loses-sources -- Judge's `look` verdict no longer assembles its own source
+#       list: QM-079/QM-087 moved the reagent verdict and Prices.TriedText carries the
+#       sources now (mutate-qm087.py M2 asserts exactly that check).
 MUTANTS = [
     ("i auctionator-before-cj", PRICES,
      QUOTE_BODY_OLD, QUOTE_BODY_NEW,
@@ -75,11 +86,6 @@ MUTANTS = [
      "    if type(price) ~= \"number\" or price ~= price or price < 0 then return nil end   -- MUTANT",
      "[4] GetPrice returning 0 is not a price",
      "a 0 price is accepted and the item goes to the AH with nothing"),
-    ("iv look-loses-sources", JUDGE,
-     "        return \"look\", \"No AH price yet\" .. tried, nil, hint",
-     "        return \"look\", \"No AH price yet\", nil, hint   -- MUTANT: detail dropped",
-     "the row falls back to look, naming both sources",
-     "the 'no AH price' reason stops saying which sources were asked"),
     ("v age-always-shown", PRICES,
      "        if type(ageDays) == \"number\" and ageDays > AUC_STALE_DAYS then",
      "        if type(ageDays) == \"number\" and ageDays >= 0 then   -- MUTANT: always",
@@ -134,6 +140,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, rel, old, new, expect, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm041-%02d" % i)
         if os.path.isdir(work):
@@ -144,7 +151,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-34s INVALID  (pattern not found in %s)" % (name, rel))
-            missed.append(name)
+            invalid.append(name)
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -156,7 +163,7 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if named:
@@ -175,14 +182,17 @@ def main():
                          [l for l in out_text.splitlines() if "RUN error" in l][0][:140]))
             else:
                 print("%-34s SURVIVED (%d PASS) -- %s" % (name, passes, why))
-            missed.append(name)
+            invalid.append(name)
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
         print("not caught: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":

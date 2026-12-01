@@ -1,24 +1,31 @@
--- pricesgate.lua -- QM-053 evidence: a row must name the REAL blocker, and a
--- trade good must not be gated by a comparison that cannot apply to it.
+-- pricesgate.lua -- QM-053 evidence (a row must name the REAL blocker, and a
+-- trade good must not be gated by a comparison that cannot apply to it) plus
+-- QM-079's route rule: a reagent ALWAYS goes to the auction house.
 --
--- The player's report (v0.26.1, /fac debug, Brinwen in Hillsbrad) was four rows
--- that said "No AH price yet (CJ 1s 95c, Auctionator 1s 95c)" -- refusing on a
--- price it was printing in the same sentence:
+-- The player's original report (v0.26.1, /fac debug, Brinwen in Hillsbrad) was
+-- four rows that said "No AH price yet (CJ 1s 95c, Auctionator 1s 95c)" --
+-- refusing on a price it was printing in the same sentence:
 --
 --   look 1x 20746 Lesser Wizard Oil [No AH price yet (CJ 12s 50c, Auctionator 12s 50c)]
 --   look 1x  4338 Mageweave Cloth   [No AH price yet (CJ 4s 79c, Auctionator 4s 79c)]
 --   look 4x  2592 Wool Cloth        [No AH price yet (CJ 1s 70c, Auctionator 1s 70c)]
 --   look 10x 4306 Silk Cloth        [No AH price yet (CJ 1s 95c, Auctionator 1s 95c)]
 --
--- Two defects, one suite:
+-- QM-053's two defects, one suite:
 --   D1  Prices:Compare returns a why-code ("no_quote" | "under_floor" |
 --       "thin_margin") and Judge.RefusalText turns it into a sentence that
 --       names the gate and the number it saw. A row with a price on it may
 --       never say "No AH price yet".
 --   D2  Judge never vendors a trade good, so "beat vendoring by 2x" cannot
 --       apply to one: a material skips VENDOR_RATIO and keeps MIN_NET.
---       Silk Cloth 10x (18s 52c net) becomes auction; Wool Cloth 4x (6s 46c)
---       still waits, with the floor sentence.
+--
+-- QM-079 then removed the pile those two left behind. The player's rule is
+-- "always send regents to the AH": a trade good ALWAYS routes to the auction
+-- house. A price gate may WARN on a reagent (the reason keeps the gate's own
+-- sentence and the number) but it can never turn the row into `look`, and the
+-- vendor branch can never take it. Everything above the sell stage keeps its
+-- precedence: player override, keep floors, bound/quest, upgrade -- a reagent
+-- with a keep minimum is still KEPT (the floor runs after the route).
 --
 -- EVERY copper value below is the one from the player's dump, run through the
 -- real chain (fake CraftersJournal packed scan -> Prices.Quote -> Compare ->
@@ -28,11 +35,17 @@
 --   cd tools/harness && node run.js <addonDir> harness.lua pricesgate.lua
 --
 -- Blocks:
---   [1] the four dump rows: verdict AND reason, exactly
+--   [1] the dump rows: verdict AND reason, exactly
 --   [2] the non-trade-good control (Ice Cold Milk 19x) still vendors
 --   [3] the 2x rule still applies to non-trade-goods (thin -> vendor, fat -> AH)
 --   [4] the why-codes and the two sentences are distinct
---   [5] a trade good nothing prices still says it has no price
+--   [5] a trade good nothing prices is an AH row (QM-079), with no bank suffix
+--   [6] the surface the player reported on: /fac debug carries the same rows
+--   [7] a consumable with a refused quote is NOT swept into the rule
+--   [8] a reagent with a keep minimum is KEPT (the floor outranks the route)
+--   [9] a player override to vendor still wins on a reagent
+--  [10] thin_margin on a reagent says "posting anyway", number intact
+--  [11] on the bank alt itself the reagent row does not say "-> bank alt"
 
 unpack = unpack or table.unpack
 
@@ -90,14 +103,20 @@ local function reset()
     _G.FacteurDB = nil
 end
 
+-- QM-086: ONE load funnel (harness.lua's LoadFile). It names a file that
+-- throws OR that loads and defines no module, and marks the run failed; the
+-- fallback keeps the same contract for a suite run without harness.lua.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function loadFresh(files)
     local ns = {}
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
-    end
+    for _, f in ipairs(files) do LoadFile(f, ns) end
     return ns
 end
 
@@ -105,37 +124,51 @@ end
 -- PIECE; the stack maths (count, cut, floor, 2x vendor) is done by the addon.
 local OIL, SILK, WOOL, MAGEWEAVE = 20746, 4306, 2592, 4338
 local MILK, AXE_THIN, AXE_FAT, NOPRICE = 1179, 41003, 41004, 41005
+-- QM-079's own fixtures: a consumable (classID 0, NOT a reagent) and a reagent
+-- that carries a keep minimum.
+local HEALING, KIT = 41006, 41007
 local NOW = 1795821523
 local ME, BANK = "Brinwen", "Coppergate"
 
 local ITEMS = {
-    -- the four rows from the dump: trade goods, all priced, all refused
+    -- the four rows from the dump: trade goods
     [OIL]       = { name = "Lesser Wizard Oil", classID = 7, sell = 1250, count = 1,  unit = 1250 },
     [SILK]      = { name = "Silk Cloth",        classID = 7, sell = 150,  count = 10, unit = 195 },
     [WOOL]      = { name = "Wool Cloth",        classID = 7, sell = 170,  count = 4,  unit = 170 },
-    [MAGEWEAVE] = { name = "Mageweave Cloth",   classID = 7, sell = 479,  count = 1,  unit = 479 },
+    -- QM-079: no source prices it in this world (CJ has no listing for it and
+    -- Auctionator is absent) -- the card's "Mageweave Cloth 1x, no quote" row.
+    [MAGEWEAVE] = { name = "Mageweave Cloth",   classID = 7, sell = 479,  count = 1 },
     -- the non-trade-good controls
     [MILK]      = { name = "Ice Cold Milk",     classID = 0, sell = 6,    count = 19, unit = 18 },
     [AXE_THIN]  = { name = "Rusted Battleaxe",  classID = 2, sell = 700,  count = 1,  unit = 1100 },
     [AXE_FAT]   = { name = "Honed Battleaxe",   classID = 2, sell = 500,  count = 1,  unit = 1100 },
     -- nothing prices it (its own control: the "no price" sentence must survive)
     [NOPRICE]   = { name = "Small Spider Leg",  classID = 7, sell = 1,    count = 1 },
+    -- QM-079: a consumable whose quote the floor refused (net 1s 90c < 10s).
+    -- NOT a reagent, so it keeps today's route: the vendor branch.
+    [HEALING]   = { name = "Healing Potion",    classID = 0, sell = 25,   count = 1, unit = 200 },
+    -- QM-079: a trade good with a keep minimum set in block [8]. 20 carried,
+    -- exactly the floor, so nothing is surplus and the reason stays short.
+    [KIT]       = { name = "Basic Campfire Kit", classID = 7, sell = 2,   count = 20 },
 }
 
 local function link(id)
     return ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, ITEMS[id].name)
 end
 
-local function installBags()
-    local ids = { OIL, SILK, WOOL, MAGEWEAVE, MILK, AXE_THIN, AXE_FAT, NOPRICE }
+-- The bag every block starts from. A block that needs more carries `extra`.
+local BAG_IDS = { OIL, SILK, WOOL, MAGEWEAVE, MILK, AXE_THIN, AXE_FAT, NOPRICE }
+
+local function installBags(ids)
+    local run = ids or BAG_IDS
     override("C_Container", {
-        GetContainerNumSlots = function(b) return b == 0 and #ids or 0 end,
+        GetContainerNumSlots = function(b) return b == 0 and #run or 0 end,
         GetContainerNumFreeSlots = function() return 0, 0 end,
         GetContainerItemLink = function(b, s)
-            return b == 0 and ids[s] and link(ids[s]) or nil
+            return b == 0 and run[s] and link(run[s]) or nil
         end,
         GetContainerItemInfo = function(b, s)
-            local id = b == 0 and ids[s]
+            local id = b == 0 and run[s]
             if not id then return nil end
             local it = ITEMS[id]
             return { itemID = id, stackCount = it.count, quality = 1,
@@ -147,10 +180,11 @@ end
 
 --- One CraftersJournal scan, 3 hours old, holding one listing per priced item;
 --- the packed format is CJ's own (;"itemID:count:buyout:sig=") and the addon
---- parses it exactly as it parses an in-game scan.
+--- parses it exactly as it parses an in-game scan. QM-079 removed Mageweave
+--- from this list on purpose: it is the no-quote reagent now.
 local function installCJ()
     local parts = {}
-    for _, id in ipairs({ OIL, SILK, WOOL, MAGEWEAVE, MILK, AXE_THIN, AXE_FAT }) do
+    for _, id in ipairs({ OIL, SILK, WOOL, MILK, AXE_THIN, AXE_FAT, HEALING }) do
         local it = ITEMS[id]
         parts[#parts + 1] = (";%d:1:%d:sig="):format(id, it.unit)
     end
@@ -159,8 +193,12 @@ local function installCJ()
     } })
 end
 
-local function buildWorld()
-    installBags()
+--- `extra` appends item ids to the default bag (QM-079's potion and campfire kit).
+local function buildWorld(extra)
+    local ids = {}
+    for _, id in ipairs(BAG_IDS) do ids[#ids + 1] = id end
+    for _, id in ipairs(extra or {}) do ids[#ids + 1] = id end
+    installBags(ids)
     installCJ()
     override("Auctionator", nil)
     override("GetTime", function() return NOW end)
@@ -212,9 +250,9 @@ end
 local function run(files)
 
 -- ====================================================================== 1
--- THE DASHBOARD FROM THE DUMP. Four trade goods, all priced, judged in one
--- pass. D2 makes the two fat stacks auction; D1 makes the two thin ones say
--- which floor refused them instead of "No AH price yet".
+-- THE DASHBOARD FROM THE DUMP. Four trade goods, judged in one pass. D2 makes
+-- the fat stack auction; QM-079 makes EVERY one of them an AH row, with the
+-- refused quote named and overridden rather than parked in Look.
 do
     reset()
     buildWorld()
@@ -235,26 +273,32 @@ do
     check("[1] ...\"AH 11s 87c (12s 50c ea, 3h) -> bank alt\"",
         oil.reason == "AH 11s 87c (12s 50c ea, 3h) -> bank alt", tostring(oil.reason))
 
+    -- QM-079 row 2: was `look`, now an auction row that keeps the gate's number
+    -- AND names the override.
     local wool = rowFor(rows, WOOL)
-    check("[1] Wool Cloth 4x @1s 70c: net 6s 46c -> look, under the floor (MIN_NET holds)",
-        wool.verdict == "look", tostring(wool.verdict) .. "/" .. tostring(wool.reason))
-    check("[1] ...the reason names the floor and the number it saw (D1)",
-        wool.reason == "AH 6s 46c for this stack - under the 10s floor", tostring(wool.reason))
+    check("[1] Wool Cloth 4x @1s 70c: net 6s 46c under the floor -> STILL auction",
+        wool.verdict == "auction", tostring(wool.verdict) .. "/" .. tostring(wool.reason))
+    check("[1] ...the reason names the floor, the number AND the override",
+        wool.reason == "AH 6s 46c for this stack - under the 10s floor; reagent, posting anyway -> bank alt",
+        tostring(wool.reason))
+    check("[1] ...and it rides the mail to the bank alt", wool.to == BANK, tostring(wool.to))
 
+    -- QM-079 row 3: no quote at all. The route is the answer, not "look".
     local mage = rowFor(rows, MAGEWEAVE)
-    check("[1] Mageweave Cloth 1x @4s 79c: net 4s 55c -> look, under the floor",
-        mage.verdict == "look" and mage.reason == "AH 4s 55c for this stack - under the 10s floor",
+    check("[1] Mageweave Cloth 1x, no quote -> auction, \"reagent -> AH (no price yet)\"",
+        mage.verdict == "auction"
+            and mage.reason == "reagent -> AH (no price yet) -> bank alt",
         tostring(mage.verdict) .. "/" .. tostring(mage.reason))
+    check("[1] ...addressed to the bank alt like any other AH row", mage.to == BANK, tostring(mage.to))
 
     -- the literal defect: a row that prints a price may not claim there is none
     local lied = {}
-    for _, id in ipairs({ OIL, SILK, WOOL, MAGEWEAVE }) do
-        local r = rowFor(rows, id)
+    for _, r in ipairs(rows) do
         if has(r.reason, "No AH price yet") then
-            lied[#lied + 1] = ITEMS[id].name .. ": " .. tostring(r.reason)
+            lied[#lied + 1] = tostring(r.entry and r.entry.name) .. ": " .. tostring(r.reason)
         end
     end
-    check("[1] no priced row says \"No AH price yet\" (the whole bug)",
+    check("[1] no row says \"No AH price yet\" any more (the whole QM-053 bug)",
         #lied == 0, table.concat(lied, " | "))
 end
 
@@ -302,7 +346,9 @@ end
 
 -- ====================================================================== 4
 -- THE WHY-CODES. Compare names the gate; the two refusal sentences are
--- different sentences, and each reads the numbers the gate used.
+-- different sentences, and each reads the numbers the gate used. This is the
+-- sentence builder the GEAR/JUNK path keeps -- QM-079 only appends the reagent
+-- clause, it never rewrites these.
 do
     reset()
     buildWorld()
@@ -350,19 +396,21 @@ do
 end
 
 -- ====================================================================== 5
--- THE SENTENCE THAT IS STILL TRUE. A trade good no source prices keeps the
--- "no price yet" line -- the fix must not make every refusal a floor sentence.
+-- A TRADE GOOD NOBODY PRICES IS STILL AN AH ROW (QM-079). No bank alt set in
+-- this block, so the row carries no destination -- and still says "reagent".
 do
     reset()
     buildWorld()
     local ns = loadFresh(files)
     local rows = ns.Judge:Verdicts()
     local none = rowFor(rows, NOPRICE)
-    check("[5] an unpriced trade good -> look, \"No AH price yet (CJ -, Auctionator -)\"",
-        none.verdict == "look"
-            and none.reason == "No AH price yet (CJ -, Auctionator -)",
+    check("[5] an unpriced trade good -> auction, \"reagent -> AH (no price yet)\"",
+        none.verdict == "auction"
+            and none.reason == "reagent -> AH (no price yet)",
         tostring(none.verdict) .. "/" .. tostring(none.reason))
-    check("[5] ...and it is not parked on the bank alt", none.to == nil, tostring(none.to))
+    check("[5] ...and with no bank alt set it stays local, saying so",
+        none.to == nil and has(none.deHint, "no bank alt set"),
+        tostring(none.to) .. "/" .. tostring(none.deHint))
 end
 
 -- ====================================================================== 6
@@ -376,13 +424,124 @@ do
     check("[6] the pass judged every carried item", #rows == 8, tostring(#rows))
     local ok, text = pcall(ns.Debug.Build)
     text = ok and type(text) == "string" and text or ""
-    check("[6] /fac debug's verdicts section carries the floor sentence for Wool Cloth",
-        has(text, "AH 6s 46c for this stack - under the 10s floor"),
-        text:match("verdicts[^\\n]*\n[^\n]*") or text:sub(1, 200))
-    check("[6] ...Mageweave's 4s 55c too",
-        has(text, "AH 4s 55c for this stack - under the 10s floor"))
-    check("[6] ...and Silk Cloth is drawn as an AH row, not a no-price row",
+    check("[6] /fac debug's verdicts section carries the overridden floor sentence",
+        has(text, "AH 6s 46c for this stack - under the 10s floor; reagent, posting anyway"),
+        text:match("verdicts[^\\n]*\\n[^\\n]*") or text:sub(1, 200))
+    check("[6] ...the no-quote reagent line too",
+        has(text, "reagent -> AH (no price yet)"),
+        text:sub(1, 200))
+    check("[6] ...and Silk Cloth is still drawn with its AH number",
         has(text, "Silk Cloth") and has(text, "AH 18s 52c"), text:sub(1, 200))
+end
+
+-- ====================================================================== 7
+-- QM-079 IS ABOUT REAGENTS, NOT "EVERYTHING THE AH REFUSED". A healing potion
+-- is a consumable (classID 0): its refused quote still ends at the vendor,
+-- exactly as today. This is mutant (f)'s trip wire.
+do
+    reset()
+    buildWorld({ HEALING })
+    local ns = loadFresh(files)
+    ns.Alts:Set("bank", BANK)
+    local rows = ns.Judge:Verdicts()
+    local potion = rowFor(rows, HEALING)
+    check("[7] Healing Potion, quote refused by the floor -> vendor, not auction",
+        potion.verdict == "vendor", tostring(potion.verdict) .. "/" .. tostring(potion.reason))
+    check("[7] ...\"Vendor 25c (AH 1s 90c)\" -- the number it lost on, unchanged",
+        potion.reason == "Vendor 25c (AH 1s 90c)", tostring(potion.reason))
+end
+
+-- ====================================================================== 8
+-- THE FLOOR OUTRANKS THE ROUTE. A trade good with a keep minimum is KEPT, even
+-- though this card says every reagent goes to the AH: "Everyone needs 20" is
+-- the player's own earlier instruction and it wins (the floor pass runs after
+-- the verdict). Mutant (c) routes it to the AH and must fail here.
+do
+    reset()
+    buildWorld({ KIT })
+    local ns = loadFresh(files)
+    ns.Alts:Set("bank", BANK)
+    ns.Judge:SetMinimum(KIT, 20)
+    local rows = ns.Judge:Verdicts()
+    local kit = rowFor(rows, KIT)
+    check("[8] a reagent with a keep minimum -> keep, not auction",
+        kit.verdict == "keep", tostring(kit.verdict) .. "/" .. tostring(kit.reason))
+    check("[8] ...reason \"Everyone needs 20\"",
+        kit.reason == "Everyone needs 20", tostring(kit.reason))
+    check("[8] ...and the floor leaves no mail row behind",
+        kit.to == nil, tostring(kit.to))
+    ns.Judge:SetMinimum(KIT, 0)
+end
+
+-- ====================================================================== 9
+-- THE PLAYER'S OWN CALL BEATS EVERYTHING, reagents included: an override to
+-- vendor keeps the item off the AH and the row says who set it.
+do
+    reset()
+    buildWorld()
+    local ns = loadFresh(files)
+    ns.Alts:Set("bank", BANK)
+    ns.Judge:SetOverride(SILK, "vendor")
+    local rows = ns.Judge:Verdicts()
+    local silk = rowFor(rows, SILK)
+    check("[9] an override to vendor on a reagent -> vendor, the override wins",
+        silk.verdict == "vendor", tostring(silk.verdict) .. "/" .. tostring(silk.reason))
+    check("[9] ...reason \"You set this\"",
+        silk.reason == "You set this", tostring(silk.reason))
+    check("[9] ...and no destination: it never rides the mail",
+        silk.to == nil, tostring(silk.to))
+    ns.Judge:SetOverride(SILK, nil)
+end
+
+-- ====================================================================== 10
+-- THIN MARGIN ON A REAGENT. Production cannot reach this (Prices:Compare skips
+-- VENDOR_RATIO for a trade good), so the price layer is wrapped: the branch
+-- still has to say "posting anyway" and keep BOTH numbers, because a future
+-- Compare change must not be able to park a reagent in Look again.
+do
+    reset()
+    buildWorld()
+    local ns = loadFresh(files)
+    ns.Alts:Set("bank", BANK)
+    local real = ns.Prices.Compare
+    ns.Prices.Compare = function(self, entry)
+        if entry.itemID == WOOL then
+            return false, 1852, 1500, 195, "CJ", 0.125, "thin_margin"
+        end
+        return real(self, entry)
+    end
+    local rows = ns.Judge:Verdicts()
+    local wool = rowFor(rows, WOOL)
+    check("[10] a refused thin margin on a reagent -> auction",
+        wool.verdict == "auction", tostring(wool.verdict) .. "/" .. tostring(wool.reason))
+    check("[10] ...\"AH nets 18s 52c - under 2x vendor (30s); reagent, posting anyway\"",
+        wool.reason == "AH nets 18s 52c - under 2x vendor (30s); reagent, posting anyway -> bank alt",
+        tostring(wool.reason))
+end
+
+-- ====================================================================== 11
+-- THE BANK ALT ITSELF. Same rule, no self-mail: the row is auction, and the
+-- "-> bank alt" suffix is a destination fact that must NOT appear on the toon
+-- the item already lives on (QM-029's rule, unchanged by QM-079).
+do
+    reset()
+    buildWorld()
+    local ns = loadFresh(files)
+    ns.Alts:Set("bank", BANK)
+    override("UnitName", function() return BANK, nil end)
+    local rows = ns.Judge:Verdicts()
+    local wool = rowFor(rows, WOOL)
+    check("[11] on the bank alt the refused reagent is still an auction row",
+        wool.verdict == "auction", tostring(wool.verdict) .. "/" .. tostring(wool.reason))
+    check("[11] ...with no \"-> bank alt\" suffix and no destination",
+        wool.reason == "AH 6s 46c for this stack - under the 10s floor; reagent, posting anyway"
+            and wool.to == nil,
+        tostring(wool.reason) .. "/" .. tostring(wool.to))
+    local mage = rowFor(rows, MAGEWEAVE)
+    check("[11] ...and the no-quote reagent reads the same way",
+        mage.verdict == "auction" and mage.reason == "reagent -> AH (no price yet)"
+            and mage.to == nil,
+        tostring(mage.verdict) .. "/" .. tostring(mage.reason) .. "/" .. tostring(mage.to))
 end
 
 out(("== pricesgate.lua :: %d PASS / %d FAIL =="):format(passes, failures))

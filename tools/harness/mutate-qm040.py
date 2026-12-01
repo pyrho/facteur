@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """mutate-qm040.py -- prove the QM-040 checks are not vacuous.
 
+-- anchors: UI/GoldGraph.lua: Scale
+
 QM-040 (gold chart): the y-axis has a MIN | 0 switch in the gold page's header.
 The promises this script breaks on purpose, one at a time:
 
@@ -30,7 +32,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "goldgraph.lua"
 
 GRAPH = os.path.join("UI", "GoldGraph.lua")
@@ -48,6 +50,17 @@ BASE_LABEL = "    S.minFS:SetText(model.floor == 0 and \"0\" or ns.Gold.Coin(mod
 HEIGHTS_MODE = "    local heights, lo, hi, floor, ceiling = GoldGraph.Heights(bars, PLOT_H, MIN_BAR_H, axis)\n"
 
 # (name, file, original, replacement, expected FAIL text, what it breaks)
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   v  base-label-names-the-minimum -- the base label's text moved into
+#      GoldGraph.RowLayout's model (QM-073, notes/thinking/QM-073.md);
+#      S.minFS:SetText(...) is gone.
+#
+#   vi heights-ignore-the-axis -- GoldGraph.Heights was replaced by QM-048's axis maths
+#      and then by QM-073's RowLayout; mutate-goldaxis.py owns the heights.
 MUTANTS = [
     ("i zero-still-floors-at-min", GRAPH,
      ZERO_FLOOR,
@@ -69,16 +82,6 @@ MUTANTS = [
      "    -- MUTANT: the switch stores the mode but never repaints\n",
      "[12] ...redraws in place",
      "the chart only changes on the next tab switch"),
-    ("v base-label-names-the-minimum", GRAPH,
-     BASE_LABEL,
-     "    S.minFS:SetText(ns.Gold.Coin(model.lo, true))   -- MUTANT: same label in both modes\n",
-     "[12] ...the bottom label states the base: 0",
-     "a zero-based axis still reads like a min-based one"),
-    ("vi heights-ignore-the-axis", GRAPH,
-     HEIGHTS_MODE,
-     "    local heights, lo, hi, floor, ceiling = GoldGraph.Heights(bars, PLOT_H, MIN_BAR_H)   -- MUTANT: no mode\n",
-     "[12] zero mode draws the minimum bar off the floor",
-     "the bars keep the min-based heights while the labels say 0"),
 ]
 
 
@@ -118,6 +121,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, rel, old, new, expect, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm040-%02d" % i)
         if os.path.isdir(work):
@@ -128,7 +132,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-34s INVALID  (pattern not found in %s)" % (name, rel))
-            missed.append(name)
+            invalid.append(name)
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -140,7 +144,7 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if named:
@@ -158,14 +162,17 @@ def main():
                       % (name, passes, [l for l in out_text.splitlines() if "RUN error" in l][0][:140]))
             else:
                 print("%-34s SURVIVED (%d PASS) -- %s" % (name, passes, why))
-            missed.append(name)
+            invalid.append(name)
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
         print("not caught: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":

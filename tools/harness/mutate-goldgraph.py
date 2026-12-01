@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+"""
+-- anchors: UI/GoldGraph.lua: Scale
+-- anchors: Logic/Gold.lua: Snapshot
+"""
 """mutate-goldgraph.py -- prove tools/harness/goldgraph.lua is not vacuous (QM-026).
 
 Each mutant copies src/Facteur into scratch/qm-mut/goldgraph-<n>, changes
@@ -20,12 +25,30 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 
 G = r"Logic\Gold.lua"
 U = r"UI\GoldGraph.lua"
 
 # (name, file, original, replacement, what it breaks)
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   M4  total-current-toon-only -- Logic/Gold.lua's ns.Silent(api.GetAllCharacters) read
+#       is gone: QM-067 moved the tracked-purse read onto Facteur's own ledger
+#       (notes/thinking/QM-067.md). mutate-goldledger.py owns that read now.
+#
+#   M14 heights-inverted -- the minH + frac * (plotH - minH) ramp was replaced by
+#       QM-048's dash/pitch geometry (notes/thinking/QM-048.md); mutate-goldaxis.py
+#       owns the axis maths.
+#
+#   M30 ramp-computed-once -- LiveAccent() plus the per-bar colour table became
+#       QM-072's segment ramp (0.26.7 b79a0aa). mutate-goldgraphgeom.py owns it.
+#
+#   M31 one-shade-for-all -- one shade for every bar IS the defect QM-072 removed;
+#       a mutant that restores it would prove the bug, not the fix.
 MUTANTS = [
     # --- the four the card names
     ("M1 no-rate-limit", G,
@@ -42,10 +65,6 @@ MUTANTS = [
      "the series grows without bound"),
     # QM-046 re-pin: the ledger is gone; the total now comes from Syndicator's
     # character list, so "only this toon" means an empty list.
-    ("M4 total-current-toon-only", G,
-     "    local okList, names = ns.Silent(api.GetAllCharacters)\n",
-     "    local okList, names = true, {}   -- MUTANT: only this toon is counted\n",
-     "total sums only the character you are on"),
     # --- sampling
     ("M5 cap-drops-newest", G,
      "table.remove(hist, 1) end\n    info.last = how",
@@ -85,10 +104,6 @@ MUTANTS = [
      "    if ceiling <= floor then ceiling = floor + GoldGraph.FLAT_PAD end\n",
      "",
      "a flat series gets no span and the bars divide by zero"),
-    ("M14 heights-inverted", U,
-     "            out[i] = minH + frac * (plotH - minH)\n",
-     "            out[i] = minH + (1 - frac) * (plotH - minH)   -- MUTANT: richer bars shorter\n",
-     "richer bars are drawn shorter"),
     ("M15 esc-registered", U,
      "    S.frame = f\n    f:SetSize(W, H)\n",
      "    S.frame = f\n    ns.EscClose(\"FacteurGoldGraph\")   -- MUTANT: one ESC closes the graph\n    f:SetSize(W, H)\n",
@@ -128,7 +143,7 @@ MUTANTS = [
      "        if false then\n            ceiling = math.max(hi, target) * (1 + GoldGraph.AXIS_PAD)",
      "the switch changes nothing: the ceiling stays the data maximum"),
     ("M24 toggle-on-line-still-pinned", U,
-     "    if target > 0 and not showScale then pinned = GoldGraph.TargetPinned(target, hi) end",
+     "    if target > 0 and not carryTarget then pinned = GoldGraph.TargetPinned(target, hi) end",
      "    if target > 0 then pinned = GoldGraph.TargetPinned(target, hi) end",
      "the switch scales the axis but the line is still clamped to the top edge"),
     ("M25 off-chart-note-dropped", U,
@@ -155,17 +170,6 @@ MUTANTS = [
     local col, alpha = C.text, steps[GoldGraph.RampStep(index)]   -- MUTANT: the QM-044 white ramp
     local unused_alpha = 1''',
      "the white / grey / accent palette the player complained about is back"),
-    ("M30 ramp-computed-once", U,
-     '''    local accent = LiveAccent()
-    local out = {}''',
-     '''    local accent = GoldGraph.__acc or LiveAccent()
-    GoldGraph.__acc = accent   -- MUTANT: the tints are built once, from the first accent seen
-    local out = {}''',
-     "a theme change never repaints the bars (the ramp is frozen at the first draw)"),
-    ("M31 one-shade-for-all", U,
-     "GoldGraph.RAMP_TINT = { 0.00, 0.20, 0.38, 0.54, 0.68 }",
-     "GoldGraph.RAMP_TINT = { 0.00, 0.00, 0.00, 0.00, 0.00 }   -- MUTANT: every step is the accent",
-     "all five steps collapse into one shade"),
     ("M32 tooltip-stale-after-resort", U,
      "        row.col, row.alpha = GoldGraph.SegColor(i, at[row.name], model.now, model.span)",
      '''        S.tipCache = S.tipCache or {}   -- MUTANT: the chip colour is remembered per sample time
@@ -212,6 +216,8 @@ def main():
         return 2
 
     caught = 0
+    survived = 0
+    invalid = 0
     for i, (name, rel, old, new, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "goldgraph-%02d" % i)
         if os.path.isdir(work):
@@ -222,6 +228,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-30s INVALID  (pattern not found in %s)" % (name, rel))
+            invalid += 1
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -232,6 +239,7 @@ def main():
         fails = [l for l in lines if l.startswith("FAIL")]
         if passes == 0 and not fails:
             print("%-30s SUITE-DID-NOT-RUN  (%s)" % (name, why))
+            invalid += 1
             if out_text.strip():
                 print("   " + out_text.strip().splitlines()[-1][:200])
             continue
@@ -239,12 +247,14 @@ def main():
             caught += 1
             print("%-30s CAUGHT  %2d FAIL  first: %s" % (name, len(fails), fails[0][:130]))
         else:
+            survived += 1
             print("%-30s SURVIVED (%d PASS) -- %s" % (name, passes, why))
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
-    return 0 if caught == len(MUTANTS) else 1
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, survived, invalid, len(MUTANTS)))
+    return 0 if (survived == 0 and invalid == 0) else 1
 
 
 if __name__ == "__main__":

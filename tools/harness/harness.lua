@@ -304,15 +304,25 @@ local function StubItemInfoInstant(id)
     return id, "x", "x", it.equip or "", "icon", it.classID, it.sub
 end
 
--- QM-054: the client answers WEARABILITY per item, and the argument is a plain
--- itemID -- Blizzard's own shipped code calls C_Item.IsUsableItem(itemID) and
--- C_Item.IsEquippableItem(itemID) (Blizzard_UIPanels_Game/Camelot/
--- PaperDollFrame.lua:1820,1845), not an ItemInfo table. A fixture opts out with
--- `usable = false` / `equippable = false`; everything else answers yes so the
--- worlds that predate this card keep their verdicts. A stub that answered true
--- for every item would certify the very bug QM-054 fixes.
-local function StubWearable(id, field)
-    local it = ITEMS[tonumber(id)]
+-- QM-054: the client answers WEARABILITY per item -- but QM-077 proved the
+-- ARGUMENT matters. The client's index types the parameter as `itemInfo:
+-- ItemInfo` (a link or an ItemInfo table), and a bare itemID is what shipped and
+-- came back false for a hunter's bow. So this stub models the CONTRACT, not the
+-- name: a bare number answers FALSE, a link or the ItemInfo table answers the
+-- fixture's own value. A production call that passes an id therefore fails the
+-- suite here instead of in the player's bag.
+local function StubArgID(arg)
+    if type(arg) == "number" then return arg, "id" end
+    if type(arg) == "string" then return tonumber(arg:match("item:(%d+)")), "link" end
+    if type(arg) == "table" then return tonumber(arg.itemID), "table" end
+    return nil, nil
+end
+
+local function StubWearable(arg, field)
+    local id, shape = StubArgID(arg)
+    if not id then return nil end
+    if shape == "id" then return false end       -- QM-077: the shape the client ignores
+    local it = ITEMS[id]
     if not it then return true end
     return it[field] ~= false
 end
@@ -333,6 +343,11 @@ function _G.GetInventoryItemLink(unit, id) return nil end   -- everything empty
 
 function _G.UnitName(unit) return "Nocturne", nil end
 function _G.UnitClass(unit) return "Hunter", "HUNTER", 3 end
+-- QM-077: the player's own level -- Judge compares an item's itemMinLevel with
+-- it ("requires level 45"). The real client always has it; its absence here was
+-- a stub omission that made every suite count a phantom missing API the moment
+-- a gear row was judged.
+function _G.UnitLevel(unit) return 40 end
 _G.print = function(...)
     local parts = {}
     for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
@@ -373,14 +388,92 @@ _G.LedgerGoblinDB = {
 local ns = {}
 local failures = 0
 
-local function loadAll(files)
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
+-- ------------------------------------------------- QM-085: one load funnel
+-- QM-080 shipped a Logic/Credits.lua that threw while it was being LOADED: the
+-- module simply was not there, the suite said `type=nil` three hundred lines
+-- later, and countall.sh stayed green (a run that dies prints 0 PASS and
+-- 0 FAIL). Every loader in tools/harness goes through LoadFile() now:
+--   * a file that throws is named ONCE: `LOAD error: <file>: <why>`
+--   * the remaining files still load, so the rest of the suite still reports
+--   * LOAD_FAIL_COUNT marks the run failed -- run.js exits non-zero, and
+--     countall.sh counts the line as a failure, so TOTAL cannot be green while
+--     a module silently failed to load.
+LOAD_FAILS = _G.LOAD_FAILS or {}
+_G.LOAD_FAILS = LOAD_FAILS
+LOAD_FAIL_COUNT = _G.LOAD_FAIL_COUNT or 0
+_G.LOAD_FAIL_COUNT = LOAD_FAIL_COUNT
+
+--- QM-086: `--trace-load` (run.js) or `LOAD=<file>` (load-one debugging) sets
+--- this before the suites run. One line per file -- what it set, or why it was
+--- refused -- so a funnel that hands a module nowhere is visible in the log
+--- instead of three hundred lines later as `type=nil`.
+TRACE_LOAD = (_G.TRACE_LOAD == true)
+
+local function LoadFail(fileName, err)
+    if LOAD_FAILS[fileName] then return false end    -- once per file, by name
+    local msg = ("LOAD error: %s: %s"):format(fileName, tostring(err))
+    LOAD_FAILS[fileName] = msg
+    LOAD_FAIL_COUNT = LOAD_FAIL_COUNT + 1
+    _G.LOAD_FAIL_COUNT = LOAD_FAIL_COUNT
+    print(msg)
+    return false
+end
+
+--- Compile and run one addon file into `ns`; true when it loaded AND defined a
+--- module. A throw is reported by name and loading continues (never a silently
+--- missing module). QM-086: a file that is handed in, compiles, runs and leaves
+--- `ns` untouched is a THIRD way to be broken -- it used to be the silent one.
+--- Every file whose job is `ns.X = ...` must move `ns`, or it says so here.
+local RELOADED = setmetatable({}, { __mode = "k" })   -- ns -> { [file] = true }
+
+function _G.LoadFile(file, ns)
+    local name = (type(file) == "table" and tostring(file.name)) or tostring(file)
+    if type(file) ~= "table" or type(file.code) ~= "string" then
+        return LoadFail(name, "no source handed to the funnel (file.code is not a string)")
     end
-    print(("loaded %d files"):format(#files))
+    local before = {}
+    local seen = nil
+    if type(ns) == "table" then
+        for k in pairs(ns) do before[k] = true end
+        seen = RELOADED[ns]
+    end
+    local chunk, err = load(file.code, "@" .. name)
+    if not chunk then return LoadFail(name, "SYNTAX " .. tostring(err)) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then return LoadFail(name, e) end
+    local set = {}
+    for k in pairs(ns or {}) do if not before[k] then set[#set + 1] = k end end
+    table.sort(set)
+    -- A file that only EXTENDS an existing module (no new key) says so in its
+    -- source: `-- harness: no-module`. Everything else must register something,
+    -- unless this exact file already registered it into this same `ns`.
+    local allowed = file.code:find("harness:%s*no%-module") ~= nil
+        or (seen ~= nil and seen[name] == true)
+    if #set == 0 and not allowed then
+        return LoadFail(name, "loaded but defined no module (ns unchanged)")
+    end
+    if type(ns) == "table" then
+        seen = seen or {}
+        seen[name] = true
+        RELOADED[ns] = seen
+    end
+    if TRACE_LOAD then
+        local shown = {}
+        for _, k in ipairs(set) do shown[#shown + 1] = "ns." .. k .. "=" .. type(ns[k]) end
+        print(("loaded %s -> %s"):format(name,
+            #shown > 0 and table.concat(shown, " ") or "(no new key; already registered)"))
+    end
+    return true
+end
+
+local LoadFile = _G.LoadFile
+
+local function loadAll(files)
+    for _, f in ipairs(files) do LoadFile(f, ns) end
+    if LOAD_FAIL_COUNT > 0 then
+        error(("RUN error: %d file(s) failed to load"):format(LOAD_FAIL_COUNT))
+    end
+    print(("loaded %d files, 0 load failure(s)"):format(#files))
 end
 
 local function check(name, cond, detail)
@@ -489,23 +582,29 @@ local function run(files)
     -- QM-041: the reason now names the sources QM asks ("No AH price yet (CJ -,
     -- Auctionator -)"). The verdict and the empty destination are the rule; the
     -- exact new wording is pinned once below, so a wording drift still fails.
+    -- QM-079: a reagent is never parked in Look any more. The player's rule is
+    -- "always send regents to the AH", so an unpriced material is an AH row
+    -- addressed to the bank alt whose reason says it has no price yet -- and it
+    -- is still never routed to a profession toon.
     local function soldNoPrice(name)
         local row = v(name)
         local reason = type(row.reason) == "string" and row.reason or ""
-        return row.verdict == "look" and reason:find("^No AH price yet") ~= nil and row.to == nil,
+        return row.verdict == "auction"
+            and reason:find("reagent -> AH (no price yet)", 1, true) ~= nil
+            and row.to == "Coppergate",
             tostring(row.verdict) .. "/" .. tostring(row.reason) .. "/" .. tostring(row.to)
     end
     local okAll, detailAll = soldNoPrice("Light Leather")
-    check("leather is not routed to a profession toon (no AH price -> look)", okAll, detailAll)
-    check("QM-041: the no-price reason names both sources it asked",
-        v("Light Leather").reason == "No AH price yet (CJ -, Auctionator -)",
+    check("leather is not routed to a profession toon (no AH price -> AH, reagent rule)", okAll, detailAll)
+    check("QM-079: the no-price reagent sentence is the route, not a source list",
+        v("Light Leather").reason == "reagent -> AH (no price yet) -> bank alt",
         tostring(v("Light Leather").reason))
     local okOre, detailOre = soldNoPrice("Copper Ore")
-    check("ore is not routed to a profession toon (no AH price -> look)", okOre, detailOre)
+    check("ore is not routed to a profession toon (no AH price -> AH, reagent rule)", okOre, detailOre)
     local okHerb, detailHerb = soldNoPrice("Silverleaf")
-    check("herb is not routed to a profession toon (no AH price -> look)", okHerb, detailHerb)
+    check("herb is not routed to a profession toon (no AH price -> AH, reagent rule)", okHerb, detailHerb)
     local okCloth, detailCloth = soldNoPrice("Linen Cloth")
-    check("cloth is not parked on the bank alt (no AH price -> look)", okCloth, detailCloth)
+    check("cloth is not routed to a profession toon (no AH price -> AH, reagent rule)", okCloth, detailCloth)
     check("wearable BoE into empty slot = upgrade", v("Green Mail Vest").verdict == "keep",
         v("Green Mail Vest").verdict .. "/" .. tostring(v("Green Mail Vest").reason))
     -- QM-016: bound and not an upgrade (a plate chest on a hunter) is vendor
@@ -590,9 +689,10 @@ local function run(files)
     for _, row in ipairs(ns.Judge:Verdicts()) do seen[row.entry.name] = row end
     -- QM-023: there is no profession destination to redirect, so the rule that
     -- must hold is the general one -- nothing is ever mailed to the toon you
-    -- are on, and a material does not become a mail at all.
-    check("never routes the toon you are on (materials are not mailed)",
-        seen["Copper Ore"].verdict == "look" and seen["Copper Ore"].to == nil,
+    -- are on. QM-079: a material is an AH row now, and when the bank IS this
+    -- toon it stays local (auction, no destination) instead of being mailed.
+    check("never routes the toon you are on (a material is never mailed to self)",
+        seen["Copper Ore"].verdict == "auction" and seen["Copper Ore"].to == nil,
         tostring(seen["Copper Ore"].verdict) .. "/" .. tostring(seen["Copper Ore"].to))
     ns.Alts:Set("bank", "Coppergate")
 
@@ -684,9 +784,9 @@ local function run(files)
     local bareCloth, bareReason, bareTo = ns.Judge:Verdict(entryFor(2589))
     -- QM-041: with no Auctionator there is no fallback price, and the reason
     -- says which two sources were asked.
-    check("cloth with no price -> look 'No AH price yet (CJ -, Auctionator -)', never her",
-        bareCloth == "look" and bareTo == nil
-        and bareReason == "No AH price yet (CJ -, Auctionator -)",
+    check("cloth with no price -> AH 'reagent -> AH (no price yet)', never a tailor",
+        bareCloth == "auction" and bareTo == "Coppergate"
+        and bareReason == "reagent -> AH (no price yet) -> bank alt",
         tostring(bareCloth) .. "/" .. tostring(bareTo) .. "/" .. tostring(bareReason))
 
     -- QM-031: the client-side profession fill is DELETED, not merely unused.
@@ -730,6 +830,33 @@ local function run(files)
 
     print(("\n%d failure(s)"):format(failures))
     if failures > 0 then error("harness failures: " .. failures) end
+end
+
+--- QM-088: every section header opens FOLDED except LOOK, so a suite that needs
+--- the whole list on screen must do what the player does -- click each folded
+--- header. The fold state is read from the window's own layout record and the
+--- click goes through the header's OnClick script (the pooled widget the player
+--- presses), never through a fold API the client does not have. Returns how many
+--- headers it opened (0 when nothing was folded).
+function _G.OpenEverySection(ns)
+    local info = (ns and ns.Main and ns.Main.LayoutInfo and ns.Main.LayoutInfo()) or nil
+    local folded = {}
+    for _, s in ipairs((info and info.sections) or {}) do
+        if s.collapsed then folded[s.key] = true end
+    end
+    local content = rawget(_G, "FacteurScrollContent")
+    local list = {}
+    for i, kid in ipairs((content and rawget(content, "__children")) or {}) do list[i] = kid end
+    local clicked = 0
+    for _, kid in ipairs(list) do
+        local key = rawget(kid, "__key")
+        if key and folded[key] and rawget(kid, "__shown")
+            and type(kid.__scripts) == "table" and type(kid.__scripts.OnClick) == "function" then
+            kid.__scripts.OnClick(kid)
+            clicked = clicked + 1
+        end
+    end
+    return clicked
 end
 
 _G.RUN = run

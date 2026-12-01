@@ -38,14 +38,20 @@ local function hasText(w, needle)
     return nil
 end
 
+-- QM-086: the one load funnel (harness.lua's LoadFile), so a file that throws
+-- or that loads and defines nothing is named and fails the run. The fallback
+-- keeps the same contract for a suite run without harness.lua.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function run(files)
     local ns = {}
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then print("SYNTAX " .. f.name .. ": " .. tostring(err)) return end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then print("LOAD FAILED " .. f.name .. ": " .. tostring(e)) return end
-    end
+    for _, f in ipairs(files) do LoadFile(f, ns) end
     check("addon loads", type(ns.Gold) == "table" and type(ns.Settings) == "table",
         tostring(type(ns.Gold)))
 

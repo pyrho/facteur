@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """mutate-upgrade-pawn.py -- prove the QM-055 checks are not vacuous.
 
+-- anchors: Logic/Judge.lua: Judge:Upgrade
+
 QM-055 promises Pawn's answer wins when it has one, and five ways that can
 regress, one mutant each:
 
@@ -34,7 +36,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "upgrade_pawn.lua"
 
 JUDGE = os.path.join("Logic", "Judge.lua")

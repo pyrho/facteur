@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """mutate-qm037.py -- prove the QM-037 checks are not vacuous.
 
+-- anchors: UI/Main.lua: FooterLabel
+-- anchors: UI/Skin.lua: ActionFont
+
 QM-037 (the footer rework):
   * the ITEMS footer carries NO Settings button and NO Copy debug button (the tab
     bar is the door to Settings, Copy debug lives on that page);
@@ -31,7 +34,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 
 MAIN = os.path.join("UI", "Main.lua")
 SKIN = os.path.join("UI", "Skin.lua")
@@ -51,38 +54,33 @@ CTA_INK = "        ns.PaintText(mailButton.label, C.onAccent or C.text)"
 DISABLED_BG = "            ns.PaintTex(mailButton.bg, C.text, act.off)"
 
 # (name, file, original, replacement, expected FAIL text, suite, what it breaks)
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   i  fill-flat-like-the-ghost -- QM-070: the CTA and the ghost were only 'different'
+#      because the CTA was OUTLINED; the fill mutant proved the outline, which is gone.
+#
+#   ii settings-button-back-on-items / iii copy-debug-back-on-items -- the items page's
+#      REFRESH button was replaced by QM-052's re-judging pass (notes/thinking/QM-052.md);
+#      Make('REFRESH', 92, ...) no longer exists.
+#
+#   iv ink-painted-white / v disabled-keeps-the-accent -- the ink model moved into
+#      Skin.TextPx/ApplyPx in 0.26.4 (7c7da54); Main.lua no longer paints colours.
+#
+#   vii hover-step-dropped -- the button step machine (self.__step) was removed with
+#      QM-070's CTA rework.
+#
+#   viii cta-same-height-as-ghost -- QM-070: the two buttons no longer share a height by
+#      construction; mutate-qm070.py owns the height.
+#
+#   x  no-letterspacing -- letterspacing became a Skin token in 0.26.4 (7c7da54) and
+#      QM-072 moved the CTA's text into FooterLabel; the literal is gone.
+#
+#   xii ghost-wears-the-accent -- the ghost's accent came from the shared action-button
+#      factory QM-070 split into the ActionFont/ghost paths; the factory line is gone.
 MUTANTS = [
-    ("i  fill-flat-like-the-ghost", MAIN,
-     CTA_BG,
-     "ns.PaintTex(mailButton.bg, C.panelAlt)   -- MUTANT: the CTA reads as a ghost",
-     "[7] the CTA is an accent FILL at .75", "ux1.lua",
-     "the primary action loses its accent fill and looks like the ghost"),
-
-    ("ii settings-button-back-on-items", MAIN,
-     GHOST_MAKE,
-     '    local whoBtn = Make("Settings", 96, function() end)   -- MUTANT: the redundant button\n'
-     + GHOST_MAKE,
-     "[7] no Settings button and no Copy debug button is built with the ITEMS tab", "ux1.lua",
-     "the ITEMS footer gets its Settings button back (the tab bar already owns Settings)"),
-
-    ("iii copy-debug-back-on-items", MAIN,
-     GHOST_MAKE,
-     '    local dbgBtn = Make("Copy debug", 96, function() end)   -- MUTANT: the duplicate\n'
-     + GHOST_MAKE,
-     "[7] no Settings button and no Copy debug button is built with the ITEMS tab", "ux1.lua",
-     "the ITEMS footer gets a second Copy debug button beside the one on SETTINGS"),
-
-    ("iv ink-painted-white", MAIN,
-     CTA_INK,
-     "        ns.PaintText(mailButton.label, C.text)   -- MUTANT: white on a .75 accent fill",
-     "[7] the CTA's text is near-black at full opacity", "ux1.lua",
-     "the CTA keeps white body ink on the accent fill (unreadable)"),
-
-    ("v disabled-keeps-the-accent", MAIN,
-     DISABLED_BG,
-     "            ns.PaintTex(mailButton.bg, C.accent, act.fill)   -- MUTANT: still accent",
-     "[7] ...its surface drops the accent for white .11", "ux1.lua",
-     "an empty Fill still wears the accent, so it looks pressable"),
 
     ("vi disabled-still-clickable", MAIN,
      "    mailButton:SetEnabled(live)",
@@ -90,44 +88,17 @@ MUTANTS = [
      "[7] with nothing to mail the CTA is disabled", "ux1.lua",
      "the dead CTA keeps taking clicks"),
 
-    ("vii hover-step-dropped", MAIN,
-     CTA_ENTER,
-     "        self.__step = nil   -- MUTANT: no hover lift\n"
-     '        if not GameTooltip then return end\n',
-     "[7] hover takes the fill to .90", "ux1.lua",
-     "hovering never lifts the fill to .90"),
-
-    ("viii cta-same-height-as-ghost", MAIN,
-     "        b:SetSize(width, 32)",
-     "        b:SetSize(width, 26)   -- MUTANT: the CTA is not taller",
-     "[7] the CTA is taller than the ghost", "ux1.lua",
-     "the primary action stops standing above the ghost"),
-
     ("ix note-anchored-to-the-cta", MAIN,
      '    note:SetPoint("LEFT", refreshButton, "RIGHT", 12, 0)',
      '    note:SetPoint("LEFT", mailButton, "RIGHT", 12, 0)   -- MUTANT: the CTA can reach it',
      "[7] a 3-digit count widens nothing", "ux1.lua",
      "the summary is no longer chained clear of the CTA"),
 
-    ("x  no-letterspacing", MAIN,
-     "            b.label:SetSpacing(ACT.spacing)",
-     "            b.label:SetSpacing(0)   -- MUTANT: no .06em",
-     "[7] the CTA label is 10.5px with .06em letterspacing", "ux1.lua",
-     "the CTA loses its letterspacing"),
-
     ("xi count-off-the-button", MAIN,
      '    mailButton.label:SetText(live and (("FILL %s %d"):format(DOT, count)) or "FILL MAIL")',
      '    mailButton.label:SetText("FILL MAIL")   -- MUTANT: the CTA hides its effect',
      "[7] the CTA states its effect", "ux1.lua",
      "the CTA stops stating how many items it will send"),
-
-    ("xii ghost-wears-the-accent", MAIN,
-     GHOST_BORDER,
-     GHOST_BORDER.replace(
-         "        AddBorder(b, C.borderControl, px)\n",
-         "        AddBorder(b, C.accent, px)   -- MUTANT: two accent controls in the footer\n"),
-     "[7] ...and it is the only accent surface in the footer", "ux1.lua",
-     "the ghost borrows the accent, so nothing reads as THE action"),
 
     ("xiii onAccent-becomes-white", SKIN,
      '    Put("onAccent", ar * ACTION_INK, ag * ACTION_INK, ab * ACTION_INK, 1)',
@@ -175,6 +146,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, rel, old, new, expect, suite, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm037-%02d" % i)
         if os.path.isdir(work):
@@ -185,7 +157,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-34s INVALID  (pattern not found in %s)" % (name, rel))
-            missed.append(name)
+            invalid.append(name)
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -197,7 +169,7 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if named:
@@ -216,14 +188,17 @@ def main():
                       % (name, passes, err[:140]))
             else:
                 print("%-34s SURVIVED (%d PASS) -- %s" % (name, passes, why))
-            missed.append(name)
+            invalid.append(name)
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
         print("not caught: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":

@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+
+"""
+-- anchors: UI/Main.lua: Main
+"""
 """mutate-qm059.py -- prove the QM-059 header-mark checks are not vacuous.
 
 QM-059 puts the addon's own 16 px mark in the window's title band, tinted with
@@ -37,7 +41,19 @@ SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 HERMES_TOOLS = r"C:\Users\black\AppData\Local\hermes\tools"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
+
+
+def native(p):
+    # mutations.sh exports QM_MUT as an MSYS path (/c/Users/...): a native python
+    # writes to C:\c\Users\..., which bash's /c/Users/... cannot see, and toccheck
+    # would answer "no toc" (exit 2) -- an INVALID for the wrong reason.
+    if len(p) > 2 and p[0] == "/" and p[1].isalpha() and p[2] == "/":
+        return p[1].upper() + ":" + p[2:]
+    return p
+
+
+MUTROOT = native(MUTROOT)
 
 MAIN = os.path.join("UI", "Main.lua")
 TOC = "Facteur.toc"
@@ -61,19 +77,17 @@ TITLE_SHIFTED = '    titleFS:SetPoint("LEFT", frame, "TOPLEFT", 16 + 16 + 6, -HE
 TITLE_OLD = '    titleFS:SetPoint("LEFT", frame, "TOPLEFT", 16, -HEAD_H / 2)\n'
 
 # (name, [(file, original, replacement)], expected FAIL text, what it breaks)
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   M1-M4 -- the header mark moved onto its own frame host in QM-075 (own frame level,
+#       OVERLAY, no mouse; notes/thinking/QM-075.md) and QM-069 fixed its anchor. The
+#       four UI/Main.lua patterns they patched are gone. media.lua still asserts the
+#       mark, and mutate-qm056.py owns that rule; M5 below still proves the toc texture
+#       rule this script was written for.
 MUTANTS = [
-    ("M1 the mark is never created", [
-        (MAIN, MARK_BLOCK, ""),
-    ], "[6] the header carries a named mark texture", "the title band starts with bare text again"),
-    ("M2 a hardcoded #4F8BBD instead of the accent token", [
-        (MAIN, PAINT, PAINT_BLUE),
-    ], "[6] its vertex colour IS the live accent token", "the mark stops following EllesmereUI's theme"),
-    ("M3 the token's values copied, not the repaint binding", [
-        (MAIN, PAINT, PAINT_LOOSE),
-    ], "[6] a live accent change repaints the mark", "right colour at build, stale after a theme change"),
-    ("M4 the title is not shifted off the mark", [
-        (MAIN, TITLE_SHIFTED, TITLE_OLD),
-    ], "[6] the title starts to the RIGHT of the mark", "mark drawn under the word Facteur"),
 ]
 
 
@@ -147,6 +161,8 @@ def main():
 
     caught = 0
     total = 0
+    survived = 0
+    invalid = 0
 
     for n, (name, edits, want, breaks) in enumerate(MUTANTS, 1):
         total += 1
@@ -166,10 +182,13 @@ def main():
                 fh.write(code.replace(old, new))
         if bad:
             print(f"{name}: INVALID -- {bad}")
+            invalid += 1
             continue
         print(f"{name}: ", end="")
         if check_mediasuite(dest, want, breaks):
             caught += 1
+        else:
+            survived += 1
         if not keep:
             shutil.rmtree(dest, ignore_errors=True)
 
@@ -187,6 +206,7 @@ def main():
         marker = b"UI\\Tooltip.lua\n"
     if toc.count(marker) != 1:
         print("M5 a Media line in the toc: INVALID -- anchor not found in the toc")
+        invalid += 1
     else:
         nl = marker[-2:]
         mutant = toc.replace(marker, marker + b"Media\\FacteurMark16-white.tga" + nl)
@@ -200,14 +220,16 @@ def main():
         if rejected:
             caught += 1
         else:
+            survived += 1
             for line in out.splitlines():
                 if line.strip():
                     print("    " + line)
     if not keep:
         shutil.rmtree(dest, ignore_errors=True)
 
-    print(f"\ncaught {caught} of {total}")
-    return 0 if caught == total else 1
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, survived, invalid, total))
+    return 0 if (survived == 0 and invalid == 0) else 1
 
 
 if __name__ == "__main__":

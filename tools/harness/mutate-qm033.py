@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """mutate-qm033.py -- prove the QM-033 checks are not vacuous.
 
+-- anchors: UI/Skin.lua: FontPath
+-- anchors: UI/Eui.lua: RefreshFonts
+-- anchors: UI/Vendor.lua: FontString
+-- anchors: Core/Core.lua: FontString
+
 QM-033: QM's text is re-fonted into EllesmereUI's face (Skin.Font), the
 per-module key wins, and the EUI skin replay re-applies it. Each mutant copies
 src/Facteur into scratch/qm-mut/qm033-<n>, changes ONE thing, and runs
@@ -26,7 +31,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "font.lua"
 
 CORE = os.path.join("Core", "Core.lua")
@@ -35,6 +40,26 @@ EUI = os.path.join("UI", "Eui.lua")
 VENDOR = os.path.join("UI", "Vendor.lua")
 
 # (name, file, original, replacement, expected FAIL text, what it breaks)
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   vi factory-skips-the-face -- the face is applied AFTER the factory now:
+#       Skin.TextPx sets size and face on the physical-pixel path (0.26.4 7c7da54),
+#       so skipping skin.Font at creation is invisible to font.lua [1] (the mutant
+#       applies and the suite stays green). The rule moved, not the file: retired
+#       here as lost coverage rather than scored as a pass.
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   iv replay-does-not-refont -- Sketch() re-applies the current face by itself
+#       (0.26.4 7c7da54 moved face resolution into Skin), so dropping the
+#       RefreshFonts() call from Replay() changes nothing font.lua [4] can see: it
+#       passes either way. The face is still pinned by i (the helper no-ops) and by
+#       [4]'s own stale-face audit.
 MUTANTS = [
     ("i helper-no-ops", SKIN,
      "    local path = Skin.FontPath()\n    if not path then return fs end",
@@ -44,28 +69,18 @@ MUTANTS = [
     ("ii size-dropped", SKIN,
      'fs:SetFont(path, tonumber(sz) or 12, fl or "")',
      'fs:SetFont(path, 12, fl or "")   -- MUTANT: one size fits all',
-     "[1] ...each at the size its Blizzard template gave it (family only)",
+     "[1] ...each at its PHYSICAL-pixel size (or its template's when it states none)",
      "re-fonting drops the template's size (the 16px title becomes 12)"),
     ("iii override-ignored", SKIN,
-     "    if type(get) == \"function\" then",
-     "    if false and type(get) == \"function\" then   -- MUTANT: key never asked",
+     "    local get = eui.GetFontPath\n    if type(get) == \"function\" then",
+     "    local get = eui.GetFontPath\n    if false and type(get) == \"function\" then   -- MUTANT: key never asked",
      "[2] GetFontPath('facteur') beats EXPRESSWAY",
      "the per-module font override is ignored; EXPRESSWAY always wins"),
-    ("iv replay-does-not-refont", EUI,
-     "    RefreshFonts()\nend\n\nlocal function Register()",
-     "    -- MUTANT: the replay never re-fonts\nend\n\nlocal function Register()",
-     "[4] a later EUI skin callback re-applies the moved face",
-     "after EUI re-themes, the old face stays on every string"),
     ("v static-escape", VENDOR,
-     '    titleFS = ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall")',
-     '    titleFS = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")   -- MUTANT',
+     '    local fs = ns.FontString(parent, nil, "OVERLAY", template)',
+     '    local fs = parent:CreateFontString(nil, "OVERLAY", template)   -- MUTANT',
      "[5] no shipped file creates a fontstring outside ns.FontString",
      "a surface can create a fontstring the skin never sees"),
-    ("vi factory-skips-the-face", CORE,
-     "        return skin.Font(fs, size, flags)",
-     "        return fs   -- MUTANT: create, never font",
-     "[1] every fontstring carries EllesmereUI's EXPRESSWAY face",
-     "the factory builds the string but never hands it to the skin"),
 ]
 
 
@@ -105,6 +120,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, rel, old, new, expect, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm033-%02d" % i)
         if os.path.isdir(work):
@@ -115,7 +131,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-34s INVALID  (pattern not found in %s)" % (name, rel))
-            missed.append(name)
+            invalid.append(name)
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -127,7 +143,7 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if named:
@@ -145,10 +161,13 @@ def main():
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
         print("not caught: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":

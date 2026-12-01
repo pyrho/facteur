@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""mutate-pricesgate.py -- prove the QM-053 checks are not vacuous.
+"""mutate-pricesgate.py -- prove the pricesgate checks are not vacuous.
 
-QM-053 has two promises, and four ways they can regress, one mutant each:
+-- anchors: Logic/Judge.lua: Judge:Verdict, Judge.RefusalText
 
-  M1  the refusal falls back to the old hard-coded "No AH price yet" line even
-      though Compare named the gate (D1 undone at the row)
-  M2  the vendor ratio is re-applied to trade goods (D2 undone in Prices)
-  M3  MIN_NET is ignored, so every priced item is "worth the AH" (the floor
-      stops holding, for mats and for the non-trade-good control alike)
-  M4  thin_margin and under_floor are collapsed into ONE sentence (the gate
-      that refused stops being distinguishable)
+Two cards own this suite. QM-053 promised that a refusal names the REAL gate
+(and that a material is not gated by a vendor comparison it never reaches);
+QM-079 promised that a reagent ALWAYS routes to the auction house, with any
+refused quote kept as a warning in the reason. One mutant per way each promise
+can regress:
+
+  M1  (a) a refused quote parks the reagent in `look` again
+  M2      the 2x vendor rule is re-applied to trade goods (D2 undone in Prices)
+  M3      MIN_NET is ignored, so every priced item is "worth the AH"
+  M4      thin_margin and under_floor are collapsed into ONE sentence
+  M5  (b) an unquoted reagent parks in `look` again
+  M6  (c) the AH route bypasses a keep minimum (the floor loses)
+  M7  (d) a refused reagent is vendored because the vendor pays more
+  M8  (e) the "reagent, posting anyway" clause is dropped from the reason
+  M9  (f) EVERYTHING is treated as a reagent (the potion is swept in)
 
 Each mutant copies src/Facteur into scratch/qm-mut/pricesgate-<n>, changes ONE
 thing, and runs pricesgate.lua (the suite that owns the promise). A mutant
@@ -31,7 +39,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "pricesgate.lua"
 
 PRICES = os.path.join("Data", "Prices.lua")
@@ -39,22 +47,25 @@ JUDGE = os.path.join("Logic", "Judge.lua")
 
 # (name, file, original, replacement, expected FAIL text, what it breaks)
 MUTANTS = [
-    ("M1 the refusal says 'No AH price yet' again", JUDGE,
-     '        local refused = ahWhy and Judge.RefusalText(ahWhy, ahNet, ahVendor)\n'
-     '        if refused then return "look", refused, nil, hint end\n',
-     '        local refused = nil   -- MUTANT M1: blame the price anyway\n',
-     "[1] ...the reason names the floor and the number it saw (D1)",
-     "a refused price is reported as a missing price (the reported bug)"),
+    ("M1 (a) a refused reagent is parked in look again", JUDGE,
+     '        if refused then\n'
+     '            return AuctionVerdict(refused .. "; reagent, posting anyway", hint)\n'
+     '        end\n',
+     '        if refused then\n'
+     '            return "look", refused, nil, hint   -- MUTANT M1: the pile is back\n'
+     '        end\n',
+     "[1] Wool Cloth 4x @1s 70c: net 6s 46c under the floor -> STILL auction",
+     "QM-079 undone: a refused reagent sits in Look forever"),
     ("M2 the 2x vendor rule is re-applied to trade goods", PRICES,
      '    if not tradeGood and vendor > 0 and net < vendor * VENDOR_RATIO then\n',
      '    if vendor > 0 and net < vendor * VENDOR_RATIO then   -- MUTANT M2: mats again\n',
-     "[1] Silk Cloth 10x @1s 95c, vendor 1s 50c: net 18s 52c -> auction (D2)",
+     "[1] ...the value sentence, then where it goes",
      "a material is gated by a vendor comparison Judge never uses for it"),
     ("M3 MIN_NET ignored", PRICES,
      '    if net < MIN_NET then return false, net, vendor, unit, source, ageDays, "under_floor" end\n',
      '    if false then return false, net, vendor, unit, source, ageDays, "under_floor" end   -- MUTANT M3\n',
-     "[1] Wool Cloth 4x @1s 70c: net 6s 46c -> look, under the floor (MIN_NET holds)",
-     "the 10s floor stops holding: 6s 46c of mats ride the AH"),
+     "[1] ...the reason names the floor, the number AND the override",
+     "the 10s floor stops holding: 6s 46c of mats ride the AH as a priced row"),
     ("M4 thin_margin and under_floor share one sentence", JUDGE,
      '        return ("AH nets %s - under %dx vendor (%s)"):format(Money(net), ratio,\n'
      '            ShortMoney(vendor * ratio))\n',
@@ -62,6 +73,32 @@ MUTANTS = [
      '            ShortMoney(floor))\n',
      "[4] RefusalText(thin_margin) = \"AH nets 18s 52c - under 2x vendor (30s)\"",
      "the row cannot say which gate refused it"),
+    ("M5 (b) an unquoted reagent is parked in look again", JUDGE,
+     '        return AuctionVerdict("reagent -> AH (no price yet)", hint)\n',
+     '        return "look", "No AH price yet", nil, hint   -- MUTANT M5\n',
+     "[1] Mageweave Cloth 1x, no quote -> auction",
+     "QM-079 undone for the no-quote half: an unpriced reagent sits in Look"),
+    ("M6 (c) the AH route bypasses a keep minimum", JUDGE,
+     '        local floor = id and floors and tonumber(floors[id]) or nil\n',
+     '        local floor = id and floors and tonumber(floors[id]) or nil\n'
+     '        if row.verdict == "auction" then floor = nil end   -- MUTANT M6: route beats floor\n',
+     "[8] a reagent with a keep minimum -> keep, not auction",
+     "the floor stops outranking the AH route: a floored reagent is mailed"),
+    ("M7 (d) a refused reagent is vendored for the vendor's copper", JUDGE,
+     '        if vendor > 0 and not tradeGood then\n',
+     '        if vendor > 0 then   -- MUTANT M7: the vendor takes the reagent\n',
+     "[1] Wool Cloth 4x @1s 70c: net 6s 46c under the floor -> STILL auction",
+     "a reagent worth less on the AH is sold to the vendor instead"),
+    ("M8 (e) the override clause is dropped from the reason", JUDGE,
+     'return AuctionVerdict(refused .. "; reagent, posting anyway", hint)',
+     'return AuctionVerdict(refused, hint)   -- MUTANT M8: the row hides the override',
+     "[1] ...the reason names the floor, the number AND the override",
+     "the row reads as the floor being silently dropped"),
+    ("M9 (f) every item is treated as a reagent", JUDGE,
+     '    local tradeGood = entry.classID == Professions.TRADE_GOODS\n',
+     '    local tradeGood = true   -- MUTANT M9: the rule eats the whole bag\n',
+     "[7] Healing Potion, quote refused by the floor -> vendor, not auction",
+     "the new rule is not 'reagents only': a consumable rides the AH too"),
 ]
 
 
@@ -112,11 +149,13 @@ def main():
         text = res.stdout + res.stderr
         passes = sum(1 for l in text.splitlines() if l.startswith("PASS"))
         fails = sum(1 for l in text.splitlines() if l.startswith("FAIL"))
-        if "RUN error" in text or (passes == 0 and fails == 0):
+        if passes == 0 and fails == 0:
             verdict = "SUITE-DID-NOT-RUN"
         elif any(l.startswith("FAIL") and want in l for l in text.splitlines()):
             verdict = "CAUGHT"
             caught += 1
+        elif "RUN error" in text:
+            verdict = "RUN-ERROR"
         else:
             verdict = "SURVIVED"
         print(f"M{n} {name}: {verdict} ({passes} PASS / {fails} FAIL) -- {breaks}")

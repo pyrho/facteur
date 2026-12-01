@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+
+"""
+-- anchors: UI/Minimap.lua: Minimap
+"""
 """mutate-qm056.py -- prove the QM-056 checks are not vacuous.
 
 QM-056 ships the addon's own mark on the minimap button, and the suite owns
@@ -34,7 +38,19 @@ SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 HERMES_TOOLS = r"C:\Users\black\AppData\Local\hermes\tools"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
+
+
+def native(p):
+    # mutations.sh exports QM_MUT as an MSYS path (/c/Users/...): a native python
+    # writes to C:\c\Users\..., which bash's /c/Users/... cannot see, and toccheck
+    # would answer "no toc" (exit 2) -- an INVALID for the wrong reason.
+    if len(p) > 2 and p[0] == "/" and p[1].isalpha() and p[2] == "/":
+        return p[1].upper() + ":" + p[2:]
+    return p
+
+
+MUTROOT = native(MUTROOT)
 
 MINIMAP = os.path.join("UI", "Minimap.lua")
 TOC = "Facteur.toc"
@@ -137,6 +153,8 @@ def main():
 
     caught = 0
     total = 0
+    survived = 0
+    invalid = 0
 
     for n, (name, edits, want, breaks) in enumerate(MUTANTS, 1):
         total += 1
@@ -162,10 +180,13 @@ def main():
                 fh.write(code.replace(old, new))
         if bad:
             print(f"{name}: INVALID -- {bad}")
+            invalid += 1
             continue
         print(f"{name}: ", end="")
         if check_mediasuite(dest, want, breaks):
             caught += 1
+        else:
+            survived += 1
         if not keep:
             shutil.rmtree(dest, ignore_errors=True)
 
@@ -181,11 +202,27 @@ def main():
     tocpath = os.path.join(dest, TOC)
     with open(tocpath, "rb") as fh:
         toc = fh.read()
-    marker = b"UI\\Tooltip.lua\r\n"
-    if toc.count(marker) != 1:
+    # The anchor is the LAST load line in the toc, not a CRLF-specific spelling:
+    # the toc is LF now and a hardcoded b"...\\r\\n" made this mutant INVALID for
+    # a reason that had nothing to do with the rule (QM-086).
+    marker = b"UI\\Tooltip.lua"
+    pos = toc.find(marker)
+    if pos < 0 or toc.find(marker, pos + 1) >= 0:
         print("M2 a Media line in the toc: INVALID -- anchor not found in the toc")
+        invalid += 1
     else:
-        mutant = toc.replace(marker, marker + b"Media\\FacteurIcon32.tga\r\n")
+        eol = pos + len(marker)
+        if toc[eol:eol + 2] == b"\r\n":
+            eol += 2
+        elif toc[eol:eol + 1] == b"\n":
+            eol += 1
+        else:
+            eol = -1
+        if eol < 0:
+            # the toc's last line carries no terminator: append one, then the line
+            mutant = toc + b"\r\nMedia\\FacteurIcon32.tga\r\n"
+        else:
+            mutant = toc[:eol] + b"Media\\FacteurIcon32.tga\r\n" + toc[eol:]
         with open(tocpath, "wb") as fh:
             fh.write(mutant)
         res = run_toccheck(dest)
@@ -196,14 +233,16 @@ def main():
         if rejected:
             caught += 1
         else:
+            survived += 1
             for line in out.splitlines():
                 if line.strip():
                     print("    " + line)
     if not keep:
         shutil.rmtree(dest, ignore_errors=True)
 
-    print(f"\ncaught {caught} of {total}")
-    return 0 if caught == total else 1
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, survived, invalid, total))
+    return 0 if (survived == 0 and invalid == 0) else 1
 
 
 if __name__ == "__main__":

@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+
+"""
+-- anchors: Logic/Judge.lua: Judge
+-- anchors: UI/Main.lua: Main
+-- anchors: Logic/Debug.lua: Debug
+"""
 # mutate-qm021.py -- QM-021: each mutant is ONE literal replacement in a copy of
 # src; the suite that owns the behaviour (qm021, plus the old floor suites for
 # the shared ones) must print a real "FAIL <check name>" line. A LOAD/RUN error
@@ -13,7 +19,7 @@ REPO = "C:/Users/black/wow-addons/quartermaster"
 SRC = REPO + "/src/Facteur"
 HARNESS = REPO + "/tools/harness"
 SCR = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch"
-OUT = SCR + "/qm021/mut"
+OUT = os.path.join(os.environ.get("QM_MUT", SCR + "/qm-mut"), "qm021")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
 env = dict(os.environ, NODE_PATH=SCR + "/luacheck/node_modules")
 
@@ -76,10 +82,12 @@ def run(srcdir, suite):
 
 def main():
     only = set(sys.argv[1:])
-    bad = 0
+    caught = survived = invalid = 0
+    total = 0
     for tag, what, rel, old, new, suites in M:
         if only and tag not in only:
             continue
+        total += 1
         d = f"{OUT}/{tag}"
         if os.path.exists(d):
             shutil.rmtree(d)
@@ -89,24 +97,35 @@ def main():
         n = s.count(old)
         if n != 1:
             print(f"{tag} SKIPPED: pattern occurs {n}x in {rel}")
-            bad += 1
+            invalid += 1
             continue
         open(p, "w", encoding="utf8", newline="").write(s.replace(old, new, 1))
         chk = subprocess.run([NODE, "check.js", d], cwd=HARNESS, env=env, capture_output=True, text=True)
         if chk.returncode != 0:
             print(f"{tag} BROKEN: mutant does not parse -- not counted")
-            bad += 1
+            invalid += 1
             continue
         print(f"{tag}  {what}  [{rel}]")
+        suite_invalid = suite_survived = False
         for suite in suites:
             st, pa, fa, why = run(d, suite)
             print(f"   {suite:8} {st:8} pass={pa} fail={fa}")
             for l in why:
                 print("        " + l[:160])
-            if st != "CAUGHT":
-                bad += 1
-    print("ALL CAUGHT" if bad == 0 else f"{bad} NOT CAUGHT")
-    return 1 if bad else 0
+            if st == "NOT-RUN":
+                suite_invalid = True
+            elif st != "CAUGHT":
+                suite_survived = True
+        if suite_invalid:
+            invalid += 1
+        elif suite_survived:
+            survived += 1
+        else:
+            caught += 1
+
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, survived, invalid, total))
+    return 0 if (survived == 0 and invalid == 0) else 1
 
 
 sys.exit(main())

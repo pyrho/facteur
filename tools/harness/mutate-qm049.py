@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """mutate-qm049.py -- prove the QM-049 checks are not vacuous.
 
+-- anchors: UI/Settings.lua: tooltip
+-- anchors: UI/Tooltip.lua: Tooltip
+
 QM-049: the item tooltip gains one block with that item's decision. The
 promises this script breaks on purpose, one at a time:
 
@@ -31,7 +34,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "tooltip.lua"
 
 TOOLTIP = os.path.join("UI", "Tooltip.lua")
@@ -141,6 +144,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, rel, old, new, expect, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm049-%02d" % i)
         if os.path.isdir(work):
@@ -151,7 +155,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-30s INVALID  (pattern not found in %s)" % (name, rel))
-            missed.append(name)
+            invalid.append(name)
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -163,7 +167,7 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if named:
@@ -182,14 +186,17 @@ def main():
                       % (name, passes, abort[:140]))
             else:
                 print("%-30s SURVIVED (%d PASS) -- %s" % (name, passes, why))
-            missed.append(name)
+            invalid.append(name)
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
-        print("MISSED: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+        print("not caught: " + ", ".join(missed))
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":

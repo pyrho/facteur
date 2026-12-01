@@ -84,14 +84,20 @@ local function reset()
     _G.FacteurDB = nil
 end
 
+-- QM-086: ONE load funnel (harness.lua's LoadFile). It names a file that
+-- throws OR that loads and defines no module, and marks the run failed; the
+-- fallback keeps the same contract for a suite run without harness.lua.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function loadFresh(files)
     local ns = {}
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
-    end
+    for _, f in ipairs(files) do LoadFile(f, ns) end
     return ns
 end
 
@@ -152,8 +158,11 @@ local function instrument()
         rawset(w, "__tpl", template)     -- QM-036: the button guard needs the template
         frames[#frames + 1] = w
         local ct = w.CreateTexture
-        w.CreateTexture = function(self, ...)
-            local t = ct(self, ...)
+        w.CreateTexture = function(self, n, layer, tmpl)
+            local t = ct(self, n, layer, tmpl)
+            -- QM-071: the draw layer, recorded -- the footer's accent lives on
+            -- the BORDER now and the suite has to tell that from a filled ground.
+            rawset(t, "__layer", layer)
             -- QM-036: the square-button guard reads the ART a texture was given.
             -- `rounded-*.tga` is EUI's rounding mechanism (EllesmereUI_RoundedCorners.lua:37)
             -- and UI-Panel-Button-* is the rounded art UIPanelButtonTemplate ships.
@@ -269,6 +278,8 @@ end
 
 local function openWindow(W)
     local ok, err = pcall(W.ns.Main.Toggle, W.ns.Main)
+    -- QM-088: the window opens folded except LOOK; these audits read drawn rows.
+    if ok then OpenEverySection(W.ns) end
     return ok, err, _G.FacteurFrame
 end
 
@@ -485,19 +496,34 @@ local function run(files)
             tab ~= nil and rawget(tab.rule, "__vc") ~= nil and sameRGB(rawget(tab.rule, "__vc"), { 1, 0, 0 })
             and tab.rule:IsShown(), tab and fmt(rawget(tab.rule, "__vc")))
 
-        -- the primary action wears the accent -- QM-037: as a FILL, not an
-        -- outline (a filled accent rectangle with the accent's own ink)
+        -- the primary action wears the accent -- QM-071: as its BORDER, on the
+        -- ghost's own shape (the filled rectangle is gone; it read as a heavier
+        -- control than the REFRESH next to it)
         local fill = fillButton()
-        local fillBg = fill and rawget(fill, "bg")
-        local fillVc = fillBg and rawget(fillBg, "__vc")
-        check("[1] the Fill mail button IS the fake accent (primary action, filled)",
-            fillVc ~= nil and sameRGB(fillVc, { 1, 0, 0 })
+        local fillEdges = {}
+        for _, k in ipairs(kids(fill or {})) do
+            if rawget(k, "__layer") == "BORDER" then fillEdges[#fillEdges + 1] = k end
+        end
+        local fillVc = fillEdges[1] and rawget(fillEdges[1], "__vc")
+        check("[1] the Fill mail button's BORDER IS the fake accent (primary action)",
+            #fillEdges == 4 and fillVc ~= nil and sameRGB(fillVc, { 1, 0, 0 })
             and math.abs((fillVc[4] or 0) - ns.Skin.ACTION.fill) < 1e-3,
-            fillVc and fmt(fillVc))
+            (#fillEdges) .. " edges / " .. (fillVc and fmt(fillVc) or "nil"))
+        local fillGround, accentGround = nil, 0
+        for _, k in ipairs(kids(fill or {})) do
+            local v = rawget(k, "__vc")
+            if v ~= nil and rawget(k, "__layer") == "BACKGROUND" then
+                fillGround = fillGround or k
+                if sameRGB(v, { 1, 0, 0 }) and (v[4] or 0) > 0.2 then accentGround = accentGround + 1 end
+            end
+        end
+        check("[1] ...and nothing behind it is an accent fill (the removed rectangle)",
+            fillGround ~= nil and accentGround == 0,
+            fillGround and fmt(rawget(fillGround, "__vc")) or "no ground")
         local fillInk = fill and rawget(fill.label, "__tc")
-        check("[1] ...with the accent's own near-black ink on it, full opacity",
-            fillInk ~= nil and fillInk[1] < 0.2 and fillInk[2] < 0.2 and fillInk[3] < 0.2
-            and fillInk[4] == 1, fillInk and fmt(fillInk))
+        check("[1] ...with the band's own ink (white .70), full opacity lettering",
+            fillInk ~= nil and sameRGB(fillInk, { 1, 1, 1 })
+            and math.abs((fillInk[4] or 0) - ns.Skin.ACTION.ghostInk) < 1e-3, fillInk and fmt(fillInk))
 
         -- every fontstring reports the fake path
         local total, wrong = fontAudit(FAKE)
@@ -679,6 +705,11 @@ local function run(files)
                     -- audit names it instead of calling it stray.
                     elseif rawget(f, "__name") == "FacteurTooltipToggleBox" then
                         owner = "tooltip switch on-state"
+                    -- QM-080: the ORDERS tab's switch is the same job (an
+                    -- on-state control painted in the accent), so it is named
+                    -- rather than called stray.
+                    elseif rawget(f, "__name") == "FacteurOrdersToggleBox" then
+                        owner = "orders switch on-state"
                     -- QM-058: the gold stack's BASELINE band is the live accent
                     -- (the tints above it are white mixes, so they never enter
                     -- this audit). The bar's container is the named frame.
@@ -688,7 +719,14 @@ local function run(files)
                     -- ...and the details section's FIRST row swatch is the same
                     -- accent, because row 1 is the same "biggest purse" band.
                     elseif rawget(f, "__name") == "FacteurGoldDetail" then
-                        owner = "gold ramp swatch" end
+                        owner = "gold ramp swatch"
+                    -- QM-072: the projection line's accent dots and arrowhead are a
+                    -- FORECAST, not a selection. The pool is named at creation, so
+                    -- the audit can name the job instead of calling every 1px mark
+                    -- on the plot a stray.
+                    elseif type(rawget(k, "__name")) == "string"
+                        and rawget(k, "__name"):match("^FacteurGoldProj") then
+                        owner = "gold projection line" end
                     if owner == "?" then
                         stray[#stray + 1] = (rawget(f, "__name") or rawget(f, "__kind") or "?") .. "@"
                             .. fmt(vc)
@@ -798,10 +836,13 @@ local function run(files)
         check("[3] every fontstring followed the font change", total >= 20 and wrong == 0,
             ("%d of %d wrong"):format(wrong, total))
         local fill = fillButton()
-        local fillBg = fill and rawget(fill, "bg")
-        check("[3] the Fill fill followed the accent",
-            fillBg ~= nil and sameRGB(rawget(fillBg, "__vc"), { 0, 1, 0 }),
-            fillBg and fmt(rawget(fillBg, "__vc")))
+        local fillEdge
+        for _, k in ipairs(kids(fill or {})) do
+            if rawget(k, "__layer") == "BORDER" then fillEdge = fillEdge or k end
+        end
+        check("[3] the Fill BORDER followed the accent",
+            fillEdge ~= nil and sameRGB(rawget(fillEdge, "__vc"), { 0, 1, 0 }),
+            fillEdge and fmt(rawget(fillEdge, "__vc")) or "no border")
         -- re-apply, do not rebuild
         local sameFrames = (#frames == frameCount) and (_G.FacteurFrame == win)
         for i, f in ipairs(frameSnap) do if frames[i] ~= f then sameFrames = false end end

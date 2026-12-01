@@ -1,28 +1,48 @@
 #!/usr/bin/env python3
-# mutate-qm020f.py -- QM-020f: the mutants QM-020d left SURVIVING, run against
-# the suites BEFORE (a copy of the harness dir taken from git HEAD) and AFTER
-# (this tree's tools/harness). Each mutant is ONE literal replacement in a copy
-# of src; the replacement must occur exactly once, else the run is SKIPPED.
-#
-#   python mutate-qm020f.py <before-harness-dir> [tag ...]
-#
-# CAUGHT only counts a real "FAIL <check name>" line. A LOAD/RUN error with no
-# FAIL line is INVALID (that is how B6 looked: the suite died, nothing named).
-# A 0 PASS / 0 FAIL run is NOT-RUN. Mutant copies land in scratch/qm020f/mut.
+"""mutate-qm020f.py -- QM-020f: the mutants QM-020d left SURVIVING.
+
+-- anchors: Logic/Judge.lua: Judge
+-- anchors: Logic/Syndicator.lua: Syndicator
+-- anchors: UI/Main.lua: Main
+-- anchors: UI/Settings.lua: FLOOR_ROWS
+
+Each mutant is ONE literal replacement in a copy of src; the replacement must
+occur exactly once, else the run is INVALID.
+
+    python mutate-qm020f.py [tag ...]
+
+QM-086 removed the BEFORE column: it needed a copy of the harness taken from
+git HEAD, which a release gate cannot have. The owning suite must catch the
+mutant against THIS harness.
+
+CAUGHT only counts a real "FAIL <check name>" line. A LOAD/RUN error with no
+FAIL line is INVALID (that is how B6 looked: the suite died, nothing named).
+A 0 PASS / 0 FAIL run is NOT-RUN. Mutant copies land under QM_MUT.
+"""
 import os, shutil, subprocess, sys
 
 REPO = "C:/Users/black/wow-addons/quartermaster"
 SRC = REPO + "/src/Facteur"
 AFTER = REPO + "/tools/harness"
 SCR = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch"
-OUT = SCR + "/qm020f/mut"
+OUT = os.path.join(os.environ.get("QM_MUT", SCR + "/qm-mut"), "qm020f")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
 env = dict(os.environ, NODE_PATH=SCR + "/luacheck/node_modules")
 
 # (tag, what, file, old, new, [suites])
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   B6 RouteFloorSends-row.floor-guard-dropped -- the guard does not exist any more:
+#       Judge:ApplyKeepCounts sets row.floor/sendCount itself and Mail:Fill reads them
+#       (0.26.0, commit 3f741ab, rewrote the floors/caps pass). The surplus split is
+#       asserted by qm020a/qm020b's current checks; there is no separate RouteFloorSends
+#       call left to remove a guard from.
 M = [
- ("A1", "straddle off by one: already + count > floor + 1", "Logic/Judge.lua",
-  "elseif already + count > floor then", "elseif already + count > floor + 1 then", ["qm020a"]),
+ ("A1", "straddle off by one: one unit past the floor stays home", "Logic/Judge.lua",
+  "        local keep = math.min(budget, count)", "        local keep = math.min(budget + 1, count)", ["qm020a"]),
  ("A5", "Held drops the mail term", "Logic/Syndicator.lua",
   "\n                + (tonumber(held.mail) or 0)", "", ["qm020a", "syndicator"]),
  ("A6", "Short returns {} when the API throws", "Logic/Syndicator.lua",
@@ -30,9 +50,6 @@ M = [
   'if not ok or not called or type(info) ~= "table" then return {} end', ["qm020a", "qm020b"]),
  ("B5", "no-bank-alt floor early return restored", "Logic/Judge.lua",
   "        if not floors then return end\n        caps = nil\n", "        return\n", ["qm020b"]),
- ("B6", "RouteFloorSends row.floor guard dropped", "Logic/Judge.lua",
-  'if row.floor and row.sendCount and row.verdict == "mail" and id then',
-  'if row.sendCount and row.verdict == "mail" and id then', ["qm020b", "qm020a"]),
  ("C4", "FloorHint names 4 characters, not 3", "UI/Main.lua",
   "for i = 1, math.min(#list, 3) do\n            local who", "for i = 1, math.min(#list, 4) do\n            local who", ["ux4"]),
  ("C6", "settings '+N more' needs rows + 1", "UI/Settings.lua",
@@ -55,14 +72,17 @@ def run(harn, d, suite):
     return status, passes, len(fails), (fails or errs)[:1]
 
 def main():
-    args = sys.argv[1:]
-    if not args:
-        print(__doc__); return 2
-    before = args[0].replace("\\", "/")
-    only = set(args[1:])
-    bad = 0
+    # QM-086: this was an A/B instrument -- it needed a copy of the harness from
+    # git HEAD to show a mutant going from SURVIVED to CAUGHT. The chevron it was
+    # built for landed in QM-020d, and a gate cannot depend on a git checkout, so
+    # the BEFORE column is gone: the owning suite must catch it against THIS
+    # harness. The mutant list is unchanged.
+    only = set(a for a in sys.argv[1:] if not a.startswith("-"))
+    caught = survived = invalid = 0
+    total = 0
     for tag, what, rel, old, new, suites in M:
         if only and tag not in only: continue
+        total += 1
         d = f"{OUT}/{tag}"
         if os.path.exists(d): shutil.rmtree(d)
         shutil.copytree(SRC, d)
@@ -70,20 +90,25 @@ def main():
         s = open(p, encoding="utf8", newline="").read()
         n = s.count(old)
         if n != 1:
-            print(f"{tag} SKIPPED: pattern occurs {n}x in {rel}"); bad += 1; continue
+            print(f"{tag} SKIPPED: pattern occurs {n}x in {rel}"); invalid += 1; continue
         open(p, "w", encoding="utf8", newline="").write(s.replace(old, new, 1))
         chk = subprocess.run([NODE, "check.js", d], cwd=AFTER, env=env, capture_output=True, text=True)
         if chk.returncode != 0:
-            print(f"{tag} BROKEN: mutant does not parse -- not counted"); bad += 1; continue
+            print(f"{tag} BROKEN: mutant does not parse -- not counted"); invalid += 1; continue
         print(f"{tag}  {what}  [{rel}]")
         for suite in suites:
-            b = run(before, d, suite)
             a = run(AFTER, d, suite)
-            print(f"   {suite:9} BEFORE {b[0]:8} pass={b[1]} fail={b[2]}   AFTER {a[0]:8} pass={a[1]} fail={a[2]}")
+            print(f"   {suite:9} AFTER {a[0]:8} pass={a[1]} fail={a[2]}")
             for l in a[3]: print("        " + l[:170])
-        # the suite that owns the behaviour must end up CAUGHT
-        if run(AFTER, d, suites[0])[0] != "CAUGHT": bad += 1
-    print("ALL OWNING SUITES CAUGHT" if bad == 0 else f"{bad} NOT CAUGHT")
-    return 1 if bad else 0
+        owning = run(AFTER, d, suites[0])[0]
+        if owning == "CAUGHT":
+            caught += 1
+        elif owning == "SURVIVED" or owning == "INVALID":
+            survived += 1
+        else:
+            invalid += 1
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, survived, invalid, total))
+    return 0 if (survived == 0 and invalid == 0) else 1
 
 sys.exit(main())

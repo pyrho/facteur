@@ -69,14 +69,20 @@ local function reset()
     _G.FacteurDB = nil
 end
 
+-- QM-086: ONE load funnel (harness.lua's LoadFile). It names a file that
+-- throws OR that loads and defines no module, and marks the run failed; the
+-- fallback keeps the same contract for a suite run without harness.lua.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function loadFresh(files)
     local ns = {}
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
-    end
+    for _, f in ipairs(files) do LoadFile(f, ns) end
     return ns
 end
 
@@ -176,8 +182,11 @@ local function instrument()
             fs.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
             return fs
         end
-        w.CreateTexture = function(self, ...)
-            local t = ct(self, ...)
+        w.CreateTexture = function(self, n, layer, tmpl)
+            local t = ct(self, n, layer, tmpl)
+            -- QM-071: the draw layer, recorded -- "the accent is on the BORDER
+            -- and nowhere else" needs to know which texture is which.
+            rawset(t, "__layer", layer)
             t.SetVertexColor = function(s, r, g, b, a) rawset(s, "__vc", { r, g, b, a }) end
             t.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
             -- QM-017: the caret arms are placed by their centres and turned by
@@ -250,12 +259,28 @@ local function sectionKeys(ns)
 end
 
 --- A window over `contents`, built and shown. roles: { key = toon }.
+--- QM-088: `keepFolds` opens the window and leaves the fold default ALONE (every
+--- header folded except LOOK); without it the suite clicks the sections open the
+--- way a player would, because the older blocks are about what the list draws.
 local shift = false          -- what IsShiftKeyDown() answers
-local function openWindow(files, contents, roles, withPrices)
+local bootFrames             -- QM-088: frames created at LOAD (the boot frame's OnEvent)
+local function openWindow(files, contents, roles, withPrices, keepFolds)
     reset()
     override("IsShiftKeyDown", function() return shift end)
     local reads = installBags(contents)
     if withPrices then installPrices() end
+    -- QM-010/QM-088: the mailbox events are delivered by the frame the addon
+    -- creates at load, so that frame has to be caught while the files load (the
+    -- widget instrument below runs after). Recording stops once loading ends.
+    bootFrames = {}
+    do
+        local baseCreate = _G.CreateFrame
+        override("CreateFrame", function(kind, name, parent, template)
+            local w = baseCreate(kind, name, parent, template)
+            bootFrames[#bootFrames + 1] = w
+            return w
+        end)
+    end
     local ns = loadFresh(files)
     for key, toon in pairs(roles or {}) do ns.Alts:Set(key, toon) end
     -- QM-034: quest items are never drawn (qm016.lua pins that rule), and this
@@ -270,11 +295,23 @@ local function openWindow(files, contents, roles, withPrices)
     ns.Judge:SetOverride(2771, "mail", "Brigid")      -- Tin Ore
     instrument()
     ns.Main:Toggle()
+    if not keepFolds then OpenEverySection(ns) end
     return ns, reads
 end
 
 local function clickChip(row, button)
     row.chip.__scripts.OnClick(row.chip, button or "LeftButton")
+end
+
+--- QM-010/QM-088: deliver an event the way the client does -- to every frame
+--- that declared an OnEvent script (the addon's own boot frame).
+local function fireEvent(event)
+    local fired = 0
+    for _, f in ipairs(bootFrames or {}) do
+        local cb = f.__scripts and f.__scripts.OnEvent
+        if cb then pcall(cb, f, event); fired = fired + 1 end
+    end
+    return fired
 end
 
 -- ---------------------------------------------------------------------- RUN
@@ -522,7 +559,8 @@ local function run(files)
                 return #calls == n and _G.FacteurMenu and _G.FacteurMenu:IsShown() == true
             end)())
 
-        -- Trade goods go to their own profession toon; anything else to the bank alt.
+        -- QM-023/QM-031: no trade good has a profession destination any more --
+        -- a manual MAIL click goes where every other item's does (the bank alt).
         local e = { itemID = 1, classID = 15, subclassID = 0 }
         local v1, t1 = ns.Main.NextVerdict(e, "keep", false)
         check("[3] a plain item's MAIL target is the bank alt", v1 == "mail" and t1 == "Coppergate", tostring(t1))
@@ -848,42 +886,69 @@ local function run(files)
             and ns.Main.LayoutInfo().footNote == "to Brigid " .. DOT .. " 2 items",
             (cta and cta.label:GetText() or "?") .. " / " .. tostring(ns.Main.LayoutInfo().footNote))
 
-        -- The CTA is ONE filled accent rectangle, and the footer's only one.
-        local bg = cta and rawget(cta, "bg")
-        local vc = bg and rawget(bg, "__vc")
-        check("[7] the CTA is an accent FILL at .75 (a rectangle, not an outline)",
-            vc ~= nil and vc[1] == CTA[1] and vc[2] == CTA[2] and vc[3] == CTA[3]
-            and math.abs(vc[4] - ACT.fill) < 1e-3,
-            vc and table.concat({ vc[1], vc[2], vc[3], vc[4] }, ", "))
-        local accentSurfaces = 0
-        local function countAccent(w)
+        -- QM-071: the CTA is the ghost with an accent BORDER -- one button shape
+        -- in the footer, the primary signalled by colour. The filled accent
+        -- rectangle is gone, and the player asked for it by name.
+        local function edgesOf(w)
+            local list = {}
+            for _, k in ipairs(kids(w or {})) do
+                if rawget(k, "__layer") == "BORDER" then list[#list + 1] = k end
+            end
+            return list
+        end
+        local function borderAlpha(w)
+            local e = edgesOf(w)
+            return #e > 0 and rawget(e[1], "__vc") and rawget(e[1], "__vc")[4] or nil, #e
+        end
+        local ctaEdges = edgesOf(cta)
+        local ctaBorder = ctaEdges[1] and rawget(ctaEdges[1], "__vc")
+        check("[7] the CTA's border is the accent at .75 -- four edges, one colour",
+            #ctaEdges == 4 and ctaBorder ~= nil
+            and ctaBorder[1] == CTA[1] and ctaBorder[2] == CTA[2] and ctaBorder[3] == CTA[3]
+            and math.abs(ctaBorder[4] - ACT.fill) < 1e-3,
+            (#ctaEdges) .. " edges / " .. (ctaBorder and table.concat({ ctaBorder[1], ctaBorder[2], ctaBorder[3], ctaBorder[4] }, ", ") or "nil"))
+        -- ...and NOTHING behind it is an accent fill: the removed rectangle.
+        local surfaces, accentSurfaces = 0, 0
+        local function walkTextures(w)
             for _, k in ipairs(kids(w)) do
                 local v = rawget(k, "__vc")
-                if v and v[1] == CTA[1] and v[2] == CTA[2] and v[3] == CTA[3] and (v[4] or 0) > 0.2 then
-                    accentSurfaces = accentSurfaces + 1
+                if v and rawget(k, "__layer") == "BACKGROUND" then
+                    surfaces = surfaces + 1
+                    if v[1] == CTA[1] and v[2] == CTA[2] and v[3] == CTA[3] and (v[4] or 0) > 0.2 then
+                        accentSurfaces = accentSurfaces + 1
+                    end
                 end
-                countAccent(k)
+                walkTextures(k)
             end
         end
-        countAccent(footer)
-        check("[7] ...and it is the only accent surface in the footer", accentSurfaces == 1,
-            accentSurfaces)
+        walkTextures(footer)
+        check("[7] no filled accent surface anywhere in the footer (the thing QM-071 removed)",
+            accentSurfaces == 0 and surfaces >= 2, accentSurfaces .. " of " .. surfaces)
+        local ctaBg
+        for _, k in ipairs(kids(cta or {})) do
+            if rawget(k, "__layer") == "BACKGROUND" then ctaBg = k end
+        end
+        local pa = ns.Skin.T.panelAlt
+        check("[7] the CTA stands on the same panelAlt ground as the ghost",
+            ctaBg ~= nil and rawget(ctaBg, "__vc") ~= nil
+            and rawget(ctaBg, "__vc")[1] == pa[1] and rawget(ctaBg, "__vc")[2] == pa[2]
+            and rawget(ctaBg, "__vc")[3] == pa[3],
+            ctaBg and table.concat(rawget(ctaBg, "__vc"), ", ") or "no ground")
 
-        -- The ink on it: the accent's own near-black, full opacity.
+        -- The ink: the band's one live ink (ghostInk), not the accent's near-black.
         local ink = cta and rawget(cta.label, "__tc")
-        check("[7] the CTA's text is near-black at full opacity (0.086 x the accent)",
-            ink ~= nil and ink[4] == 1 and ink[1] < 0.13 and ink[2] < 0.13 and ink[3] < 0.13
-            and math.abs(ink[1] - CTA[1] * 0.086) < 1e-3,
+        check("[7] the CTA's text is the ghost's ink (white .70), not near-black on the accent",
+            ink ~= nil and ink[1] == 1 and ink[2] == 1 and ink[3] == 1
+            and math.abs(ink[4] - ACT.ghostInk) < 1e-3,
             ink and table.concat({ ink[1], ink[2], ink[3], ink[4] }, ", "))
         -- QM-061 re-pin: the CTA states its size in PHYSICAL pixels, so the
-        -- string wears PhysPx(Skin.ACTION.size) and the letterspacing follows the
-        -- size (em x size) instead of the retired 0.63 literal. This fixture has
-        -- no C_CVar, so the live scale is 1 -- the numbers are 8 and 0.48.
+        -- string wears PhysPx(Skin.ACTION.size). QM-071: and no letterspacing --
+        -- that was the last text difference between the two footer controls.
+        -- This fixture has no C_CVar, so the live scale is 1 -- the size is 8.
         local ctaSize = ns.Skin.PhysPx(tonumber(ACT.size) or 8)
-        local ctaEm = tonumber(ACT.em) or 0.06
-        check("[7] the CTA label wears the 8 physical px size with .06em letterspacing",
+        check("[7] the CTA label wears the 8 physical px size with NO letterspacing",
             cta and cta.label.__font and math.abs(cta.label.__font[2] - ctaSize) < 1e-6
-            and math.abs((rawget(cta.label, "__spacing") or 0) - ctaSize * ctaEm) < 1e-6,
+            and math.abs(rawget(cta.label, "__spacing") or 0) < 1e-6,
             cta and cta.label.__font and tostring(cta.label.__font[2])
             or tostring(rawget(cta.label, "__spacing")))
 
@@ -906,21 +971,34 @@ local function run(files)
         check("[7] the ghost is dark fill + white .30 outline + white .70 text",
             gDark and gw >= 4 and gc ~= nil and math.abs(gc[4] - ACT.ghostInk) < 1e-6,
             table.concat(seenVc, " | ") .. " / " .. (gc and tostring(gc[4]) or "?"))
-        check("[7] the CTA is taller than the ghost (32 vs 26)",
-            rawget(cta, "__size")[2] > rawget(ghost, "__size")[2],
+        -- QM-071: one shape -- the CTA is no taller than its neighbour.
+        check("[7] the CTA and the ghost are the same 26 px (no taller CTA)",
+            math.abs(rawget(cta, "__size")[2] - rawget(ghost, "__size")[2]) < 1e-6
+            and math.abs(rawget(cta, "__size")[2] - 26) < 1e-6,
             rawget(cta, "__size")[2] .. " vs " .. rawget(ghost, "__size")[2])
 
-        -- Hover .90, press .65, release back to .75.
+        -- Hover .90, press .65, release back to .75 -- on the BORDER now.
+        local edges = edgesOf(cta)
+        local function edgeAlpha()
+            return rawget(edges[1], "__vc")[4]
+        end
         cta.__scripts.OnEnter(cta)
-        check("[7] hover takes the fill to .90", math.abs(rawget(bg, "__vc")[4] - ACT.hover) < 1e-3,
-            rawget(bg, "__vc")[4])
+        check("[7] hover takes the border to .90", math.abs(edgeAlpha() - ACT.hover) < 1e-3, edgeAlpha())
         cta.__scripts.OnMouseDown(cta)
-        check("[7] press takes the fill to .65", math.abs(rawget(bg, "__vc")[4] - ACT.press) < 1e-3,
-            rawget(bg, "__vc")[4])
+        check("[7] press takes the border to .65", math.abs(edgeAlpha() - ACT.press) < 1e-3, edgeAlpha())
         cta.__scripts.OnMouseUp(cta)
         cta.__scripts.OnLeave(cta)
-        check("[7] leaving restores .75", math.abs(rawget(bg, "__vc")[4] - ACT.fill) < 1e-3,
-            rawget(bg, "__vc")[4])
+        check("[7] leaving restores .75", math.abs(edgeAlpha() - ACT.fill) < 1e-3, edgeAlpha())
+        -- ...and the ghost's border never moves.
+        local gEdges = edgesOf(ghost)
+        local gAlpha = gEdges[1] and rawget(gEdges[1], "__vc")[4]
+        if type(ghost.__scripts.OnEnter) == "function" then ghost.__scripts.OnEnter(ghost) end
+        ghost.__scripts.OnMouseDown(ghost)
+        ghost.__scripts.OnMouseUp(ghost)
+        if type(ghost.__scripts.OnLeave) == "function" then ghost.__scripts.OnLeave(ghost) end
+        check("[7] the REFRESH border never moves (control .30 before and after)",
+            gAlpha ~= nil and math.abs(rawget(gEdges[1], "__vc")[4] - gAlpha) < 1e-9,
+            gAlpha and (gAlpha .. " -> " .. rawget(gEdges[1], "__vc")[4]) or "?")
 
         -- The summary line cannot be pushed into: the CTA's width is fixed and the
         -- note is chained off the ghost, so a 3-digit count changes text, not
@@ -967,10 +1045,13 @@ local function run(files)
         end
         check("[7] with nothing to mail the CTA is disabled (not clickable)",
             cta2 ~= nil and cta2:IsEnabled() == false, cta2 and tostring(cta2:IsEnabled()))
-        local v2 = cta2 and rawget(rawget(cta2, "bg"), "__vc")
-        check("[7] ...its surface drops the accent for white .11",
-            v2 ~= nil and v2[1] == 1 and v2[2] == 1 and v2[3] == 1
-            and math.abs(v2[4] - ACT.off) < 1e-3, v2 and v2[4])
+        local v2 = cta2 and edgesOf(cta2)[1]
+        local v2c = v2 and rawget(v2, "__vc")
+        local ctrlEdge = ns.Skin.T.borderControl
+        check("[7] ...its border drops the accent for the control border",
+            v2c ~= nil and v2c[1] == ctrlEdge[1] and v2c[2] == ctrlEdge[2] and v2c[3] == ctrlEdge[3]
+            and math.abs(v2c[4] - ctrlEdge[4]) < 1e-3,
+            v2c and table.concat({ v2c[1], v2c[2], v2c[3], v2c[4] }, ", ") or "nil")
         local ink2 = cta2 and rawget(cta2.label, "__tc")
         check("[7] ...and its ink is white .41",
             ink2 ~= nil and math.abs(ink2[4] - ACT.offInk) < 1e-3, ink2 and ink2[4])
@@ -1113,18 +1194,24 @@ local function run(files)
         instrument()
         local okOpen, errOpen = pcall(ns.Main.Toggle, ns.Main)
         check("[10] 58 items: the window builds and draws", okOpen, errOpen)
+        -- QM-088: 58 rows need every section open; the open state is 5 LOOK rows.
+        OpenEverySection(ns)
         local info = ns.Main.LayoutInfo()
-        check("[10] 4 sections: Keep, AH, Vendor, Look (materials are not routed anywhere)",
-            sectionKeys(ns) == "keep=12 auction=4 vendor=6 look=36", sectionKeys(ns))
+        check("[10] 4 sections: Keep, AH, Vendor, Look (every reagent is an AH row now)",
+            sectionKeys(ns) == "keep=12 auction=35 vendor=6 look=5", sectionKeys(ns))
         -- 4 Fine Silk at 100000c each, minus the 5% cut = 95000c each; 6 rags at 40c each.
-        -- QM-029 re-pin: those 4 AH stacks are mailed to the bank alt now, so
-        -- "mail 4 (Coppergate 4)" beside "AH 4" -- the same rows, two facts.
+        -- QM-029 re-pin: those AH stacks are mailed to the bank alt now, so
+        -- "mail 35 (Coppergate 35)" beside "AH 35" -- the same rows, two facts.
+        -- QM-079: the 31 unpriced materials (13 Rich Ore + 18 Spare Cloth) are AH
+        -- rows too, so the AH/FILL count moved from 4 to 35 and Look from 36 to 5
+        -- (the 5 uncached Odd Thing). The coin total is unchanged: unpriced rows
+        -- add no copper.
         check("[10] the summary is the card's line, with the total",
-            info.summary == "58 items " .. DOT .. " keep 12 " .. DOT .. " mail 4 (Coppergate 4) " .. DOT
-            .. " AH 4 " .. DOT .. " vendor 6 " .. DOT .. " look 36 " .. DOT .. " ~38g 2s", info.summary)
+            info.summary == "58 items " .. DOT .. " keep 12 " .. DOT .. " mail 35 (Coppergate 35) " .. DOT
+            .. " AH 35 " .. DOT .. " vendor 6 " .. DOT .. " look 5 " .. DOT .. " ~38g 2s", info.summary)
         check("[10] the AH piles ride the Fill: the button states the count, the note the toon",
-            info.mailButton == "FILL " .. DOT .. " 4"
-            and info.footNote == "to Coppergate " .. DOT .. " 4 items",
+            info.mailButton == "FILL " .. DOT .. " 35"
+            and info.footNote == "to Coppergate " .. DOT .. " 35 items",
             tostring(info.mailButton) .. " / " .. tostring(info.footNote))
         check("[10] all 58 rows are drawn", #shownRows() == 58, #shownRows())
         -- Fold everything: no row left, headers stay, and nothing errors.
@@ -1137,8 +1224,10 @@ local function run(files)
         local box = _G.FacteurFilterBox
         box:SetText("ore")
         box.__scripts.OnTextChanged(box, true)
+        -- QM-079: the 13 ore rows are AH rows now (unpriced reagents), so the
+        -- filter's own count is unchanged and only its section label moved.
         check("[10] 'ore' leaves only the 13 ore rows (Spare Cloth, Fine Silk... do not match)",
-            #shownRows() == 13 and sectionKeys(ns) == "look=13", #shownRows() .. " " .. sectionKeys(ns))
+            #shownRows() == 13 and sectionKeys(ns) == "auction=13", #shownRows() .. " " .. sectionKeys(ns))
         local visible = 0
         for _, k in ipairs(kids(_G.FacteurScrollContent)) do
             if rawget(k, "__entry") and rawget(k, "__shown") then visible = visible + 1 end
@@ -1153,8 +1242,117 @@ local function run(files)
         capture()
         clickChip(silk)
         check("[10] AH -> VEND moves that one item and nothing else",
-            sectionKeys(ns) == "keep=12 auction=3 vendor=7 look=36"
+            sectionKeys(ns) == "keep=12 auction=34 vendor=7 look=5"
             and ns.db.overrides[itemId].verdict == "vendor", sectionKeys(ns))
+    end
+
+    -- ================================= 11 QM-088 open state + mailbox binding
+    do
+        -- (1) A bag where every verdict has rows -- LOOK included (an uncached
+        -- item with a price: the same shape section 10's five look rows have) --
+        -- so "only LOOK's rows" is a claim with rows behind it. Opened with
+        -- keepFolds: the OPEN state, untouched. Sections: keep, mail:Brigid,
+        -- mail:Coppergate (the uncached-priced Misc thing goes to the bank alt),
+        -- mail:Zephyrine, auction, vendor, look.
+        ITEMS[10001] = { name = "Odd Thing", classID = 15, sub = 0, ilvl = 1, q = 1, sell = 5, uncached = true }
+        local NINE = { [0] = { 1234, 3322, 2318, 2770, 2771, 2589, 2589, 7001, 9999, 10001 } }
+        local ns = openWindow(files, NINE, ROLES, true, true)
+        local win = _G.FacteurFrame
+        local info = ns.Main.LayoutInfo()
+        local wrong, lookRows, keys = {}, 0, {}
+        for _, s in ipairs(info.sections or {}) do
+            keys[#keys + 1] = s.key .. (s.collapsed and "(folded)" or "(open)")
+            local want = (s.key ~= "look")
+            if (s.collapsed and true or false) ~= want then wrong[#wrong + 1] = s.key end
+            if s.key == "look" then lookRows = s.count end
+        end
+        check("[11] on open: every header folded except LOOK",
+            #wrong == 0 and #info.sections == 7 and lookRows > 0, table.concat(keys, " "))
+        check("[11] ...and the render draws only LOOK's rows",
+            lookRows > 0 and #shownRows() == lookRows,
+            #shownRows() .. " drawn / look=" .. lookRows .. " :: " .. table.concat(keys, " "))
+        check("[11] ...with the chevrons in their poses (folded headers right, LOOK open)",
+            type(headerFor("keep").caret) == "table" and headerFor("keep").caret.open == false
+            and headerFor("look") ~= nil and headerFor("look").caret.open == true,
+            tostring(headerFor("keep").caret and headerFor("keep").caret.open)
+            .. "/" .. tostring(headerFor("look").caret and headerFor("look").caret.open))
+
+        -- (2) a manual toggle works during the session, and the NEXT open is the
+        -- default again: the reset lives on SHOW, not on build.
+        local keep = headerFor("keep")
+        keep.__scripts.OnClick(keep)
+        check("[11] a manual toggle still opens KEEP mid-session", #shownRows() == lookRows + 2, #shownRows())
+        ns.Main:Toggle()          -- hide
+        ns.Main:Toggle()          -- show -> the default comes back
+        local folded = {}
+        for _, s in ipairs((ns.Main.LayoutInfo() or {}).sections or {}) do folded[s.key] = s.collapsed end
+        check("[11] the next open is folded again (reset on SHOW, not on build)",
+            folded.keep == true and not folded.look and #shownRows() == lookRows, sectionKeys(ns))
+
+        -- (3) a SIXTH key the model can produce -- MUTED, from muting a verdict --
+        -- is folded by the same rule; a hardcoded five-key list would leave it open.
+        local chips = ns.Main.filterChips
+        chips.vendor.__scripts.OnClick(chips.vendor, "LeftButton")
+        ns.Main:Toggle()
+        ns.Main:Toggle()
+        local mutedSeen, mutedFolded, lookStillOpen = false, false, false
+        for _, s in ipairs((ns.Main.LayoutInfo() or {}).sections or {}) do
+            if s.key == "muted" then mutedSeen, mutedFolded = true, s.collapsed == true end
+            if s.key == "look" then lookStillOpen = not s.collapsed end
+        end
+        check("[11] a sixth section is folded by the same rule, not by a key list",
+            mutedSeen and mutedFolded and lookStillOpen, sectionKeys(ns))
+        chips.vendor.__scripts.OnClick(chips.vendor, "LeftButton")   -- un-mute
+
+        -- (4) the reported bug: the PLAYER opened the window at a mailbox and
+        -- walked away. MAIL_CLOSED must take it down, mailAutoOpened or not.
+        _G.MailFrame = CreateFrame("Frame", "MailFrame")
+        ns.Main:Toggle()          -- close
+        _G.MailFrame:Show()
+        ns.Main:Toggle()          -- the PLAYER opens it, with MailFrame up
+        local fired = fireEvent("MAIL_SHOW")
+        check("[11] MAIL_SHOW reaches the addon's event frame", fired > 0, fired)
+        check("[11] the player's window is up at the mailbox", win:IsShown() == true)
+        _G.MailFrame:Hide()
+        fireEvent("MAIL_CLOSED")
+        check("[11] MAIL_CLOSED closes a window the PLAYER opened (the reported bug)",
+            win:IsShown() == false)
+
+        -- (5) a window opened in the FIELD was never bound: neither MAIL_CLOSED
+        -- nor walking around the world is its business.
+        ns.Main:Toggle()          -- shown, MailFrame hidden
+        check("[11] a window opened in the field is up", win:IsShown() == true)
+        fireEvent("MAIL_CLOSED")
+        check("[11] ...and MAIL_CLOSED leaves it alone (never bound)", win:IsShown() == true)
+        fireEvent("PLAYER_STARTED_MOVING")
+        check("[11] ...and so does movement in the world", win:IsShown() == true)
+        ns.Main:Toggle()          -- close it again
+
+        -- (6) the range-exit backstop: a bound window whose mailbox went away
+        -- WITHOUT a MAIL_CLOSED (the client that just closes the frame).
+        _G.MailFrame:Show()
+        ns.Main:Toggle()          -- the player opens it at the mailbox -> bound
+        _G.MailFrame:Hide()
+        fireEvent("PLAYER_STARTED_MOVING")
+        check("[11] moving out of range closes a bound window (no MAIL_CLOSED needed)",
+            win:IsShown() == false)
+
+        -- (7) ...but a moving player whose mailbox is still open keeps it.
+        _G.MailFrame:Show()
+        ns.Main:Toggle()
+        fireEvent("PLAYER_STARTED_MOVING")
+        check("[11] movement with the mailbox still open keeps the window", win:IsShown() == true)
+
+        -- (8) combat: hiding steals no screen, so a bound window still closes;
+        -- MAIL_SHOW opening it in combat is still refused (QM-010, unchanged).
+        _G.MailFrame:Hide()
+        override("InCombatLockdown", function() return true end)
+        fireEvent("MAIL_CLOSED")
+        check("[11] a bound window still closes in combat (hiding takes no screen)",
+            win:IsShown() == false)
+        fireEvent("MAIL_SHOW")
+        check("[11] ...and MAIL_SHOW in combat still does not open it", win:IsShown() == false)
+        _G.InCombatLockdown = nil
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

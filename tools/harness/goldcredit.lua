@@ -139,14 +139,20 @@ local function instrument()
     wrapWidget(_G.GameTooltip)
 end
 
+-- QM-085: the shared funnel from harness.lua -- a file that throws at load is
+-- named once (`LOAD error: <file>: <why>`) and the run is marked failed, so a
+-- missing module can never look like a quiet `type=nil` in a later check.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function loadFresh(files)
     local ns = {}
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
-    end
+    for _, f in ipairs(files) do LoadFile(f, ns) end
     return ns
 end
 
@@ -306,7 +312,18 @@ local function run(files)
         local ns = world(files)
         local C = ns.Credits
         check("[1] the credit module is there and the book starts empty",
-            type(C) == "table" and C.Total() == 0 and C.Count() == 0)
+            type(C) == "table" and C.Total() == 0 and C.Count() == 0,
+            ("type=%s total=%s count=%s ns_keys=%s credits_set=%s"):format(
+                type(C),
+                type(C) == "table" and tostring(select(1, C.Total())) or "-",
+                type(C) == "table" and tostring(C.Count()) or "-",
+                (function()
+                    local k = {}
+                    for key in pairs(ns or {}) do k[#k + 1] = key end
+                    table.sort(k)
+                    return table.concat(k, ",")
+                end)(),
+                tostring(type(ns) == "table" and ns.Credits ~= nil)))
 
         local entry = C.Add("Brinwen Stonecursed", "Amelia Bankerson", 145000, T0, 3801)
         check("[1] Add keeps { to, copper, at, base } in one saved entry",
@@ -344,6 +361,20 @@ local function run(files)
         check("[1] the age text is short and human",
             C.Age(45) == "45s" and C.Age(7200) == "2.0h" and C.Age(31 * DAY) == "31.0d",
             C.Age(45) .. "/" .. C.Age(7200) .. "/" .. C.Age(31 * DAY))
+        -- QM-085: /fac debug must state the BOOK, not just one name -- a module
+        -- that loaded but lost a dependency would otherwise read as "no credit".
+        local line = C.Line(T0 + 3600)
+        check("[1] the debug line states the book: credit: N open",
+            line:match("^credit: 2 open %- ") ~= nil, line)
+        do
+            -- an empty book still names itself, never a blank or an error
+            local keep = ns.db.credits
+            ns.db.credits = {}
+            local said = C.Line(T0)
+            ns.db.credits = keep
+            check("[1] ...and an empty book says so in words", said == "credit: none", said)
+            check("[1] ...with the book restored untouched", C.Count() == 2, C.Count())
+        end
         check("[1] a name without a first word has no accumulator key",
             C.Key("") == nil and C.Key(nil) == nil and C.Key("  Amelia  ") == "amelia")
     end

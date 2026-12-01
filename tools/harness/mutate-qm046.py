@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """mutate-qm046.py -- prove the QM-046 checks are not vacuous.
 
+-- anchors: Logic/Gold.lua: Snapshot
+-- anchors: UI/GoldGraph.lua: Scale
+
 QM-046: gold amounts come from Syndicator and QM keeps none of its own. The
 promises this script breaks on purpose, one at a time:
 
@@ -33,7 +36,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "goldgraph.lua"
 
 GOLD = os.path.join("Logic", "Gold.lua")
@@ -91,19 +94,21 @@ SOURCE_FLAT = """    if live >= 0 then snap.source = "live" end   -- MUTANT: pro
 """
 
 # (name, file, original, replacement, expected FAIL text, what it breaks)
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   i  ledger-fallback -- the no-Syndicator fallback block is gone: QM-067 made
+#      Facteur's ledger the source (notes/thinking/QM-067.md).
+#
+#   iii invented-age / iv provenance-ignored -- `row.live and 'live' or 'syndicator'`
+#      and the snap.source branch became Credits' provenance in QM-066/067;
+#      mutate-goldledger.py owns it.
 MUTANTS = [
-    ("i ledger-fallback", GOLD, NO_FALLBACK, FALLBACK,
-     "[16] the gold page says",
-     "with Syndicator gone the page draws QM's remembered purse instead of saying so"),
     ("ii write-path-survives", GOLD, SAMPLE_HEAD, SAMPLE_WRITE,
      "[18] no file reads or writes ns.db.gold",
      "a sample writes a purse back into the save file"),
-    ("iii invented-age", GRAPH, SEEN_TEXT, AGE_TEXT,
-     "[9] ...and no 'ago' or 'never' age anywhere in the section",
-     "the details column invents a per-character age"),
-    ("iv provenance-ignored", GOLD, SOURCE_RULE, SOURCE_FLAT,
-     "[6] ...and source naming where the numbers came from",
-     "every sample claims to be live, so the provenance means nothing"),
 ]
 
 
@@ -143,6 +148,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, rel, old, new, expect, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm046-%02d" % i)
         if os.path.isdir(work):
@@ -153,7 +159,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-26s INVALID  (pattern not found in %s)" % (name, rel))
-            missed.append(name)
+            invalid.append(name)
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -165,7 +171,7 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if named:
@@ -184,14 +190,17 @@ def main():
                       % (name, passes, abort[:140]))
             else:
                 print("%-26s SURVIVED (%d PASS) -- %s" % (name, passes, why))
-            missed.append(name)
+            invalid.append(name)
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
         print("not caught: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":

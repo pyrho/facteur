@@ -88,14 +88,20 @@ local function reset()
     _G.FacteurDB = nil
 end
 
+-- QM-086: ONE load funnel (harness.lua's LoadFile). It names a file that
+-- throws OR that loads and defines no module, and marks the run failed; the
+-- fallback keeps the same contract for a suite run without harness.lua.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function loadFresh(files)
     local ns = {}
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
-    end
+    for _, f in ipairs(files) do LoadFile(f, ns) end
     return ns
 end
 
@@ -246,6 +252,7 @@ local function openWindow(files)
     ns.Alts:Set("bank", BANK)
     instrument()
     ns.Main:Toggle()
+    OpenEverySection(ns)        -- QM-088: the window opens folded except LOOK
     return ns
 end
 
@@ -284,8 +291,12 @@ do
     local c1 = repliesFor(first, CLOTH)[1] or {}
     local v1 = repliesFor(first, VEST)[1] or {}
     local t1 = repliesFor(first, TRINKET)[1] or {}
-    check("[1] pass 1: unpriced Silk Cloth is 'look', never a fake route",
-        c1.verdict == "look" and has(c1.reason, "No AH price yet"),
+    -- QM-079: an unpriced REAGENT is no longer parked in Look -- the player's
+    -- rule is "always send regents to the AH", so pass 1 is already an AH row
+    -- whose reason says it has no price yet. The point of the block survives:
+    -- pass 2 must replace that sentence with the real number.
+    check("[1] pass 1: unpriced Silk Cloth is AH with the no-price line, never a fake route",
+        c1.verdict == "auction" and has(c1.reason, "reagent -> AH (no price yet)"),
         tostring(c1.verdict) .. "/" .. tostring(c1.reason))
     check("[1] pass 1: an unpriced plate the rogue cannot wear is mail -> bank alt",
         v1.verdict == "mail" and v1.to == BANK, tostring(v1.verdict) .. "/" .. tostring(v1.to))
@@ -316,12 +327,12 @@ end
 -- both change, and one line must say what moved.
 do
     local ns = openWindow(files)
-    check("[2] opening the window drew the unpriced row as LOOK",
+    check("[2] opening the window drew the unpriced row as AH",
         chipOf(rowFor("Silk Cloth")) ~= nil
-        and has(chipOf(rowFor("Silk Cloth")), ns.Main.VerdictTag("look")),
+        and has(chipOf(rowFor("Silk Cloth")), ns.Main.VerdictTag("auction")),
         tostring(chipOf(rowFor("Silk Cloth"))))
-    check("[2] ...with the no-price reason",
-        has(reasonOf(rowFor("Silk Cloth")), "No AH price yet"),
+    check("[2] ...with the reagent no-price reason",
+        has(reasonOf(rowFor("Silk Cloth")), "reagent -> AH (no price yet)"),
         tostring(reasonOf(rowFor("Silk Cloth"))))
     check("[2] ...and the plate as MAIL",
         has(chipOf(rowFor("Heavy Plate Vest")), ns.Main.VerdictTag("mail")),
@@ -394,6 +405,7 @@ do
     chat = {}
     ns.Main:Toggle()          -- hide
     ns.Main:Toggle()          -- show -> OnShow -> automatic Refresh()
+    OpenEverySection(ns)      -- QM-088: a fresh open is folded except LOOK
     check("[5] the automatic pass repainted the chip",
         has(chipOf(rowFor("Silk Cloth")), ns.Main.VerdictTag("auction")),
         tostring(chipOf(rowFor("Silk Cloth"))))

@@ -8,20 +8,26 @@ export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scra
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="${1:-C:/Users/black/wow-addons/quartermaster/src/Facteur}"
 cd "$HERE" || exit 2
+# QM-084: every gate below folds into ONE exit code. A FAIL count printed above a
+# `exit 0` is the same defect as an INVALID mutant printed above a `survived=0`.
+bad=0
 echo "== check.js (parse as Lua 5.1 + upvalue/locals counter) =="
 node check.js "$REPO" | tail -3
 echo "== lua51compile.py (REAL Lua 5.1 compiler via lupa; skipped if lupa is not installed) =="
 # compile51.sh passes the file list as an array: an unquoted "$REPO" word-splits
 # on "Program Files (x86)" and compiles nothing (which used to read as FAIL=2).
 bash "$HERE/compile51.sh" "$REPO"
-for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 qm020a qm020b ux4 api16001 qm021 qm022 qm029 prices goldgraph goldcontrast goldprojection goldcarry goldcredit goldledger tabs font euitheme ctafit tooltip identity refresh pricesgate upgrade upgrade_pawn media; do
+for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 qm020a qm020b ux4 api16001 qm021 qm022 qm029 prices goldgraph goldcontrast goldprojection goldgraphgeom goldaxis goldfoot goldcarry goldcredit goldledger tabs font euitheme ctafit tooltip identity refresh pricesgate upgrade upgrade_pawn media vendorpad orders orders-auctionator orders-recipe; do
   out="$(node run.js "$REPO" harness.lua "$s.lua" 2>&1)"
   p=$(printf '%s\n' "$out" | grep -c '^PASS')
   f=$(printf '%s\n' "$out" | grep -c '^FAIL')
   echo "== $s.lua :: PASS=$p FAIL=$f =="
+  [ "$f" = 0 ] || bad=1
 done
 out="$(node run.js "$REPO" harness.lua 2>&1)"
-echo "== harness.lua :: PASS=$(printf '%s\n' "$out" | grep -c '^PASS') FAIL=$(printf '%s\n' "$out" | grep -c '^FAIL') =="
+hp=$(printf '%s\n' "$out" | grep -c '^PASS'); hf=$(printf '%s\n' "$out" | grep -c '^FAIL')
+echo "== harness.lua :: PASS=$hp FAIL=$hf =="
+[ "$hf" = 0 ] || bad=1
 
 # QM-068: the deploy script's own gate. deploy.sh must make the install a MIRROR
 # of the tree -- every file the release dropped is backed up and then pruned --
@@ -31,3 +37,31 @@ echo "== prunecheck.sh (deploy prune gate) =="
 pc="$(bash "$HERE/prunecheck.sh" 2>&1)"; prc=$?
 printf '%s\n' "$pc" | grep -E '^(FAIL|INVALID|SURVIVED|APPLY FAILED|MUTANTS )' | head -10
 echo "== prunecheck.sh :: ok=$(printf '%s\n' "$pc" | grep -c '^PASS') fail=$(printf '%s\n' "$pc" | grep -c '^FAIL') exit=$prc =="
+[ "$prc" = 0 ] || bad=1
+
+# QM-086: the toc's ## Version: and Core.lua's ns.version are one number; the
+# pair and the 0.12.0 floor are checked here, and mutate-versionpair.py below
+# proves the rule goes red for a one-sided bump. toccheck.sh used to be a
+# manual-only script -- a gate nobody runs at release is a note.
+echo "== toccheck.sh (toc <-> tree, and the version pair) =="
+tc="$(bash "$HERE/toccheck.sh" "$REPO" 2>&1)"; trc=$?
+printf '%s\n' "$tc" | grep -E '^FAIL' | head -10
+echo "== toccheck.sh :: ok=$(printf '%s\n' "$tc" | grep -c '^OK') fail=$(printf '%s\n' "$tc" | grep -c '^FAIL') exit=$trc =="
+[ "$trc" = 0 ] || bad=1
+
+# QM-084: the mutation set is itself a gate. An unappliable mutant (INVALID) used
+# to print, exit 0 and read as `survived=0` -- a behaviour nothing proved. The
+# sweep names the script, the failing mutant tags and any missing anchor, and a
+# release cannot ship on a broken mutant set.
+echo "== mutations.sh (every mutation script must apply and be caught) =="
+mut="$(bash "$HERE/mutations.sh" 2>&1)"; mrc=$?
+printf '%s\n' "$mut" | grep -E '^(FAIL|ok |skip |mutations:|note:)' | head -40
+echo "== mutations.sh :: scripts=$(printf '%s\n' "$mut" | grep -c '^ok ') invalid=$(printf '%s\n' "$mut" | sed -n 's/.*invalid=\([0-9]*\).*/\1/p' | tail -1) exit=$mrc =="
+[ "$mrc" = 0 ] || bad=1
+
+if [ "$bad" != 0 ]; then
+    echo "== runall: FAILED (a gate above is red) =="
+    exit 1
+fi
+echo "== runall: every gate green =="
+exit 0

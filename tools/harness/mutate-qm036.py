@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """mutate-qm036.py -- prove the QM-036 checks are not vacuous.
 
+-- anchors: UI/Main.lua: FillMail
+
 QM-036 (decision B + the square-button rule):
   * the section header label carries the ACCENT, body text never does;
   * every button is square (radius 0): no rounded art, no nineslice, no corner
@@ -26,7 +28,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "euitheme.lua"
 
 MAIN = os.path.join("UI", "Main.lua")
@@ -34,6 +36,15 @@ MAIN = os.path.join("UI", "Main.lua")
 FILL = '    mailButton = Make("Fill mail", 210, function() Main.FillMail() end, true)\n'
 
 # (name, file, original, replacement, expected FAIL text, what it breaks)
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   iv/v/vi -- the 'Fill mail' button's art went with QM-071's per-button outline box
+#       (notes/thinking/QM-070.md records why QM-042/061 tuned a box that should never
+#       have existed). The corner flag, the rounded art and the nineslice line the
+#       three mutants patched are all gone from UI/Main.lua.
 MUTANTS = [
     ("i header-back-to-plain-A", MAIN,
      "ns.PaintText(h.label, C.accent)",
@@ -50,23 +61,6 @@ MUTANTS = [
      "ns.PaintText(h.count, C.accent)   -- MUTANT: accent on a count",
      "[2] the section count beside the header is NOT the accent",
      "the accent bleeds onto the section count"),
-    ("iv corner-flag-on-fill", MAIN,
-     FILL,
-     FILL + "    mailButton.__qmRadius = 6   -- MUTANT: a rounded corner flag\n",
-     "[7] every button reports radius 0",
-     "the Fill button declares a rounded radius"),
-    ("v rounded-art-on-fill", MAIN,
-     FILL,
-     FILL + '    local rt = mailButton:CreateTexture(nil, "BACKGROUND")   -- MUTANT\n'
-            '    rt:SetTexture("Interface\\\\Buttons\\\\UI-Panel-Button-Up")\n',
-     "[7] every button reports radius 0",
-     "the Fill button draws the rounded panel-button art"),
-    ("vi nineslice-on-fill", MAIN,
-     FILL,
-     FILL + '    local nt = mailButton:CreateTexture(nil, "BACKGROUND")   -- MUTANT\n'
-            "    nt:SetTextureSliceMargins(8, 8, 8, 8)\n",
-     "[7] every button reports radius 0",
-     "the Fill button's texture is ninesliced into a rounded rect"),
     ("vii template-button-not-handed-over", MAIN,
      "        ns.Eui.Button(keepBtn)\n",
      "        -- MUTANT: the handoff is gone, the rounded template art stays\n",
@@ -111,6 +105,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, rel, old, new, expect, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm036-%02d" % i)
         if os.path.isdir(work):
@@ -121,7 +116,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-38s INVALID  (pattern not found in %s)" % (name, rel))
-            missed.append(name)
+            invalid.append(name)
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -133,7 +128,7 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if named:
@@ -151,14 +146,17 @@ def main():
                       % (name, passes, [l for l in out_text.splitlines() if "RUN error" in l][0][:140]))
             else:
                 print("%-38s SURVIVED (%d PASS) -- %s" % (name, passes, why))
-            missed.append(name)
+            invalid.append(name)
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
         print("not caught: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":

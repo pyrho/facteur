@@ -8,16 +8,32 @@ OUT="${2:-/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/gate
 : > "$OUT"
 cd "$H" || exit 2
 total_p=0; total_f=0
-for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 qm020a qm020b ux4 api16001 qm021 qm022 qm029 prices goldgraph goldcontrast goldprojection goldcarry goldcredit goldledger tabs font euitheme ctafit tooltip identity refresh pricesgate upgrade upgrade_pawn media; do
+for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 qm020a qm020b ux4 api16001 qm021 qm022 qm029 prices goldgraph goldcontrast goldprojection goldgraphgeom goldaxis goldfoot goldcarry goldcredit goldledger tabs font euitheme ctafit tooltip identity refresh pricesgate upgrade upgrade_pawn media vendorpad orders orders-auctionator orders-recipe; do
   node run.js "$R" harness.lua "$s.lua" > "$OUT.$s" 2>&1
   p=$(grep -c '^PASS' "$OUT.$s"); f=$(grep -c '^FAIL' "$OUT.$s")
-  printf '%s ok=%s fail=%s\n' "$s" "$p" "$f" >> "$OUT"
-  total_p=$((total_p+p)); total_f=$((total_f+f))
+  # QM-085: a module that threw at load, or a suite that died, prints a
+  # LOAD/RUN error line and few or no checks. Counting only PASS/FAIL left
+  # TOTAL green while a file never loaded -- count them as failures.
+  b=$(grep -c -E '^(LOAD error|RUN error)' "$OUT.$s" || true)
+  if [ "${b:-0}" -gt 0 ]; then
+    printf '%s ok=%s fail=%s err=%s\n' "$s" "$p" "$f" "$b" >> "$OUT"
+  else
+    printf '%s ok=%s fail=%s\n' "$s" "$p" "$f" >> "$OUT"
+  fi
+  total_p=$((total_p+p)); total_f=$((total_f+f+b))
 done
 node run.js "$R" harness.lua > "$OUT.harness" 2>&1
 p=$(grep -c '^PASS' "$OUT.harness"); f=$(grep -c '^FAIL' "$OUT.harness")
-printf 'harness ok=%s fail=%s\n' "$p" "$f" >> "$OUT"
-total_p=$((total_p+p)); total_f=$((total_f+f))
+b=$(grep -c -E '^(LOAD error|RUN error)' "$OUT.harness" || true)
+if [ "${b:-0}" -gt 0 ]; then
+  printf 'harness ok=%s fail=%s err=%s\n' "$p" "$f" "$b" >> "$OUT"
+else
+  printf 'harness ok=%s fail=%s\n' "$p" "$f" >> "$OUT"
+fi
+total_p=$((total_p+p)); total_f=$((total_f+f+b))
 printf 'TOTAL ok=%s fail=%s\n' "$total_p" "$total_f" >> "$OUT"
-grep '^FAIL' "$OUT".* 2>/dev/null | head -5
+grep -hE '^(FAIL|LOAD error)' "$OUT".* 2>/dev/null | head -5
 cat "$OUT"
+# QM-085: the gate's exit code says what TOTAL says. A red gate must be red.
+if [ "$total_f" -ne 0 ]; then exit 1; fi
+exit 0

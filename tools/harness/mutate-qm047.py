@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+"""
+-- anchors: UI/Main.lua: Main
+-- anchors: UI/Settings.lua: Settings
+"""
 """mutate-qm047.py -- QM-047 (rename to Facteur) mutation sweep.
 
 Three mutants, one per acceptance claim the card names:
@@ -69,6 +74,8 @@ def run_toc(addon_dir):
 def main():
     os.makedirs(MUT_ROOT, exist_ok=True)
     caught = 0
+    survived = 0
+    invalid = 0
     for i, (tag, rel, old, new, kind) in enumerate(MUTANTS, 1):
         dst = MUT_ROOT + "/qm047-%d/Facteur" % i
         copy_tree(dst)
@@ -77,6 +84,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("APPLY FAILED  %-16s pattern not found in %s" % (tag, rel))
+            invalid += 1
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -88,8 +96,10 @@ def main():
                 caught += 1
                 print("CAUGHT        %-16s %s" % (tag, fails[0][:110]))
             elif "RUN error" in out or "SYNTAX " in out or "LOAD FAILED" in out:
+                invalid += 1
                 print("INVALID       %-16s run died with no FAIL line:\n%s" % (tag, out[-800:]))
             else:
+                survived += 1
                 print("SURVIVED      %-16s no FAIL line" % tag)
         else:
             out, rc = run_toc(dst)
@@ -97,9 +107,11 @@ def main():
                 caught += 1
                 print("CAUGHT        %-16s %s" % (tag, [ln for ln in out.splitlines() if "FAIL" in ln][0][:110]))
             else:
+                survived += 1
                 print("SURVIVED      %-16s toccheck rc=%s %s" % (tag, rc, out.strip()[:160]))
-    print("\n%d of %d CAUGHT" % (caught, len(MUTANTS)))
-    return 0 if caught == len(MUTANTS) else 1
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, survived, invalid, len(MUTANTS)))
+    return 0 if (survived == 0 and invalid == 0) else 1
 
 
 if __name__ == "__main__":

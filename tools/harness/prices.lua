@@ -80,14 +80,20 @@ local function reset()
     _G.FacteurDB = nil
 end
 
+-- QM-086: ONE load funnel (harness.lua's LoadFile). It names a file that
+-- throws OR that loads and defines no module, and marks the run failed; the
+-- fallback keeps the same contract for a suite run without harness.lua.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function loadFresh(files)
     local ns = {}
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
-    end
+    for _, f in ipairs(files) do LoadFile(f, ns) end
     return ns
 end
 
@@ -357,8 +363,8 @@ do   -- BOTH accessors throw: silently "no price", no partial number
     check("[3] both accessors throwing = no price (no partial number, no error)",
         ok and quote == nil, tostring(quote))
     local row = rowsFor(ns.Judge:Verdicts(), AUC_ITEM)[1] or {}
-    check("[3] the row falls back to look, naming both sources",
-        row.verdict == "look" and row.reason == "No AH price yet (CJ -, Auctionator -)",
+    check("[3] the reagent row still routes to the AH, saying it has no price",
+        row.verdict == "auction" and row.reason == "reagent -> AH (no price yet)",
         tostring(row.verdict) .. "/" .. tostring(row.reason))
 end
 
@@ -395,8 +401,8 @@ do
         check(("[4] GetPrice returning %s is not a price"):format(label),
             ok and quote == nil, tostring(quote))
         local row = rowsFor(ns.Judge:Verdicts(), id)[1] or {}
-        check(("[4]   ... the %s item stays look with no AH number"):format(label),
-            row.verdict == "look" and row.reason == "No AH price yet (CJ -, Auctionator -)",
+        check(("[4]   ... the %s item is an AH row with no AH number"):format(label),
+            row.verdict == "auction" and row.reason == "reagent -> AH (no price yet)",
             tostring(row.verdict) .. "/" .. tostring(row.reason))
     end
 end
@@ -470,8 +476,8 @@ do
         and cjRow.priceSource == "CJ",
         tostring(cjRow.verdict) .. "/" .. tostring(cjRow.reason) .. "/" .. tostring(cjRow.priceSource))
     local noneRow = rowsFor(rows, AUC_ITEM)[1] or {}
-    check("[6] no Auctionator: an unpriced item is look, and the reason names both sources",
-        noneRow.verdict == "look" and noneRow.reason == "No AH price yet (CJ -, Auctionator -)"
+    check("[6] no Auctionator: an unpriced reagent is AH, and the reason says no price yet",
+        noneRow.verdict == "auction" and noneRow.reason == "reagent -> AH (no price yet)"
         and noneRow.to == nil,
         tostring(noneRow.verdict) .. "/" .. tostring(noneRow.reason))
     check("[6] no Auctionator: no price record at all",

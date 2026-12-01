@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """mutate-qm035.py -- prove the QM-035 checks are not vacuous.
 
+-- anchors: UI/Main.lua: Main
+-- anchors: UI/Eui.lua: Skin
+-- anchors: UI/Skin.lua: Skin
+
 QM-035: Facteur subscribes to EllesmereUI's skin contract (accent, panel,
 font, OnLooksChanged) and repaints live, with no palette literal outside the
 one fallback table in UI/Skin.lua.
@@ -26,7 +30,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "euitheme.lua"
 
 MAIN = os.path.join("UI", "Main.lua")
@@ -34,6 +38,14 @@ SKIN = os.path.join("UI", "Skin.lua")
 EUI = os.path.join("UI", "Eui.lua")
 
 # (name, file, original, replacement, expected FAIL text, what it breaks)
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   v   fill-is-not-primary -- QM-070 removed the CTA's OUTLINE, and with it the
+#       `primary and C.accent or C.borderControl` border the mutant reverted
+#       (notes/thinking/QM-070.md). mutate-qm070.py owns the CTA's look.
 MUTANTS = [
     ("i no-pcall-on-the-accent-reader", SKIN,
      "        local ok, r, g, b = pcall(s.GetAccentColor)\n        if ok and IsNum(r)",
@@ -55,11 +67,6 @@ MUTANTS = [
      "ns.PaintText(h.label, C.textSection)",
      "[2] the section header label IS the accent",
      "the section header drops the accent again (QM-036 decision B: it wears it)"),
-    ("v fill-is-not-primary", MAIN,
-     "AddBorder(b, primary and C.accent or C.borderControl, px)",
-     "AddBorder(b, C.borderControl, px)",
-     "[1] the Fill mail button's outline is the fake accent (primary action)",
-     "the primary action loses its accent outline"),
     ("vi two-refreshes-per-change", EUI,
      "pcall(S.OnLooksChanged, function() RefreshTheme() end)",
      "pcall(S.OnLooksChanged, function() RefreshTheme(); RefreshTheme() end)",
@@ -134,6 +141,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, rel, old, new, expect, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm035-%02d" % i)
         if os.path.isdir(work):
@@ -144,7 +152,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-34s INVALID  (pattern not found in %s)" % (name, rel))
-            missed.append(name)
+            invalid.append(name)
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -156,7 +164,7 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if named:
@@ -174,14 +182,17 @@ def main():
                       % (name, passes, [l for l in out_text.splitlines() if "RUN error" in l][0][:140]))
             else:
                 print("%-34s SURVIVED (%d PASS) -- %s" % (name, passes, why))
-            missed.append(name)
+            invalid.append(name)
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
         print("not caught: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":

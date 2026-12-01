@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """mutate-goldcredit.py -- prove tools/harness/goldcredit.lua is not vacuous.
 
+-- anchors: Logic/Credits.lua: C.Total, MAX_AGE
+-- anchors: UI/GoldGraph.lua: GoldGraph.TipText
+
 QM-066 (mailing yourself is a credit, not a dip). Six mutants, one broken tree
 each, one `goldcredit.lua` run:
 
@@ -31,7 +34,7 @@ import sys
 REPO = "C:/Users/black/wow-addons/quartermaster"
 HARNESS = REPO + "/tools/harness"
 SRC = REPO + "/src/Facteur"
-MUT = REPO + "/scratch/qm-mut"
+MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
 NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
 
@@ -49,7 +52,10 @@ MUTANTS = [
             "        total = (tonumber(snap.total) or 0) + (tonumber(snap.credit) or 0),"),
     ]),
     ("C-expiry-never-fires", [
-        (C, "        elseif (now - (tonumber(entry.at) or 0)) > C.MAX_AGE then",
+        # QM-084: re-anchored. QM-066 put a `Valid(entry)` guard in front of the
+        # age test, so the old pattern was gone. The rule is unchanged: a credit
+        # that outlives MAX_AGE must stop counting.
+        (C, "        elseif Valid(entry) and (now - (tonumber(entry.at) or 0)) > C.MAX_AGE then",
             "        elseif false then"),
     ]),
     ("D-cleared-on-the-senders-purse", [

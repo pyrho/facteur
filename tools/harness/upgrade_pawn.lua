@@ -84,14 +84,20 @@ local function reset()
     _G.FacteurDB = nil
 end
 
+-- QM-086: ONE load funnel (harness.lua's LoadFile). It names a file that
+-- throws OR that loads and defines no module, and marks the run failed; the
+-- fallback keeps the same contract for a suite run without harness.lua.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function loadFresh(files)
     local ns = {}
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
-    end
+    for _, f in ipairs(files) do LoadFile(f, ns) end
     return ns
 end
 
@@ -144,6 +150,24 @@ local NO_LINK = {}   -- item id -> GetItemInfo has no link for it yet
 local pawnCalls = 0
 local pawnCheckLevel = nil
 local pawnGotLink = nil
+
+-- QM-077: the client honours `itemInfo` (a link or the ItemInfo table), NOT a
+-- bare number -- so a bare id answers FALSE here and a link/table answers the
+-- fixture. This is what makes "Judge passed an id" a suite failure instead of
+-- a shipped bug (a hunter's bow read "can't use").
+local function wearArgID(arg)
+    if type(arg) == "number" then return tonumber(arg), "id" end
+    if type(arg) == "string" then return tonumber(arg:match("item:(%d+)")), "link" end
+    if type(arg) == "table" then return tonumber(arg.itemID), "table" end
+    return nil, nil
+end
+
+local function wearAnswer(arg)
+    local id, shape = wearArgID(arg)
+    if not id then return nil end
+    if shape == "id" then return false end
+    return USABLE[id]
+end
 
 --- One world: bag contents, what is worn, and Pawn's answers.
 ---   opts.pawnAbsent  the Pawn globals do not exist at all
@@ -210,14 +234,15 @@ local function world(bags, worn, opts)
         if not it then return nil end
         return id, "x", "x", it.equip or "", "icon", it.classID, it.sub or 0
     end)
-    -- PER ITEM: a dagger is false for this paladin, the maces are true.
-    override("C_Item.IsUsableItem", function(id)
-        local answer = USABLE[id]
+    -- PER ITEM: a dagger is false for this paladin, the maces are true. QM-077:
+    -- the SHAPE decides first -- a bare id is the shape the client ignores.
+    override("C_Item.IsUsableItem", function(itemInfo)
+        local answer = wearAnswer(itemInfo)
         if answer == nil then return nil end
         return answer, false
     end)
-    override("C_Item.IsEquippableItem", function(id)
-        local answer = USABLE[id]
+    override("C_Item.IsEquippableItem", function(itemInfo)
+        local answer = wearAnswer(itemInfo)
         if answer == nil then return nil end
         return answer
     end)
@@ -421,7 +446,8 @@ do
     local dirk = rowFor(rows or {}, DIRK)
     check("[7] a Pawn yes never overrides the client's cannot-use", dirk.verdict ~= "keep",
         tostring(dirk.verdict) .. "/" .. tostring(dirk.reason))
-    check("[7] ...the row says the toon cannot use it", has(dirk.reason, "can't use"),
+    check("[7] ...the row says the toon cannot use it",
+        has(dirk.reason, "a paladin cannot use daggers"),
         tostring(dirk.reason))
     check("[7] ...and never says Upgrade", not has(dirk.reason, "Upgrade"),
         tostring(dirk.reason))

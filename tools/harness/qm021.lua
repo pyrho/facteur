@@ -85,14 +85,20 @@ local function reset()
     _G.FacteurDB = nil
 end
 
+-- QM-086: ONE load funnel (harness.lua's LoadFile). It names a file that
+-- throws OR that loads and defines no module, and marks the run failed; the
+-- fallback keeps the same contract for a suite run without harness.lua.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function loadFresh(files)
     local ns = {}
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
-    end
+    for _, f in ipairs(files) do LoadFile(f, ns) end
     return ns
 end
 
@@ -329,6 +335,7 @@ local function run(files)
         ns.Judge:SetMinimum(KIT, 20)
         ns.db.overrides = { [KIT] = { verdict = "mail", to = NOCTURNE } }
         ns.Main:Toggle()
+        OpenEverySection(ns)        -- QM-088: the window opens folded except LOOK
 
         local btn = fillButton()
         check("[2] the Fill mail button exists (positive control)", btn ~= nil)
@@ -588,6 +595,7 @@ local function run(files)
             and roster[2].name == BRINWEN and roster[2].short == 3,
             roster and #roster)
         ns.Main:Toggle()
+        OpenEverySection(ns)        -- QM-088: the window opens folded except LOOK
         local btn = fillButton()
         check("[9] equal piles (one split each): press 1 is Nocturne's, not Brinwen's (A before N)",
             btn and btn.__to == NOCTURNE and btn.__count == 1,
@@ -655,6 +663,7 @@ local function run(files)
             bank and bank.sendCount == 4, bank and tostring(bank.sendCount))
         check("[11] every unit is accounted for", accounted(rows) == 14, accounted(rows))
         ns.Main:Toggle()
+        OpenEverySection(ns)        -- QM-088: the window opens folded except LOOK
         local btn = fillButton()
         check("[11] the Fill pile counts STACKS: Nocturne's two parts are two attachments",
             btn and btn.__to == NOCTURNE and btn.__count == 2,

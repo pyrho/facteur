@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """mutate-goldprojection.py -- prove tools/harness/goldprojection.lua is not vacuous.
 
-QM-063 (time to target). Six mutants, one broken tree each, one
-`goldprojection.lua` run. They are the six the card names:
+-- anchors: Logic/Gold.lua: Gold.Projection, Gold.PROJ_MIN_SAMPLES
+-- anchors: UI/GoldGraph.lua: GoldGraph.ProjectionLine, RowLayout
+
+QM-063 (time to target) + QM-072 (the drawn line) + QM-089 (the PROJ switch).
+Twenty-one mutants, one broken tree each, one `goldprojection.lua` run. P1-P7 are
+QM-063's fit/text mutants; P8-P13 are the six the QM-072 card names; P14-P21 are
+the eight the QM-089 card names.
 
   P1  the fit runs against the BUCKET INDEX (i = 1..n), not the sample times
         -> must FAIL: the irregular 0h / 1h / 25h fixture answers 10,000 a
@@ -18,6 +23,34 @@ QM-063 (time to target). Six mutants, one broken tree each, one
         -> must FAIL: 7d -> all leaves the 7d line on screen.
   P6  the line drawn with NO target (the nil guard becomes a default of 0)
         -> must FAIL: a targetless page carries "to 0c: ..." in the footer.
+  P8  a line for every state, ETA invented when there is none (QM-072 a)
+        -> must FAIL: insufficient / flat / falling / reached all draw one.
+  P9  the line starts from the newest bar, carried or not (QM-072 b)
+        -> must FAIL: the carried fixture's x0 moves onto the inferred bar.
+  P10 the x-axis is padded to fit the ETA (QM-072 c)
+        -> must FAIL: the bars no longer sit where the same fixture puts them.
+  P11 a texture created per dot per redraw (QM-072 d)
+        -> must FAIL: the page's texture count grows on the second draw.
+  P12 every step kept, 2px wide: a solid 2px line instead of the dash (QM-072 e)
+        -> must FAIL: 51 dots where the pitch allows 10, and none of them 1px.
+  P13 the sentence back at the meta 7 (QM-072 f)
+        -> must FAIL: it no longer states 8 physical px at any uiScale.
+  P14 the axis expands with the switch OFF (QM-089 a)
+        -> must FAIL: domain = 52 ≠ the 49 the samples own.
+  P15 a refusal state still expands the axis (QM-089 b)
+        -> must FAIL: insufficient / flat / falling / reached all resize the plot.
+  P16 a hit frame for a future bucket (QM-089 c)
+        -> must FAIL: bucket 50 exists and is shown, and its no-sample tick draws.
+  P17 no "now" divider (QM-089 d)
+        -> must FAIL: measured and predicted hours are one continuous field.
+  P18 the line still clipped with the switch on (QM-089 e)
+        -> must FAIL: x1 = 535 with the arrowhead, not 526 on the target.
+  P19 the scale does not carry the target (QM-089 f)
+        -> must FAIL: the ceiling stops at the data and the line ends on the top edge.
+  P20 the cap is not applied (QM-089 g)
+        -> must FAIL: a 400-day ETA asks for 9,649 buckets instead of 553.
+  P21 the switch is not written to the db (QM-089 h)
+        -> must FAIL: clicking PROJ leaves ShowProjection() false and the axis at 49.
 
 Run:  python tools/harness/mutate-goldprojection.py
 CAUGHT   = the run printed a real `FAIL  ` line.
@@ -30,10 +63,13 @@ import shutil
 import subprocess
 import sys
 
-REPO = "C:/Users/black/wow-addons/quartermaster"
-HARNESS = REPO + "/tools/harness"
-SRC = REPO + "/src/Facteur"
-MUT = REPO + "/scratch/qm-mut"
+# QM-072: the paths default to the repo, but every one can be pointed elsewhere
+# (QM_SRC / QM_HARNESS / QM_MUT) so the sweep can run against a FROZEN copy of the
+# tree -- a sibling worker writing src/ mid-sweep turns a real catch into noise.
+REPO = os.environ.get("QM_REPO", "C:/Users/black/wow-addons/quartermaster")
+HARNESS = os.environ.get("QM_HARNESS", REPO + "/tools/harness")
+SRC = os.environ.get("QM_SRC", REPO + "/src/Facteur")
+MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
 NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
 
@@ -61,24 +97,124 @@ MUTANTS = [
             "    local rate, noise = out.ratePerDay, 0"),
     ]),
     ("P5-eta-text-cached-on-the-page", [
-        (U, "        text = GoldGraph.ProjectionText(model.projection, model.target)",
-            "        S.projCache = S.projCache or GoldGraph.ProjectionText(model.projection, model.target)\n"
+        (U, "        text = GoldGraph.ProjectionText(model.projection, model.target,\n"
+            "            line ~= nil and line.clipped or false,\n"
+            "            (type(dom) == \"table\" and dom.capped and dom.capText) or nil)",
+            "        S.projCache = S.projCache or GoldGraph.ProjectionText(model.projection, model.target,\n"
+            "            line ~= nil and line.clipped or false,\n"
+            "            (type(dom) == \"table\" and dom.capped and dom.capText) or nil)\n"
             "        text = S.projCache"),
     ]),
     ("P6-line-drawn-with-no-target", [
         (U, "    if not target or target <= 0 then return nil end          -- no target, no line",
             "    if not target then target = 0 end"),
     ]),
-    # the card's requirement 3 in its positive form: a projection line ON the plot.
-    # It must fail the "same texture count with and without the line" check, i.e.
-    # the suite CAN see a plot mark appearing.
-    ("P7-a-second-dashed-line-on-the-plot", [
-        (U, "        fs:SetText(text)\n        fs:Show()",
-            "        fs:SetText(text)\n        fs:Show()\n"
-            "        local mt = S.plot:CreateTexture(nil, \"ARTWORK\", nil, 0)\n"
-            "        mt:SetTexture(\"Interface\\\\Buttons\\\\WHITE8X8\")\n"
-            "        mt:SetSize(2, 1)\n"
-            "        mt:Show()"),
+    # P7 (QM-063's "a second dashed line on the plot must be observable") is
+    # RETIRED by QM-072, on purpose: the projection now DRAWS, so the A/B it
+    # proved ("the texture count does not move when the line is switched off")
+    # was replaced by the pool checks in blocks [4]/[12]/[16], and P8-P13 all
+    # fail only if those marks are read from the page.
+    # ---- QM-072: the DRAWN line. The card names six mutants; each is a source
+    # edit that must produce a NAMED FAIL from tools/harness/goldprojection.lua.
+    ("P8-line-drawn-for-a-refusal-state", [
+        (U, "    if type(proj) ~= \"table\" or proj.state ~= \"ready\" then return nil end\n"
+            "    local eta = tonumber(proj.etaSeconds)",
+            "    if type(proj) ~= \"table\" then return nil end\n"
+            "    local eta = tonumber(proj.etaSeconds) or 86400"),
+    ]),
+    ("P9-line-drawn-from-a-carried-bar", [
+        (U, "    local index\n    for i = #bars, 1, -1 do\n"
+            "        local bar = bars[i]\n"
+            "        if type(bar) == \"table\" and not bar.carried and GoldGraph.HasSample(bar) then",
+            "    local index\n    for i = #bars, 1, -1 do\n"
+            "        local bar = bars[i]\n"
+            "        if type(bar) == \"table\" and GoldGraph.HasSample(bar) then"),
+    ]),
+    ("P10-axis-rescaled-to-fit-the-eta", [
+        # QM-084: re-anchored. QM-073 replaced the floored UI-unit slot formula
+        # with GoldGraph.RowLayout (whole device pixels), so the old two-line
+        # pattern was gone and this mutant had silently stopped applying. The rule
+        # is unchanged -- a forecast must not reseat the x-axis -- so the layout is
+        # now asked for a DIFFERENT bucket count whenever the model carries an eta.
+        # QM-089: re-anchored again -- the row is laid out across the EXPANDED
+        # domain now, so the pattern is the new call. The rule is unchanged: with
+        # the switch OFF the ETA must not touch the layout.
+        (U, "    local L = GoldGraph.RowLayout((model.domain and model.domain.buckets) or n, GoldGraph.UIScale())",
+            "    local etaH = (model.projection and tonumber(model.projection.etaSeconds) or 0) / 3600\n"
+            "    local L = GoldGraph.RowLayout(((model.domain and model.domain.buckets) or n)\n"
+            "        + (etaH > 0 and 1 or 0), GoldGraph.UIScale())"),
+    ]),
+    ("P11-a-new-texture-per-redraw", [
+        (U, "            local tex = dots[shown]\n"
+            "            if not tex then break end   -- the pool covers the longest segment; never grow it",
+            "            local tex = S.plot:CreateTexture(nil, \"ARTWORK\")\n"
+            "            tex:SetTexture(WHITE8X8)"),
+    ]),
+    ("P12-solid-2px-instead-of-the-1px-dash", [
+        (U, "        if (k % DASH_PITCH) < DASH_ON then", "        if true then"),
+        (U, "            tex:SetPoint(\"BOTTOMLEFT\", S.plot, \"BOTTOMLEFT\", p.x, p.y)\n"
+            "            tex:SetSize(1, 1)",
+            "            tex:SetPoint(\"BOTTOMLEFT\", S.plot, \"BOTTOMLEFT\", p.x, p.y)\n"
+            "            tex:SetSize(2, 1)"),
+    ]),
+    ("P13-sentence-back-to-meta-size", [
+        # QM-084: re-anchored. QM-074/QM-076 moved the sentence's role inside
+        # FootString (`FootString(f)`), so the old `FS(f, ..., "body")` line is
+        # gone. The rule is unchanged -- the sentence states 8 physical px, not the
+        # 7 px meta role -- so the mutant now pins 7 px on the projection string
+        # AFTER it is built, which is what a wrong role would look like.
+        (U, "    S.projFS = FootString(f)",
+            "    S.projFS = FootString(f)\n"
+            "    if type(ns.Skin) == \"table\" and type(ns.Skin.TextPx) == \"function\" then\n"
+            "        ns.Skin.TextPx(S.projFS, 7)\n"
+            "    end"),
+    ]),
+    # ---- QM-089: the PROJ switch. The card names eight mutants (a-h); each is a
+    # source edit that must produce a NAMED FAIL from goldprojection.lua.
+    # (a) the axis grows for a projection the player did not switch on.
+    ("P14-axis-expanded-with-the-switch-off", [
+        (U, "    if showProj and projReady and target > 0 then",
+            "    if projReady and target > 0 then"),
+    ]),
+    # (b) a refusal state still expands the axis (an ETA is INVENTED for it).
+    ("P15-expansion-when-the-state-is-not-ready", [
+        (U, "    if showProj and projReady and target > 0 then",
+            "    if showProj and target > 0 then"),
+        (U, "        domain = GoldGraph.ProjectionDomain(#bars, perBar, proj.etaSeconds, rsp)",
+            "        domain = GoldGraph.ProjectionDomain(#bars, perBar, proj.etaSeconds or 86400, rsp)"),
+    ]),
+    # (c) the bar loop runs to the DOMAIN, not to the measurements: a hit frame
+    #     (and its no-sample tick) for a bucket that has not happened yet.
+    ("P16-a-hit-frame-for-a-future-bucket", [
+        (U, "    for i = 1, n do\n        local b = BarAt(i)",
+            "    for i = 1, L.n do\n        local b = BarAt(i)"),
+        (U, "    for i = n + 1, #S.bars do S.bars[i].hit:Hide() end",
+            "    for i = #S.bars + 1, #S.bars do S.bars[i].hit:Hide() end"),
+    ]),
+    # (d) no divider between measured and predicted hours.
+    ("P17-no-now-divider", [
+        (U, "    if type(dom) == \"table\" and S.plot and type(L) == \"table\" then",
+            "    if false then"),
+    ]),
+    # (e) the switch is on but the line still stops at the edge with its arrow.
+    ("P18-line-clipped-while-the-axis-expanded", [
+        (U, "    if type(dom) == \"table\" and not dom.capped then",
+            "    if false then"),
+    ]),
+    # (f) the y-axis does not carry the target, so the line has nowhere to end.
+    ("P19-scale-does-not-include-the-target", [
+        (U, "    local carryTarget = showScale or (domain ~= nil)",
+            "    local carryTarget = showScale"),
+    ]),
+    # (g) no cap: a 400-day ETA turns the 7d chart into a 9,649-bucket sliver.
+    ("P20-cap-not-applied", [
+        (U, "    local capped = want > capExtra",
+            "    local capped = false"),
+    ]),
+    # (h) the switch is not saved: the chip acts on nothing that survives a draw.
+    ("P21-switch-not-persisted", [
+        (U, "    cfg.showProjection = on and true or false",
+            "    cfg.showProjection = nil"),
     ]),
 ]
 

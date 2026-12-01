@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+"""
+-- anchors: Logic/Judge.lua: Judge
+-- anchors: UI/Main.lua: Main
+"""
 """mutate-qm029.py -- prove tools/harness/qm029.lua is not vacuous.
 
 Each mutant copies src/Facteur into scratch/qm-mut/qm029-<n>, changes
@@ -19,7 +24,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 
 # (name, file, original, replacement, what it breaks)
 MUTANTS = [
@@ -69,6 +74,8 @@ def main():
         return 2
 
     caught = 0
+    survived = 0
+    invalid = 0
     for i, (name, rel, old, new, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm029-%02d" % i)
         if os.path.isdir(work):
@@ -79,6 +86,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-30s INVALID  (pattern not found in %s)" % (name, rel))
+            invalid += 1
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -88,6 +96,7 @@ def main():
         fails = [l for l in out_text.splitlines() if l.startswith("FAIL")]
         if passes == 0 and not fails:
             print("%-30s SUITE-DID-NOT-RUN  (%s)" % (name, why))
+            invalid += 1
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
@@ -98,12 +107,14 @@ def main():
             for line in fails[:3]:
                 print("     " + line[:150])
         else:
+            survived += 1
             print("%-30s SURVIVED (%d PASS) -- %s" % (name, passes, why))
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
-    return 0 if caught == len(MUTANTS) else 1
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, survived, invalid, len(MUTANTS)))
+    return 0 if (survived == 0 and invalid == 0) else 1
 
 
 if __name__ == "__main__":

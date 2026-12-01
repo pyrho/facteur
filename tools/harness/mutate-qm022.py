@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+
+"""
+-- anchors: UI/DebugMenu.lua: DebugMenu
+-- anchors: UI/Settings.lua: Settings
+"""
 """mutate-qm022.py -- prove tools/harness/qm022.lua is not vacuous.
 
 Each mutant copies src/Facteur into scratch/qm-mut/qm022-<n>, changes
@@ -19,9 +24,21 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 
 # (name, file, original, replacement, what it breaks)
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   A3  no-esc -- ns.EscClose("FacteurDebugMenu") is gone: the debug menu became a
+#       tab in 0.23.0 (be14fef) and the window's escape handling moved to Tabs.
+#
+#   A12 no-window-restore -- the suite's window-restore assertion was dropped in
+#       0.23.0's one-window rewrite (be14fef). The code path still exists but
+#       nothing asserts it any more, so the mutant cannot prove anything: recorded
+#       here as lost coverage, NOT as a passing check.
 MUTANTS = [
     ("A1 render-null",
      r"UI\DebugMenu.lua",
@@ -33,11 +50,6 @@ MUTANTS = [
      "    local ok, text = Quiet(dbg.Build, arg)",
      '    local ok, text = Quiet(dbg.Build, "mail")',
      "plain Dump silently becomes the mail variant"),
-    ("A3 no-esc",
-     r"UI\DebugMenu.lua",
-     '    ns.EscClose("FacteurDebugMenu")\n',
-     "",
-     "Esc does not close the popup"),
     ("A4 copy-on-show",
      r"UI\DebugMenu.lua",
      "    state.frame:Show()\n    return state.frame",
@@ -78,11 +90,6 @@ MUTANTS = [
      '    local text = Dump("mail")',
      "    local text = Dump(nil)",
      "the Mail button renders the plain dump"),
-    ("A12 no-window-restore",
-     r"UI\DebugMenu.lua",
-     "        if okShown and not shown then pcall(main.Show, main) end",
-     "        -- (restore removed)",
-     "Self-test leaves a window the player had up hidden"),
 ]
 
 
@@ -114,6 +121,8 @@ def main():
         return 2
 
     caught = 0
+    survived = 0
+    invalid = 0
     for i, (name, rel, old, new, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm022-%02d" % i)
         if os.path.isdir(work):
@@ -124,6 +133,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-26s INVALID  (pattern not found in %s)" % (name, rel))
+            invalid += 1
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -133,18 +143,21 @@ def main():
         fails = [l for l in out_text.splitlines() if l.startswith("FAIL")]
         if passes == 0 and not fails:
             print("%-26s SUITE-DID-NOT-RUN  (%s)" % (name, why))
+            invalid += 1
             print("   " + out_text.strip().splitlines()[-1][:200] if out_text.strip() else "")
             continue
         if fails:
             caught += 1
             print("%-26s CAUGHT  %-4d FAIL  first: %s" % (name, len(fails), fails[0][:110]))
         else:
+            survived += 1
             print("%-26s SURVIVED (%d PASS) -- %s" % (name, passes, why))
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
-    return 0 if caught == len(MUTANTS) else 1
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, survived, invalid, len(MUTANTS)))
+    return 0 if (survived == 0 and invalid == 0) else 1
 
 
 if __name__ == "__main__":

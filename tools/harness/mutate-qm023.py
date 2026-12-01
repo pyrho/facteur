@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+
+"""
+-- anchors: Logic/Judge.lua: Judge
+"""
 # mutate-qm023.py -- QM-023: professions affinity off. Each mutant is ONE literal
 # replacement in a copy of src/Facteur; the suite that owns the behaviour
 # must print a real "FAIL <check name>" line. A copy that does not parse is
@@ -13,33 +17,22 @@ REPO = "C:/Users/black/wow-addons/quartermaster"
 SRC = REPO + "/src/Facteur"
 HARNESS = REPO + "/tools/harness"
 SCR = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch"
-OUT = SCR + "/qm023/mut"
+OUT = os.path.join(os.environ.get("QM_MUT", SCR + "/qm-mut"), "qm023")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
 env = dict(os.environ, NODE_PATH=SCR + "/luacheck/node_modules")
 
 J = "Logic/Judge.lua"
 # (tag, what, file, old, new, [suites that must FAIL])
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   A1/A2 -- the material -> profession route was deleted on purpose: QM-079 made
+#       reagents always go to the AH and QM-087 removed the last `look` fallback for
+#       an unquoted reagent (notes/thinking/QM-079.md). goldfoot.lua and pricesgate.lua
+#       assert the new rule, pinned by mutate-qm087.py M1/M2.
 M = [
- ("A1", "the material -> profession route is back (step 3 mails a trade good)", J,
-  "    local tradeGood = entry.classID == Professions.TRADE_GOODS\n",
-  "    local tradeGood = entry.classID == Professions.TRADE_GOODS\n"
-  "    do\n"
-  "        local roleKey = Professions.SUBCLASS_TO_ROLE[entry.subclassID]\n"
-  "        local toon = roleKey and ns.Alts:Toon(roleKey)\n"
-  "        if toon and not IsMe(toon) then\n"
-  "            return \"mail\", \"Material for your craft\", toon\n"
-  "        end\n"
-  "    end\n",
-  ["harness", "ux1"]),
-
- ("A2", "a trade good is parked on the bank alt again (the step-5 catch-all)", J,
-  "    if tradeGood then return \"look\", \"No AH price yet\", nil, hint end\n",
-  "    if tradeGood then\n"
-  "        local parked = ns.Alts:Bank()\n"
-  "        if parked and not IsMe(parked) then return \"mail\", \"bank alt\", parked end\n"
-  "        return \"look\", \"No AH price yet\", nil, hint\n"
-  "    end\n",
-  ["harness", "ux1"]),
 
  ("A3", "a DE number above the vendor/AH mails the item to the enchanter again", J,
   "        if disenchant and disenchant > math.max(vendor, ahNet or 0) then\n"
@@ -81,10 +74,12 @@ def run(srcdir, suite):
 
 def main():
     only = set(sys.argv[1:])
-    bad = 0
+    caught = survived = invalid = 0
+    total = 0
     for tag, what, rel, old, new, suites in M:
         if only and tag not in only:
             continue
+        total += 1
         d = f"{OUT}/{tag}"
         if os.path.exists(d):
             shutil.rmtree(d)
@@ -94,24 +89,35 @@ def main():
         n = s.count(old)
         if n != 1:
             print(f"{tag} SKIPPED: pattern occurs {n}x in {rel}")
-            bad += 1
+            invalid += 1
             continue
         open(p, "w", encoding="utf8", newline="").write(s.replace(old, new, 1))
         chk = subprocess.run([NODE, "check.js", d], cwd=HARNESS, env=env, capture_output=True, text=True)
         if chk.returncode != 0:
             print(f"{tag} BROKEN: mutant does not parse -- not counted")
-            bad += 1
+            invalid += 1
             continue
         print(f"{tag}  {what}  [{rel}]")
+        suite_invalid = suite_survived = False
         for suite in suites:
             st, pa, fa, why = run(d, suite)
             print(f"   {suite:8} {st:8} pass={pa} fail={fa}")
             for l in why:
                 print("        " + l[:170])
-            if st != "CAUGHT":
-                bad += 1
-    print("ALL CAUGHT" if bad == 0 else f"{bad} NOT CAUGHT")
-    return 1 if bad else 0
+            if st == "NOT-RUN":
+                suite_invalid = True
+            elif st != "CAUGHT":
+                suite_survived = True
+        if suite_invalid:
+            invalid += 1
+        elif suite_survived:
+            survived += 1
+        else:
+            caught += 1
+
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, survived, invalid, total))
+    return 0 if (survived == 0 and invalid == 0) else 1
 
 
 sys.exit(main())

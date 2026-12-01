@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """mutate-goldledger.py -- prove tools/harness/goldledger.lua is not vacuous.
 
+-- anchors: Logic/Gold.lua: BucketRow
+-- anchors: UI/GoldGraph.lua: GoldGraph.Scale
+
 QM-067 (Facteur owns the purse ledger; no Syndicator in the gold path). Five
 mutants, one broken tree each, one `goldledger.lua` run:
 
@@ -30,7 +33,7 @@ import sys
 REPO = "C:/Users/black/wow-addons/quartermaster"
 HARNESS = REPO + "/tools/harness"
 SRC = REPO + "/src/Facteur"
-MUT = REPO + "/scratch/qm-mut"
+MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
 NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
 

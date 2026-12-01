@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """QM-062 mutation sweep.
 
+-- anchors: Core/Core.lua: ns.version
+
 Two harness guards are only worth having if they can go red for the right
 reason, so each mutant below is one broken tree and one suite run:
 
@@ -17,14 +19,20 @@ reason, so each mutant below is one broken tree and one suite run:
             red for that ship
 
   D2  the OUTLINE headroom at the player's low scales
-        H1  the +2 is dropped from the fixture's ink model     -> must FAIL
         H2  the model charges the +2 to every face, plain too  -> must FAIL
             (the plain-label control is what says so)
-        S1  the CTA box is exactly the ink, no headroom        -> must FAIL
-        S2  the CTA box is frozen at the height a 1.0-scale client needed
-            (12 UI px)                                         -> must FAIL at
-            0.5 / 0.64 / 0.75 and PASS at 1.0 / 1.25, which is the card's
-            "it may pass at 1.0 -- report which scales catch it"
+
+  QM-084 retired six mutants here (V1-V3, H1, S1, S2): the code and the suite
+  they mutated are gone. Why, per mutant, is written above MUTANTS -- the short
+  version is that goldtransfers.lua died with Logic/Transfers.lua in 0.27.0 and
+  QM-071 removed the per-button outline box. They were found by the sweep, not by
+  a reader, which is the whole point of tools/harness/mutations.sh.
+
+  QM-086 re-homed the version PAIR (V1-V3): toccheck.sh now asserts
+  ## Version: == ns.version and the 0.12.0 floor, and mutate-versionpair.py
+  proves it with a toc-only bump, a Core-only bump, two green controls and a
+  below-floor bump. V4/V5 stay HERE because debug.lua still owns what the debug
+  header REPORTS about the version; the pair is the toc gate's job, not its.
 
 Run:  python tools/harness/mutate-qm062.py
 CAUGHT  = the run printed a real `FAIL  ` line.
@@ -41,7 +49,7 @@ import sys
 REPO = "C:/Users/black/wow-addons/quartermaster"
 HARNESS = REPO + "/tools/harness"
 SRC = REPO + "/src/Facteur"
-MUT = REPO + "/scratch/qm-mut"
+MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
 NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
 
@@ -61,34 +69,26 @@ def current_version():
 
 # tag, where the mutation lives ("src" -> tree copy, "harness" -> harness copy),
 # [(file, exact old text, new text)], suite, expected ("red" | "green")
+#
+# RETIRED BY QM-084 -- found by the sweep, not by a reader (they had been INVALID
+# or SURVIVED for an unknown number of cards):
+#
+#   V1/V2/V3  their suite was `goldtransfers.lua`, deleted with Logic/Transfers.lua
+#             in 0.27.0. QM-086 re-homed the pair onto toccheck.sh: it is now
+#             mutate-versionpair.py (toc-only, core-only, both, 1.0.0, below
+#             floor, plus an unmutated control). Nothing is lost by their absence
+#             here -- the rule they guarded has its own gate and its own mutants.
+#   H1        a box is no longer sized from harness.lua's ink model: QM-071 stated
+#             the footer box (`26 - 2 * px`), so dropping the model's +2 has
+#             nothing left to break. H2 still proves the model is read at all.
+#   S1/S2     they mutated `local box = 32 - 2 * px`, the per-button outline
+#             reserve QM-071 REMOVED. That rule IS the QM-070 defect; a mutant for
+#             it would be proving the bug.
 MUTANTS = [
-    ("V1-toc-only-bump", "src", [
-        ("Facteur.toc", "## Version: {VER}", "## Version: {NEXT}"),
-    ], "goldtransfers.lua", "red"),
-    ("V2-core-only-bump", "src", [
-        ("Core/Core.lua", 'ns.version = "{VER}"', 'ns.version = "{NEXT}"'),
-    ], "goldtransfers.lua", "red"),
-    ("V3-both-bumped-control", "src", [
-        ("Core/Core.lua", 'ns.version = "{VER}"', 'ns.version = "{NEXT}"'),
-        ("Facteur.toc", "## Version: {VER}", "## Version: {NEXT}"),
-    ], "goldtransfers.lua", "green"),
-    ("H1-ink-model-loses-the-outline", "harness", [
-        ("harness.lua",
-         "    return math.ceil(size) + (HasOutline(flags) and 2 or 0)",
-         "    return math.ceil(size)"),
-    ], "ctafit.lua", "red"),
     ("H2-outline-on-every-face", "harness", [
         ("harness.lua",
          'local function HasOutline(flags) return flags:find("OUTLINE", 1, true) ~= nil end',
          "local function HasOutline(flags) return true end"),
-    ], "ctafit.lua", "red"),
-    ("S1-box-is-exactly-the-ink", "src", [
-        ("UI/Main.lua",
-         "        local box = 32 - 2 * px",
-         "        local box = math.ceil(8 / Main.Scale()) + 2"),
-    ], "ctafit.lua", "red"),
-    ("S2-box-frozen-at-1.0-scale", "src", [
-        ("UI/Main.lua", "        local box = 32 - 2 * px", "        local box = 12"),
     ], "ctafit.lua", "red"),
     ("V4-version-goes-backwards", "src", [
         # 0.0.1 is below the suite's 0.12.0 floor whatever the tree ships, so
@@ -198,6 +198,7 @@ def main():
                 for l in fails[:3]:
                     print("         " + l[:170])
             else:
+                caught += 1        # a green control that behaved: it did its job
                 print("OK-GREEN %-34s %d PASS / 0 FAIL (a bump the suite never saw)"
                       % (tag, len(passes)))
             continue

@@ -1,27 +1,38 @@
 #!/usr/bin/env python3
 """mutate-qm070.py -- prove the QM-070 band-parity suite is not vacuous.
 
-QM-070 (the CTA "looks bigger" because it is OUTLINED and its neighbour is not).
-Five mutants, the ones the card names. One broken tree each, one suite run --
-`ctafit`, the suite that owns the window's footer.
+-- anchors: UI/Main.lua: Make, PaintActionBorder, Main.FooterLabel
 
-  A  the shipped bug back: Skin.ActionFont forces Skin.FontFlags() (EUI's
-     OUTLINE) onto the CTA string while the ghost stays plain
+QM-070 (the CTA "looks bigger" because it is OUTLINED and its neighbour is not),
+one footer round later (QM-071: "make the FILL button like the refresh button but
+with the border color accented"). Six mutants, one broken tree each, one suite run
+-- `ctafit`, the suite that owns the window's footer.
+
+Nothing here is quoted from the card that first created the rule: every pattern
+below is read off TODAY's `Make()` / `PaintActionBorder()`. A mutant that cannot
+be applied is INVALID, and QM-084's sweep (tools/harness/mutations.sh) treats that
+as a red gate -- the four that rotted here within the hour after QM-071 landed were
+reported as `survived=0` and read as proof.
+
+  A  an OUTLINE flag forced onto the CTA's string alone (EUI's flag leaking back
+     onto the primary) -- the QM-070 defect, still the rule after the rewrite
         -> must FAIL: [band *] ...the SAME flags (the outline belongs to the
-           string, not to the CTA). It is also the case [band *] "the theme's
-           flag reaches NEITHER footer label" exists for.
-  B  the CTA given a step-larger size (Skin.PX.header, 9 physical px)
-        -> must FAIL: [band *] ...and the SAME stated physical size (__qmPx).
-  C  the CTA with an even SetSpacing (2 px) while the ghost has none AND a
-     different size -- the permitted difference (letterspacing) riding along
-     with the forbidden one (size)
-        -> must FAIL: [band *] ...and the SAME stated physical size (__qmPx).
-     C is why the parity test is not "compare what changed": a difference the
-     rule ALLOWS must not mask the one it forbids.
-  D  a per-button outline reserved in the CTA's box only (the QM-042/061 shape
-     of the bug: pay the outlined string two extra pixels of box)
-        -> must FAIL: [band *] the CTA's label box fits its button.
-  E  two different separator constants: the footer draws a bullet (U+2022) while
+           string, not to the CTA), and [band *] "the theme's flag reaches
+           NEITHER footer label".
+  B  the accent border on the GHOST too (both buttons primary), by giving the
+     non-accent branch the accent `__border` as well
+        -> must FAIL: [band *] the REFRESH border is C.borderControl -- four
+           edges, one colour.
+  C  letterspacing back on the CTA (.06 em) -- QM-070's carve-out restored, which
+     QM-071 retired
+        -> must FAIL: [band *] ...the SAME letterspacing -- QM-071 retired the
+           CTA's .06 em (both 0).
+  D  the CTA height back to 32 (the taller box that started the whole thread)
+        -> must FAIL: [band *] the CTA is 132x26 and the ghost 92x26.
+  E  the border painted ONCE at build and never repainted, so hover leaves it
+     stuck at .75
+        -> must FAIL: [band *] hover takes the BORDER to ACT.hover (.90).
+  F  two different separator constants: the footer draws a bullet (U+2022) while
      the summary keeps the middot
         -> must FAIL: [dot] the CTA's drawn string is built from Main.DOT (and
            [dot] no second separator glyph exists in src/).
@@ -41,50 +52,57 @@ import sys
 REPO = "C:/Users/black/wow-addons/quartermaster"
 HARNESS = REPO + "/tools/harness"
 SRC = REPO + "/src/Facteur"
-MUT = REPO + "/scratch/qm-mut"
+MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
 NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
 
-K = "UI/Skin.lua"
 M = "UI/Main.lua"
 
 SUITE = "ctafit"
 
 # tag, [(file, exact old text, new text)], the FAIL fragment it must print
 MUTANTS = [
-    ("A-actionfont-forces-the-theme-flag", [
-        # The SHIPPED path, end to end: the CTA built by ActionFont (which forces
-        # the theme flag) instead of the band's shared helper, so the footer
-        # itself wears the mismatch again -- a mutant that only broke the helper
-        # would leave the footer plain and prove nothing about the band.
-        (M, "        Main.FooterLabel(b, width - 14, ctaPx)",
-            "        b.label = ns.FontString(b, nil, \"OVERLAY\", \"GameFontNormalSmall\")\n"
-            "        b.label:SetPoint(\"CENTER\", b, \"CENTER\", 0, 0)\n"
-            "        b.label:SetWidth(width - 14)\n"
-            "        b.label:SetJustifyH(\"CENTER\")\n"
-            "        b.label:SetJustifyV(\"MIDDLE\")\n"
-            "        b.label:SetWordWrap(false)\n"
-            "        ns.Skin.ActionFont(b.label, ctaSize)\n"
-            "        ns.Skin.TextPx(b.label, ctaPx)\n"
-            "        Shadow(b.label)"),
-        (K, '    flags = type(flags) == "string" and flags or ""\n    if not Skin.FontPath() then',
-            '    flags = Skin.FontFlags() or (type(flags) == "string" and flags or "")\n    if not Skin.FontPath() then'),
+    ("A-outline-flag-on-the-cta-only", [
+        # The shipped QM-070 shape, one builder later: BOTH labels now come from
+        # Main.FooterLabel, so the defect is an extra flag applied to the CTA's
+        # string after the shared builder ran -- the primary paying for an
+        # outline its neighbour does not.
+        (M, "        Main.FooterLabel(b, width - 12)",
+            "        Main.FooterLabel(b, width - 12)\n"
+            "        if accentBorder and type(b.label.GetFont) == \"function\" then\n"
+            "            local f, sz = b.label:GetFont()\n"
+            "            if type(f) == \"string\" and f ~= \"\" then b.label:SetFont(f, sz, \"OUTLINE\") end\n"
+            "        end"),
     ], "...the SAME flags (the outline belongs to the string, not to the CTA)"),
-    ("B-cta-a-step-larger-than-its-neighbour", [
-        (M, "        Main.FooterLabel(b, width - 14, ctaPx)",
-            "        Main.FooterLabel(b, width - 14, 9)"),
-    ], "...and the SAME stated physical size (__qmPx)"),
-    ("C-even-spacing-plus-a-different-size", [
-        (M, "        Main.FooterLabel(b, width - 14, ctaPx)",
-            "        Main.FooterLabel(b, width - 14, 9)"),
-        (M, "            b.label:SetSpacing(ctaSize * (tonumber(ACT.em) or 0.06))",
-            "            b.label:SetSpacing(2)"),
-    ], "...and the SAME stated physical size (__qmPx)"),
-    ("D-outline-reserved-in-the-cta-box-only", [
-        (M, "        b.label:SetHeight(box)",
-            "        box = box + Main.PhysPx(2)\n        b.label:SetHeight(box)"),
-    ], "the CTA's label box fits its button"),
-    ("E-a-second-separator-glyph-in-the-footer", [
+    ("B-accent-border-on-the-ghost-too", [
+        # (the pattern carries the `else` arm of `if accentBorder`: the bulk
+        # bar's own Make has the same ground lines, and a mutant has to hit THIS
+        # one)
+        (M, "        else\n            AddBorder(b, C.borderControl, px)\n        end",
+            "        else\n"
+            "            rawset(b, \"__border\", AddBorder(b, C.accent, px))\n"
+            "            rawset(b, \"__accentBorder\", true)\n"
+            "        end"),
+    ], "the REFRESH border is C.borderControl"),
+    ("C-letterspacing-back-on-the-cta", [
+        (M, "        if type(b.label.SetSpacing) == \"function\" then b.label:SetSpacing(0) end",
+            "        if type(b.label.SetSpacing) == \"function\" then\n"
+            "            b.label:SetSpacing(accentBorder and (select(2, b.label:GetFont()) or 8) * 0.06 or 0)\n"
+            "        end"),
+    ], "...the SAME letterspacing"),
+    ("D-cta-height-back-to-32", [
+        (M, "        b:SetSize(width, 26)",
+            "        b:SetSize(width, accentBorder and 32 or 26)"),
+    ], "the CTA is 132x26 and the ghost 92x26"),
+    ("E-border-painted-once-never-repainted", [
+        (M, "    local edges = type(button) == \"table\" and rawget(button, \"__border\") or nil\n"
+            "    if type(edges) ~= \"table\" then return end",
+            "    local edges = type(button) == \"table\" and rawget(button, \"__border\") or nil\n"
+            "    if type(edges) ~= \"table\" then return end\n"
+            "    if rawget(button, \"__painted\") then return end\n"
+            "    rawset(button, \"__painted\", true)"),
+    ], "hover takes the BORDER to ACT.hover"),
+    ("F-a-second-separator-glyph-in-the-footer", [
         (M, '    mailButton.label:SetText(live and (("FILL %s %d"):format(DOT, count)) or "FILL MAIL")',
             '    mailButton.label:SetText(live and (("FILL \\226\\128\\162 %d"):format(count)) or "FILL MAIL")'),
     ], "the CTA's drawn string is built from Main.DOT"),

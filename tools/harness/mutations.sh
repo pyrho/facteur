@@ -64,7 +64,44 @@ SCRIPTS=(
     mutate-orders-recipe.py
     mutate-upgrade.py
     mutate-upgrade-pawn.py
+    mutate-versionpair.py
     mutate-vendorpad.py
+    mutate-qm088.py
+    # Pre-QM-062 generation (QM-086). They printed their own dialect and had no
+    # INVALID concept, so the sweep could only count them. Each one below was
+    # re-read, its dead mutants retired with the retiring card written in the
+    # file, converted to the canonical summary and registered here.
+    mutate-goldgraph.py
+    mutate-qm020f.py
+    mutate-qm021.py
+    mutate-qm022.py
+    mutate-qm023.py
+    mutate-qm028.py
+    mutate-qm029.py
+    mutate-qm030.py
+    mutate-qm031.py
+    mutate-qm032.py
+    mutate-qm033.py
+    mutate-qm034.py
+    mutate-qm035.py
+    mutate-qm036.py
+    mutate-qm037.py
+    mutate-qm038.py
+    mutate-qm039.py
+    mutate-qm040.py
+    mutate-qm041.py
+    mutate-qm043.py
+    mutate-qm044.py
+    mutate-qm046.py
+    mutate-qm047.py
+    mutate-qm048.py
+    mutate-qm049.py
+    mutate-qm050.py
+    mutate-qm056.py
+    mutate-qm059.py
+    mutate-qm061.py
+    mutate-qm087.py
+    mutate-refresh.py
 )
 
 if [ "${1:-}" = "--list" ]; then

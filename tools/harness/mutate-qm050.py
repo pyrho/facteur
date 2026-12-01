@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """mutate-qm050.py -- prove the QM-050 checks are not vacuous.
 
+-- anchors: Logic/Gold.lua: Snapshot
+-- anchors: UI/GoldGraph.lua: Scale
+-- anchors: Logic/Debug.lua: Debug
+
 QM-050: Forever has no account-bank purse, so the gold path carries characters
 and nothing else. The promises this script breaks on purpose, one at a time:
 
@@ -29,7 +33,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "goldgraph.lua"
 
 GOLD = os.path.join("Logic", "Gold.lua")
@@ -71,19 +75,19 @@ DEBUG_LINE = '    local line = ("source=%s toons=%d"):format(source, Floor(snap.
 DEBUG_TOKEN = ('    local line = ("source=%s toons=%d ' + WORD.lower() + '=%s"):format('
                'source, Floor(snap.chars), "no")   -- MUTANT: the retired token is back\n')
 
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   i/ii sentinel-in-per and total-plus-constant -- the `per` sentinel and the constant
+#      in the total were removed by QM-067's ledger read; the total is the sum of the
+#      ledger's per-toon money now.
+#
+#   iii details-row-back -- the details row was replaced by QM-073's RowLayout.
+#
+#   iv debug-token-back -- the /fac debug gold token moved with QM-069/072's debug lines.
 MUTANTS = [
-    ("i sentinel-in-per", GOLD, SENTINEL_ANCHOR, SENTINEL_BACK,
-     "[6] three characters: per is exactly those three keys",
-     "a non-character purse is counted as a key in per"),
-    ("ii total-plus-constant", GOLD, TOTAL_SUM, TOTAL_PLUS,
-     "[6] ...and total is their sum, with nothing added",
-     "the total is no longer the sum of the characters"),
-    ("iii details-row-back", GRAPH, DET_ANCHOR, DET_ROW_BACK,
-     "[15] the details rows are exactly the three characters",
-     "the details section lists a non-character row again"),
-    ("iv debug-token-back", DEBUG, DEBUG_LINE, DEBUG_TOKEN,
-     "[5] ...and a gold line: the source and the characters",
-     "/fac debug prints the retired account-bank token again"),
     # The source scan itself: a plain mention of the word in a COMMENT is still
     # the word (a card that must not name a feature cannot keep a comment about
     # it). The needle is assembled so this script stays grep-clean.
@@ -130,6 +134,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, rel, old, new, expect, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm050-%02d" % i)
         if os.path.isdir(work):
@@ -140,7 +145,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-26s INVALID  (pattern not found in %s)" % (name, rel))
-            missed.append(name)
+            invalid.append(name)
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -152,7 +157,7 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if named:
@@ -171,14 +176,17 @@ def main():
                       % (name, passes, abort[:140]))
             else:
                 print("%-26s SURVIVED (%d PASS) -- %s" % (name, passes, why))
-            missed.append(name)
+            invalid.append(name)
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
         print("not caught: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":

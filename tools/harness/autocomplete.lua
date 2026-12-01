@@ -4,6 +4,16 @@
 local ns = {}
 local fails = 0
 
+-- QM-086: the one load funnel (harness.lua's LoadFile); the fallback keeps the
+-- same contract for a suite run without harness.lua.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function check(name, cond, detail)
     if cond then print("PASS  " .. name)
     else fails = fails + 1; print("FAIL  " .. name .. (detail and ("  :: " .. tostring(detail)) or "")) end
@@ -31,15 +41,11 @@ local function run(files)
     end
 
     for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then
+        -- QM-086: the funnel names a file that throws OR that defines nothing,
+        -- and marks the run failed; it never returns quietly with `ns` unchanged.
+        if not LoadFile(f, ns) then
             CreateFrame = realCreateFrame
-            print("SYNTAX " .. f.name .. ": " .. tostring(err)) return
-        end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then
-            CreateFrame = realCreateFrame
-            print("LOAD FAILED " .. f.name .. ": " .. tostring(e)) return
+            return
         end
     end
     CreateFrame = realCreateFrame
@@ -562,39 +568,53 @@ local function run(files)
     ns.Judge:ClearKeepCount(2589)
     ns.Alts:Set("bank", "")
 
-    -- ======================================================= mailbox-aware QM-010
-    -- 1. The window follows the mailbox. MAIL_SHOW / MAIL_CLOSED are the names
-    --    the 16001 client sends (wow_api_event_search, flavor forever).
+    -- ======================================== mailbox-aware QM-010 / QM-088
+    -- The window follows the mailbox. MAIL_SHOW / MAIL_CLOSED are the names
+    -- the 16001 client sends (wow_api_event_search, flavor forever), and a
+    -- MAIL_SHOW implies MailFrame is up -- so the fixture shows MailFrame too
+    -- (a mailbox event without a mailbox is not a world the client produces).
     local mainWin = _G.FacteurFrame
     check("qm010: the main window exists to follow the mailbox", mainWin ~= nil)
     if mainWin then
+        _G.MailFrame = CreateFrame("Frame", "MailFrame")
+        _G.MailFrame:Show()
         mainWin:Hide()
         local fired = fireEvent("MAIL_SHOW")
         check("qm010: MAIL_SHOW reaches an event frame", fired > 0, fired)
         check("qm010: opening a mailbox opens the /fac window", mainWin:IsShown() == true)
         check("qm010: ...and the addon knows the mailbox put it up",
             ns.Main.MailboxAutoOpened() == true)
+        _G.MailFrame:Hide()
         fireEvent("MAIL_CLOSED")
         check("qm010: closing the mailbox closes the window it opened",
             mainWin:IsShown() == false)
         check("qm010: ...and drops the mail-auto flag", ns.Main.MailboxAutoOpened() == false)
 
-        -- The player had it open first: the mailbox must leave it alone.
+        -- QM-088 re-pin: the player had it open first, WITH a mailbox up. The
+        -- session ending now takes it down too -- the reported bug was that a
+        -- player-opened window stayed floating at the mailbox after they left.
+        _G.MailFrame:Show()
         ns.Main:Toggle()
-        check("qm010: the player's own window is up", mainWin:IsShown() == true)
+        check("qm088: the player's own window is up", mainWin:IsShown() == true)
         fireEvent("MAIL_SHOW")
-        check("qm010: MAIL_SHOW leaves a window the player opened",
+        check("qm088: a window shown WITH a mailbox is bound to that session",
             mainWin:IsShown() == true and ns.Main.MailboxAutoOpened() == false)
+        _G.MailFrame:Hide()
         fireEvent("MAIL_CLOSED")
-        check("qm010: MAIL_CLOSED leaves it too", mainWin:IsShown() == true)
-        mainWin:Hide()
+        check("qm088: MAIL_CLOSED takes the player's window down too",
+            mainWin:IsShown() == false)
 
         -- Never steal the screen in combat.
+        _G.MailFrame:Show()
         _G.InCombatLockdown = function() return true end
         mainWin:Hide()
         fireEvent("MAIL_SHOW")
         check("qm010: in combat the mailbox does not open the window", mainWin:IsShown() == false)
         _G.InCombatLockdown = nil
+        -- Put the world back exactly as the rest of this suite expects it: no
+        -- mailbox object at all (Mail:CanFill refuses while a MailFrame exists
+        -- and is hidden, which is the next block's world).
+        _G.MailFrame = nil
     end
 
     -- 2. Who gets the money: only a mail addressed to the bank alt, and never

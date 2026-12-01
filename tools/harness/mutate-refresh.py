@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """mutate-refresh.py -- prove the QM-052 checks are not vacuous.
 
+-- anchors: Logic/Judge.lua: Judge
+-- anchors: UI/Main.lua: Refresh
+
 QM-052: the REFRESH button must actually RE-JUDGE, and the pooled row must be
 repainted from the new verdict. Three ways that promise can regress, one
 mutant each:
@@ -31,7 +34,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "refresh.lua"
 
 MAIN = os.path.join("UI", "Main.lua")
@@ -49,7 +52,7 @@ MUTANTS = [
      "    if Judge.__memoRows then return Judge.__memoRows end   -- MUTANT M2: a memo\n"
      "    self:ApplyKeepCounts(rows)\n"
      "    Judge.__memoRows = rows\n",
-     "[1] pass 2: the priced Silk Cloth is auction",
+     "[1] pass 2: the priced plate flips mail -> auction",
      "Judge:Verdicts() keeps answering the first pass forever"),
     ("M3 chip painted only at creation", MAIN,
      "    PaintChip(widget.chip, v)\n",
@@ -57,7 +60,7 @@ MUTANTS = [
      "        rawset(widget, \"__chipPainted\", true)\n"
      "        PaintChip(widget.chip, v)\n"
      "    end\n",
-     "[2] after the click the chip is AH",
+     "[2] the pooled plate row's chip changed too",
      "the pooled row is redrawn without re-setting its chip text"),
 ]
 
@@ -98,6 +101,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, rel, old, new, expect, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "refresh-%02d" % i)
         if os.path.isdir(work):
@@ -108,7 +112,7 @@ def main():
             text = fh.read()
         if old not in text:
             print("%-38s INVALID  (pattern not found in %s)" % (name, rel))
-            missed.append(name)
+            invalid.append(name)
             continue
         with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(text.replace(old, new, 1))
@@ -120,7 +124,7 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if named:
@@ -138,14 +142,17 @@ def main():
                       % (name, passes, [l for l in out_text.splitlines() if "RUN error" in l][0][:140]))
             else:
                 print("%-38s SURVIVED (%d PASS) -- %s" % (name, passes, why))
-            missed.append(name)
+            invalid.append(name)
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
         print("not caught: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":

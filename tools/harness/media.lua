@@ -38,9 +38,21 @@
 --        and height, the rect read from the anchor AS WRITTEN (a wrongly
 --        anchored mark is measured where it is drawn, which is what the
 --        pre-QM-069 check could not do) -- it does not overlap the title's
---        anchor (right + 6 <= left), it is ARTWORK over the band's BACKGROUND,
---        it is centred in the band rather than merely inside it, and /fac
---        debug's `header` line states the same rect and the same device px.
+--        anchor (right + 6 <= left), it paints OVERLAY/7 on a host frame above
+--        the window, it is centred in the band rather than merely inside it,
+--        and /fac debug's `header` line states the same rect and device px.
+--   [8]  QM-075: the mark is UNCOVERABLE. A texture on the window's own
+--        ARTWORK layer is under anything a skin paints on a child frame one
+--        level up (EllesmereUI installs exactly that and re-sketches on every
+--        show), which is why the player reported "still no logo" three times.
+--        The mark now has its own host frame -- a Frame child of the window,
+--        frame level + 6, inset to the header band, EnableMouse(false) -- and
+--        paints OVERLAY at sublevel 7. These checks pin each of those facts,
+--        run a real hit test at the centre of the title band (the window must
+--        still win, or the drag dies), build the synthetic EUI sheet at
+--        window+1 over the band and assert the mark still draws above it, and
+--        read /fac debug's coverability line (layer/sublevel, both frame
+--        levels, host mouse state, shown) with real numbers.
 
 unpack = unpack or table.unpack
 
@@ -118,6 +130,18 @@ local function instrument()
             local t = ct(self, n, layer, ...)
             rawset(t, "__texname", n)
             rawset(t, "__layer", layer)
+            -- QM-075: the 4th argument of CreateTexture is the SUBLEVEL on 16001
+            -- (SimpleFrameAPI: CreateTexture(name?, drawLayer?, templateName?,
+            -- subLevel?)), and a region answers both back through
+            -- SimpleRegionAPI:GetDrawLayer. Both are recorded so the suite can
+            -- prove the mark out-paints anything the page creates.
+            local _tmpl, sub = ...
+            rawset(t, "__sub", sub)
+            t.GetDrawLayer = function(s) return rawget(s, "__layer"), rawget(s, "__sub") end
+            t.SetDrawLayer = function(s, l, sb)
+                rawset(s, "__layer", l)
+                if sb ~= nil then rawset(s, "__sub", sb) end
+            end
             t.SetTexture = function(s, path) rawset(s, "__tex", path) end
             t.SetTexCoord = function(s, ...) rawset(s, "__tc", { ... }) end
             t.SetAllPoints = function(s, target) rawset(s, "__all", target) end
@@ -155,18 +179,58 @@ local function instrument()
             rawset(s, "__pts", pts)
         end
         w.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
+        -- QM-075: EnableMouse/IsMouseEnabled are real on 16001
+        -- (SimpleScriptRegionAPI); the strict stub drops the state. The mark's
+        -- host MUST be mouse-transparent or the title band stops dragging, so
+        -- the state has to be observable. SetAllPoints is recorded for the same
+        -- reason: the synthetic EUI sheet is sized with it.
+        w.EnableMouse = function(s, v) rawset(s, "__mouse", v and true or false) end
+        w.IsMouseEnabled = function(s) return rawget(s, "__mouse") ~= false end
+        w.SetAllPoints = function(s, target) rawset(s, "__all", target) end
+        -- QM-075: the strict stub hides a frame's CHILDREN when the frame is
+        -- hidden, but never shows them again (`Hide` cascades, `Show` does not),
+        -- so after one Toggle every child of the window reads "hidden" for the
+        -- rest of the load. A client does not work that way: Hide/Show set the
+        -- frame's OWN flag and IsShown walks the parent chain. Model that here,
+        -- or the hit test below measures a stale flag instead of the window the
+        -- player sees.
+        w.Hide = function(s)
+            rawset(s, "__shown", false)
+            local cb = rawget(s, "__scripts").OnHide
+            if cb then pcall(cb, s) end
+        end
+        w.Show = function(s)
+            rawset(s, "__shown", true)
+            local cb = rawget(s, "__scripts").OnShow
+            if cb then pcall(cb, s) end
+        end
+        w.IsShown = function(s)
+            local f = s
+            while f do
+                if rawget(f, "__shown") == false then return false end
+                f = rawget(f, "__parent")
+            end
+            return true
+        end
+        w.IsVisible = w.IsShown
         return w
     end)
 end
 
+-- QM-086: ONE load funnel (harness.lua's LoadFile). It names a file that
+-- throws OR that loads and defines no module, and marks the run failed; the
+-- fallback keeps the same contract for a suite run without harness.lua.
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
 local function loadFresh(files)
     local ns = {}
-    for _, f in ipairs(files) do
-        local chunk, err = load(f.code, "@" .. f.name)
-        if not chunk then error("SYNTAX " .. f.name .. ": " .. tostring(err)) end
-        local ok, e = pcall(chunk, "Facteur", ns)
-        if not ok then error("LOAD FAILED " .. f.name .. ": " .. tostring(e)) end
-    end
+    for _, f in ipairs(files) do LoadFile(f, ns) end
     return ns
 end
 
@@ -287,6 +351,109 @@ local function bandRect(win)
     local top = tonumber(pt[5]) or 0
     return { top = top, bottom = top - h, h = h, px = -top,
         layer = rawget(bar, "__layer"), point = tostring(pt[1]) }
+end
+
+--- QM-075: every region under a frame, depth first. The mark no longer hangs
+--- off the window directly -- it hangs off its own host frame -- so "the
+--- window's children" is no longer where it lives.
+local function descendants(f, acc)
+    acc = acc or {}
+    for _, kid in ipairs(rawget(f, "__children") or {}) do
+        acc[#acc + 1] = kid
+        descendants(kid, acc)
+    end
+    return acc
+end
+
+local function findNamed(root, name)
+    for _, kid in ipairs(descendants(root)) do
+        if rawget(kid, "__name") == name then return kid end
+    end
+    return nil
+end
+
+local LAYER_RANK = { BACKGROUND = 1, BORDER = 2, ARTWORK = 3, OVERLAY = 4, HIGHLIGHT = 5 }
+
+--- Where a texture actually draws: its frame's level first (a higher frame
+--- level covers anything below it, whatever the layer), then its draw layer,
+--- then its sublevel inside that layer.
+local function drawKey(tex)
+    local parent = rawget(tex or {}, "__parent")
+    return rawget(parent or {}, "__frameLevel") or 1,
+        LAYER_RANK[rawget(tex or {}, "__layer") or ""] or 0,
+        rawget(tex or {}, "__sub") or 0
+end
+
+local function drawsAbove(a, b)
+    local la, ya, sa = drawKey(a)
+    local lb, yb, sb = drawKey(b)
+    if la ~= lb then return la > lb end
+    if ya ~= yb then return ya > yb end
+    return sa >= sb
+end
+
+--- QM-075: a frame's rect in WINDOW-LOCAL units (0,0 = the window's top-left,
+--- y negative downwards), from the anchor it was given. A frame sized by
+--- SetAllPoints takes its parent's rect. Only the anchors this window uses are
+--- resolved (TOPLEFT/TOPRIGHT pairs, RIGHT, CENTER); anything else is "unknown"
+--- and a hit test skips it rather than guess.
+local function localRect(f, win)
+    if f == win then
+        local w, h = rawget(win, "__w"), rawget(win, "__h")
+        if not w or not h then return nil end
+        return { left = 0, top = 0, right = w, bottom = -h }
+    end
+    local parent = rawget(f or {}, "__parent")
+    local pr = parent and localRect(parent, win)
+    if not pr then return nil end
+    local all = rawget(f, "__all")
+    if all then
+        local ar = localRect(all, win)
+        if ar then return { left = ar.left, right = ar.right, top = ar.top, bottom = ar.bottom } end
+    end
+    local pts = rawget(f, "__pts") or {}
+    local p, q = pts[1], pts[2]
+    if type(p) ~= "table" then return nil end
+    local point = tostring(p[1])
+    local x, y = tonumber(p[4]) or 0, tonumber(p[5]) or 0
+    local w, h = rawget(f, "__w") or 0, rawget(f, "__h") or 0
+    local left
+    if point:find("LEFT", 1, true) then left = pr.left + x
+    elseif point:find("RIGHT", 1, true) then left = pr.right + x - w
+    else left = pr.left + x - w / 2 end
+    local top
+    if point:find("TOP", 1, true) then top = pr.top + y
+    elseif point:find("BOTTOM", 1, true) then top = pr.top + y + h
+    else top = pr.top + y + h / 2 end
+    local right = left + w
+    if q and tostring(q[1]):find("RIGHT", 1, true) then
+        right = pr.right + (tonumber(q[4]) or 0)
+    end
+    return { left = left, right = right, top = top, bottom = top - (h > 0 and h or 0) }
+end
+
+--- QM-075: the REAL hit test, as far as a stub can model it: the topmost SHOWN,
+--- mouse-enabled frame whose rect contains the point wins (frame level, then
+--- nothing else the window uses here). If the mark's host ever took the mouse,
+--- this returns the host instead of the window -- and the title band would stop
+--- dragging in game.
+local function hitTest(win, x, y)
+    local cands = { win }
+    for _, f in ipairs(descendants(win)) do
+        local kind = rawget(f, "__kind")
+        if kind == "Frame" or kind == "Button" or kind == "EditBox" then cands[#cands + 1] = f end
+    end
+    local best, bestLevel = nil, -math.huge
+    for _, f in ipairs(cands) do
+        local r = localRect(f, win)
+        if r and rawget(f, "__shown") ~= false and rawget(f, "__mouse") ~= false
+            and x >= r.left - 1e-6 and x <= r.right + 1e-6
+            and y <= r.top + 1e-6 and y >= r.bottom - 1e-6 then
+            local lvl = rawget(f, "__frameLevel") or 1
+            if lvl > bestLevel then best, bestLevel = f, lvl end
+        end
+    end
+    return best, bestLevel
 end
 
 -- ===========================================================================
@@ -481,15 +648,12 @@ local function run(files)
             errW or tostring(win))
         local kids = win and rawget(win, "__children") or {}
         check("[6] ...and it has children to search (positive control)", #kids >= 10, #kids)
-        local mark, title
-        for _, kid in ipairs(kids) do
-            if rawget(kid, "__kind") == "Texture" and rawget(kid, "__name") == "FacteurHeaderMark" then
-                mark = kid
-            end
-            if rawget(kid, "__kind") == "FontString" and rawget(kid, "__name") == "FacteurTitle" then
-                title = kid
-            end
-        end
+        -- QM-075: the mark lives on its OWN host frame now (that is the fix for
+        -- "still no logo": a texture on the window's ARTWORK layer is under
+        -- anything a skin paints one level up), so the search is the whole
+        -- subtree, not the window's direct children.
+        local mark = win and findNamed(win, "FacteurHeaderMark")
+        local title = win and findNamed(win, "FacteurTitle")
         check("[6] the title fontstring is on the header (control)", title ~= nil)
         check("[6] the header carries a named mark texture (FacteurHeaderMark)", mark ~= nil)
         -- nil-safe: a mutant that never creates the mark must be a named FAIL, not
@@ -502,8 +666,10 @@ local function run(files)
             mark ~= nil and rawget(m, "__tex") == MARK, tostring(rawget(m, "__tex")))
         check("[6] ...and no SetTexCoord crop (the rim is part of the art)",
             mark ~= nil and rawget(m, "__tc") == nil)
-        check("[6] it sits on the ARTWORK layer", mark ~= nil and rawget(m, "__layer") == "ARTWORK",
-            tostring(rawget(m, "__layer")))
+        check("[6] it sits on OVERLAY, sublevel 7, of its own host frame (QM-075)",
+            mark ~= nil and rawget(m, "__layer") == "OVERLAY" and rawget(m, "__sub") == 7,
+            ("%s/%s on %s"):format(tostring(rawget(m, "__layer")), tostring(rawget(m, "__sub")),
+                tostring(rawget(rawget(m, "__parent") or {}, "__kind"))))
         -- 16 PHYSICAL pixels: at the harness scale of 1.0 that is 16 UI units; the
         -- per-scale ladder lives in block [7].
         check("[6] it is drawn at 16x16 UI units at uiScale 1.0 (16 physical px)",
@@ -608,10 +774,10 @@ local function run(files)
         local okS, errS = pcall(nsS.Main.Toggle, nsS.Main)
         local winS = _G.FacteurFrame
         local markS, titleS
-        for _, kid in ipairs(winS and rawget(winS, "__children") or {}) do
-            if rawget(kid, "__name") == "FacteurHeaderMark" then markS = kid end
-            if rawget(kid, "__name") == "FacteurTitle" then titleS = kid end
-        end
+        local hostS
+        markS = winS and findNamed(winS, "FacteurHeaderMark")
+        titleS = winS and findNamed(winS, "FacteurTitle")
+        hostS = markS and rawget(markS, "__parent")
         local label = ("[7] uiScale %.2f:"):format(scale)
         local bandS = bandRect(winS)
         check(label .. " the window builds with the badge and the band (control)",
@@ -647,15 +813,23 @@ local function run(files)
             titleS ~= nil and titleLeft ~= nil and mrS.right ~= nil
             and mrS.right + 6 <= titleLeft + 1e-6,
             ("mark right %.2f + 6 vs title left %s"):format(mrS.right or 999, tostring(titleLeft)))
-        -- (3) LAYER: an ARTWORK mark over a BACKGROUND band. A future skin could
-        -- paint the band after Build and swallow the mark again -- the layer
-        -- pair, not the drawing order, is what this pins.
+        -- (3) LAYER + LEVEL: QM-075 moved the mark off the window's own ARTWORK
+        -- (under anything a skin paints one level up) onto a host frame above
+        -- the window, painting OVERLAY at sublevel 7. A future skin could paint
+        -- the band after Build and swallow an ARTWORK mark again -- the host's
+        -- frame level, not the drawing order, is what this pins.
         local markLayer = markS and rawget(markS, "__layer")
         local bandLayer = bandS and bandS.layer
-        check(label .. " the badge is ARTWORK over the band's BACKGROUND",
-            markLayer == "ARTWORK" and bandLayer == "BACKGROUND"
+        local winLevelS = rawget(winS or {}, "__frameLevel") or 1
+        local hostLevelS = rawget(hostS or {}, "__frameLevel") or 1
+        check(label .. " the badge paints OVERLAY/7 on a host frame ABOVE the window",
+            markLayer == "OVERLAY" and (rawget(markS or {}, "__sub") or 0) == 7
+            and bandLayer == "BACKGROUND" and hostS ~= nil and hostS ~= winS
+            and hostLevelS > winLevelS
             and (LAYERS[markLayer] or 0) > (LAYERS[bandLayer] or 0),
-            ("mark=%s band=%s"):format(tostring(markLayer), tostring(bandLayer)))
+            ("mark=%s/%s band=%s host level %s vs window %s"):format(
+                tostring(markLayer), tostring(rawget(markS or {}, "__sub")),
+                tostring(bandLayer), tostring(hostLevelS), tostring(winLevelS)))
         -- (4) THE DUMP: /fac debug answers the next "I can't see it" with these
         -- numbers -- size in UI units, top-left in window coordinates, size in
         -- device px -- and it must agree with the rect measured above.
@@ -674,7 +848,136 @@ local function run(files)
             okD and tostring(dump:match("header     : ([^\n]*)")) or dump)
     end
 
-    out(("\n%d passed, %d failure(s)"):format(passes, failures))
+    -- ============ [8] QM-075: the mark is UNCOVERABLE and does not eat clicks
+    -- Three reports of "still no logo". QM-069 fixed WHERE the quad sits; what
+    -- it did not fix is that a plain Texture on the WINDOW's ARTWORK layer is
+    -- under anything a skin paints on a child frame one level up. EllesmereUI
+    -- does exactly that -- `bf:SetAllPoints(parent)` +
+    -- `bf:SetFrameLevel(parent:GetFrameLevel() + 1)` -- and re-sketches on every
+    -- show. The title survives because a FontString is OVERLAY; a texture is
+    -- not. So the mark now has its own host frame, six levels up, painting
+    -- OVERLAY/7, inset to the header band, with the mouse OFF. Each of those
+    -- four facts is one mutant.
+    do
+        local ns = world(files)
+        local okW, errW = pcall(ns.Main.Toggle, ns.Main)
+        local win = _G.FacteurFrame
+        local mark = win and findNamed(win, "FacteurHeaderMark")
+        local host = mark and rawget(mark, "__parent")
+        local title = win and findNamed(win, "FacteurTitle")
+        check("[8] the window builds with the badge on its own host (control)",
+            okW and win ~= nil and mark ~= nil and host ~= nil, errW)
+        check("[8] the mark's host is a FRAME child of the window (not the window itself)",
+            host ~= nil and host ~= win and rawget(host, "__parent") == win
+            and rawget(host, "__kind") == "Frame",
+            host and ("%s parent=%s"):format(tostring(rawget(host, "__kind")),
+                tostring(rawget(host, "__parent") == win)))
+        local winLevel = rawget(win or {}, "__frameLevel") or 1
+        local hostLevel = rawget(host or {}, "__frameLevel") or 1
+        check("[8] ...whose frame level is GREATER than the window's",
+            host ~= nil and hostLevel > winLevel,
+            ("host level %s vs window level %s"):format(hostLevel, winLevel))
+        check("[8] ...and the mark paints OVERLAY at sublevel 7 on it",
+            rawget(mark or {}, "__layer") == "OVERLAY" and rawget(mark or {}, "__sub") == 7,
+            ("%s/%s"):format(tostring(rawget(mark or {}, "__layer")),
+                tostring(rawget(mark or {}, "__sub"))))
+        -- (1b) ABOVE EVERYTHING ELSE THE PAGE CREATES: no other texture at or
+        -- below the host's level may draw above the mark. The positive control
+        -- keeps the scan honest (the window paints dozens of textures).
+        local seen, above = 0, nil
+        for _, t in ipairs(descendants(win)) do
+            if rawget(t, "__kind") == "Texture" and t ~= mark then
+                local lvl = rawget(rawget(t, "__parent") or {}, "__frameLevel") or 1
+                if lvl <= hostLevel then
+                    seen = seen + 1
+                    if drawsAbove(t, mark) then above = t end
+                end
+            end
+        end
+        check("[8] nothing already painted at or below that level draws over the mark",
+            seen >= 20 and above == nil,
+            ("%d textures scanned, over=%s"):format(seen,
+                above and tostring(rawget(above, "__tex") or rawget(above, "__name")) or "none"))
+        -- (2) THE BAND, not the whole window: the host is inset to the rect
+        -- Skin.HeaderBar drew. A whole-window host is 620x560 of transparent
+        -- surface -- more to explain, and one EnableMouse slip from a dead UI.
+        local pts = rawget(host or {}, "__pts") or {}
+        local tl, tr = pts[1], pts[2]
+        local hostH = rawget(host or {}, "__h")
+        local winW, winH = rawget(win or {}, "__w"), rawget(win or {}, "__h")
+        local band = bandRect(win)
+        local hostTop = tl and tonumber(tl[5])
+        local hostLeft = tl and tonumber(tl[4])
+        local hostRight = (tr and winW) and (winW + (tonumber(tr[4]) or 0))
+        check("[8] the host is inset to the header band, not stretched over the window",
+            tl ~= nil and tr ~= nil and hostH ~= nil and band ~= nil and winW ~= nil and winH ~= nil
+            and hostTop ~= nil and math.abs(hostTop - band.top) < 1e-6
+            and math.abs((hostH) - band.h) < 1e-6
+            and hostH < winH
+            and hostLeft ~= nil and math.abs(hostLeft - band.px) < 1e-6
+            and hostRight ~= nil and math.abs(hostRight - (winW - band.px)) < 1e-6,
+            ("host top=%s h=%s left=%s right=%s; band top=%.2f h=%.2f px=%.2f; window %sx%s"):format(
+                tostring(hostTop), tostring(hostH), tostring(hostLeft), tostring(hostRight),
+                band and band.top or 0, band and band.h or 0, band and band.px or 0,
+                tostring(winW), tostring(winH)))
+        -- (3) NO MOUSE: EnableMouse(false) on the host, and the real question --
+        -- can a click in the middle of the title band still reach the window?
+        -- (The window is what carries the drag scripts.)
+        check("[8] the host does not take the mouse (EnableMouse(false))",
+            host ~= nil and rawget(host, "__mouse") == false,
+            tostring(rawget(host or {}, "__mouse")))
+        local bx = (winW or 620) / 2
+        local by = band and (band.top - band.h / 2) or -19
+        local hit, hitLevel = hitTest(win, bx, by)
+        check("[8] a click at the centre of the title band still reaches the WINDOW",
+            hit ~= nil and hit == win,
+            ("hit=%s level %s (window level %s)"):format(
+                hit and (rawget(hit, "__name") or rawget(hit, "__kind")) or "nothing",
+                tostring(hitLevel), tostring(winLevel)))
+        -- (4) THE EUI SHAPE: a synthetic sheet at window + 1 covering the whole
+        -- window with an ARTWORK texture -- built AFTER the mark, the way EUI
+        -- re-sketches on every show. It must no longer hide the badge.
+        local cover = CreateFrame("Frame", nil, win)
+        cover:SetAllPoints(win)
+        cover:SetFrameLevel(winLevel + 1)
+        local coverTex = cover:CreateTexture(nil, "ARTWORK")
+        coverTex:SetAllPoints(cover)
+        local coverRect = localRect(cover, win)
+        local mp = (rawget(mark or {}, "__pts") or {})[1]
+        local markRect = rectOf(mp, rawget(mark or {}, "__w"), rawget(mark or {}, "__h")) or {}
+        check("[8] ...the synthetic EUI sheet really is over the mark's rect (not vacuous)",
+            coverRect ~= nil and markRect.left ~= nil
+            and coverRect.left <= markRect.left and coverRect.right >= markRect.right
+            and coverRect.top >= markRect.top and coverRect.bottom <= markRect.bottom,
+            ("sheet %.0f..%.0f / mark %.0f..%.0f"):format(
+                coverRect and coverRect.left or 0, coverRect and coverRect.right or 0,
+                markRect.left or 0, markRect.right or 0))
+        check("[8] ...and the mark still draws ABOVE it (frame level + layer, in order)",
+            drawsAbove(mark, coverTex) and not drawsAbove(coverTex, mark),
+            ("mark %s/%s@%s vs sheet %s/%s@%s"):format(
+                tostring(rawget(mark or {}, "__layer")), tostring(rawget(mark or {}, "__sub")),
+                tostring(hostLevel),
+                tostring(rawget(coverTex, "__layer")), tostring(rawget(coverTex, "__sub")),
+                tostring(rawget(cover, "__frameLevel"))))
+        -- (5) THE DUMP: one line, real numbers, and the fields a fourth report
+        -- would otherwise have to be guessed at.
+        local okD, dump = pcall(ns.Debug.Build)
+        local shown = rawget(host or {}, "__shown") ~= false
+        local want = ("mark 16.0x16.0 UI at (16.0, -11.5) -> 16 device px, OVERLAY/7, level %d (frame %d), host mouse=off, shown=%s"):format(
+            hostLevel, winLevel, tostring(shown))
+        check("[8] /fac debug prints the coverability line: " .. want,
+            okD and type(dump) == "string" and has(dump, "\nheader     : " .. want),
+            okD and tostring(dump:match("header     : ([^\n]*)")) or dump)
+        -- (5b) ...and that line is not a constant: it follows the pose the
+        -- window actually recorded (a moved mark must move the line).
+        local pose = ns.Main.headerMarkPose
+        check("[8] ...and the line carries the mark's real top-left, not a literal",
+            okD and type(dump) == "string" and pose ~= nil
+            and has(dump, ("at (16.0, %.1f)"):format(pose.top)),
+            okD and tostring(dump:match("header     : ([^\n]*)")) or dump)
+    end
+
+    out((("\n%d passed, %d failure(s)"):format(passes, failures)))
     if failures > 0 then error("media failures: " .. failures) end
 end
 

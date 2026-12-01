@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """mutate-qm044.py -- prove the QM-044 checks are not vacuous.
 
+-- anchors: UI/GoldGraph.lua: Scale
+
 QM-044 (gold chart): inside a bar the segments stack by purse with the SMALLEST
 on top, the white ramp is six widely spaced steps, and each bar's tooltip names
 its own characters with a colour chip painted by the same resolver as the
@@ -32,7 +34,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
-MUTROOT = os.path.join(SCRATCH, "qm-mut")
+MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 SUITE = "goldgraph.lua"
 
 GRAPH = os.path.join("UI", "GoldGraph.lua")
@@ -56,18 +58,19 @@ TIP_TAIL = "    return rows\nend\n\n--- The details section's rows"
 TIP_ADMIT = "        if type(name) == \"string\" and name ~= \"\" and v then\n"
 
 # (name, [(old, new), ...], expected FAIL text, what it breaks)
+# RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
+# generation. Each line names the card that replaced the code the pattern
+# patched (or the release commit when the change landed without its own card).
+# The list is the record; nothing leaves without a reason.
+#
+#   ii collapsed-ramp -- the per-segment alpha ramp became QM-072's single ramp
+#       function (0.26.7 b79a0aa); mutate-goldgraphgeom.py owns it.
 MUTANTS = [
     ("i order-reversed", [
         (ORDER, "        return ca < cb   -- MUTANT: largest on top again\n"),
      ],
      "[14] order: 12,000 is on the baseline",
      "the smallest purse goes to the baseline again (the player's order undone)"),
-
-    ("ii collapsed-ramp", [
-        (RAMP, "GoldGraph.PALETTE = { 0.90, 0.80, 0.70, 0.60, 0.50, 0.10 }   -- MUTANT: steps .10 apart\n"),
-     ],
-     "[14] every adjacent slot differs by at least .15 alpha",
-     "the six steps collapse to .10 apart: neighbouring bars look the same again"),
 
     ("iii chip-from-a-second-source", [
         (CHIP_PAINT, "    ns.PaintTex(tex, col, 0.5)   -- MUTANT: the chip ignores SegColor's alpha\n"),
@@ -128,6 +131,7 @@ def main():
 
     caught = 0
     missed = []
+    invalid = []
     for i, (name, edits, expect, why) in enumerate(MUTANTS, 1):
         work = os.path.join(MUTROOT, "qm044-%02d" % i)
         if os.path.isdir(work):
@@ -141,7 +145,7 @@ def main():
             print("%-32s INVALID  (pattern not found in %s)" % (name, GRAPH))
             for old in missing:
                 print("   " + old.strip().splitlines()[0][:120])
-            missed.append(name)
+            invalid.append(name)
             continue
         for old, new in edits:
             text = text.replace(old, new, 1)
@@ -155,13 +159,13 @@ def main():
             tail = out_text.strip().splitlines()
             if tail:
                 print("   " + tail[-1][:200])
-            missed.append(name)
+            invalid.append(name)
             continue
         named = [l for l in fails if expect in l]
         if "RUN error" in out_text and not named:
             err = [l for l in out_text.splitlines() if "RUN error" in l][0]
             print("%-32s RUN-ERROR (%d PASS, no named FAIL) -- %s" % (name, passes, err[:140]))
-            missed.append(name)
+            invalid.append(name)
         elif named:
             caught += 1
             print("%-32s CAUGHT  %-3d FAIL  named: %s" % (name, len(fails), named[0][:120]))
@@ -177,10 +181,13 @@ def main():
         if not keep:
             shutil.rmtree(work, ignore_errors=True)
 
-    print("\n%d of %d mutants CAUGHT" % (caught, len(MUTANTS)))
+    print("\ncaught=%d survived=%d invalid=%d of %d"
+          % (caught, len(missed), len(invalid), len(MUTANTS)))
     if missed:
         print("not caught: " + ", ".join(missed))
-    return 0 if caught == len(MUTANTS) else 1
+    if invalid:
+        print("INVALID: " + ", ".join(invalid))
+    return 0 if (not missed and not invalid) else 1
 
 
 if __name__ == "__main__":
