@@ -1474,7 +1474,10 @@ end
 --- verdict or its reason.
 local BlockWords = {
     override = "your keep holds it",
-    bound = "soulbound",
+    -- QM-106: there is deliberately NO `bound` key. The word for a bound item is
+    -- the ITEM's (BoP vs Soulbound), so Judge.BindWord is the only thing that may
+    -- choose it; Judge.FloorStatus carries the answer here as `blockedWord`.
+    -- A static spelling here would be a second composition point for one fact.
     quest = "a quest item",
 }
 
@@ -1486,7 +1489,11 @@ function Main.FloorHint(itemID)
     -- QM-101: a blocked floor is not a shortfall -- no names, no counts of
     -- people who will not be served.
     if type(status) == "table" and status.blocked then
-        return text .. " " .. DOT .. " " .. (BlockWords[status.blocked] or tostring(status.blocked))
+        -- QM-106: print the word the pass recorded (Judge.BindWord's answer for a
+        -- bound item); the table covers the blockers that have no per-item word.
+        local word = status.blockedWord or BlockWords[status.blocked]
+            or tostring(status.blocked)
+        return text .. " " .. DOT .. " " .. word
     end
     local list = type(status) == "table" and status.short or nil
     if type(list) == "table" and #list > 0 then

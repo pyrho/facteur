@@ -129,6 +129,13 @@ local ITEMS = {
     -- blocked floor can be proven for `quest` as well as `override`/`bound`.
     [1710] = { name = "Greater Healing Potion", classID = 0, sub = 1, ilvl = 5, q = 1, sell = 5, stack = 5 },
     [7002] = { name = "A Sealed Missive", classID = 12, sub = 0, ilvl = 1, q = 1, sell = 0 },
+    -- QM-106: two BOUND fixtures whose bindType differs, so the blocked-floor
+    -- hint is proven to carry the ITEM's word: 7010 is bindType 1 (the client
+    -- prints BoP for it), 7011 is a bound BoE (bindType 2 -> Soulbound). Both
+    -- class 15 / not equippable, so the row reason IS the bind word ("BoP" /
+    -- "Soulbound") and not an Upgrade or vendor sentence.
+    [7010] = { name = "Bonded Sigil", classID = 15, sub = 0, ilvl = 1, q = 1, sell = 25, bind = 1 },
+    [7011] = { name = "Old Chestplate", classID = 15, sub = 0, ilvl = 1, q = 1, sell = 25, bind = 2 },
 }
 
 local function installBags(contents)
@@ -1521,16 +1528,35 @@ local function run(files)
             ns3.Main.Refresh()
             return ns3
         end
-        local bound = kindsWorld({ { id = 2318, bound = true } }, { [2318] = 20 })
-        st = bound.Judge.FloorStatus(2318)
-        check("[16] a fully soulbound floor is blocked: bound",
+        -- QM-106: the blocked hint's bind word is the ITEM's, never a static
+        -- table's. 7010 binds on pickup (bindType 1) -> the row says BoP and
+        -- the hint under it must say BoP too. 7011 is a bound BoE (bindType 2)
+        -- -> both say Soulbound. Same floor, same blocker, different item.
+        local bop = kindsWorld({ { id = 7010, bound = true } }, { [7010] = 20 })
+        st = bop.Judge.FloorStatus(7010)
+        local bopRow = rowFor("Bonded Sigil")
+        check("[16] a fully bound BoP floor is blocked: bound",
             st ~= nil and st.blocked == "bound", st and tostring(st.blocked))
-        check("[16] ...the hint says so, with no names",
-            bound.Main.FloorHint(2318) == "everyone needs 20 " .. DOT .. " soulbound",
-            tostring(bound.Main.FloorHint(2318)))
+        check("[16] ...the row says BoP (the client's word for bindType 1)",
+            bopRow ~= nil and bopRow.__reason == "BoP",
+            bopRow and tostring(bopRow.__reason))
+        check("[16] ...and the hint carries the SAME word: BoP",
+            bop.Main.FloorHint(7010) == "everyone needs 20 " .. DOT .. " BoP",
+            tostring(bop.Main.FloorHint(7010)))
         check("[16] ...and the Settings column says blocked",
-            shortOf(floorRow(bound, "Light Leather")) == "blocked",
-            tostring(shortOf(floorRow(bound, "Light Leather"))))
+            shortOf(floorRow(bop, "Bonded Sigil")) == "blocked",
+            tostring(shortOf(floorRow(bop, "Bonded Sigil"))))
+
+        local boe = kindsWorld({ { id = 7011, bound = true } }, { [7011] = 20 })
+        st = boe.Judge.FloorStatus(7011)
+        local boeRow = rowFor("Old Chestplate")
+        check("[16] a bound BoE floor says Soulbound on the row AND the hint",
+            st ~= nil and st.blocked == "bound" and st.blockedWord == "Soulbound"
+            and boeRow ~= nil and boeRow.__reason == "Soulbound"
+            and boe.Main.FloorHint(7011) == "everyone needs 20 " .. DOT .. " Soulbound",
+            (tostring(st and st.blocked) .. "/" .. tostring(st and st.blockedWord)
+                .. " / " .. tostring(boeRow and boeRow.__reason)
+                .. " / " .. tostring(boe.Main.FloorHint(7011))))
 
         local quest = kindsWorld({ 7002 }, { [7002] = 20 })
         st = quest.Judge.FloorStatus(7002)

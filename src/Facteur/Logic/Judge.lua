@@ -1472,10 +1472,10 @@ end
 --- How many rows the last pass left alone (0 when no floor/cap is set).
 function Judge.SkipCount() return skipped.total end
 
---- QM-101: the floors the last pass could not act on, id -> why. When EVERY bag
---- row of a floored item is off limits to the pass (soulbound, a quest item,
---- the player's own keep/vendor call) the floor can never be filled and nobody
---- can be reported short for it: Fill would carry nothing. Reset by every
+--- QM-101: the floors the last pass could not act on, id -> { why, word }. When
+--- EVERY bag row of a floored item is off limits to the pass (soulbound, a quest
+--- item, the player's own keep/vendor call) the floor can never be filled and
+--- nobody can be reported short for it: Fill would carry nothing. Reset by every
 --- ApplyKeepCounts pass. Absent = the floor can act.
 local floorBlocked = {}
 
@@ -1483,6 +1483,10 @@ local floorBlocked = {}
 ---   floor   the "everyone needs N" number; nil when the item has no floor
 ---   short   Syndicator's roster of toons below it (nil when it cannot answer)
 ---   blocked "override" | "bound" | "quest" when every bag row was skipped
+---   blockedWord  QM-106: the ITEM's bind word (Judge.BindWord), recorded by the
+---           pass for a "bound" blocker and nil for the two that have no
+---           per-item word. This is the only place BoP/Soulbound is chosen for a
+---           hint -- a UI must print the answer, never compose its own.
 --- The row hint (UI/Main), the Settings shortfall column and /fac debug's
 --- `minimums` line all read THIS -- nothing re-derives it, so the three
 --- surfaces cannot disagree. A blocked floor is never a shortfall.
@@ -1498,7 +1502,10 @@ function Judge.FloorStatus(itemID)
         local ok, list = pcall(asked, id, n)
         if ok and type(list) == "table" then short = list end
     end
-    return { floor = n, short = short, blocked = floorBlocked[id] }
+    local block = floorBlocked[id]
+    return { floor = n, short = short,
+        blocked = block and block.why or nil,
+        blockedWord = block and block.word or nil }
 end
 
 
@@ -1694,6 +1701,9 @@ function Judge:ApplyKeepCounts(rows)
     -- QM-101: per floored item, how many of its bag rows this pass saw and how
     -- many of them were off limits, plus the FIRST reason that fired. A floor
     -- blocked only when EVERY row is skipped (a free row still carries it).
+    -- QM-106: the record also carries the bind WORD for a "bound" blocker,
+    -- chosen here, once, from the same entry the reason came from -- so the row
+    -- and the hint cannot spell the same item differently.
     local floorRows, floorSkipped, floorWhy = {}, {}, {}
     for _, row in ipairs(rows) do
         local id = row.entry and row.entry.itemID
@@ -1717,7 +1727,15 @@ function Judge:ApplyKeepCounts(rows)
             skipped.total = skipped.total + 1
             if id and floored then
                 floorSkipped[id] = (floorSkipped[id] or 0) + 1
-                floorWhy[id] = floorWhy[id] or blocked
+                if floorWhy[id] == nil then
+                    -- QM-106: one record, written once -- the reason AND, when
+                    -- the blocker is the item's binding, the word BindWord gave
+                    -- it. A later row's word never overwrites the first
+                    -- blocker's, so a `your keep holds it` hint cannot end up
+                    -- carrying a bind word.
+                    floorWhy[id] = { why = blocked,
+                        word = (blocked == "bound") and BindWord(row.entry) or nil }
+                end
             end
             row.floor, row.sendCount, row.keepCount = nil, nil, nil
             floor = nil
