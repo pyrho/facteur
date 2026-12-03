@@ -457,6 +457,7 @@ end
 ---
 ---   use: id=6197 usable=true equippable=true minLevel=40 playerLevel=38
 ---        classID=2 subclassID=2 loc=INVTYPE_RANGED  shapes id=false link=true table=true
+---        bind=1 word=BoP          (QM-102: the bind branch, "-" when unbound)
 local function UseText(entry, quiet)
     local judge = ns.Judge
     if type(judge) ~= "table" or type(judge.WearProbe) ~= "function" then return nil end
@@ -479,6 +480,16 @@ local function UseText(entry, quiet)
             line = line .. "  gate=" .. T(code)
         end
     end
+    -- QM-102: the bind branch in one paste. `bind` is the client's own bindType
+    -- ("-" when it answered nothing) and `word` is the word the row prints for
+    -- it -- "-" when the item is not bound, because an unbound item has no word
+    -- to agree with the tooltip about. Read-only: no counter and no cache moves.
+    local bindWord = "-"
+    if entry.bound and type(judge.BindWord) == "function" then
+        local okWord, word = pcall(judge.BindWord, entry)
+        if okWord and type(word) == "string" then bindWord = word end
+    end
+    line = line .. ("  bind=%s word=%s"):format(T(entry.bindType), T(bindWord))
     return line
 end
 

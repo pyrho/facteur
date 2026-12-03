@@ -105,8 +105,11 @@ function Scan.ReadSlot(bag, slot)
     local quest = data.questID ~= nil or data.isQuestItem == true
         or classID == QUEST_CLASS
 
-    -- Soulbound: the container flag is authoritative; the item's bindType
-    -- (1 = binds on pickup) only covers what the flag misses.
+    -- Bound: the container flag is authoritative; the item's bindType
+    -- (1 = binds on pickup) only covers what the flag misses. QM-102: the raw
+    -- bindType is kept on the entry too -- the flag says "bound", only
+    -- bindType says WHY (BoP vs a worn BoE), and Judge's word for the row must
+    -- be the client's own word for that item.
     local bound = data.isBound == true or data.bound == true
         or (info.bindType ~= nil and info.bindType == 1) or false
 
@@ -129,6 +132,7 @@ function Scan.ReadSlot(bag, slot)
         subclassID = subclassID,
         equipLoc = info.equipLoc,
         sellPrice = info.sellPrice,
+        bindType = info.bindType,
         bound = bound,
         quest = quest and "item" or nil,
         noValue = noValue,
@@ -161,6 +165,7 @@ function Scan:Entry(itemID, link, count)
         subclassID = info.subclassID,
         equipLoc = info.equipLoc,
         sellPrice = info.sellPrice,
+        bindType = info.bindType,
         bound = bound,
         quest = quest and "item" or nil,
         noValue = noValue,

@@ -300,8 +300,10 @@ do
         tostring(c1.verdict) .. "/" .. tostring(c1.reason))
     check("[1] pass 1: an unpriced plate the rogue cannot wear is mail -> bank alt",
         v1.verdict == "mail" and v1.to == BANK, tostring(v1.verdict) .. "/" .. tostring(v1.to))
-    check("[1] pass 1: the bound trinket is keep/Soulbound",
-        t1.verdict == "keep" and t1.reason == "Soulbound", tostring(t1.verdict) .. "/" .. tostring(t1.reason))
+    -- QM-102: TRINKET answers bindType 1, so the row's word is the client's own
+    -- BoP -- the same word the hovered item's tooltip carries.
+    check("[1] pass 1: the bound trinket is keep/BoP (bindType 1)",
+        t1.verdict == "keep" and t1.reason == "BoP", tostring(t1.verdict) .. "/" .. tostring(t1.reason))
 
     installCJ()                                  -- the price source fills in
     local second = ns.Judge:Verdicts()

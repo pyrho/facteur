@@ -27,14 +27,14 @@ Credits.lua: no issues found (WoW Forever (Camelot), 659 lines, 283 calls checke
 ===== Facteur/Logic/Debug.lua =====
 Debug.lua  [WoW Forever (Camelot)]
 
-  1300:15  info    global-frame-name
+  1311:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  1338:20  info    global-frame-name
+  1349:20  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  1342:18  info    global-frame-name
+  1353:18  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 3 note(s) across 1458 lines.
+0 error(s), 0 warning(s), 3 note(s) across 1469 lines.
 
 ===== Facteur/Logic/Disenchant.lua =====
 Disenchant.lua: no issues found (WoW Forever (Camelot), 354 lines, 133 calls checked).
@@ -43,7 +43,7 @@ Disenchant.lua: no issues found (WoW Forever (Camelot), 354 lines, 133 calls che
 Gold.lua: no issues found (WoW Forever (Camelot), 984 lines, 275 calls checked).
 
 ===== Facteur/Logic/Judge.lua =====
-Judge.lua: no issues found (WoW Forever (Camelot), 1934 lines, 467 calls checked).
+Judge.lua: no issues found (WoW Forever (Camelot), 1954 lines, 472 calls checked).
 
 ===== Facteur/Logic/Mail.lua =====
 Mail.lua: no issues found (WoW Forever (Camelot), 1121 lines, 456 calls checked).
@@ -60,7 +60,7 @@ Recipes.lua  [WoW Forever (Camelot)]
 0 error(s), 0 warning(s), 1 note(s) across 481 lines.
 
 ===== Facteur/Logic/Scan.lua =====
-Scan.lua: no issues found (WoW Forever (Camelot), 206 lines, 56 calls checked).
+Scan.lua: no issues found (WoW Forever (Camelot), 211 lines, 56 calls checked).
 
 ===== Facteur/Logic/Syndicator.lua =====
 Syndicator.lua: no issues found (WoW Forever (Camelot), 284 lines, 105 calls checked).

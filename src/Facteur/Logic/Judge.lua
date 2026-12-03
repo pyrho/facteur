@@ -26,6 +26,9 @@ local Judge = {}
 
 -- Item classes.
 local ARMOR, WEAPON, QUEST = 4, 2, 12
+-- QM-102: the client's bindType for "binds when picked up" -- the one bind
+-- kind whose tooltip line reads BoP.
+local BIND_ON_PICKUP = 1
 -- Armour subclass id -> the proficiency word. Subclass 0 (rings, necks,
 -- trinkets, cloaks, off-hands) is not type-gated at all; 6 is a shield and
 -- 7+ are relics -- both class-gated, both must reach the upgrade check.
@@ -864,6 +867,22 @@ local function SentByBank(id, bank)
     return nil
 end
 
+--- QM-102: the word for a BOUND row -- the client's own word, so the row and
+--- the item's tooltip cannot disagree. The client builds its bind line from
+--- the item's static bindType and we cannot change that line: bindType 1
+--- ("binds when picked up") is what it prints as BoP, so that is our word for
+--- exactly those items. Anything else bound -- an equipped BoE (bindType 2/3),
+--- the container flag alone, or a nil bindType the client never answered -- is
+--- "Soulbound": the tooltip shows no BoP line there, and claiming one would be
+--- a lie. Called for a bound entry only; an unbound item has no word.
+local function BindWord(entry)
+    if type(entry) == "table" and tonumber(entry.bindType) == BIND_ON_PICKUP then
+        return "BoP"
+    end
+    return "Soulbound"
+end
+Judge.BindWord = BindWord
+
 --- The single verdict for one slot. QM-054 renamed this to VerdictOf: the
 --- public Judge:Verdict below wraps it with the "can't use" note.
 local function VerdictOf(self, entry)
@@ -905,10 +924,11 @@ local function VerdictOf(self, entry)
     end
     -- 0. Quest item.
     if InQuest(entry) then return "keep", "Quest item" end
-    -- 1-2. Soulbound: it can never leave this toon, so it either upgrades
+    -- 1-2. Bound: it can never leave this toon, so it either upgrades
     -- what is worn or it is vendor trash (QM-016). QM-023: a disenchant number
     -- is only a HINT on the row now -- a bound item is never mailed anywhere,
-    -- and there is no enchanter destination left to consider.
+    -- and there is no enchanter destination left to consider. QM-102: the word
+    -- on the row is the client's word for that item (Judge.BindWord).
     if entry.bound then
         local equippable = (entry.classID == ARMOR or entry.classID == WEAPON)
             and EQUIPLOC_SLOTS[entry.equipLoc or ""] ~= nil
@@ -917,7 +937,7 @@ local function VerdictOf(self, entry)
             if upgrade == true then return "keep", UpgradeReason(detail) end
             -- nil: the worn item's own data is not cached yet. Never destroy
             -- on a comparison that could not be made.
-            if upgrade == nil then return "keep", "Soulbound" end
+            if upgrade == nil then return "keep", BindWord(entry) end
             local vendor = VendorValue(entry)
             local disenchant, deSource = DEEstimate(entry)
             RecordDE(entry, disenchant, deSource, nil, vendor)
@@ -939,8 +959,8 @@ local function VerdictOf(self, entry)
             return "keep", "Vendors won't buy it", nil, hint
         end
         -- Not equippable: there is nothing to compare it against, so it stays
-        -- exactly as it always did.
-        return "keep", "Soulbound"
+        -- exactly as it always did -- only the word follows the client now.
+        return "keep", BindWord(entry)
     end
     -- 2. Upgrade to wear now.
     if entry.classID == ARMOR or entry.classID == WEAPON then

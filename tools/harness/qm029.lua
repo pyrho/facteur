@@ -492,10 +492,12 @@ local function run(files)
             has(reason, "You set this") and reason:sub(-11) == "-> bank alt", reason)
 
         -- The 0.20.0 regressions: soulbound and quest rows never ride the mail.
+        -- QM-102: BOUND_ITEM answers bindType 1 (the stub's `d.bound and 1`), so
+        -- its word is the client's own BoP, not Soulbound.
         local rows = ns.Judge:Verdicts()
         local boundRow = rowsFor(rows, BOUND_ITEM)[1]
-        check("[7] a soulbound row is untouched (keep, no destination)",
-            boundRow and boundRow.verdict == "keep" and boundRow.reason == "Soulbound"
+        check("[7] a bound (BoP) row is untouched (keep, no destination)",
+            boundRow and boundRow.verdict == "keep" and boundRow.reason == "BoP"
             and boundRow.to == nil,
             boundRow and (tostring(boundRow.verdict) .. "/" .. tostring(boundRow.to)))
         local questRow = rowsFor(rows, QUEST_ITEM)[1]
