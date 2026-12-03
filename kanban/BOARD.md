@@ -46,6 +46,8 @@ PM at close (gate re-run, not the worker's report).
 | Todo | QM-098 (feat): low-stock notice for floored items — window line, settings shortfall column, debug | hard | deepseek-v4.1 | t_5450e69d | QM-097 |
 | Todo | QM-100 (feat): never send back — a sent-item ledger so Y keeps what the bank alt mailed it | hard | deepseek-v4.1 | t_5be96e28 | QM-098 |
 | Todo | QM-101 (bug): the floor names a shortfall a keep override blocks — report the blocker | hard | deepseek-v4.1 | t_4f5982f2 | QM-100 |
+| Todo | QM-102 (bug): the row says "Soulbound", the tooltip says "BoP" — one word per item, chosen from bindType | easy | deepseek-v4.1 | t_093a2101 | QM-101 |
+| Todo | QM-103 (bug): Fill attaches soulbound items — DeliveryTo guards only `disenchant`, Mail.lua none | hard | deepseek-v4.1 | t_bb9f4232 | QM-102 |
 | Todo | QM-099 (bug): the projection line ends at the crossing, not the axis edge; the chart always shows ≥7 days ahead | hard | deepseek-v4.1 | t_5186b05a | QM-092 |
 
 Release plan: **QM-091 → 0.27.4** (section grouping alone), **QM-092 + QM-093 → 0.28.0** (one new
