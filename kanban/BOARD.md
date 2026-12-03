@@ -40,6 +40,7 @@ PM at close (gate re-run, not the worker's report).
 | Todo | QM-093 (UI): the Disenchant category — chip, section, settings box, tooltip | hard | deepseek-v4.1 | t_b132b7b8 | QM-091, QM-092 |
 | Todo | QM-094 (UI): the AH helper panel beside `AuctionHouseFrame` — post list, drag to pick up, recategorize | hard | deepseek-v4.1 | t_799a71c3 | QM-093 |
 | Todo | QM-095 (bug): a highlighted row clips its text — measure the rects first | hard | deepseek-v4.1 | t_1b4dc725 | QM-093 |
+| Todo | QM-096 (bug): the floor's "short:" list names the bank alt — exclude him from the roster, keep him as the sink | easy | deepseek-v4.1 | t_fac5cc0e | QM-092 |
 
 Release plan: **QM-091 → 0.27.4** (section grouping alone), **QM-092 + QM-093 → 0.28.0** (one new
 category, routing + draw together). One release, one behaviour class.
