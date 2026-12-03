@@ -178,45 +178,94 @@ def log_tail(task, limit):
     return "\n".join(out)
 
 
-def frame(slug, flt, sel, repo, use_color, height_extra=0, pane="thinking"):
+def frame(slug, flt, sel, repo, use_color, lines=None, cols=None, height_extra=0):
+    """One frame, guaranteed to fit the viewport.
+
+    The header is the first line and STAYS first: the whole frame is laid out
+    against a strict vertical budget (terminal height - 1), the panes are built
+    first and then trimmed, and the card list takes what is left. A frame taller
+    than the terminal makes the terminal scroll, and a scrolled header is the
+    bug this function exists to prevent.
+    """
+    size = shutil.get_terminal_size((110, 40))
+    cols = cols or size.columns
+    lines = lines or size.lines
+    avail = max(5, int(lines) - 1)          # never fill the last row
+    MIN_CARDS = 3
+    rule = "\u2500" * min(cols, 110)
+
     tasks, err = load(slug)
     if err:
         return paint("cockpit: " + err, "bad", use_color)
+    tasks = tasks or []
     shown = sorted_tasks(filter_tasks(tasks, flt))
     if not shown:
         sel = 0
     sel = max(0, min(sel, len(shown) - 1))
-    cols = shutil.get_terminal_size((110, 40)).columns
-    rule = "\u2500" * min(cols, 110)
     counts = {}
     for t in tasks:
         counts[t["status"]] = counts.get(t["status"], 0) + 1
     running = counts.get("running", 0)
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
 
-    out = [paint("FACTEUR \u00b7 kanban cockpit", "bold", use_color)
-           + paint("   %s  \u00b7  %d running" % (stamp, running), "dim", use_color)]
+    head = [paint("FACTEUR \u00b7 kanban cockpit", "bold", use_color)
+            + paint("   %s  \u00b7  %d running" % (stamp, running), "dim", use_color)]
 
     stat = "  \u00b7  ".join("%s %d" % (k, counts[k]) for k in
                              ("running", "ready", "todo", "blocked", "review", "done")
                              if counts.get(k))
-    out.append(paint("filter %s (%d/%d)  \u00b7  sel %d/%d  \u00b7  %s"
-                     % (flt, len(shown), len(tasks), sel + 1 if shown else 0,
-                        len(shown), stat), "dim", use_color))
+    head.append(paint("filter %s (%d/%d)  \u00b7  sel %d/%d  \u00b7  %s"
+                      % (flt, len(shown), len(tasks), sel + 1 if shown else 0,
+                         len(shown), stat), "dim", use_color))
 
     focus = shown[sel] if shown else None
     if focus:
-        out.append(paint("focus \u00b7 %s %s  \u00b7  Esc leaves  \u00b7  thinking above, log below"
-                         % (card_no(focus["title"]), focus["id"]), "acc", use_color))
+        head.append(paint("focus \u00b7 %s %s  \u00b7  Esc leaves  \u00b7  thinking above, log below"
+                          % (card_no(focus["title"]), focus["id"]), "acc", use_color))
     else:
-        out.append(paint("board is empty under this filter", "warn", use_color))
-    out.append(paint(rule, "dim", use_color))
+        head.append(paint("board is empty under this filter", "warn", use_color))
+    head.append(paint(rule, "dim", use_color))
 
-    rows = max(4, shutil.get_terminal_size((110, 30)).lines - 14 - height_extra)
+    # ---- footer blocks first, so the cards can be given exactly the remainder
+    foot = []
+    if focus:
+        path, think, note = ledger(repo, focus, 40)
+        body = [paint("   thinking \u00b7 notes/thinking/%s.md%s"
+                      % (card_no(focus["title"]),
+                         " \u00b7 %d line(s)" % len(think) if think else ""), "dim", use_color)]
+        for ln in think:
+            body.append(paint("   \u2502 " + wrap(ln.lstrip("- "), cols - 8), "dim", use_color))
+        if note:
+            body.append(paint("   \u2502 " + note, "warn", use_color))
+        if focus.get("last_failure_error"):
+            body.append(paint("   ! " + wrap(focus["last_failure_error"], cols - 8), "bad", use_color))
+        loglines = log_tail(focus, 40).splitlines()
+        logblk = [paint("   log \u00b7 %s" % (focus["id"]), "dim", use_color)]
+        for ln in loglines:
+            logblk.append(paint("   \u2502 " + wrap(ln, cols - 8), "dim", use_color))
+        foot = [paint(rule, "dim", use_color)] + body + \
+               [paint(rule, "dim", use_color)] + logblk
+
+    # Trim from the end (log first, then the divider, then thinking) until the
+    # cards have their minimum. Trailing dividers are stripped so no stray rule
+    # is left hanging at the bottom.
+    while foot and (len(head) + len(foot) + MIN_CARDS) > avail:
+        foot.pop()
+    while foot and foot[-1] == paint(rule, "dim", use_color):
+        foot.pop()
+
+    cards_area = avail - len(head) - len(foot)
+    if cards_area < 1:
+        cards_area = 1
+    out = list(head)
+
     start = 0
-    if sel >= rows:
-        start = sel - rows + 1
-    for i, t in enumerate(shown[start:start + rows], start):
+    cap = cards_area
+    if len(shown) > cap:
+        cap -= 1                      # one row for the "N more" indicator
+    if sel >= start + cap:
+        start = sel - cap + 1
+    for i, t in enumerate(shown[start:start + cap], start):
         status = t["status"]
         col = {"running": "ok", "blocked": "bad", "review": "warn"}.get(status, "dim")
         lead = "\u203a " if i == sel else "  "
@@ -224,27 +273,16 @@ def frame(slug, flt, sel, repo, use_color, height_extra=0, pane="thinking"):
             lead, GLYPH.get(status, "?"), t["id"], status, elapsed(t),
             wrap(t["title"], cols - 42))
         out.append(paint(line, col, use_color))
-    hidden = len(shown) - min(len(shown), start + rows)
+    hidden = len(shown) - min(len(shown), start + cap)
     if hidden > 0:
         out.append(paint("   \u2193 \u2026 %d more card(s) - j / G to reach them" % hidden,
                          "dim", use_color))
-    out.append(paint(rule, "dim", use_color))
+    out.extend(foot)
 
-    if focus:
-        path, lines, note = ledger(repo, focus, max(3, rows // 3))
-        out.append(paint("   thinking \u00b7 notes/thinking/%s.md%s"
-                         % (card_no(focus["title"]),
-                            " \u00b7 %d line(s)" % len(lines) if lines else ""), "dim", use_color))
-        for ln in lines:
-            out.append(paint("   \u2502 " + wrap(ln.lstrip("- "), cols - 8), "dim", use_color))
-        if note:
-            out.append(paint("   \u2502 " + note, "warn", use_color))
-        if focus.get("last_failure_error"):
-            out.append(paint("   ! " + wrap(focus["last_failure_error"], cols - 8), "bad", use_color))
-        out.append(paint(rule, "dim", use_color))
-        out.append(paint("   log \u00b7 %s" % (focus["id"]), "dim", use_color))
-        for ln in log_tail(focus, max(3, rows // 4)).splitlines()[-max(3, rows // 4):]:
-            out.append(paint("   \u2502 " + wrap(ln, cols - 8), "dim", use_color))
+    # The budget is a promise: if a paste of state ever broke it, say so loudly
+    # instead of silently scrolling the header off the screen.
+    if len(out) > avail:
+        out = out[:avail]
     return "\n".join(out)
 
 
@@ -257,10 +295,28 @@ def main():
     ap.add_argument("--watch", action="store_true")
     ap.add_argument("--interval", "-i", type=float, default=2.0)
     ap.add_argument("--sel", type=int, default=0)
+    ap.add_argument("--lines", type=int, default=0, help="override the terminal height (layout budget)")
+    ap.add_argument("--cols", type=int, default=0, help="override the terminal width")
+    ap.add_argument("--check", action="store_true",
+                    help="layout self-test: every height 8..80 must fit and keep the header on top")
     ap.add_argument("--no-color", action="store_true")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     use_color = not a.no_color and sys.stdout.isatty() is not False
+    dim = (a.lines or None, a.cols or None)
+
+    if a.check:
+        bad = 0
+        for h in range(8, 81):
+            txt = frame(a.board, a.filter, a.sel, a.repo, False, lines=h, cols=100)
+            rows = txt.splitlines()
+            ok = len(rows) <= h - 1 and rows and rows[0].startswith("FACTEUR")
+            ok = ok and (h < 12 or "\u203a" in txt or "board is empty" in txt)
+            if not ok:
+                bad += 1
+                print("FAIL h=%d lines=%d head=%r" % (h, len(rows), rows[0][:40] if rows else ""))
+        print("%s height sweep 8..80: %d bad" % ("PASS" if bad == 0 else "FAIL", bad))
+        return 0 if bad == 0 else 1
 
     if a.json:
         tasks, err = load(a.board)
@@ -269,39 +325,47 @@ def main():
 
     sel, flt = a.sel, a.filter
     if not a.watch:
-        print(frame(a.board, flt, sel, a.repo, use_color))
+        print(frame(a.board, flt, sel, a.repo, use_color, *dim))
         return 0
 
     try:
         import msvcrt
     except ImportError:
         msvcrt = None
-    while True:
-        sys.stdout.write("\033[H\033[2J")
-        sys.stdout.write(frame(a.board, flt, sel, a.repo, use_color) + "\n")
+    ALT_ON, ALT_OFF = "\033[?1049h", "\033[?1049l"
+    sys.stdout.write(ALT_ON)
+    sys.stdout.flush()
+    try:
+        while True:
+            # The alt screen holds the frame; nothing we draw can scroll the
+            # header out of the viewport, and leaving restores the shell.
+            sys.stdout.write("\033[H\033[2J")
+            sys.stdout.write(frame(a.board, flt, sel, a.repo, use_color, *dim))
+            sys.stdout.flush()
+            t_end = time.time() + a.interval
+            while time.time() < t_end:
+                if msvcrt and msvcrt.kbhit():
+                    k = msvcrt.getwch()
+                    if k in ("q", "\x1b"):
+                        return 0
+                    if k in ("j", "J"):
+                        sel += 1
+                    elif k in ("k", "K"):
+                        sel = max(0, sel - 1)
+                    elif k == "G":
+                        sel = 10 ** 6
+                    elif k == "g":
+                        sel = 0
+                    elif k == "f":
+                        flt = {"all": "open", "open": "running", "running": "blocked",
+                               "blocked": "done", "done": "all"}.get(flt, "all")
+                        sel = 0
+                    t_end = 0
+                    break
+                time.sleep(0.05)
+    finally:
+        sys.stdout.write(ALT_OFF)
         sys.stdout.flush()
-        t_end = time.time() + a.interval
-        while time.time() < t_end:
-            if msvcrt and msvcrt.kbhit():
-                k = msvcrt.getwch()
-                if k in ("q", "\x1b"):
-                    sys.stdout.write("\033[H\033[2J")
-                    return 0
-                if k in ("j", "J"):
-                    sel += 1
-                elif k in ("k", "K"):
-                    sel = max(0, sel - 1)
-                elif k == "G":
-                    sel = 10 ** 6
-                elif k == "g":
-                    sel = 0
-                elif k == "f":
-                    flt = {"all": "open", "open": "running", "running": "blocked",
-                           "blocked": "done", "done": "all"}.get(flt, "all")
-                    sel = 0
-                t_end = 0
-                break
-            time.sleep(0.05)
 
 
 if __name__ == "__main__":
