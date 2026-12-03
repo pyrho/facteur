@@ -41,6 +41,8 @@ PM at close (gate re-run, not the worker's report).
 | Todo | QM-094 (UI): the AH helper panel beside `AuctionHouseFrame` — post list, drag to pick up, recategorize | hard | deepseek-v4.1 | t_799a71c3 | QM-093 |
 | Todo | QM-095 (bug): a highlighted row clips its text — measure the rects first | hard | deepseek-v4.1 | t_1b4dc725 | QM-093 |
 | Todo | QM-096 (bug): the floor's "short:" list names the bank alt — exclude him from the roster, keep him as the sink | easy | deepseek-v4.1 | t_fac5cc0e | QM-092 |
+| Todo | QM-097 (bug): an under-supplied floor water-fills — 30 units over 3 toons is 10/10/10, not 20/10/0 | hard | deepseek-v4.1 | t_386f47a4 | QM-096 |
+| Todo | QM-098 (feat): low-stock notice for floored items — window line, settings shortfall column, debug | hard | deepseek-v4.1 | t_5450e69d | QM-097 |
 
 Release plan: **QM-091 → 0.27.4** (section grouping alone), **QM-092 + QM-093 → 0.28.0** (one new
 category, routing + draw together). One release, one behaviour class.
