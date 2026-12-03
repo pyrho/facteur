@@ -102,6 +102,10 @@ local ITEMS = {
     [2771] = { name = "Tin Ore", classID = 7, sub = 7, ilvl = 1, q = 3, sell = 1 },
     [2589] = { name = "Linen Cloth", classID = 7, sub = 5, ilvl = 1, q = 1, sell = 1, stack = 6 },
     [7001] = { name = "Tattered Rag", classID = 15, sub = 0, ilvl = 1, q = 0, sell = 40 },
+    -- QM-103: an UNBOUND keep row (no value, so the ladder keeps it) -- the
+    -- "MAIL is skipped" cycle cannot be driven on a bound item any more, because
+    -- an AH override for one is refused at write time (the route is a mail).
+    [1235] = { name = "Broken Charm", classID = 15, sub = 0, ilvl = 1, q = 1, sell = 0 },
     [9999] = { name = "Mystery Thing", classID = 15, sub = 0, ilvl = 1, q = 1, sell = 0, uncached = true },
     -- QM-095: the long-name fixture and the floor item section [17] draws.
     -- Truncate's name cap is 38 characters, so a name longer than that ends in
@@ -645,11 +649,15 @@ local function run(files)
     end
 
     -- ====================================== 3b no mail role: MAIL is skipped
+    -- QM-103: an AH override is a mail to the bank alt, so a BOUND row refuses it
+    -- at write time. The cycle is driven on an unbound keep row (1235) instead:
+    -- the rule under test is MAIL being skipped, not the item's bind state.
+    local NINE = { [0] = { 1234, 3322, 2318, 2770, 2771, 2589, 2589, 7001, 1235 } }
     for _, scenario in ipairs({
         { "no role is configured", {} },
         { "the only role is the toon you are on", { bank = "Nocturne" } },
     }) do
-        local ns = openWindow(files, EIGHT, scenario[2], false)
+        local ns = openWindow(files, NINE, scenario[2], false)
         capture()
         local calls = {}
         local real = ns.Judge.SetOverride
@@ -657,18 +665,18 @@ local function run(files)
             calls[#calls + 1] = { verdict = verdict, to = to }
             return real(self, id, verdict, to)
         end
-        local mac = rowFor("Battered Trinket")
-        check("[3b] (" .. scenario[1] .. ") the bound keep row starts on KEEP", mac and mac.__verdict == "keep")
+        local mac = rowFor("Broken Charm")
+        check("[3b] (" .. scenario[1] .. ") the unbound keep row starts on KEEP", mac and mac.__verdict == "keep")
         clickChip(mac)
         check("[3b] (" .. scenario[1] .. ") keep -> next skips MAIL and lands on AH",
             #calls == 1 and calls[1].verdict == "auction" and calls[1].to == nil, tostring(calls[1] and calls[1].verdict))
         check("[3b] (" .. scenario[1] .. ") it says so in chat", said("skips MAIL") == 1, said("skips MAIL"))
         shift = true
-        clickChip(rowFor("Battered Trinket"))
+        clickChip(rowFor("Broken Charm"))
         shift = false
         check("[3b] (" .. scenario[1] .. ") going back from AH skips MAIL and lands on KEEP",
             calls[2].verdict == "keep", tostring(calls[2] and calls[2].verdict))
-        clickChip(rowFor("Battered Trinket"))
+        clickChip(rowFor("Broken Charm"))
         check("[3b] (" .. scenario[1] .. ") the notice is said once, not on every click",
             said("skips MAIL") == 1, said("skips MAIL"))
         local mailed = false

@@ -661,17 +661,17 @@ end
 --- to the bank alt. Dot function taking the row (Main calls it this way too).
 function Judge.DeliveryTo(row)
     if type(row) ~= "table" then return nil end
+    -- QM-103: the mailbox is the boundary, not the verdict. A soulbound item can
+    -- never be attached to a letter -- for ANY verdict. QM-092 knew this for
+    -- `disenchant` only, so a hand-set mail/auction override on a bound item
+    -- walked straight through to the attach click.
+    local entry = type(row.entry) == "table" and row.entry or nil
+    if entry and entry.bound then return nil end
     local verdict = row.verdict
     if verdict ~= "mail" and verdict ~= "auction" and verdict ~= "disenchant" then return nil end
     local to = row.to
     if type(to) ~= "string" or to == "" then return nil end
     if IsMe(to) then return nil end        -- defence in depth: never self-mail
-    -- QM-092: the mailbox refuses a soulbound item, so a `disenchant` row can
-    -- only ride it for an unbound stack. A bound row that somehow carries a
-    -- destination (a hand-set override) is never delivered.
-    if verdict == "disenchant" and type(row.entry) == "table" and row.entry.bound then
-        return nil
-    end
     return to
 end
 
@@ -889,6 +889,15 @@ local function VerdictOf(self, entry)
     -- The player's own call beats everything: right-click a row and set it.
     local ov = PlayerOverride(entry)
     if ov then
+        -- QM-103: the mailbox is the boundary. A bound item can never leave this
+        -- toon, so a saved mail/auction override -- or a DE one with a mail
+        -- target -- is inert: the row keeps the item and says why. The override
+        -- stays in the save; Judge:SetOverride refuses new ones.
+        if entry.bound and (ov.verdict == "mail" or ov.verdict == "auction"
+            or (ov.verdict == "disenchant" and ov.to ~= nil
+                and not ns.SameToon(ov.to, MyName()))) then
+            return "keep", BindWord(entry) .. " - the mailbox refuses it"
+        end
         if ov.verdict == "mail" then
             local to = ov.to
             if not to then
@@ -1871,6 +1880,10 @@ function Judge:FirstDeliveryFrom(rows)
             split = sendCount < stackCount,
             bag = entry.bag,
             slot = entry.slot,
+            -- QM-103: the bind state rides the delivery, so Mail:Fill can refuse
+            -- a soulbound stack BEFORE it clicks an attach slot.
+            bound = entry.bound and true or nil,
+            bindType = entry.bindType,
         }
     end
     for _, row in ipairs(rows) do
@@ -1900,6 +1913,26 @@ end
 -- Player overrides: "this item is not going where you think"
 --------------------------------------------------------------------------------
 
+--- QM-103: the scanned entry for an item id, from the LAST pass (Judge.last),
+--- when that pass saw it. The write-time bound check needs the container flag,
+--- and only the scan has it; an item the bags do not hold (a chat link) answers
+--- nil here and is left to the read-side guard in VerdictOf.
+local function ScannedEntry(itemID)
+    local rows = type(Judge.last) == "table" and Judge.last.rows or nil
+    for _, row in ipairs(type(rows) == "table" and rows or {}) do
+        local entry = type(row) == "table" and row.entry or nil
+        if type(entry) == "table" and tonumber(entry.itemID) == itemID then return entry end
+        local parts = type(row) == "table" and row.parts or nil
+        if type(parts) == "table" then
+            for _, part in ipairs(parts) do
+                local pe = type(part) == "table" and part.entry or nil
+                if type(pe) == "table" and tonumber(pe.itemID) == itemID then return pe end
+            end
+        end
+    end
+    return nil
+end
+
 --- Force one item id to a verdict. verdict = "keep" | "mail" | "look";
 --- `to` is required for "mail" and is refused when it names the toon you are on.
 function Judge:SetOverride(itemID, verdict, to)
@@ -1922,6 +1955,14 @@ function Judge:SetOverride(itemID, verdict, to)
         end
     else
         to = nil
+    end
+    -- QM-103: a soulbound item can never ride the mailbox, so an override that
+    -- would send it is refused HERE, with the same sentence the row will show.
+    -- A `disenchant` with `to` is a mail too (QM-092); `disenchant` here is not.
+    local entry = ScannedEntry(itemID)
+    if entry and entry.bound and (verdict == "mail" or verdict == "auction"
+        or (verdict == "disenchant" and to ~= nil)) then
+        return false, BindWord(entry) .. " - the mailbox refuses it"
     end
     if type(ns.db.overrides) ~= "table" then ns.db.overrides = {} end
     ns.db.overrides[itemID] = {

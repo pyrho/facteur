@@ -383,6 +383,36 @@ function Mail:Fill(delivery)
     local attempt = { at = ns.Now(), to = name, steps = {} }
     self.lastFill = attempt
 
+    -- QM-103: the mailbox refuses a soulbound item, so never click an attach for
+    -- one. Count them, name them once, and carry on with the rest of the pile: a
+    -- mixed fill must not abort because one row cannot leave the toon. Runs
+    -- BEFORE the page is touched, so an all-bound delivery writes nothing.
+    local items = type(delivery.items) == "table" and delivery.items or {}
+    local refusedBound, boundWhy = 0, nil
+    if #items > 0 then
+        local attachable = {}
+        for _, item in ipairs(items) do
+            if type(item) == "table" and item.bound then
+                refusedBound = refusedBound + 1
+                if not boundWhy then
+                    boundWhy = "soulbound item in the pile: " .. StepName(item)
+                end
+            else
+                attachable[#attachable + 1] = item
+            end
+        end
+        items = attachable
+    end
+    if refusedBound > 0 then
+        attempt.refusedBound, attempt.boundWhy = refusedBound, boundWhy
+        if #items == 0 then
+            attempt.wanted, attempt.fit = 0, 0
+            attempt.result = "nothing attached: " .. boundWhy
+            return false, boundWhy
+        end
+        ns.Print(boundWhy .. " - not attached")
+    end
+
     -- The Send Mail tab (a mailbox opens on the Inbox tab).
     local tab = _G.MailFrameTab2
     if tab then
@@ -426,7 +456,6 @@ function Mail:Fill(delivery)
         end
     end
 
-    local items = type(delivery.items) == "table" and delivery.items or {}
     if #items == 0 then
         attempt.wanted, attempt.fit = 0, 0
         -- A gold-only mail is a real outcome (QM-010): no items, but the

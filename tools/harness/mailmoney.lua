@@ -776,6 +776,243 @@ local function run(files)
         check("[20] ...and the new send is recorded", ns.db.sent[51001] ~= nil)
     end
 
+    -- ================================================================= 13
+    -- QM-103: the mailbox is the boundary. A soulbound item never gets a
+    -- destination, never reaches an attach click, and a fill names it instead of
+    -- letting the client reject the attachment.
+    -- The world is splitstack's container/cursor/mail model cut down to what Fill
+    -- touches: bag 0 holds the bound plate (slot 1) and a loose stack of cloth
+    -- (slot 2), so one fill can mix an impossible row with a possible one.
+    local PLATE_LINK = "|cffa335ee|Hitem:51002::::::::10:::::|h[Bound Plate]|h|r"
+    local LINEN_LINK = "|cff9d9d9d|Hitem:2589::::::::10:::::|h[Linen Cloth]|h|r"
+    local function boundPlate(bindType)
+        return { itemID = 51002, count = 1, link = PLATE_LINK, name = "Bound Plate",
+            classID = 4, subclassID = 4, quality = 4, sellPrice = 5000,
+            bag = 0, slot = 1, bound = true, bindType = bindType or 1 }
+    end
+    local function linen(count, slot)
+        return { itemID = 2589, count = count or 5, link = LINEN_LINK, name = "Linen Cloth",
+            classID = 7, bag = 0, slot = slot or 2 }
+    end
+    local function bindWorld()
+        world()
+        local w = mailPage()
+        local timers = {}
+        local cursor = nil
+        local bags = { [0] = { size = 4, slots = {
+            [1] = { id = 51002, count = 1 },
+            [2] = { id = 2589, count = 5 },
+        } } }
+        local LINKS = { [51002] = PLATE_LINK, [2589] = LINEN_LINK }
+        local NAMES = { [51002] = "Bound Plate", [2589] = "Linen Cloth" }
+        override("C_Timer", { After = function(_, fn) timers[#timers + 1] = fn end })
+        override("CursorHasItem", function() return cursor ~= nil end)
+        override("ClearCursor", function() cursor = nil end)
+        override("C_Container", {
+            GetContainerNumSlots = function(b) return bags[b] and bags[b].size or 0 end,
+            GetContainerNumFreeSlots = function() return 0, 0 end,
+            GetContainerItemLink = function(b, s)
+                local st = bags[b] and bags[b].slots[s]
+                return st and LINKS[st.id] or nil
+            end,
+            GetContainerItemInfo = function(b, s)
+                local st = bags[b] and bags[b].slots[s]
+                if not st then return nil end
+                return { itemID = st.id, stackCount = st.count, isLocked = false }
+            end,
+            PickupContainerItem = function(b, s)
+                local st = bags[b] and bags[b].slots[s]
+                if not st or cursor then return end
+                cursor = { bag = b, slot = s, id = st.id, count = st.count }
+            end,
+            SplitContainerItem = function() end,
+        })
+        override("ClickSendMailItemButton", function(i)
+            if not cursor or w.letter[i] then return end
+            w.letter[i] = { id = cursor.id, count = cursor.count, name = NAMES[cursor.id] or "?" }
+            bags[cursor.bag].slots[cursor.slot] = nil
+            cursor = nil
+        end)
+        w.bags = bags
+        w.pump = function(maxTicks)
+            for _ = 1, (maxTicks or 80) do
+                local fn = table.remove(timers, 1)
+                if not fn then return end
+                fn()
+            end
+        end
+        return w
+    end
+
+    -- [21] acceptance 1: a saved `mail` override on a bound item is inert.
+    world()
+    do
+        local w = bindWorld()
+        local ns = loadFresh(files)
+        me = "Nocturne"
+        -- A save written BEFORE this fix: SetOverride refuses new ones below.
+        ns.db.overrides = { [51002] = { verdict = "mail", to = "Brigid" } }
+        local rows = rowsFor(ns, { boundPlate(1), linen(5) })
+        local bound
+        for _, r in ipairs(rows) do if r.entry and r.entry.itemID == 51002 then bound = r end end
+        check("[21] a bound item with a mail override: keep, not mail",
+            bound and bound.verdict == "keep", bound and tostring(bound.verdict))
+        check("[21] ...the reason is the mailbox sentence, in the client's word",
+            bound and bound.reason == "BoP - the mailbox refuses it", bound and tostring(bound.reason))
+        check("[21] ...it carries no destination",
+            bound and bound.to == nil and ns.Judge.DeliveryTo(bound) == nil, bound and tostring(bound.to))
+        local mailRows = 0
+        for _, r in ipairs(rows) do if r.verdict == "mail" then mailRows = mailRows + 1 end end
+        check("[21] ...the mail count excludes it", mailRows == 0, mailRows)
+        local to, items = ns.Judge:FirstDeliveryFrom(rows)
+        check("[21] ...and the fill plan has nothing for it", to == nil and items == nil)
+        -- The player's own button: no target, so nothing is attached.
+        ns.Main.FillMail()
+        w.pump()
+        check("[21] ...Fill attaches nothing for the bound mail override",
+            #w.letter == 0 and chatHas("Nothing to mail right now."), #w.letter)
+    end
+
+    -- [22] acceptance 2: the same for an `auction` override (a bound BoE cannot
+    -- be posted either), and it says Soulbound because its bindType is 2.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        me = "Nocturne"
+        ns.db.roles = { bank = "Amelia" }           -- the AH route exists...
+        ns.db.overrides = { [51002] = { verdict = "auction" } }
+        local rows = rowsFor(ns, { boundPlate(2) })
+        local row = rows[1]
+        check("[22] a bound item with an auction override: keep, not auction",
+            row and row.verdict == "keep", row and tostring(row.verdict))
+        check("[22] ...a bound BoE says Soulbound, and why",
+            row and row.reason == "Soulbound - the mailbox refuses it", row and tostring(row.reason))
+        check("[22] ...and it has no destination",
+            row and row.to == nil and ns.Judge.DeliveryTo(row) == nil, row and tostring(row.to))
+    end
+
+    -- [23] acceptance 3: SetOverride refuses at WRITE time, save untouched.
+    world()
+    do
+        local ns = loadFresh(files)
+        me = "Nocturne"
+        rowsFor(ns, { boundPlate(1), linen(5) })
+        local ok, why = ns.Judge:SetOverride(51002, "mail", "Brigid")
+        check("[23] SetOverride refuses a mail override on a bound item",
+            ok == false and why == "BoP - the mailbox refuses it", tostring(ok) .. " / " .. tostring(why))
+        check("[23] ...and the save is untouched",
+            ns.db.overrides == nil or ns.db.overrides[51002] == nil,
+            ns.db.overrides and tostring(ns.db.overrides[51002]))
+        local okA = ns.Judge:SetOverride(51002, "auction")
+        check("[23] ...nor an auction override", okA == false, tostring(okA))
+        local okD, whyD = ns.Judge:SetOverride(51002, "disenchant", "Brigid")
+        check("[23] ...nor a 'disenchant for the enchanter' (a mail too)",
+            okD == false and whyD == "BoP - the mailbox refuses it", tostring(whyD))
+        local okHere = ns.Judge:SetOverride(51002, "disenchant")
+        check("[23] ...but 'disenchant here' is fine (QM-092's route stays)",
+            okHere == true and ns.db.overrides ~= nil and ns.db.overrides[51002] ~= nil, tostring(okHere))
+    end
+
+    -- [24] acceptance 4: an UNBOUND item is unchanged -- same row, same route,
+    -- same delivery, and the delivery struct now carries `bound = nil`.
+    world()
+    do
+        local ns = loadFresh(files)
+        me = "Nocturne"
+        rowsFor(ns, { linen(5) })
+        local ok = ns.Judge:SetOverride(2589, "mail", "Brigid")
+        local rows = rowsFor(ns, { linen(5) })
+        local row = rows[1]
+        check("[24] an unbound item still takes a mail override", ok == true)
+        check("[24] ...and the row is unchanged: mail / You set this / Brigid",
+            row and row.verdict == "mail" and row.reason == "You set this" and row.to == "Brigid",
+            row and (tostring(row.verdict) .. " / " .. tostring(row.reason) .. " / " .. tostring(row.to)))
+        check("[24] ...DeliveryTo still routes it", ns.Judge.DeliveryTo(row) == "Brigid")
+        local to, items = ns.Judge:FirstDeliveryFrom(rows)
+        check("[24] ...and the delivery carries the stack, with bound absent",
+            to == "Brigid" and #items == 1 and items[1].itemID == 2589 and items[1].bound == nil,
+            to and (#items .. " item(s)"))
+    end
+
+    -- [25] acceptance 5 + 6: a mixed pile sends the possible rows, refuses the
+    -- bound one by name, and the run does not abort; /fac debug names the count.
+    world()
+    do
+        local w = bindWorld()
+        local ns = loadFresh(files)
+        me = "Nocturne"
+        local ok = ns.Mail:Fill({ to = "Brigid", items = {
+            { link = PLATE_LINK, itemID = 51002, count = 1, bag = 0, slot = 1, bound = true, bindType = 1 },
+            { link = LINEN_LINK, itemID = 2589, count = 5, bag = 0, slot = 2 },
+        } })
+        w.pump()
+        check("[25] mixed fill: the run does not abort", ok == true, tostring(ok))
+        check("[25] ...the unbound stack is attached",
+            w.letter[1] ~= nil and w.letter[1].id == 2589 and w.letter[1].count == 5,
+            w.letter[1] and tostring(w.letter[1].id))
+        check("[25] ...the bound stack stays in the bag, never attached",
+            w.letter[2] == nil and w.bags[0].slots[1] ~= nil)
+        check("[25] ...the bound row is refused by NAME in chat",
+            chatHas("soulbound item in the pile: Bound Plate"),
+            table.concat(chat, " | "))
+        check("[25] ...and the attempt records refusedBound=1",
+            ns.Mail.lastFill.refusedBound == 1
+            and ns.Mail.lastFill.boundWhy == "soulbound item in the pile: Bound Plate",
+            tostring(ns.Mail.lastFill.refusedBound) .. " / " .. tostring(ns.Mail.lastFill.boundWhy))
+        local text = ns.Debug.Build("mail")
+        check("[25] /fac debug mail shows refusedBound=1 and the sentence",
+            has(text, "refusedBound=1") and has(text, "soulbound item in the pile: Bound Plate"),
+            text:match("bound%s*: ([^\n]*)"))
+        local again = ns.Debug.Build("mail")
+        local la = text:match("bound%s*: ([^\n]*)")
+        local lb = again:match("bound%s*: ([^\n]*)")
+        check("[25] ...read-only: the bound line is identical on a second dump",
+            la ~= nil and la == lb, tostring(la) .. " | " .. tostring(lb))
+    end
+
+    -- [26] an ALL-bound delivery is refused with the named reason and the page is
+    -- never touched (no recipient written into the Send Mail box).
+    world()
+    do
+        local w = bindWorld()
+        local ns = loadFresh(files)
+        me = "Nocturne"
+        local ok, why = ns.Mail:Fill({ to = "Brigid", items = {
+            { link = PLATE_LINK, itemID = 51002, count = 1, bag = 0, slot = 1, bound = true, bindType = 1 },
+        } })
+        w.pump()
+        check("[26] an all-bound delivery is refused, with the named reason",
+            ok == false and why == "soulbound item in the pile: Bound Plate",
+            tostring(ok) .. " / " .. tostring(why))
+        check("[26] ...nothing is attached and the mail page was not written",
+            #w.letter == 0 and _G.SendMailNameEditBox:GetText() == "",
+            #w.letter .. " / " .. tostring(_G.SendMailNameEditBox:GetText()))
+        check("[26] ...the attempt says why",
+            ns.Mail.lastFill.refusedBound == 1
+            and has(tostring(ns.Mail.lastFill.result), "nothing attached"),
+            tostring(ns.Mail.lastFill.result))
+    end
+
+    -- [27] rule 5 backstops: the sent ledger's rule already skips a bound entry,
+    -- and DeliveryTo refuses a bound row for every verdict (mail, auction, de).
+    world()
+    do
+        local ns = loadFresh(files)
+        me = "Nocturne"
+        ns.db.sent = { [51002] = { to = "Nocturne", from = "Amelia", at = epoch, count = 1 } }
+        local rows = rowsFor(ns, { boundPlate(1) })
+        local row = rows[1]
+        check("[27] a bound entry never reads 'Sent here by ...' (the ledger skips it)",
+            row and row.reason == "BoP", row and tostring(row.reason))
+        check("[27] DeliveryTo refuses a bound row whatever the verdict",
+            ns.Judge.DeliveryTo({ verdict = "mail", to = "Brigid", entry = boundPlate(1) }) == nil
+            and ns.Judge.DeliveryTo({ verdict = "auction", to = "Amelia", entry = boundPlate(1) }) == nil
+            and ns.Judge.DeliveryTo({ verdict = "disenchant", to = "Brigid", entry = boundPlate(1) }) == nil)
+        check("[27] ...while an unbound row still routes",
+            ns.Judge.DeliveryTo({ verdict = "mail", to = "Brigid", entry = linen(5) }) == "Brigid")
+    end
+
     _G.print = realPrint
     reset()
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

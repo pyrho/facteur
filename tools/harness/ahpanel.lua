@@ -541,14 +541,21 @@ local function run(files)
             and judged[4444] == "keep", serialize(judged))
         check("[2] a vendor / keep / quest row is never listed",
             rowFor(7001) == nil and rowFor(3322) == nil and rowFor(1234) == nil and rowFor(4444) == nil, ids())
-        ns.Judge:SetOverride(3322, "mail", "Brinwen")
+        -- QM-103: a soulbound item can no longer take a mail override (the
+        -- mailbox refuses it), so the panel rule is exercised on an UNBOUND item
+        -- and the refusal itself is pinned here.
+        local refusedBound, boundWhy = ns.Judge:SetOverride(3322, "mail", "Brinwen")
+        check("[2] a soulbound item's mail override is refused, not stored",
+            refusedBound == false and boundWhy == "BoP - the mailbox refuses it", tostring(boundWhy))
+        local tookMail = ns.Judge:SetOverride(7001, "mail", "Brinwen")
         ns.AuctionPanel.Draw()
         local mailed
         for _, r in ipairs(ns.Judge:Verdicts()) do
-            if r.entry and r.entry.itemID == 3322 then mailed = r.verdict end
+            if r.entry and r.entry.itemID == 7001 then mailed = r.verdict end
         end
         check("[2] a mail row (the player's override) is never listed either",
-            mailed == "mail" and rowFor(3322) == nil and #ahRows() == 3, tostring(mailed) .. " / " .. ids())
+            tookMail == true and mailed == "mail" and rowFor(7001) == nil and #ahRows() == 3,
+            tostring(mailed) .. " / " .. ids())
 
         -- A muted verdict's rows never appear here.
         ns.Main:Build()

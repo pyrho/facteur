@@ -1132,6 +1132,12 @@ local function MailBlock()
         else
             add("result", "still running (or interrupted before it finished)")
         end
+        -- QM-103: rows the fill refused to attach because the item is soulbound.
+        -- Read-only: the count and the sentence come from the attempt it made.
+        if tonumber(fill.refusedBound) and tonumber(fill.refusedBound) > 0 then
+            add("bound", ("refusedBound=%s%s"):format(Floor(fill.refusedBound),
+                fill.boundWhy and ("  " .. T(fill.boundWhy)) or ""))
+        end
         for _, step in ipairs(type(fill.steps) == "table" and fill.steps or {}) do
             local where = step.bag and ("bag %s slot %s"):format(T(step.bag), T(step.slot))
                 or "no stack found"
