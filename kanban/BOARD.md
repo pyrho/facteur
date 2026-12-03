@@ -24,7 +24,8 @@ PM at close (gate re-run, not the worker's report).
 | Lane | Card | Tier | Owner | DB task |
 |---|---|---|---|---|
 | Doing | QM-092 (Logic): Enchanter role + a `disenchant` verdict priced from Auctionator | hard | deepseek-v4.1 | t_a4448601 |
-| Done | QM-091: the AH pile merges into "Mail to &lt;bank alt&gt;" — verified by the PM, **not deployed yet** (tree busy) | hard | deepseek-v4.1 | t_5db1ba9b |
+| Shipped | QM-091: the AH pile merges into "Mail to &lt;bank alt&gt;" — **0.27.4, deployed** (install gate 4813/0, tag `v0.27.4`) | hard | deepseek-v4.1 | t_5db1ba9b |
+| Done | QM-092 (Logic): Enchanter role + `disenchant` verdict priced from Auctionator — verified (4877/0, mutants 5/5), committed, ships in 0.28.0 with QM-093 | hard | deepseek-v4.1 | t_a4448601 |
 
 ## Backlog (spec'd, not dispatched)
 
@@ -43,6 +44,7 @@ PM at close (gate re-run, not the worker's report).
 | Todo | QM-096 (bug): the floor's "short:" list names the bank alt — exclude him from the roster, keep him as the sink | easy | deepseek-v4.1 | t_fac5cc0e | QM-092 |
 | Todo | QM-097 (bug): an under-supplied floor water-fills — 30 units over 3 toons is 10/10/10, not 20/10/0 | hard | deepseek-v4.1 | t_386f47a4 | QM-096 |
 | Todo | QM-098 (feat): low-stock notice for floored items — window line, settings shortfall column, debug | hard | deepseek-v4.1 | t_5450e69d | QM-097 |
+| Todo | QM-100 (feat): never send back — a sent-item ledger so Y keeps what the bank alt mailed it | hard | deepseek-v4.1 | t_5be96e28 | QM-098 |
 | Todo | QM-099 (bug): the projection line ends at the crossing, not the axis edge; the chart always shows ≥7 days ahead | hard | deepseek-v4.1 | t_5186b05a | QM-092 |
 
 Release plan: **QM-091 → 0.27.4** (section grouping alone), **QM-092 + QM-093 → 0.28.0** (one new
@@ -54,6 +56,10 @@ Baseline taken at the 2026-12-03 session start: **47 suites, TOTAL ok=4803 fail=
 That hole is QM-090; the evidence is in `notes/QM-090-gate-zero.md`.
 
 ## Shipped — the 0.26.x / 0.27.x ladder
+
+**0.27.4** — QM-091: section membership is the row's ACTION. The AH pile files under
+`Mail to <bank alt>` on a regular toon while `row.verdict` stays `auction`; the Auction house header
+stays for the bank alt. Tree and install both 0.27.4, **4813 checks / 0 FAIL on both**, tag `v0.27.4`.
 
 | Version | Date | What it is |
 |---|---|---|
