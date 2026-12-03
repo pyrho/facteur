@@ -5,16 +5,23 @@ is labelled `tier: mundane` and no worker is available.
 
 ## Model routing (2026-12-03)
 
-**Cards are implemented by the Claude Code CLI at Sonnet 5.5.** The Hermes worker wraps it: it builds
-the prompt from the card body, runs `claude -p <body> --model sonnet --effort high --max-turns 60
---allowedTools "Read,Write,Edit" --output-format json`, then runs the gate itself and reports. Claude Code
-never commits, tags or deploys; neither does the worker. The PM keeps the PM model, reviews the diff, gates
-and ships.
+**Cards run on the PROFILE MODEL** — the Hermes worker writes the code itself (deepseek-v4.1-flash on
+Nous Portal). That is the default: no Anthropic quota, and it carried this session's harness and logic
+cards unchanged.
+
+**Claude Code CLI (sonnet-5.5) is a per-card exception**, used only when BOTH hold:
+- the card is display-heavy UI — layout geometry, rect/pixel measurement, a font or colour ramp, an
+  animation curve — where a wrong number hides inside a text diff; and
+- the Pro quota has room (`claude auth status --text` plus the Anthropic console).
+
+Two sessions may never share the tree, and Claude Code never commits, tags or deploys; neither does the
+worker. The PM reviews the diff, gates and ships. When you do use it, the wrapper is:
 
     claude -p "$(cat <body>)" --model sonnet --effort high --max-turns 60 \
       --allowedTools "Read,Write,Edit" --output-format json > scratch/<card>-claude.json
 
-Superseded: every tier ran deepseek-v4.1-flash-1017 on Nous Portal (2026-11-29 → 2026-12-03).
+History: deepseek-only (2026-11-29 → 2026-12-03), then every card on Claude (2026-12-03) — an eight-card
+batch exhausted the Pro quota, so Claude went back to being the exception.
 
 ## Loop
 1. Read `kanban/BOARD.md` and every card in `lane: Ready`.
