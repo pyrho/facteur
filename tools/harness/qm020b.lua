@@ -613,6 +613,21 @@ local function run(files)
             and krows[1].reason == "You set this", #krows)
         check("[11] ...and both rows are counted as skipped",
             ns.Judge.SkipCount() == 2, ns.Judge.SkipCount())
+        -- QM-101: the floor that produced those zero mail rows is BLOCKED, not
+        -- short -- the one fact the row hint, the Settings column and /fac
+        -- debug read (Judge.FloorStatus). A blocked floor is never a shortfall.
+        local blockedStatus = ns.Judge.FloorStatus(2589)
+        check("[11] QM-101: the floor is blocked by the player's keep, not short",
+            blockedStatus ~= nil and blockedStatus.floor == 20
+            and blockedStatus.blocked == "override" and ns.Judge.skipped.override == 2,
+            blockedStatus and tostring(blockedStatus.blocked))
+        ns.Judge:ClearOverride(2589)
+        local okC, clearRows = pcall(ns.Judge.Verdicts, ns.Judge)
+        check("[11] QM-101: override cleared -> the floor acts again, units are queued",
+            okC == true and ns.Judge.FloorStatus(2589).blocked == nil
+            and countOf(clothRows(clearRows or {}),
+                function(r) return r.verdict == "mail" end) == 1,
+            "")
     end
 
     -- ================================================================== 12

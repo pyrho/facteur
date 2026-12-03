@@ -1443,6 +1443,36 @@ end
 --- How many rows the last pass left alone (0 when no floor/cap is set).
 function Judge.SkipCount() return skipped.total end
 
+--- QM-101: the floors the last pass could not act on, id -> why. When EVERY bag
+--- row of a floored item is off limits to the pass (soulbound, a quest item,
+--- the player's own keep/vendor call) the floor can never be filled and nobody
+--- can be reported short for it: Fill would carry nothing. Reset by every
+--- ApplyKeepCounts pass. Absent = the floor can act.
+local floorBlocked = {}
+
+--- QM-101: everything the app knows about one floor, from ONE place:
+---   floor   the "everyone needs N" number; nil when the item has no floor
+---   short   Syndicator's roster of toons below it (nil when it cannot answer)
+---   blocked "override" | "bound" | "quest" when every bag row was skipped
+--- The row hint (UI/Main), the Settings shortfall column and /fac debug's
+--- `minimums` line all read THIS -- nothing re-derives it, so the three
+--- surfaces cannot disagree. A blocked floor is never a shortfall.
+function Judge.FloorStatus(itemID)
+    local id = tonumber(itemID)
+    if not id then return nil end
+    local n = Judge:Minimum(id)
+    if not n or n <= 0 then return nil end
+    local short
+    -- Dot-declared on purpose: Synd.Short(itemID, minimum) takes no self.
+    local asked = ns.Synd and ns.Synd.Short
+    if type(asked) == "function" then
+        local ok, list = pcall(asked, id, n)
+        if ok and type(list) == "table" then short = list end
+    end
+    return { floor = n, short = short, blocked = floorBlocked[id] }
+end
+
+
 --- "Everyone needs 20 (30 short of what's needed, send 14, overrides keep 5)".
 local function FloorReason(floor, cap, detail, shortBy)
     local parts = {}
@@ -1616,6 +1646,8 @@ function Judge:ApplyKeepCounts(rows)
     local caps = type(ns.db.keepCounts) == "table" and ns.db.keepCounts or nil
     local floors = type(ns.db.minPerToon) == "table" and ns.db.minPerToon or nil
     skipped.total, skipped.bound, skipped.quest, skipped.override = 0, 0, 0, 0
+    -- QM-101: this pass re-derives the blocked floors from ITS rows.
+    floorBlocked = {}
     if not caps and not floors then return end
     local bank = ns.Alts and ns.Alts:Bank()
     if type(bank) ~= "string" or bank == "" then bank = nil end
@@ -1630,6 +1662,10 @@ function Judge:ApplyKeepCounts(rows)
     local onBankAlt = bank ~= nil and ns.SameToon(bank, me)
 
     local seen, groups, order = {}, {}, {}
+    -- QM-101: per floored item, how many of its bag rows this pass saw and how
+    -- many of them were off limits, plus the FIRST reason that fired. A floor
+    -- blocked only when EVERY row is skipped (a free row still carries it).
+    local floorRows, floorSkipped, floorWhy = {}, {}, {}
     for _, row in ipairs(rows) do
         local id = row.entry and row.entry.itemID
         -- QM-020b/c read `row.floor` to know which rows came from a floor rule;
@@ -1638,16 +1674,22 @@ function Judge:ApplyKeepCounts(rows)
         local floor = id and floors and tonumber(floors[id]) or nil
         floor = floor and math.floor(floor) or nil
         if floor and floor <= 0 then floor = nil end
+        local floored = floor ~= nil
+        if id and floored then floorRows[id] = (floorRows[id] or 0) + 1 end
         -- QM-020e: a soulbound row (the mailbox refuses it), a quest row (it
         -- has to stay) and a row the PLAYER classified are off limits to both
         -- passes: their verdict, reason and destination stay exactly as
         -- Judge:Verdict wrote them. Nor do they count in `seen` -- a unit that
         -- cannot be mailed must not eat the quota the floor leaves here.
         -- QM-021: ...except that a floor beats the player's MAIL override.
-        local blocked = SkipReason(row, floor ~= nil)
+        local blocked = SkipReason(row, floored)
         if blocked then
             skipped[blocked] = (skipped[blocked] or 0) + 1
             skipped.total = skipped.total + 1
+            if id and floored then
+                floorSkipped[id] = (floorSkipped[id] or 0) + 1
+                floorWhy[id] = floorWhy[id] or blocked
+            end
             row.floor, row.sendCount, row.keepCount = nil, nil, nil
             floor = nil
         end
@@ -1706,6 +1748,12 @@ function Judge:ApplyKeepCounts(rows)
                 seen[id] = already + count
             end
         end
+    end
+    -- QM-101: the floor of an item every one of whose rows was skipped can
+    -- never act -- record it once (first blocker wins) so the reporting never
+    -- promises a shortfall Fill will not carry. A free row means not blocked.
+    for id, n in pairs(floorRows) do
+        if n > 0 and floorSkipped[id] == n then floorBlocked[id] = floorWhy[id] end
     end
     if #order > 0 then self:ApplyFloors(rows, groups, order, bank, me, onBankAlt) end
 end

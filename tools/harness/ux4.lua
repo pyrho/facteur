@@ -36,6 +36,10 @@
 --  [14] QM-098: at 0.5 / 0.64 / 0.75 / 1.0 the strip fits its own text, sits on
 --       the footer's top edge, hint / list / bulk bar move up by exactly its
 --       height, the footer's children do not move, nothing low = today's edges.
+--  [16] QM-101: a floor every row of which the pass skips (your keep, a bound
+--       item, a quest item) is BLOCKED, not short: the row hint, the Settings
+--       column and /fac debug read the one Judge.FloorStatus fact, name no
+--       toon, and a mixed item (one bound stack + one free) is not blocked.
 --
 -- Every check reads what a widget drew or what Judge stored after driving the
 -- real handler (OnEnterPressed, OnEscapePressed, OnClick, OnMouseUp).
@@ -121,24 +125,35 @@ local ITEMS = {
     [2770] = { name = "Copper Ore", classID = 7, sub = 7, ilvl = 1, q = 1, sell = 1 },
     [2589] = { name = "Linen Cloth", classID = 7, sub = 5, ilvl = 1, q = 1, sell = 1, stack = 6 },
     [7001] = { name = "Tattered Rag", classID = 15, sub = 0, ilvl = 1, q = 0, sell = 40 },
+    -- QM-101: the player's own fixture (4 stacks of 5) and a quest item, so a
+    -- blocked floor can be proven for `quest` as well as `override`/`bound`.
+    [1710] = { name = "Greater Healing Potion", classID = 0, sub = 1, ilvl = 5, q = 1, sell = 5, stack = 5 },
+    [7002] = { name = "A Sealed Missive", classID = 12, sub = 0, ilvl = 1, q = 1, sell = 0 },
 }
 
 local function installBags(contents)
+    -- QM-101: a slot is an item id, or `{ id = <id>, bound = true }` for the
+    -- soulbound fixture the blocked-floor rule needs.
+    local function slotOf(bag, slot)
+        local v = (contents[bag] or {})[slot]
+        if type(v) == "table" then return v.id, v.bound == true end
+        return v, false
+    end
     local function link(id)
         return ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, ITEMS[id].name)
     end
     override("C_Container", {
         GetContainerNumSlots = function(bag) return #(contents[bag] or {}) end,
         GetContainerItemLink = function(bag, slot)
-            local id = (contents[bag] or {})[slot]
+            local id = slotOf(bag, slot)
             return id and link(id) or nil
         end,
         GetContainerItemInfo = function(bag, slot)
-            local id = (contents[bag] or {})[slot]
+            local id, bound = slotOf(bag, slot)
             if not id then return nil end
             local it = ITEMS[id]
             return { itemID = id, stackCount = it.stack or 1, quality = it.q,
-                isBound = false, hasNoValue = it.sell == 0 }
+                isBound = bound, hasNoValue = it.sell == 0 }
         end,
         PickupContainerItem = function() return nil end,
     })
@@ -287,6 +302,9 @@ local function openWindow(files, contents, opts)
     if opts.synd then plantSyndicator(opts.synd.rows, opts.synd.chars) end
     if opts.eui then plantEui() end
     local ns = loadFresh(files)
+    -- QM-101: the blocked-floor fixture stands AT the mailbox as the bank alt,
+    -- so the toon you are on is named; every Judge pass caches it on first use.
+    if opts.me then ns.PlayerName = function() return opts.me end end
     for key, toon in pairs(opts.roles or {}) do ns.Alts:Set(key, toon) end
     instrument()
     capture()
@@ -1402,6 +1420,146 @@ local function run(files)
         check("[15] B: /fac debug says stock      : 1 low (2318 -26)",
             has(ns.Debug.Build(), "\nstock      : 1 low (2318 -26)\n"),
             (ns.Debug.Build():match("stock      : ([^\n]*)") or "?"))
+    end
+
+    -- ================ 16 QM-101: a floor nobody can fill is not a shortfall
+    -- The player's report (0.27.4, at the mailbox as the bank alt): 4 stacks of
+    -- Greater Healing Potion with a `keep` override, floor 5 -- the window said
+    -- "short: Brinwen +5, Nocturne +1" while Fill carried nothing, because
+    -- SkipReason hands every override-blocked row to the skip bucket. One fact
+    -- (Judge.FloorStatus) now feeds the row hint, the Settings column and
+    -- /fac debug, and a blocked floor never names a toon.
+    do
+        local POT, FLOOR = 1710, 5
+        local function potWorld(opts)
+            opts = opts or {}
+            local ns2 = openWindow(files, { [0] = opts.bags or { POT, POT, POT, POT } }, {
+                me = "Amelia Bankerson",
+                roles = { bank = "Amelia Bankerson" },
+                synd = {
+                    chars = { "Amelia Bankerson-Test", "Brinwen Stonecursed-Test",
+                        "Nocturne Shadowglide-Test" },
+                    rows = function()
+                        return { person("Amelia Bankerson", 0),
+                            person("Brinwen Stonecursed", 0),
+                            person("Nocturne Shadowglide", 4) }
+                    end,
+                } })
+            ns2.Judge:SetMinimum(POT, FLOOR)
+            if opts.keep ~= false then ns2.Judge:SetOverride(POT, "keep") end
+            ns2.Main.Refresh()
+            return ns2
+        end
+        local HINT_BLOCKED = "everyone needs 5 " .. DOT .. " your keep holds it"
+
+        local ns = potWorld()
+        local st = ns.Judge.FloorStatus(POT)
+        check("[16] the floor knows its every row is held by the player's keep",
+            st ~= nil and st.floor == FLOOR and st.blocked == "override",
+            st and tostring(st.blocked))
+        check("[16] ...and the roster it WOULD have printed is still there",
+            type(st) == "table" and st.short and #st.short == 2
+            and st.short[1].name == "Brinwen Stonecursed" and st.short[1].short == 5
+            and st.short[2].name == "Nocturne Shadowglide" and st.short[2].short == 1,
+            type(st) == "table" and st.short and #st.short)
+        check("[16] the pass counted 4 skipped rows, all player overrides",
+            ns.Judge.skipped.override == 4 and ns.Judge.skipped.total == 4,
+            ns.Judge.skipped.override .. "/" .. ns.Judge.skipped.total)
+
+        local r = rowFor("Greater Healing Potion")
+        -- (the row's group tail -- "20 total in 4 stacks" -- rides after it)
+        check("[16] the row hint says the keep holds it -- and names nobody",
+            r ~= nil and has(r.__hint, HINT_BLOCKED)
+            and not has(r.__hint, "Brinwen") and not has(r.__hint, "Nocturne"),
+            r and tostring(r.__hint))
+        check("[16] the Settings column says held, not a shortfall",
+            shortOf(floorRow(ns, "Greater Healing Potion")) == "held",
+            tostring(shortOf(floorRow(ns, "Greater Healing Potion"))))
+        local dump = ns.Debug.Build()
+        local minLine = dump:match("minimums   : ([^\n]*)") or "?"
+        check("[16] /fac debug: the item reads (blocked: override) and the header counts 1",
+            has(minLine, "Greater Healing Potion x5: (blocked: override)")
+            and has(minLine, "blocked=1") and not has(minLine, "short Brinwen"),
+            minLine)
+
+        -- ...and Fill's own reason names the blocker instead of "nothing to mail"
+        -- (mailbox open: that is the state his /fac debug was taken in).
+        _G.MailFrame = CreateFrame("Frame", "MailFrame", UIParent)
+        _G.MailFrame:Show()
+        _G.SendMailNameEditBox = CreateFrame("EditBox", "SendMailNameEditBox", UIParent)
+        dump = ns.Debug.Build()
+        check("[16] Fill's reason names the blocker, not an empty bag",
+            has(dump, "canFill=false reason=ok, but the floor is blocked (override)"),
+            (dump:match("mail       : ([^\n]*)") or "?"))
+
+        -- 2: the same bag with the override cleared -- the old list returns and
+        -- Fill really carries the units (the fix must not disable the path).
+        ns.Judge:ClearOverride(POT)
+        ns.Main.Refresh()
+        st = ns.Judge.FloorStatus(POT)
+        r = rowFor("Greater Healing Potion")
+        check("[16] override cleared: not blocked, the short list is back",
+            st ~= nil and st.blocked == nil and r ~= nil
+            and has(r.__hint, "everyone needs 5 " .. DOT .. " short: Brinwen, Nocturne"),
+            r and tostring(r.__hint))
+        local to, items = ns.Judge:FirstDelivery()
+        check("[16] ...and Fill carries the units again",
+            type(to) == "string" and ns.SameToon(to, "Brinwen") and items ~= nil
+            and #items > 0, tostring(to) .. "/" .. tostring(items and #items))
+
+        -- 3: bound and quest floors are blocked too; a mixed item is not (its
+        -- free rows still carry the floor).
+        local function kindsWorld(slots, floors)
+            local ns3 = openWindow(files, { [0] = slots }, {
+                me = "Amelia Bankerson",
+                roles = { bank = "Amelia Bankerson" },
+                synd = { chars = { "Amelia Bankerson-Test", "Brinwen Stonecursed-Test" },
+                    rows = function()
+                        return { person("Amelia Bankerson", 0), person("Brinwen Stonecursed", 0) }
+                    end } })
+            for id, n in pairs(floors) do ns3.Judge:SetMinimum(id, n) end
+            ns3.Main.Refresh()
+            return ns3
+        end
+        local bound = kindsWorld({ { id = 2318, bound = true } }, { [2318] = 20 })
+        st = bound.Judge.FloorStatus(2318)
+        check("[16] a fully soulbound floor is blocked: bound",
+            st ~= nil and st.blocked == "bound", st and tostring(st.blocked))
+        check("[16] ...the hint says so, with no names",
+            bound.Main.FloorHint(2318) == "everyone needs 20 " .. DOT .. " soulbound",
+            tostring(bound.Main.FloorHint(2318)))
+        check("[16] ...and the Settings column says blocked",
+            shortOf(floorRow(bound, "Light Leather")) == "blocked",
+            tostring(shortOf(floorRow(bound, "Light Leather"))))
+
+        local quest = kindsWorld({ 7002 }, { [7002] = 20 })
+        st = quest.Judge.FloorStatus(7002)
+        local qline = quest.Debug.Build():match("minimums   : ([^\n]*)") or "?"
+        check("[16] a quest-item floor is blocked: quest, on all three surfaces",
+            st ~= nil and st.blocked == "quest"
+            and quest.Main.FloorHint(7002) == "everyone needs 20 " .. DOT .. " a quest item"
+            and shortOf(floorRow(quest, "A Sealed Missive")) == "blocked"
+            and has(qline, "A Sealed Missive x20: (blocked: quest)") and has(qline, "blocked=1"),
+            (tostring(st and st.blocked) .. " / " .. tostring(quest.Main.FloorHint(7002))
+                .. " / " .. qline))
+
+        local mixed = kindsWorld({ { id = 2318, bound = true }, 2318 }, { [2318] = 20 })
+        st = mixed.Judge.FloorStatus(2318)
+        check("[16] a mixed item is NOT blocked: the free row still carries the floor",
+            st ~= nil and st.blocked == nil
+            and mixed.Judge.skipped.bound == 1 and mixed.Judge.skipped.total == 1,
+            st and tostring(st.blocked) .. " skipped=" .. mixed.Judge.skipped.total)
+        check("[16] ...so its hint still names the short toon",
+            mixed.Main.FloorHint(2318) == "everyone needs 20 " .. DOT .. " short: Brinwen",
+            tostring(mixed.Main.FloorHint(2318)))
+
+        -- 5: no floor -> everything is exactly what it was.
+        ns.Judge:ClearMinimum(POT)
+        ns.Main.Refresh()
+        check("[16] no floor: no hint, no block, no blocked count",
+            ns.Judge.FloorStatus(POT) == nil and ns.Main.FloorHint(POT) == nil
+            and not has(ns.Debug.Build():match("minimums   : ([^\n]*)") or "", "blocked="),
+            tostring(ns.Main.FloorHint(POT)))
     end
 
     out((("\n%d passed, %d failure(s)"):format(passes, failures)))

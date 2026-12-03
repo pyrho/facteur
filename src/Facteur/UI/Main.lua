@@ -1465,16 +1465,30 @@ function Main.OpenMinPrompt(row)
 end
 
 --- The row hint for an item with a floor: "everyone needs 20", then
---- " . short: Amelia, Brinwen" when Syndicator can say who is below it. nil
---- when the item has no floor (the caller keeps its own hint). Hint only: it
---- never changes the verdict or its reason.
+--- " . short: Amelia, Brinwen" when Syndicator can say who is below it. QM-101:
+--- when EVERY row of the item is off limits to the floor pass (your own keep,
+--- soulbound, a quest item) the hint says which blocker holds it instead of
+--- naming toons Fill will never serve. Both answers come from
+--- Judge.FloorStatus -- nothing is re-derived here. nil when the item has no
+--- floor (the caller keeps its own hint). Hint only: it never changes the
+--- verdict or its reason.
+local BlockWords = {
+    override = "your keep holds it",
+    bound = "soulbound",
+    quest = "a quest item",
+}
+
 function Main.FloorHint(itemID)
-    local n = Judge:Minimum(itemID)
+    local status = type(Judge.FloorStatus) == "function" and Judge.FloorStatus(itemID) or nil
+    local n = type(status) == "table" and status.floor or Judge:Minimum(itemID)
     if not n then return nil end
     local text = ("everyone needs %d"):format(n)
-    local synd = ns.Synd
-    local list = type(synd) == "table" and type(synd.Short) == "function"
-        and synd.Short(itemID, n) or nil
+    -- QM-101: a blocked floor is not a shortfall -- no names, no counts of
+    -- people who will not be served.
+    if type(status) == "table" and status.blocked then
+        return text .. " " .. DOT .. " " .. (BlockWords[status.blocked] or tostring(status.blocked))
+    end
+    local list = type(status) == "table" and status.short or nil
     if type(list) == "table" and #list > 0 then
         local names = {}
         for i = 1, math.min(#list, 3) do

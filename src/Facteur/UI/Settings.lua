@@ -613,8 +613,17 @@ local function RefreshFloors()
             -- QM-098: "-34", only for an item the pass KNOWS is low; unknown
             -- and fine both leave it empty. It prints `missing` (units short
             -- of what the other toons need), never the floor.
+            -- QM-101: a floor every row of which is off limits cannot act, so
+            -- the column says so ("held" for your own keep, "blocked" for a
+            -- soulbound/quest item) instead of a shortfall nobody will fill.
+            -- Same kind as the row hint and /fac debug, from Judge.FloorStatus.
+            local status = ns.Judge and type(ns.Judge.FloorStatus) == "function"
+                and ns.Judge.FloorStatus(e.id) or nil
             local item = pass and pass.byID[e.id]
-            if item and item.low then
+            if type(status) == "table" and status.blocked then
+                row.short:SetText(status.blocked == "override" and "held" or "blocked")
+                row.short:Show()
+            elseif item and item.low then
                 row.short:SetText(("-%d"):format(item.missing))
                 row.short:Show()
             else

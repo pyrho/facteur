@@ -256,10 +256,26 @@ local function Minimums(ctx)
     end
 
     local parts = {}
+    -- QM-101: one FloorStatus read per floored item (the same fact the row hint
+    -- and the Settings column read). A floor every row of which is off limits
+    -- cannot act: it prints `(blocked: <why>)` instead of a short roster, and
+    -- the header counts them.
+    local blocked = 0
+    for _, rec in ipairs(list) do
+        if ns.Judge and type(ns.Judge.FloorStatus) == "function" then
+            local ok, st = Quiet(ns.Judge.FloorStatus, rec.id)
+            if ok and type(st) == "table" then
+                rec.status = st
+                if st.blocked then blocked = blocked + 1 end
+            end
+        end
+    end
     for i = 1, math.min(#list, MAX_MINIMUMS) do
         local rec = list[i]
         local tail = "short ?"
-        if ns.Synd and type(ns.Synd.Short) == "function" then
+        if type(rec.status) == "table" and rec.status.blocked then
+            tail = ("(blocked: %s)"):format(T(rec.status.blocked, 30))
+        elseif ns.Synd and type(ns.Synd.Short) == "function" then
             local ok, result, why = Quiet(ns.Synd.Short, rec.id, rec.n)
             if not ok or type(result) ~= "table" then
                 tail = "short " .. T(why or "?", 30)
@@ -285,8 +301,11 @@ local function Minimums(ctx)
         local ok, n = Quiet(ns.Judge.SkipCount)
         if ok and tonumber(n) then skipped = tonumber(n) end
     end
-    return { ("%d set (%s)  skipped=%d"):format(#list,
-            #parts > 0 and table.concat(parts, "; ") or "none", skipped) },
+    -- QM-101: `blocked=N` (floored ITEMS whose every row is off limits) -- only
+    -- when there is at least one, so a bag with no floors keeps today's line.
+    local blockedTail = blocked > 0 and ("  blocked=%d"):format(blocked) or ""
+    return { ("%d set (%s)  skipped=%d%s"):format(#list,
+            #parts > 0 and table.concat(parts, "; ") or "none", skipped, blockedTail) },
         ("%d set"):format(#list)
 end
 
@@ -594,6 +613,27 @@ local function NextMailTarget(ctx)
     return type(to) == "string" and to or nil
 end
 
+--- QM-101: rows exist but the floor cannot act on them -- Fill's reason must
+--- name the blocker, not say "nothing to mail" as if the bags were empty. Reads
+--- Judge.FloorStatus (the same fact the row hint and the Settings column read).
+local function BlockedFloorWhy()
+    local judge = ns.Judge
+    if type(judge) ~= "table" or type(judge.FloorStatus) ~= "function" then return nil end
+    local floors = type(ns.db) == "table" and type(ns.db.minPerToon) == "table"
+        and ns.db.minPerToon or {}
+    local kinds = {}
+    for id in pairs(floors) do
+        local ok, st = Quiet(judge.FloorStatus, id)
+        if ok and type(st) == "table" and st.blocked then kinds[st.blocked] = true end
+    end
+    local names = {}
+    for _, kind in ipairs({ "override", "bound", "quest" }) do
+        if kinds[kind] then names[#names + 1] = kind end
+    end
+    if #names == 0 then return nil end
+    return "ok, but the floor is blocked (" .. table.concat(names, ", ") .. ")"
+end
+
 local function Mail(ctx)
     local to = NextMailTarget(ctx)
     local can, why = false, "mail module missing"
@@ -601,7 +641,9 @@ local function Mail(ctx)
         local ok, canFill, reason = Quiet(ns.Mail.CanFill, ns.Mail, to or "-")
         if ok then
             can, why = canFill, reason
-            if can and not to then can, why = false, "ok, but the last scan has nothing to mail" end
+            if can and not to then
+                can, why = false, BlockedFloorWhy() or "ok, but the last scan has nothing to mail"
+            end
             if can then why = "ok" end
         else
             can, why = false, "CanFill threw: " .. T(canFill, 100)

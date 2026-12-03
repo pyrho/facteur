@@ -1,47 +1,85 @@
 # wow_lua_lint, flavor=forever, WOW_ADDON_PATH=C:\Users\black\wow-addons\quartermaster\src
-# files: 21
+# files: 27
 
 ===== Facteur/Core/Core.lua =====
-Core.lua: no issues found (WoW Forever (Camelot), 361 lines, 124 calls checked).
+Core.lua: no issues found (WoW Forever (Camelot), 364 lines, 124 calls checked).
 
 ===== Facteur/Data/Prices.lua =====
 Prices.lua: no issues found (WoW Forever (Camelot), 408 lines, 128 calls checked).
 
 ===== Facteur/Data/Professions.lua =====
-Professions.lua: no issues found (WoW Forever (Camelot), 34 lines, 1 calls checked).
+Professions.lua: no issues found (WoW Forever (Camelot), 39 lines, 1 calls checked).
 
 ===== Facteur/Logic/Alts.lua =====
-Alts.lua: no issues found (WoW Forever (Camelot), 83 lines, 23 calls checked).
+Alts.lua: no issues found (WoW Forever (Camelot), 96 lines, 27 calls checked).
+
+===== Facteur/Logic/Auctionator.lua =====
+Auctionator.lua  [WoW Forever (Camelot)]
+
+  373:19  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+
+0 error(s), 0 warning(s), 1 note(s) across 400 lines.
+
+===== Facteur/Logic/Credits.lua =====
+Credits.lua: no issues found (WoW Forever (Camelot), 659 lines, 283 calls checked).
 
 ===== Facteur/Logic/Debug.lua =====
 Debug.lua  [WoW Forever (Camelot)]
 
-  960:15  info    global-frame-name
+  1300:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  998:20  info    global-frame-name
+  1338:20  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  1002:18  info    global-frame-name
+  1342:18  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 3 note(s) across 1118 lines.
+0 error(s), 0 warning(s), 3 note(s) across 1458 lines.
 
 ===== Facteur/Logic/Disenchant.lua =====
-Disenchant.lua: no issues found (WoW Forever (Camelot), 301 lines, 113 calls checked).
+Disenchant.lua: no issues found (WoW Forever (Camelot), 354 lines, 133 calls checked).
 
 ===== Facteur/Logic/Gold.lua =====
-Gold.lua: no issues found (WoW Forever (Camelot), 560 lines, 160 calls checked).
+Gold.lua: no issues found (WoW Forever (Camelot), 984 lines, 275 calls checked).
 
 ===== Facteur/Logic/Judge.lua =====
-Judge.lua: no issues found (WoW Forever (Camelot), 1313 lines, 320 calls checked).
+Judge.lua: no issues found (WoW Forever (Camelot), 1934 lines, 467 calls checked).
 
 ===== Facteur/Logic/Mail.lua =====
-Mail.lua: no issues found (WoW Forever (Camelot), 869 lines, 362 calls checked).
+Mail.lua: no issues found (WoW Forever (Camelot), 1121 lines, 456 calls checked).
+
+===== Facteur/Logic/Orders.lua =====
+Orders.lua: no issues found (WoW Forever (Camelot), 1354 lines, 503 calls checked).
+
+===== Facteur/Logic/Recipes.lua =====
+Recipes.lua  [WoW Forever (Camelot)]
+
+  472:15  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+
+0 error(s), 0 warning(s), 1 note(s) across 481 lines.
 
 ===== Facteur/Logic/Scan.lua =====
 Scan.lua: no issues found (WoW Forever (Camelot), 206 lines, 56 calls checked).
 
 ===== Facteur/Logic/Syndicator.lua =====
-Syndicator.lua: no issues found (WoW Forever (Camelot), 211 lines, 76 calls checked).
+Syndicator.lua: no issues found (WoW Forever (Camelot), 284 lines, 105 calls checked).
+
+===== Facteur/UI/Auction.lua =====
+Auction.lua  [WoW Forever (Camelot)]
+
+  226:13  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  278:14  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  292:15  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  532:65  info    onupdate-string-alloc
+      OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
+  545:11  info    onupdate-string-alloc
+      OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
+
+0 error(s), 0 warning(s), 5 note(s) across 818 lines.
 
 ===== Facteur/UI/DebugMenu.lua =====
 DebugMenu.lua  [WoW Forever (Camelot)]
@@ -63,106 +101,129 @@ Eui.lua: no issues found (WoW Forever (Camelot), 154 lines, 51 calls checked).
 ===== Facteur/UI/GoldGraph.lua =====
 GoldGraph.lua  [WoW Forever (Camelot)]
 
-  1040:15  info    global-frame-name
+  1740:17  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  1145:17  info    global-frame-name
+  2755:15  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  2986:17  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  3252:19  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 2 note(s) across 1318 lines.
+0 error(s), 0 warning(s), 4 note(s) across 3291 lines.
 
 ===== Facteur/UI/Main.lua =====
 Main.lua  [WoW Forever (Camelot)]
 
-  1016:12  info    global-frame-name
+  1220:12  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  1062:22  info    global-frame-name
+  1266:22  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  1083:21  info    global-frame-name
+  1287:21  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  1196:15  info    global-frame-name
+  1400:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  1217:17  info    global-frame-name
+  1421:17  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  1599:24  info    global-frame-name
+  1909:24  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  1654:11  info    frame-strata-tooltip
+  1964:11  info    frame-strata-tooltip
       The TOOLTIP strata sits above almost everything, including menus. Use DIALOG or FULLSCREEN_DIALOG unless the frame really is a tooltip.
-  1686:15  info    onupdate-string-alloc
+  1996:15  info    onupdate-string-alloc
       OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
-  1724:7  info    onupdate-string-alloc
+  2034:7  info    onupdate-string-alloc
       OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
-  1987:17  info    onupdate-string-alloc
+  2297:17  info    onupdate-string-alloc
       OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
-  2602:13  info    global-frame-name
+  3105:13  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  2715:17  info    onupdate-string-alloc
+  3227:17  info    onupdate-string-alloc
       OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
-  2803:17  info    global-frame-name
+  3374:17  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  2879:14  info    global-frame-name
+  3454:14  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  2892:15  info    global-frame-name
+  3467:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  2912:15  info    global-frame-name
+  3487:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 16 note(s) across 3556 lines.
+0 error(s), 0 warning(s), 16 note(s) across 4197 lines.
 
 ===== Facteur/UI/Minimap.lua =====
 Minimap.lua  [WoW Forever (Camelot)]
 
-  44:14  info    global-frame-name
+  46:14  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  81:14  info    onupdate-string-alloc
+  92:14  info    onupdate-string-alloc
       OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
-  88:14  info    onupdate-string-alloc
+  99:14  info    onupdate-string-alloc
       OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
 
-0 error(s), 0 warning(s), 3 note(s) across 120 lines.
+0 error(s), 0 warning(s), 3 note(s) across 131 lines.
+
+===== Facteur/UI/Orders.lua =====
+Orders.lua  [WoW Forever (Camelot)]
+
+  562:18  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  847:17  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+
+0 error(s), 0 warning(s), 2 note(s) across 1011 lines.
 
 ===== Facteur/UI/Settings.lua =====
 Settings.lua  [WoW Forever (Camelot)]
 
-  119:12  info    global-frame-name
+  138:12  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  236:17  info    global-frame-name
+  269:17  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  361:18  info    global-frame-name
+  413:18  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  398:15  info    global-frame-name
+  450:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  432:21  info    global-frame-name
+  484:21  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  680:16  info    global-frame-name
+  805:16  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  684:17  info    global-frame-name
+  809:17  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  781:13  info    global-frame-name
+  880:16  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  884:17  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+  988:13  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
 
-0 error(s), 0 warning(s), 8 note(s) across 1114 lines.
+0 error(s), 0 warning(s), 10 note(s) across 1332 lines.
 
 ===== Facteur/UI/Skin.lua =====
-Skin.lua: no issues found (WoW Forever (Camelot), 830 lines, 309 calls checked).
+Skin.lua  [WoW Forever (Camelot)]
+
+  280:19  info    global-frame-name
+      Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
+
+0 error(s), 0 warning(s), 1 note(s) across 1012 lines.
 
 ===== Facteur/UI/Tabs.lua =====
-Tabs.lua: no issues found (WoW Forever (Camelot), 295 lines, 107 calls checked).
+Tabs.lua: no issues found (WoW Forever (Camelot), 333 lines, 119 calls checked).
 
 ===== Facteur/UI/Tooltip.lua =====
-Tooltip.lua: no issues found (WoW Forever (Camelot), 329 lines, 134 calls checked).
+Tooltip.lua: no issues found (WoW Forever (Camelot), 334 lines, 134 calls checked).
 
 ===== Facteur/UI/Vendor.lua =====
 Vendor.lua  [WoW Forever (Camelot)]
 
-  208:13  info    global-frame-name
+  234:13  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  263:14  info    global-frame-name
+  289:14  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  279:15  info    global-frame-name
+  305:15  info    global-frame-name
       Naming a frame creates a global with that name. Prefix it with your addon name to avoid colliding with other addons.
-  478:65  info    onupdate-string-alloc
+  519:65  info    onupdate-string-alloc
       OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
-  491:11  info    onupdate-string-alloc
+  532:11  info    onupdate-string-alloc
       OnUpdate runs every frame. Avoid string concatenation, table creation and format() inside it; throttle with an elapsed accumulator instead.
 
-0 error(s), 0 warning(s), 5 note(s) across 812 lines.
+0 error(s), 0 warning(s), 5 note(s) across 865 lines.
