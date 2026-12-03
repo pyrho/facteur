@@ -539,8 +539,10 @@ local function BuildGold()
 
     -- QM-108: the chart's axis switch, under the target block. The gold column
     -- is clear between here (~242) and the Orders switch at the bottom band, so
-    -- this is one row + its hint, not a third column.
-    BuildExtendSwitch(targetY + 62)
+    -- this is one row + its hint, not a third column. QM-109: hands back the
+    -- next free gold-column row (the AXIS switch's top + 40) -- the item-tooltip
+    -- switch now stands there.
+    return BuildExtendSwitch(targetY + 62)
 end
 
 -- ------------------------------------------------- QM-020c: Everyone needs
@@ -548,9 +550,14 @@ end
 -- right-click prompt in the /fac window writes them; this is where they are
 -- read back, one by one or all at once. Display + clear only.
 
-local FLOOR_ROWS = 3                 -- drawn before "+N more"
+-- QM-109: a window of FLOOR_VISIBLE whole rows over the name-sorted list, moved
+-- by the mouse wheel or the rail's thumb. 5 x 20 = 100 px: the band from the
+-- first row (324) to the footer (433) is 109 px, so five rows fit and the list
+-- ends 9 px clear of it.
+local FLOOR_VISIBLE = 5
 local FLOOR_STEP = 20
-local floorUI = { rows = {} }
+local FLOOR_H = FLOOR_VISIBLE * FLOOR_STEP
+local floorUI = { rows = {}, offset = 0, total = 0, thumbH = 10 }
 
 local function FloorItemName(id)
     local name = ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, id)
@@ -610,13 +617,39 @@ local function FloorTip(row)
     GameTooltip:Show()
 end
 
---- Redraw the section from saved state: on build, on show, after a clear.
+--- QM-109: the window's 0-based offset held inside the list: never below 0 and
+--- never past the point where the last row is the last drawn row.
+local function ClampOffset(n)
+    return math.max(0, math.min(floorUI.offset, n - FLOOR_VISIBLE))
+end
+
+--- QM-109: the rail beside the list. Shown only when the list is longer than the
+--- window; the thumb is the window's share of the list, placed by the offset.
+local function PaintFloorRail(n)
+    local rail, thumb = floorUI.rail, floorUI.thumb
+    if not rail then return end
+    if n <= FLOOR_VISIBLE then
+        rail:Hide()
+        return
+    end
+    local thumbH = math.max(10, math.floor(FLOOR_H * FLOOR_VISIBLE / n))
+    floorUI.thumbH = thumbH
+    thumb:SetSize(2, thumbH)
+    thumb:ClearAllPoints()
+    thumb:SetPoint("TOPLEFT", rail, "TOPLEFT", 0,
+        -math.floor((FLOOR_H - thumbH) * floorUI.offset / math.max(1, n - FLOOR_VISIBLE)))
+    rail:Show()
+end
+
+--- Redraw the section from saved state: on build, on show, on a scroll, after a clear.
 local function RefreshFloors()
     if not floorUI.title then return end
     local list = FloorList()
     local pass = StockPassNow()
-    for i = 1, FLOOR_ROWS do
-        local row, e = floorUI.rows[i], list[i]
+    floorUI.total = #list
+    floorUI.offset = ClampOffset(#list)
+    for i = 1, FLOOR_VISIBLE do
+        local row, e = floorUI.rows[i], list[floorUI.offset + i]
         if e then
             row.__id, row.__name = e.id, e.name
             row.name:SetText(e.name)
@@ -654,16 +687,53 @@ local function RefreshFloors()
     else
         floorUI.empty:Hide()
     end
-    if #list > FLOOR_ROWS then
-        floorUI.more:SetText(("+%d more - clear one to see the next"):format(#list - FLOOR_ROWS))
-        floorUI.more:Show()
-    else
-        floorUI.more:SetText("")
-        floorUI.more:Hide()
-    end
+    floorUI.count:SetText(("\194\183 %d"):format(#list))
+    PaintFloorRail(#list)
     if #list > 0 then floorUI.clearAll:Show() else floorUI.clearAll:Hide() end
 end
 Settings.RefreshFloors = RefreshFloors
+
+--- QM-109: move the window to `want` (0-based) and redraw; RefreshFloors clamps,
+--- so both ends are silent -- no chat line, no overscroll. The wheel and the
+--- thumb both come through here.
+local function SetFloorOffset(want)
+    floorUI.offset = want
+    RefreshFloors()
+    -- the row under the cursor now holds another item: say so, or hide the
+    -- tooltip when it holds none (a tooltip must never name a stale item).
+    for _, row in ipairs(floorUI.rows) do
+        if row:IsMouseOver() then
+            if row.__id then FloorTip(row) elseif GameTooltip then GameTooltip:Hide() end
+        end
+    end
+end
+
+--- QM-109: the thumb follows the cursor. The cursor's y (GetCursorPosition is in
+--- screen pixels, so it is divided by the rail's effective scale) is measured
+--- from the rail's top; the thumb's CENTRE rides it, mapped over the rail's
+--- travel (100 px less the thumb) to a whole row.
+local function DragFloorThumb()
+    local rail, cursor = floorUI.rail, rawget(_G, "GetCursorPosition")
+    if not rail or type(cursor) ~= "function" then return end
+    local top, scale = rail:GetTop(), rail:GetEffectiveScale()
+    if type(top) ~= "number" then return end
+    if type(scale) ~= "number" or scale <= 0 then scale = 1 end
+    local _, cy = cursor()
+    if type(cy) ~= "number" then return end
+    local travel = FLOOR_H - floorUI.thumbH
+    local span = math.max(0, floorUI.total - FLOOR_VISIBLE)
+    local frac = (top - cy / scale - floorUI.thumbH / 2) / math.max(1, travel)
+    local want = math.floor(math.max(0, math.min(1, frac)) * span + 0.5)
+    -- OnUpdate runs every frame: redraw (a sort and a stock pass) only on a new row.
+    if want ~= floorUI.offset then SetFloorOffset(want) end
+end
+
+--- QM-109: what the gate reads: the 0-based offset, the rows drawn at most, the
+--- list's length, and the largest offset the list allows.
+function Settings.FloorView()
+    local n = #FloorList()
+    return floorUI.offset, FLOOR_VISIBLE, n, math.max(0, n - FLOOR_VISIBLE)
+end
 
 local function ClearFloor(row)
     local id = row.__id
@@ -684,6 +754,13 @@ local function BuildFloors(top)
     if ns.Skin then ns.Skin.TitleRule(frame, title) end
     floorUI.title = title
 
+    -- QM-109: how many there are, beside the title (the title string is untouched).
+    local count = FS(frame, "GameFontNormalSmall", "meta")
+    count:SetPoint("LEFT", title, "RIGHT", 8, 0)
+    count:SetText("\194\183 0")
+    ns.PaintText(count, ns.Ink("textMuted"))
+    floorUI.count = count
+
     local clearAll = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
     clearAll:SetSize(80, 18)
     clearAll:SetPoint("TOPLEFT", 205, -(top - 2))
@@ -697,10 +774,22 @@ local function BuildFloors(top)
     ns.Eui.Button(clearAll)
     floorUI.clearAll = clearAll
 
-    for i = 1, FLOOR_ROWS do
-        local row = CreateFrame("Frame", nil, frame)
+    -- QM-109: the rows are children of one plain container that owns the wheel.
+    -- The rows keep EnableMouse for their tooltip; a child that does not enable
+    -- the wheel does not eat it (UI/Auction.lua and UI/Main.lua rely on the same).
+    local list = CreateFrame("Frame", "FacteurFloorList", frame)
+    list:SetSize(290, FLOOR_H)
+    list:SetPoint("TOPLEFT", 20, -(top + 24))
+    list:EnableMouseWheel(true)
+    list:SetScript("OnMouseWheel", function(_, delta)
+        SetFloorOffset(floorUI.offset - (delta or 0))
+    end)
+    floorUI.list = list
+
+    for i = 1, FLOOR_VISIBLE do
+        local row = CreateFrame("Frame", nil, list)
         row:SetSize(290, 18)
-        row:SetPoint("TOPLEFT", 20, -(top + 24 + (i - 1) * FLOOR_STEP))
+        row:SetPoint("TOPLEFT", 0, -(i - 1) * FLOOR_STEP)
         -- QM-098: name 0..116, count 120..190, the shortfall column 194..228
         -- (right-aligned), Clear 230..290 -- the row still closes at 290, inside
         -- the hairline that starts the gold column. Clear stays last.
@@ -750,12 +839,33 @@ local function BuildFloors(top)
     ns.PaintText(empty, ns.Ink("textMuted"))
     floorUI.empty = empty
 
-    local more = FS(frame, "GameFontNormalSmall", "meta")
-    more:SetPoint("TOPLEFT", 20, -(top + 24 + FLOOR_ROWS * FLOOR_STEP))
-    more:SetJustifyH("LEFT")
-    ns.PaintText(more, ns.Ink("textMuted"))
-    more:Hide()
-    floorUI.more = more
+    -- QM-109: the rail, 2 px at x=314 (the row closes at 310, the page's hairline
+    -- is at 318). A plain frame and plain textures in the ink vocabulary -- no
+    -- accent (the theme audit counts accent textures as jobs), no template, no
+    -- atlas. The hit rect of the thumb is widened by 4 px each side: 2 px is
+    -- not a thing to aim at.
+    local rail = CreateFrame("Frame", "FacteurFloorRail", frame)
+    rail:SetSize(2, FLOOR_H)
+    rail:SetPoint("TOPLEFT", 314, -(top + 24))
+    local track = rail:CreateTexture(nil, "BACKGROUND")
+    track:SetTexture(WHITE8X8)
+    track:SetAllPoints(rail)
+    ns.PaintTex(track, ns.Ink("border"), 0.12)
+    local thumb = CreateFrame("Frame", "FacteurFloorThumb", rail)
+    thumb:SetSize(2, 10)
+    thumb:SetPoint("TOPLEFT", rail, "TOPLEFT", 0, 0)
+    thumb:EnableMouse(true)
+    thumb:SetHitRectInsets(-4, -4, 0, 0)
+    local grip = thumb:CreateTexture(nil, "ARTWORK")
+    grip:SetTexture(WHITE8X8)
+    grip:SetAllPoints(thumb)
+    ns.PaintTex(grip, ns.Ink("textDim"), 0.53)
+    local function LetGo(self) self:SetScript("OnUpdate", nil) end
+    thumb:SetScript("OnMouseDown", function(self) self:SetScript("OnUpdate", DragFloorThumb) end)
+    thumb:SetScript("OnMouseUp", LetGo)
+    thumb:SetScript("OnHide", LetGo)
+    rail:Hide()
+    floorUI.rail, floorUI.thumb = rail, thumb
 end
 
 -- ------------------------------------------------- the item tooltip switch
@@ -873,6 +983,8 @@ function BuildExtendSwitch(top)
 
     extendSwitch = sw
     PaintExtendSwitch()
+    -- QM-109: the next free gold-column row: this switch (20) + its hint (20).
+    return top + 40
 end
 
 --- ON paints the accent square, OFF leaves it hollow. Reads the live answer, so
@@ -895,7 +1007,7 @@ local function BuildTooltipSwitch(top)
 
     local sw = CreateFrame("Button", "FacteurTooltipToggle", frame)
     sw:SetSize(280, 20)
-    sw:SetPoint("TOPLEFT", 20, -top)
+    sw:SetPoint("TOPLEFT", COL_G, -top)    -- QM-109: the gold column, under the AXIS hint
 
     local box = CreateFrame("Frame", "FacteurTooltipToggleBox", sw)
     box:SetSize(16, 16)
@@ -936,7 +1048,7 @@ local function BuildTooltipSwitch(top)
 
     -- The hint is the .53 grey (textDim): it explains the switch, it is not a tag.
     local hint = FS(frame, "GameFontNormalSmall", "meta")
-    hint:SetPoint("TOPLEFT", 20, -(top + 20))
+    hint:SetPoint("TOPLEFT", COL_G, -(top + 20))
     hint:SetText("show the decision on item tooltips")
     ns.PaintText(hint, ns.Ink("textDim"))
 
@@ -1160,7 +1272,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
 
     -- ---------------------------------------------------------------- gold
     -- The column the standalone /gold window used to own (QM-014).
-    BuildGold()
+    local goldNextTop = BuildGold()
 
     -- ------------------------------------------------------- your toons
     -- The same names the popup offers, but drawn IN the window: assigning a
@@ -1255,15 +1367,14 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     local floorsTop = chipTop + 126
     BuildFloors(floorsTop)
     RefreshFloors()
-    -- QM-049: the tooltip switch sits in the free band under the floors list.
-    -- QM-093: COMPUTED from that block's own bottom (its last row and the
-    -- "+N more" line), never the literal 392 it used to be -- with two role
-    -- boxes the floors list ends at 382 and 392 was drawn on top of it.
-    local switchTop = floorsTop + 24 + FLOOR_ROWS * FLOOR_STEP + 12
-    BuildTooltipSwitch(switchTop)
-    -- QM-080: the Orders tab's switch, same row, gold column (its own column is
-    -- clear below the gold target at that y).
-    BuildOrdersSwitch(switchTop)
+    -- QM-049 / QM-109: the tooltip switch stands in the GOLD column, on the next
+    -- free row under the AXIS switch and its hint (BuildGold hands that row back:
+    -- 282), so the whole left band down to the footer belongs to the floors list.
+    BuildTooltipSwitch(goldNextTop)
+    -- QM-080: the Orders tab's switch, bottom of the gold column. QM-109: derived
+    -- from the footer (497 - 64 - 37 = 396, where it has always stood), no longer
+    -- from the floors block, which does not own that band any more.
+    BuildOrdersSwitch(FRAME_H - FOOT_H - 37)
 
     local foot = FS(frame, "GameFontNormalSmall", "meta")
     foot:SetPoint("BOTTOM", 0, 10)

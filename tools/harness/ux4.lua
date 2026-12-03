@@ -19,8 +19,8 @@
 --   [9] the prompt is NOT in UISpecialFrames; hiding the window hides it
 --  [10] the whole thing still works with UI/Skin.lua not loaded
 --  [11] QM-020f: Ctrl+A while the floor prompt is up does not select the rows
---       (also in [7]: the hint names at most 3 characters; in [8]: '+1 more' at
---       exactly one floor past the rows).
+--       (also in [7]: the hint names at most 3 characters; in [8]: QM-109 moved
+--       the "one floor past the rows" edge to six floors, the rail's appearance).
 --  [12] QM-030: one control, one glyph -- every close button (settings page,
 --       gold graph, diagnostics menu, debug dump) exposes ONE "X" fontstring
 --       and NO texture glyph, and its click still closes the window; the same
@@ -40,6 +40,12 @@
 --       item, a quest item) is BLOCKED, not short: the row hint, the Settings
 --       column and /fac debug read the one Judge.FloorStatus fact, name no
 --       toon, and a mixed item (one bound stack + one free) is not blocked.
+--  [17] QM-109: the "Everyone needs" list is a window of FIVE whole rows over
+--       the name-sorted floors: the mouse wheel and the rail's thumb move it a
+--       row at a time, both ends silent, a clear after a scroll re-clamps with
+--       no stale slot, the header counts the list, the shortfall column follows
+--       the scrolled rows, nothing below the section moves, no box in a row
+--       overlaps another at uiScale 1.0 and 0.7.
 --
 -- Every check reads what a widget drew or what Judge stored after driving the
 -- real handler (OnEnterPressed, OnEscapePressed, OnClick, OnMouseUp).
@@ -847,23 +853,45 @@ local function run(files)
         check("[8] ...the empty line is back", textShown("none set"))
         check("[8] ...and Clear all is gone", buttonShown("Clear all") == nil)
 
-        -- More floors than rows: a "+N more" line, nothing lost.
-        -- QM-020f: the edge first. Exactly one floor more than there are rows
-        -- must already say '+1 more' (C6: the test moved to rows + 1).
+        -- More floors than the list shows. QM-109: the old "+N more - clear one to
+        -- see the next" sentence encoded a defect (a list that exists to be READ
+        -- told the player to delete things to read the rest). It is gone: five
+        -- rows are drawn, the rail appears past five, the header says how many.
+        -- (QM-020f's edge, one floor past the rows, is now one past FIVE.)
+        local function drawnCount()
+            local n = 0
+            for _, row in ipairs(settingsRows()) do
+                if rawget(row, "__shown") then n = n + 1 end
+            end
+            return n
+        end
+        local function railUp()
+            return _G.FacteurFloorRail ~= nil and rawget(_G.FacteurFloorRail, "__shown") == true
+        end
         for i = 1, 4 do ns.Judge:SetMinimum(2318 + i, i) end
         ns.Settings:Open()
-        check("[8] four floors: three rows and '+1 more'", textShown("+1 more"), "")
+        check("[8] four floors: four rows, the header says " .. DOT .. " 4, no sentence about more",
+            drawnCount() == 4 and textExact(DOT .. " 4") and not textShown("more"), tostring(drawnCount()))
+        check("[8] ...and no rail (the list fits)", not railUp())
         for i = 1, 4 do ns.Judge:ClearMinimum(2318 + i) end
         ns.Settings:Open()
-        check("[8] ...cleared again: no '+N more' left", not textShown("more -"), "")
+        check("[8] ...cleared again: no rows and the header says " .. DOT .. " 0",
+            drawnCount() == 0 and textExact(DOT .. " 0") and not textShown("more -"), tostring(drawnCount()))
         for i = 1, 5 do ns.Judge:SetMinimum(2318 + i, i) end
         ns.Settings:Open()
-        check("[8] five floors: three rows and '+2 more'", textShown("+2 more"), "")
+        check("[8] five floors (exactly the window): five rows, no rail, no sentence",
+            drawnCount() == 5 and not railUp() and not textShown("more"), tostring(drawnCount()))
+        ns.Judge:SetMinimum(2324, 6)
+        ns.Settings:Open()
+        check("[8] six floors (one past the window): five rows and the rail is up",
+            drawnCount() == 5 and railUp() and textExact(DOT .. " 6"), tostring(drawnCount()))
         -- Reopening the page redraws from saved state, not from what it drew last.
         ns.Judge:ClearMinimum(2319)
         ns.Judge:ClearMinimum(2320)
+        ns.Judge:ClearMinimum(2321)
         ns.Settings:Open()
-        check("[8] reopening the page redraws (no '+N more' at 3 floors)", not textShown("more -"), "")
+        check("[8] reopening the page redraws (three floors: three rows, the rail gone)",
+            drawnCount() == 3 and not railUp() and textExact(DOT .. " 3"), tostring(drawnCount()))
     end
 
     -- ================================================== 9 UISpecialFrames
@@ -1586,6 +1614,250 @@ local function run(files)
             ns.Judge.FloorStatus(POT) == nil and ns.Main.FloorHint(POT) == nil
             and not has(ns.Debug.Build():match("minimums   : ([^\n]*)") or "", "blocked="),
             tostring(ns.Main.FloorHint(POT)))
+    end
+
+    -- ===================== 17 QM-109: the "Everyone needs" list scrolls
+    -- Twelve floors, five visible rows. Every number below is MEASURED off what
+    -- the stub recorded (anchors in `__pts`, sizes in `__w`/`__h`, what the
+    -- handlers drew); the wheel is driven through the real OnMouseWheel script,
+    -- never through the addon's own helper. Item ids 3001..3012 are in no fixture
+    -- table, so each reads "item 30NN" and the name sort is the id sort.
+    do
+        local V = 5
+        local function floorsWorld(n, scale)
+            local ns = openWindow(files, BAGS, { roles = ROLES, scale = scale })
+            for i = 1, n do ns.Judge:SetMinimum(3000 + i, i) end
+            ns.Settings:Open()
+            return ns
+        end
+        local function wheel(delta)
+            local list = _G.FacteurFloorList
+            list.__scripts.OnMouseWheel(list, delta)
+        end
+        local function drawn()
+            local ids, rows = {}, {}
+            for _, row in ipairs(settingsRows()) do
+                if rawget(row, "__shown") then
+                    ids[#ids + 1] = row.__id
+                    rows[#rows + 1] = row
+                end
+            end
+            return ids, rows
+        end
+        local function idsText(ids) return table.concat(ids, ",") end
+        local function anyText(needle)
+            for _, t in ipairs(settingsText()) do
+                if has(t.text, needle) then return true end
+            end
+            return false
+        end
+        local function findText(want)
+            for _, t in ipairs(settingsText()) do
+                if t.text == want then return t.fs end
+            end
+        end
+        local function anchorsOf(w)
+            local parts = {}
+            for _, p in ipairs(ptsOf(w)) do
+                local bits = {}
+                for _, v in ipairs(p) do bits[#bits + 1] = type(v) == "table" and "frame" or tostring(v) end
+                parts[#parts + 1] = table.concat(bits, ",")
+            end
+            return table.concat(parts, ";")
+        end
+        local function hairline()
+            local found
+            walk(_G.FacteurSettings, function(w)
+                if rawget(w, "__kind") == "Texture" then
+                    local p = ptsOf(w)[1]
+                    if p and p[4] == 318 and p[5] == -40 then found = w end
+                end
+            end)
+            return found
+        end
+
+        -- 1: the shape at twelve floors
+        local ns = floorsWorld(12)
+        local ids, rows = drawn()
+        local title = findText("Everyone needs")
+        check("[17] 12 floors: exactly FLOOR_VISIBLE (5) rows are drawn", #ids == V, idsText(ids))
+        check("[17] 12 floors: the header count reads '" .. DOT .. " 12'", textExact(DOT .. " 12"))
+        check("[17] ...and the title is still exactly 'Everyone needs'", title ~= nil)
+        local cp = title and findText(DOT .. " 12") and ptsOf(findText(DOT .. " 12"))[1]
+        check("[17] ...the count sits at LEFT of the title's RIGHT, 8 px off",
+            cp ~= nil and cp[1] == "LEFT" and cp[2] == title and cp[3] == "RIGHT" and cp[4] == 8 and cp[5] == 0,
+            cp and anchorsOf(findText(DOT .. " 12")))
+        check("[17] no text on the page says 'see the next' (or '+N more')",
+            not anyText("see the next") and not anyText("more -"))
+        local list, rail, thumb = _G.FacteurFloorList, _G.FacteurFloorRail, _G.FacteurFloorThumb
+        check("[17] the container is 290x100 at (20, -324), the rail 2x100 at (314, -324)",
+            list ~= nil and rawget(list, "__w") == 290 and rawget(list, "__h") == 100
+            and anchorsOf(list) == "TOPLEFT,20,-324"
+            and rail ~= nil and rawget(rail, "__w") == 2 and rawget(rail, "__h") == 100
+            and anchorsOf(rail) == "TOPLEFT,314,-324",
+            list and (anchorsOf(list) .. " | " .. tostring(rail and anchorsOf(rail))))
+        local stepsOK = #rows == V
+        for i, row in ipairs(rows) do
+            stepsOK = stepsOK and rawget(row, "__parent") == list
+                and anchorsOf(row) == ("TOPLEFT,0,%d"):format(-(i - 1) * 20)
+        end
+        check("[17] the five rows are children of the container, 20 px apart from y 0", stepsOK)
+        check("[17] 12 floors: the rail is up, the thumb is 41 px (floor(100 * 5 / 12)) at the top",
+            rawget(rail, "__shown") == true and rawget(thumb, "__w") == 2 and rawget(thumb, "__h") == 41
+            and ptsOf(thumb)[1] and ptsOf(thumb)[1][5] == 0, tostring(rawget(thumb, "__h")))
+
+        -- 2: the wheel
+        capture()
+        wheel(-1)
+        local off, vis, total, maxOff = ns.Settings.FloorView()
+        check("[17] wheel: one notch down moves exactly one row", off == 1, tostring(off))
+        check("[17] FloorView answers offset, visible, total, max offset", vis == V and total == 12 and maxOff == 7,
+            ("%s/%s/%s/%s"):format(tostring(off), tostring(vis), tostring(total), tostring(maxOff)))
+        for _ = 1, 19 do wheel(-1) end
+        off, vis, total, maxOff = ns.Settings.FloorView()
+        ids = drawn()
+        check("[17] wheel: 20 notches down stop at offset 12 - 5 = 7", off == 7 and maxOff == 7, tostring(off))
+        check("[17] ...the first drawn row is list[8], the fifth list[12] (the last row is visible)",
+            ids[1] == 3008 and ids[5] == 3012 and #ids == V, idsText(ids))
+        check("[17] ...no chat line at the bottom end (silent)", #chat == 0, table.concat(chat, " / "))
+        check("[17] ...the thumb sits at the foot of the rail (y = 59)",
+            ptsOf(thumb)[1] and ptsOf(thumb)[1][5] == -59, ptsOf(thumb)[1] and tostring(ptsOf(thumb)[1][5]))
+        for _ = 1, 20 do wheel(1) end
+        off = ns.Settings.FloorView()
+        ids = drawn()
+        check("[17] wheel: 20 notches up return to offset 0, the first row list[1]",
+            off == 0 and ids[1] == 3001 and ids[5] == 3005, off .. " " .. idsText(ids))
+        check("[17] ...no chat line at the top end either (silent)", #chat == 0, table.concat(chat, " / "))
+
+        -- the thumb: latch on mouse down, follow the cursor, let go on mouse up
+        rawset(rail, "GetTop", function() return 500 end)
+        local function cursorAt(y) override("GetCursorPosition", function() return 0, y end) end
+        thumb.__scripts.OnMouseDown(thumb)
+        check("[17] thumb: mouse down latches an OnUpdate", type(thumb.__scripts.OnUpdate) == "function")
+        cursorAt(400)                                   -- the rail's foot (and below)
+        thumb.__scripts.OnUpdate(thumb)
+        check("[17] thumb: dragged to the rail's foot -> the last offset (7)", (ns.Settings.FloorView()) == 7)
+        cursorAt(450)                                   -- travel 59, thumb 41: centre 50 px down = 0.5
+        thumb.__scripts.OnUpdate(thumb)
+        check("[17] thumb: dragged to the middle -> offset 4", (ns.Settings.FloorView()) == 4,
+            tostring((ns.Settings.FloorView())))
+        cursorAt(900)                                   -- far above the rail
+        thumb.__scripts.OnUpdate(thumb)
+        check("[17] thumb: dragged above the rail clamps at 0", (ns.Settings.FloorView()) == 0)
+        thumb.__scripts.OnMouseUp(thumb)
+        check("[17] thumb: mouse up clears the OnUpdate", thumb.__scripts.OnUpdate == nil)
+
+        -- 3: a clear after a scroll
+        for _ = 1, 20 do wheel(-1) end
+        capture()
+        ids, rows = drawn()
+        local last = rows[#rows]
+        check("[17] clear: scrolled to the end, the last drawn row is item 3012", last and last.__id == 3012,
+            tostring(last and last.__id))
+        last.clear.__scripts.OnClick(last.clear)
+        off, vis, total, maxOff = ns.Settings.FloorView()
+        check("[17] clear: the total drops 12 -> 11", total == 11 and ns.Judge:MinimumCount() == 11,
+            tostring(total) .. "/" .. tostring(ns.Judge:MinimumCount()))
+        check("[17] clear: the offset re-clamps to 11 - 5 = 6", off == 6 and maxOff == 6, tostring(off))
+        ids, rows = drawn()
+        check("[17] clear: the five drawn rows are exactly list[7..11] (3007..3011)",
+            #ids == V and idsText(ids) == "3007,3008,3009,3010,3011", idsText(ids))
+        local stale = false
+        for _, row in ipairs(settingsRows()) do
+            if row.__id == 3012 then stale = true end
+        end
+        check("[17] clear: no row, drawn or hidden, still holds the cleared item", not stale)
+        wheel(-1)
+        check("[17] clear: the new bottom holds (one more notch stays at 6)", (ns.Settings.FloorView()) == 6)
+
+        -- 4: the shortfall column on a scrolled row. Eleven floors are fully
+        -- stocked (held 60 = 3 toons x 20), the twelfth, Light Leather, sorts
+        -- last ("item ..." < "light leather") and is the [13] fixture: 26 of 60.
+        do
+            local held, floors = { [2318] = 26 }, { [2318] = 20 }
+            for i = 1, 11 do held[3000 + i] = 60; floors[3000 + i] = 20 end
+            local sw = stockWorld(files, held, { floors = floors })
+            sw.Settings:Open()
+            for _ = 1, 20 do wheel(-1) end
+            local _, srows = drawn()
+            local row = srows[#srows]
+            local sp = row and ptsOf(row.short)[1]
+            check("[17] shortfall: the scrolled-in last row is Light Leather", row and text(row.name) == "Light Leather",
+                row and tostring(text(row.name)))
+            check("[17] shortfall: that row shows -34 after the scroll", shortOf(row) == "-34", tostring(shortOf(row)))
+            check("[17] shortfall: its box is the 34-wide right-aligned one at x=194",
+                sp ~= nil and sp[1] == "LEFT" and sp[2] == 194 and sp[3] == 0
+                and rawget(row.short, "__w") == 34 and rawget(row.short, "__justifyH") == "RIGHT",
+                sp and anchorsOf(row.short))
+            local firstRow = srows[1]
+            check("[17] shortfall: a fully stocked row at the top of the window shows no column",
+                firstRow ~= nil and shortOf(firstRow) == nil, tostring(firstRow and shortOf(firstRow)))
+            wheel(1)
+            local _, up = drawn()
+            check("[17] shortfall: scrolled back up one row, Light Leather is no longer drawn at row 5",
+                up[#up] and text(up[#up].name) ~= "Light Leather" and shortOf(up[#up]) == nil,
+                up[#up] and tostring(text(up[#up].name)))
+        end
+
+        -- 5: nothing below or beside the section moved
+        do
+            local empty = floorsWorld(0)
+            local whoE = findText("WHO IS WHO")
+            local hairE, ordE = hairline(), _G.FacteurOrdersToggle
+            local sigE = {
+                who = whoE and anchorsOf(whoE), hair = hairE and anchorsOf(hairE),
+                ord = ordE and anchorsOf(ordE),
+            }
+            floorsWorld(12)
+            local who, hair, ord = findText("WHO IS WHO"), hairline(), _G.FacteurOrdersToggle
+            check("[17] nothing moves: the gold hairline keeps its rect (x 318, from -40 to the footer's top)",
+                hair ~= nil and anchorsOf(hair) == sigE.hair and #ptsOf(hair) == 2
+                and ptsOf(hair)[1][4] == 318 and ptsOf(hair)[1][5] == -40, hair and anchorsOf(hair))
+            check("[17] nothing moves: WHO IS WHO keeps its place (20, -48), empty list or twelve",
+                who ~= nil and anchorsOf(who) == sigE.who and ptsOf(who)[1][2] == 20 and ptsOf(who)[1][3] == -48,
+                who and anchorsOf(who))
+            check("[17] nothing moves: the Orders switch keeps its top at 396 (the same as with no floors)",
+                ord ~= nil and ptsOf(ord)[1] ~= nil and ptsOf(ord)[1][3] == -396 and anchorsOf(ord) == sigE.ord,
+                ord and anchorsOf(ord))
+            local tip = _G.FacteurTooltipToggle
+            check("[17] the item-tooltip switch moved into the gold column, under the AXIS hint (x 330, y 282)",
+                tip ~= nil and ptsOf(tip)[1] ~= nil and ptsOf(tip)[1][2] == 330 and ptsOf(tip)[1][3] == -282,
+                tip and anchorsOf(tip))
+            local pageH, listP = rawget(_G.FacteurSettings, "__h"), ptsOf(_G.FacteurFloorList)[1]
+            local listBottom = listP and (-listP[3] + rawget(_G.FacteurFloorList, "__h"))
+            check("[17] the list ends 9 px or more above the footer band (page 497 - 64 = 433; list 324..424)",
+                pageH ~= nil and listBottom ~= nil and listBottom == 424 and pageH - 64 - listBottom >= 9,
+                tostring(pageH) .. " / " .. tostring(listBottom))
+        end
+
+        -- 6: no overlap inside a row, at both scales
+        for _, scale in ipairs({ 1.0, 0.7 }) do
+            local tag = ("[17] scale %s"):format(scale)
+            floorsWorld(12, scale)
+            local _, srows = drawn()
+            local want = {
+                { "name", 0, 116 }, { "count", 120, 190 }, { "short", 194, 228 }, { "clear", 230, 290 },
+            }
+            local okBoxes, prevRight, why = #srows == V, -1, ""
+            for _, row in ipairs(srows) do
+                prevRight = -1
+                for _, w in ipairs(want) do
+                    local box = row[w[1]]
+                    local p = box and ptsOf(box)[1]
+                    local left = p and p[1] == "LEFT" and p[2]
+                    local right = left and rawget(box, "__w") and (left + rawget(box, "__w"))
+                    if not (left == w[2] and right == w[3] and left >= prevRight) then
+                        okBoxes = false
+                        why = ("%s: left %s right %s want %d..%d prev %d"):format(w[1], tostring(left),
+                            tostring(right), w[2], w[3], prevRight)
+                    end
+                    prevRight = right or prevRight
+                end
+                if rawget(row, "__w") ~= 290 or prevRight > 290 then okBoxes = false; why = why .. " row width" end
+            end
+            check(tag .. ": name 0..116, count 120..190, short 194..228, clear 230..290, row 290, no overlap",
+                okBoxes, why)
+        end
     end
 
     out((("\n%d passed, %d failure(s)"):format(passes, failures)))
