@@ -117,6 +117,7 @@ end
 
 local ME, ENCH, BANK = "Demetrius Ironvale", "Brinwen Stonecursed", "Amelia Bankerson"
 local WORN_CHEST = 51090
+local shift = false          -- what IsShiftKeyDown() answers (the chip's backwards walk)
 
 local A_UNBOUND  = 51001   -- unbound armour, 31-35 bracket, DE beats the AH
 local A_BOUND    = 51002   -- the same armour, soulbound
@@ -267,7 +268,7 @@ local function buildWorld(opts)
     override("time", function() return 1000 end)
     override("InCombatLockdown", function() return false end)
     override("GetCurrentKeyBoardFocus", function() return nil end)
-    override("IsShiftKeyDown", function() return false end)
+    override("IsShiftKeyDown", function() return shift end)
     override("print", function() end)
     override("UnitName", function() return opts.me or ME, nil end)
     override("UnitClass", function() return "Paladin", "PALADIN" end)
@@ -332,6 +333,86 @@ local function rowsOf(rows, id)
         if type(r.entry) == "table" and r.entry.itemID == id then list[#list + 1] = r end
     end
     return list
+end
+
+-- ------------------------------------------------------- the drawn window
+-- QM-093 reads what the WINDOW drew, not what a verdict list says: the section
+-- keys are LayoutInfo's (the same shape ux1 pins), and the chip labels come off
+-- the pooled widgets the player actually presses.
+local DOT = "\194\183"      -- U+00B7, the summary's separator
+
+local function keysOf(info)
+    local parts = {}
+    for _, s in ipairs((info and info.sections) or {}) do
+        parts[#parts + 1] = s.key .. "=" .. s.count
+    end
+    return table.concat(parts, " ")
+end
+
+local function drawn(pred)
+    local list = {}
+    for _, kid in ipairs(rawget(_G.FacteurScrollContent or {}, "__children") or {}) do
+        if rawget(kid, "__shown") and pred(kid) then list[#list + 1] = kid end
+    end
+    return list
+end
+
+local function chipText(widget)
+    local chip = type(widget) == "table" and widget.chip or nil
+    local label = type(chip) == "table" and chip.label or nil
+    return label and label.GetText and label:GetText() or nil
+end
+
+--- The drawn HEADER widget for a section key (nil when it is not on screen).
+local function headerOf(key)
+    for _, h in ipairs(drawn(function(k) return rawget(k, "__key") == key end)) do
+        return h
+    end
+    return nil
+end
+
+--- The label of the drawn HEADER whose section key is `key`.
+local function headerChip(key)
+    return chipText(headerOf(key))
+end
+
+local function rowOf(id)
+    for _, r in ipairs(drawn(function(k) return rawget(k, "__entry") ~= nil end)) do
+        local e = rawget(r, "__entry")
+        if type(e) == "table" and e.itemID == id then return r end
+    end
+    return nil
+end
+
+--- One chip click on that item's drawn row: the widget's own OnClick, the way
+--- the player's mouse delivers it (Main.ClickChip is not called directly).
+local function clickRowChip(id)
+    local w = rowOf(id)
+    if not (w and w.chip and w.chip.__scripts and w.chip.__scripts.OnClick) then return false end
+    w.chip.__scripts.OnClick(w.chip, "LeftButton")
+    return true
+end
+
+--- A tooltip the post-call can draw into: GetName/GetItem/NumLines/AddLine and
+--- the TextLeft<n> fontstrings Place() looks for on a re-fire.
+local function fakeTip(name, itemID)
+    local tip = { lines = {}, item = itemID, link = link(itemID) }
+    function tip:GetName() return name end
+    function tip:GetItem() return self.item, self.link end
+    function tip:NumLines() return #self.lines end
+    function tip:AddLine(text)
+        local n = #self.lines + 1
+        self.lines[n] = text
+        local fs = { __text = text }
+        function fs:GetText() return self.__text end
+        function fs:SetText(t) self.__text = t end
+        function fs:SetTextColor() end
+        function fs:Show() end
+        function fs:Hide() end
+        _G[name .. "TextLeft" .. n] = fs
+        return fs
+    end
+    return tip
 end
 
 -- -------------------------------------------------------------------- cases
@@ -724,6 +805,195 @@ local function run(files)
         check("[10] building the dump does not move the numbers it prints",
             before ~= nil and before == after and again == text,
             tostring(before) .. " -> " .. tostring(after))
+    end
+
+    -- =================================================================== 11
+    -- QM-093: the CATEGORY on screen. A regular toon mails a DE row to the
+    -- enchanter: ONE Mail section (the action), the header chip MAIL, the row's
+    -- own chip DE, and the summary naming both piles.
+    reset()
+    do
+        plantAH({ [A_UNBOUND] = 500 })
+        override("Auctionator", auctionatorStub())
+        buildWorld({ slots = { [1] = { id = A_UNBOUND, count = 1 } }, worn = WORN_CHEST })
+        local ns = loadFresh(files)
+        ns.Alts:Set("enchanter", ENCH)
+        ns.Main:Toggle()
+        OpenEverySection(ns)
+        local info = ns.Main.LayoutInfo() or { sections = {} }
+        check("[11] the DE row is drawn as one section", #info.sections == 1, keysOf(info))
+        check("[11] ...under mail:<enchanter>, with NO disenchant key",
+            keysOf(info) == "mail:" .. ENCH .. "=1", keysOf(info))
+        check("[11] ...labelled Mail to <enchanter>",
+            info.sections[1] and info.sections[1].label == "Mail to " .. ENCH,
+            info.sections[1] and info.sections[1].label)
+        check("[11] ...the header's chip reads MAIL (the action, not the verdict)",
+            has(tostring(headerChip("mail:" .. ENCH)), "MAIL"), tostring(headerChip("mail:" .. ENCH)))
+        local dropV, dropTo = ns.Main.DropVerdict(headerOf("mail:" .. ENCH))
+        check("[11] ...and a drop on it writes a MAIL to the enchanter",
+            dropV == "mail" and dropTo == ENCH, tostring(dropV) .. "/" .. tostring(dropTo))
+        check("[11] ...and the row's own chip reads DE",
+            has(tostring(chipText(rowOf(A_UNBOUND))), "DE"), tostring(chipText(rowOf(A_UNBOUND))))
+        local want = "1 item " .. DOT .. " keep 0 " .. DOT .. " mail 1 (" .. ENCH .. " 1)"
+            .. " " .. DOT .. " AH 0 " .. DOT .. " DE 1 " .. DOT .. " vendor 0 " .. DOT .. " look 0"
+        check("[11] the summary reads the mail pile AND DE 1 (one row, two numbers)",
+            info.summary == want, info.summary)
+        check("[11] /fac debug still prints 092's de: line after the UI pass",
+            has(ns.Debug.Build(), "de         : 812 de_src=Auctionator"))
+    end
+
+    -- =================================================================== 12
+    -- ...and the toon who IS the enchanter gets the local pile.
+    reset()
+    do
+        plantAH({ [A_UNBOUND] = 500 })
+        override("Auctionator", auctionatorStub())
+        buildWorld({ slots = { [1] = { id = A_UNBOUND, count = 1 } }, worn = WORN_CHEST, me = ENCH })
+        local ns = loadFresh(files)
+        ns.Alts:Set("enchanter", ENCH)
+        ns.Main:Toggle()
+        OpenEverySection(ns)
+        local info = ns.Main.LayoutInfo() or { sections = {} }
+        check("[12] the enchanter's own window has the disenchant section",
+            keysOf(info) == "disenchant=1", keysOf(info))
+        check("[12] ...labelled Disenchant",
+            info.sections[1] and info.sections[1].label == "Disenchant",
+            info.sections[1] and info.sections[1].label)
+        check("[12] ...its header chip reads DE", has(tostring(headerChip("disenchant")), "DE"),
+            tostring(headerChip("disenchant")))
+        check("[12] ...and it is a DROP target for disenchant (the DEST_WORD wiring)",
+            ns.Main.DropVerdict(headerOf("disenchant")) == "disenchant",
+            tostring(ns.Main.DropVerdict(headerOf("disenchant"))))
+        check("[12] ...and it carries a count", info.sections[1] and info.sections[1].count == 1)
+        local want = "1 item " .. DOT .. " keep 0 " .. DOT .. " mail 0 " .. DOT .. " AH 0 " .. DOT
+            .. " DE 1 " .. DOT .. " vendor 0 " .. DOT .. " look 0"
+        check("[12] the summary carries DE 1 and no mail pile", info.summary == want, info.summary)
+    end
+
+    -- =================================================================== 13
+    -- A bound item can never be mailed, so it never reaches a Mail section and
+    -- never carries a destination -- on a regular toon it stays today's vendor.
+    reset()
+    do
+        plantAH({})
+        override("Auctionator", auctionatorStub())
+        buildWorld({ slots = { [1] = { id = A_BOUND, count = 1, bound = true } }, worn = WORN_CHEST })
+        local ns = loadFresh(files)
+        ns.Alts:Set("enchanter", ENCH)
+        ns.Main:Toggle()
+        OpenEverySection(ns)
+        local info = ns.Main.LayoutInfo() or { sections = {} }
+        check("[13] a bound item never appears under Mail", keysOf(info) == "vendor=1", keysOf(info))
+        check("[13] ...and the drawn row carries no destination",
+            rowOf(A_BOUND) and rowOf(A_BOUND).__to == nil,
+            rowOf(A_BOUND) and tostring(rowOf(A_BOUND).__to))
+        check("[13] ...so Fill has nothing to send for it", ns.Judge.DeliveryTo({
+            verdict = "disenchant", to = ENCH,
+            entry = { itemID = A_BOUND, bound = true } }) == nil)
+    end
+
+    -- =================================================================== 14
+    -- The chip walk, driven through the widget the player presses: AH ->
+    -- DISENCHANT -> VENDOR forward, and shift back.
+    reset()
+    do
+        plantAH({ [A_UNBOUND] = 500 })
+        override("Auctionator", auctionatorStub())
+        buildWorld({ slots = { [1] = { id = A_UNBOUND, count = 1 } }, worn = WORN_CHEST })
+        local ns = loadFresh(files)
+        ns.Alts:Set("enchanter", ENCH)
+        ns.Judge:SetOverride(A_UNBOUND, "auction")     -- park it on the AH first
+        ns.Main:Toggle()
+        OpenEverySection(ns)
+        local function ov() return ns.db.overrides[A_UNBOUND] or {} end
+        check("[14] the fixture starts on the AH", ov().verdict == "auction", tostring(ov().verdict))
+        check("[14] the row's chip is on screen to click", rowOf(A_UNBOUND) ~= nil)
+        clickRowChip(A_UNBOUND)
+        check("[14] a chip click on AH walks to DISENCHANT", ov().verdict == "disenchant",
+            tostring(ov().verdict))
+        check("[14] ...naming the enchanter, so it can be mailed",
+            ov().to == ENCH, tostring(ov().to))
+        clickRowChip(A_UNBOUND)
+        check("[14] ...and on to VENDOR", ov().verdict == "vendor", tostring(ov().verdict))
+        shift = true
+        clickRowChip(A_UNBOUND)
+        shift = false
+        check("[14] shift-click walks it back to DISENCHANT", ov().verdict == "disenchant",
+            tostring(ov().verdict))
+    end
+
+    -- =================================================================== 15
+    -- The settings box: set the enchanter by pressing Enter in the real box,
+    -- then empty it -- the window follows without a reload.
+    reset()
+    do
+        plantAH({ [A_UNBOUND] = 500 })
+        override("Auctionator", auctionatorStub())
+        buildWorld({ slots = { [1] = { id = A_UNBOUND, count = 1 } }, worn = WORN_CHEST })
+        local ns = loadFresh(files)
+        ns.Main:Toggle()
+        ns.Settings:Open()
+        local box = _G.FacteurRole_enchanter
+        check("[15] the settings page carries the Enchanter box beside the bank alt",
+            box ~= nil and _G.FacteurRole_bank ~= nil,
+            tostring(box) .. "/" .. tostring(_G.FacteurRole_bank))
+        check("[15] ...and the box says what the setting is for",
+            box and box.__hint and box.__hint:GetText() == "who turns your greens into dust",
+            box and box.__hint and box.__hint.GetText and box.__hint:GetText())
+        if box then
+            box:SetText(ENCH)
+            box.__scripts.OnEnterPressed(box)
+            check("[15] Enter saves roles.enchanter (account wide)",
+                ns.db.roles and ns.db.roles.enchanter == ENCH,
+                ns.db.roles and tostring(ns.db.roles.enchanter))
+            check("[15] ...and the window re-drew with the category, no reload",
+                keysOf(ns.Main.LayoutInfo()) == "mail:" .. ENCH .. "=1",
+                keysOf(ns.Main.LayoutInfo()))
+            box:SetText("")
+            box.__scripts.OnEnterPressed(box)
+            check("[15] emptying the box clears the role",
+                ns.db.roles.enchanter == nil and ns.Alts:Enchanter() == nil,
+                ns.db.roles and tostring(ns.db.roles.enchanter))
+            check("[15] ...the hint comes back on the empty box",
+                box.__hint ~= nil and box.__hint:IsShown() == true,
+                box.__hint and tostring(box.__hint:IsShown()))
+            check("[15] ...and the next pass drops the category (no reload)",
+                keysOf(ns.Main.LayoutInfo()) == "vendor=1", keysOf(ns.Main.LayoutInfo()))
+        end
+    end
+
+    -- =================================================================== 16
+    -- The tooltip: the block says Disenchant, and Mail to <enchanter> when the
+    -- row is outgoing.
+    reset()
+    do
+        plantAH({ [A_UNBOUND] = 500 })
+        override("Auctionator", auctionatorStub())
+        buildWorld({ slots = { [1] = { id = A_UNBOUND, count = 1 } }, worn = WORN_CHEST })
+        local ns = loadFresh(files)
+        ns.Alts:Set("enchanter", ENCH)
+        ns.Judge:Verdicts()
+        local tip = fakeTip("QMTipQM093a", A_UNBOUND)
+        ns.Tooltip.OnItemTooltip(tip)
+        local joined = table.concat(tip.lines, " | ")
+        check("[16] the outgoing tooltip reads Disenchant (the long word, not DE)",
+            has(joined, "Disenchant - DE 8s 12c (Auctionator) > AH 4s 75c"), joined)
+        check("[16] ...and names the action and the toon it goes to",
+            has(joined, "-> Mail to Brinwen"), joined)
+
+        -- The same item on the enchanter: done here, no destination line.
+        buildWorld({ slots = { [1] = { id = A_UNBOUND, count = 1 } }, worn = WORN_CHEST, me = ENCH })
+        local ns2 = loadFresh(files)
+        ns2.Alts:Set("enchanter", ENCH)
+        ns2.Judge:Verdicts()
+        local tip2 = fakeTip("QMTipQM093b", A_UNBOUND)
+        ns2.Tooltip.OnItemTooltip(tip2)
+        local joined2 = table.concat(tip2.lines, " | ")
+        check("[16] disenchanting here still reads Disenchant, with the reason",
+            has(joined2, "Disenchant - Disenchant here: DE 8s 12c (Auctionator) > AH 4s 75c"),
+            joined2)
+        check("[16] ...and no Mail line (nothing leaves this toon)", not has(joined2, "Mail to"),
+            joined2)
     end
 
     out("")

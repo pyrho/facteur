@@ -52,7 +52,8 @@ local accountBox, toonBox, goldTargetBox, goldTitle = nil, nil, nil, nil
 -- measured from the PAGE's top-left, not the window's.
 local FRAME_W, FRAME_H = 618, 497
 local FOOT_H = 64                    -- footer band behind the bottom button row
--- QM-031: one box (the bank alt), no "profession routing is off" note.
+-- QM-031: one box (the bank alt). QM-092/QM-093: a second role -- the enchanter
+-- -- appears from Professions.ROLES, so the page asks two questions now.
 local ROW_TOP, ROW_STEP = 76, 28
 local LIST_W, LIST_ROW_H = 210, 20
 local LIST_MAX = 6
@@ -88,11 +89,14 @@ end
 
 --- Every toon name the addon can offer, sorted. Own data only, rebuilt each
 --- call (a handful of names; a cache would go stale on the next login).
---- QM-031: the bank alt (the only role left) plus the names the player has
---- actually used. Older profession entries in ns.db.roles are NOT read.
+--- QM-031: the bank alt plus the names the player has actually used. QM-093:
+--- the enchanter too -- it is a role with its own box, so it belongs in every
+--- list that offers a toon (the autocomplete and the "your toons" chips).
+--- Older profession entries in ns.db.roles are NOT read.
 function Settings:Candidates()
     local pool, seen = {}, {}
     if Alts and Alts.Bank then AddName(pool, seen, Alts:Bank()) end
+    if Alts and Alts.Enchanter then AddName(pool, seen, Alts:Enchanter()) end
     if type(ns.db.known) == "table" then
         for n in pairs(ns.db.known) do AddName(pool, seen, n) end
     end
@@ -157,6 +161,9 @@ local function Apply(role, box, label)
     if text:lower() == "-" or text:lower() == "none" then text = "" end
     Alts:Set(role, text)
     box:SetText(Alts:Toon(role) or "")
+    -- QM-093: the placeholder follows the SAVE, not the keystroke -- an empty
+    -- box after Enter shows its hint again.
+    if box.SyncHint then box.SyncHint(box) end
     -- A name you typed once is offered in every other box from now on.
     if text ~= "" then
         if type(ns.db.known) ~= "table" then ns.db.known = {} end
@@ -241,6 +248,17 @@ end
 
 -- --------------------------------------------------------------- the window
 
+--- QM-093: the box's own caption while it is empty. A titled box with no answer
+--- is a riddle -- "Enchanter" alone does not say whether it is a profession, a
+--- target or a filter. The text is the control's placeholder, so it costs no
+--- vertical space (a second line per role pushed the floors list onto the
+--- tooltip switch row). A role added to ROLES later needs no UI edit to exist,
+--- only a line here to explain itself.
+local ROLE_HINT = {
+    bank = "the toon your AH pile and gold surplus go to",
+    enchanter = "who turns your greens into dust",
+}
+
 local function RoleBox(role, label, rowY)
     local title = FS(frame, "GameFontNormal", "header")
     title:SetPoint("TOPLEFT", 20, -rowY + 4)
@@ -254,6 +272,24 @@ local function RoleBox(role, label, rowY)
     box:SetAutoFocus(false)
     box:SetMaxLetters(32)   -- "Firstname Lastname" can run past 24
     box:SetText(Alts:Toon(role.key) or "")
+
+    -- QM-093: the placeholder. Shown only while the box is empty, exactly like
+    -- the filter box's "filter by name" (Main.BuildFilterRow) -- one vocabulary
+    -- for "type a name here", not two.
+    local hint = FS(box, "GameFontNormalSmall", "meta")
+    hint:SetPoint("LEFT", box, "LEFT", 6, 0)
+    hint:SetWidth(158)
+    hint:SetJustifyH("LEFT")
+    hint:SetWordWrap(false)
+    hint:SetText(ROLE_HINT[role.key] or "")
+    ns.PaintText(hint, ns.Ink("textMuted"))
+    box.__hint = hint
+    box.__roleKey = role.key
+    local function SyncHint(self)
+        if (self:GetText() or "") == "" then hint:Show() else hint:Hide() end
+    end
+    box.SyncHint = SyncHint
+    SyncHint(box)
 
     box:SetScript("OnEnterPressed", function(self)
         Apply(role.key, self, label)
@@ -277,6 +313,7 @@ local function RoleBox(role, label, rowY)
         end)
     end)
     box:SetScript("OnTextChanged", function(self, userInput)
+        SyncHint(self)
         if userInput then ShowList(self, role.key, label, rowY) end
     end)
     box:SetScript("OnKeyDown", function(self, key)
@@ -935,9 +972,11 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     -- headers wear (the label itself is QM-008's, untouched).
     if ns.Skin then ns.Skin.TitleRule(frame, whoTitle) end
 
-    -- QM-031: the profession roles are gone (materials sell on the AH), so the
-    -- page asks one question: who is the bank alt. The `ns.db.roles` table keeps
-    -- its bank key and any older profession entries are left in the save --
+    -- QM-031: the profession roles are gone (materials sell on the AH).
+    -- QM-092/QM-093: the page asks two questions again -- the bank alt (the mail
+    -- and gold destination) and the enchanter (the disenchant destination) --
+    -- and both boxes come from Professions.ROLES, so a third role is a data line.
+    -- The `ns.db.roles` table keeps older profession entries in the save and
     -- nothing reads them.
     listRows = {}
     local y = ROW_TOP
@@ -960,13 +999,13 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     -- The same names the popup offers, but drawn IN the window: assigning a
     -- toon must never depend on a popup that might not appear.
     local chipsTitle = FS(frame, "GameFontNormalSmall", "body")
-    chipsTitle:SetPoint("TOPLEFT", 20, -(y + 22))
+    chipsTitle:SetPoint("TOPLEFT", 20, -(y + 18))
     chipsTitle:SetText("Your toons - click one to fill the role box you last clicked")
     ns.PaintText(chipsTitle, ns.Ink("textMuted"))
     chipsTitle:SetWidth(290)
     chipsTitle:SetJustifyH("LEFT")
 
-    local chipTop = y + 52
+    local chipTop = y + 42
     local chipButtons = {}
 
     local function RoleLabelFor(key)
@@ -1043,15 +1082,21 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     RefreshGold()
     RefreshChips()
     -- QM-020c: the "Everyone needs" section sits under the toon chips (six chip
-    -- rows end at chipTop + 120), clear of the button row.
-    BuildFloors(chipTop + 130)
+    -- rows end at chipTop + 120). QM-093: the gap is 6 px, not 10, because the
+    -- second role box pushed this column down and the switch row below it has to
+    -- stay clear of the footer band.
+    local floorsTop = chipTop + 126
+    BuildFloors(floorsTop)
     RefreshFloors()
-    -- QM-049: the tooltip switch sits in the free band under the floors list
-    -- (three rows end at 370, the footer band starts at 433).
-    BuildTooltipSwitch(392)
+    -- QM-049: the tooltip switch sits in the free band under the floors list.
+    -- QM-093: COMPUTED from that block's own bottom (its last row and the
+    -- "+N more" line), never the literal 392 it used to be -- with two role
+    -- boxes the floors list ends at 382 and 392 was drawn on top of it.
+    local switchTop = floorsTop + 24 + FLOOR_ROWS * FLOOR_STEP + 12
+    BuildTooltipSwitch(switchTop)
     -- QM-080: the Orders tab's switch, same row, gold column (its own column is
     -- clear below the gold target at that y).
-    BuildOrdersSwitch(392)
+    BuildOrdersSwitch(switchTop)
 
     local foot = FS(frame, "GameFontNormalSmall", "meta")
     foot:SetPoint("BOTTOM", 0, 10)

@@ -533,7 +533,10 @@ local function run(files)
             return real(self, id, verdict, to)
         end
 
-        -- Light Leather: mail (Zephyrine) -> AH -> VEND -> LOOK -> KEEP -> MAIL
+        -- Light Leather: mail (Zephyrine) -> AH -> DE -> VEND -> LOOK -> KEEP -> MAIL
+        -- QM-093: the chip cycle carries DISENCHANT between AH and VEND. No
+        -- enchanter is set in this fixture, so the click is "disenchant here"
+        -- (to = nil) and the row gets a Disenchant header of its own.
         local leather = rowFor("Light Leather")
         check("[3] the leather starts under Mail to Zephyrine",
             leather and leather.__verdict == "mail" and leather.__to == "Zephyrine")
@@ -548,24 +551,36 @@ local function run(files)
             sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Coppergate=2 vendor=1", sectionKeys(ns))
         check("[3] the chip now reads AH", has(text(rowFor("Light Leather").chip.label), "AH"))
         clickChip(rowFor("Light Leather"))
+        check("[3] AH walks on to DISENCHANT (no enchanter set: disenchant here)",
+            calls[2].verdict == "disenchant" and calls[2].to == nil,
+            tostring(calls[2].verdict) .. "/" .. tostring(calls[2].to))
+        check("[3] ...and the row is drawn under its own Disenchant header",
+            sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Coppergate=1 disenchant=1 vendor=1",
+            sectionKeys(ns))
+        check("[3] the chip now reads DE", has(text(rowFor("Light Leather").chip.label), "DE"),
+            text(rowFor("Light Leather").chip.label))
+        clickChip(rowFor("Light Leather"))
         clickChip(rowFor("Light Leather"))
         check("[3] two more clicks walk VEND then LOOK",
-            calls[2].verdict == "vendor" and calls[3].verdict == "look", calls[2].verdict .. "," .. calls[3].verdict)
+            calls[3].verdict == "vendor" and calls[4].verdict == "look",
+            tostring(calls[3].verdict) .. "," .. tostring(calls[4].verdict))
         check("[3] the Look section appears, last", has(sectionKeys(ns), "vendor=1 look=1"), sectionKeys(ns))
         clickChip(rowFor("Light Leather"))
-        check("[3] LOOK wraps around to KEEP", calls[4].verdict == "keep")
+        check("[3] LOOK wraps around to KEEP", calls[5].verdict == "keep", calls[5].verdict)
         clickChip(rowFor("Light Leather"))
         check("[3] KEEP goes to MAIL with a target (the bank alt: no profession route)",
-            calls[5].verdict == "mail" and calls[5].to == "Coppergate", tostring(calls[5].verdict) .. "/" .. tostring(calls[5].to))
+            calls[6].verdict == "mail" and calls[6].to == "Coppergate",
+            tostring(calls[6].verdict) .. "/" .. tostring(calls[6].to))
         shift = true
         clickChip(rowFor("Light Leather"))
         shift = false
-        check("[3] shift-click goes backwards (MAIL -> KEEP)", calls[6].verdict == "keep", calls[6].verdict)
+        check("[3] shift-click goes backwards (MAIL -> KEEP)", calls[7].verdict == "keep", calls[7].verdict)
         shift = true
         clickChip(rowFor("Light Leather"))
         shift = false
-        check("[3] shift-click again goes KEEP -> LOOK", calls[7].verdict == "look", calls[7].verdict)
-        check("[3] each click prints one confirmation line", said("Light Leather ->") == 7, said("Light Leather ->"))
+        check("[3] shift-click again goes KEEP -> LOOK", calls[8].verdict == "look", calls[8].verdict)
+        check("[3] each click prints one confirmation line", said("Light Leather ->") == 8,
+            said("Light Leather ->"))
         check("[3] right-click on a chip opens the row menu, not a cycle",
             (function()
                 local n = #calls
@@ -594,21 +609,22 @@ local function run(files)
             v3 == "mail" and t3 == "Coppergate", tostring(t3))
         local full = {}
         local at = "keep"
-        for _ = 1, 5 do
+        for _ = 1, 6 do
             local v = ns.Main.NextVerdict(e, at, false)
             full[#full + 1] = v
             at = v
         end
-        check("[3] the full forward cycle is mail, auction, vendor, look, keep",
-            table.concat(full, ",") == "mail,auction,vendor,look,keep", table.concat(full, ","))
+        -- QM-093: the cycle gained DISENCHANT between AH and VEND.
+        check("[3] the full forward cycle is mail, auction, disenchant, vendor, look, keep",
+            table.concat(full, ",") == "mail,auction,disenchant,vendor,look,keep", table.concat(full, ","))
         local back, bat = {}, "keep"
-        for _ = 1, 5 do
+        for _ = 1, 6 do
             local v = ns.Main.NextVerdict(e, bat, true)
             back[#back + 1] = v
             bat = v
         end
-        check("[3] the backward cycle is look, vendor, auction, mail, keep",
-            table.concat(back, ",") == "look,vendor,auction,mail,keep", table.concat(back, ","))
+        check("[3] the backward cycle is look, vendor, disenchant, auction, mail, keep",
+            table.concat(back, ",") == "look,vendor,disenchant,auction,mail,keep", table.concat(back, ","))
     end
 
     -- ====================================== 3b no mail role: MAIL is skipped
@@ -1267,9 +1283,12 @@ local function run(files)
         local itemId = silk.__entry.itemID
         capture()
         clickChip(silk)
-        check("[10] AH -> VEND moves that one item and nothing else",
-            sectionKeys(ns) == "keep=12 mail:Coppergate=34 vendor=7 look=5"
-            and ns.db.overrides[itemId].verdict == "vendor", sectionKeys(ns))
+        -- QM-093: AH's next chip is DISENCHANT now; no enchanter in this world,
+        -- so the row is disenchanted here and leaves the bank alt's mail pile
+        -- (35 -> 34) for a Disenchant header of its own.
+        check("[10] AH -> DE moves that one item and nothing else",
+            sectionKeys(ns) == "keep=12 mail:Coppergate=34 disenchant=1 vendor=6 look=5"
+            and ns.db.overrides[itemId].verdict == "disenchant", sectionKeys(ns))
     end
 
     -- ================================= 11 QM-088 open state + mailbox binding

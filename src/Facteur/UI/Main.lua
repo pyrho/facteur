@@ -116,6 +116,11 @@ local COLOR = {
     keep    = "ff4dd44d",
     mail    = "ffffd200",
     auction = "ff6bd999",
+    -- QM-093: enchanting violet (hue 270). Picked for distance, not taste: the
+    -- nearest of the five tags is vendor at 123 RGB units, keep/mail/auction sit
+    -- at 240/301/183. The two greys are 41 apart from each other, so a chip a
+    -- player must tell from both needs a hue, not another grey.
+    disenchant = "ffa64dff",
     vendor  = "ffa2a5a9",
     look    = "ff7a7d82",
 }
@@ -123,6 +128,7 @@ local TAG = {
     keep    = "KEEP",
     mail    = "MAIL",
     auction = "AH",
+    disenchant = "DE",
     vendor  = "VEND",
     look    = "LOOK",
 }
@@ -131,6 +137,14 @@ local TAG = {
 --- with exactly what the row shows. One source (TAG above).
 function Main.VerdictTag(verdict)
     return TAG[verdict] or TAG.look
+end
+
+--- QM-093: the long word a tooltip line uses when the chip's abbreviation would
+--- read as a code ("DE - Disenchant here: ..." says nothing a player can parse).
+--- Falls back to the chip's own tag, so a verdict added later is never blank.
+local WORD = { disenchant = "Disenchant" }
+function Main.VerdictWord(verdict)
+    return WORD[verdict] or Main.VerdictTag(verdict)
 end
 local FALLBACK_ICON = 134400        -- INV_Misc_QuestionMark
 
@@ -144,9 +158,10 @@ local DASH = "\226\128\148"         -- U+2014 em dash
 Main.DOT = DOT
 
 -- The order a chip click walks, and the section names the list uses.
-local CYCLE = { "keep", "mail", "auction", "vendor", "look" }
+local CYCLE = { "keep", "mail", "auction", "disenchant", "vendor", "look" }
 local SECTION_LABEL = {
-    keep = "Keep", auction = "Auction house", vendor = "Vendor", look = "Look",
+    keep = "Keep", auction = "Auction house", disenchant = "Disenchant",
+    vendor = "Vendor", look = "Look",
     muted = "Muted",
 }
 -- Item quality (GetItemInfo's 3rd return, stored by Scan as entry.quality) ->
@@ -647,9 +662,23 @@ local function MailTargetFor(entry)
     return nil
 end
 
+--- QM-093: where a chip click sends a disenchant item: the enchanter, when the
+--- configuration names ANOTHER toon; nil when this toon IS the enchanter (do it
+--- here) or when nobody is set. A soulbound item is always "here" -- the mailbox
+--- refuses it, which is the same rule QM-092's automatic route uses.
+local function DisenchantTarget(entry)
+    if type(entry) == "table" and entry.bound then return nil end
+    local ench = Alts and Alts.Enchanter and Alts:Enchanter()
+    local me = ns.PlayerName and ns.PlayerName() or ""
+    if type(ench) == "string" and ench ~= "" and not ns.SameToon(ench, me) then return ench end
+    return nil
+end
+Main.DisenchantTarget = DisenchantTarget
+
 --- Where one chip click takes an item: verdict, mailTarget (nil unless mail).
---- Keep -> Mail -> AH -> Vendor -> Look -> Keep; shift walks it backwards.
---- MAIL is skipped (and said so once) when no toon can receive. nil = nowhere.
+--- Keep -> Mail -> AH -> Disenchant -> Vendor -> Look -> Keep; shift walks it
+--- backwards. MAIL is skipped (and said so once) when no toon can receive.
+--- nil = nowhere.
 function Main.NextVerdict(entry, current, backwards)
     local at
     for i, v in ipairs(CYCLE) do
@@ -667,6 +696,8 @@ function Main.NextVerdict(entry, current, backwards)
                 warnedNoMail = true
                 ns.Print("no mail target is set, so the chip skips MAIL. Name a toon in Who is who (/fs) to turn it on.")
             end
+        elseif v == "disenchant" then
+            return "disenchant", DisenchantTarget(type(entry) == "table" and entry or {})
         else
             return v
         end
@@ -710,7 +741,8 @@ Main.MailCandidates = MailCandidates
 --- Judge:SetOverride, one Refresh() at the end, and one summary chat line
 --- ("12 items -> mail to Coppergate"). Returns how many items took the verdict.
 --- `singleLabel` keeps the one-item line the chip always printed ("Linen -> AH").
-local DEST_WORD = { keep = "keep", auction = "AH", vendor = "vendor", look = "look" }
+local DEST_WORD = { keep = "keep", auction = "AH", disenchant = "disenchant",
+    vendor = "vendor", look = "look" }
 function ns.ApplyVerdict(itemIDs, verdict, to, singleLabel)
     if type(itemIDs) ~= "table" or #itemIDs == 0 then return 0 end
     local judge = ns.Judge or Judge
@@ -909,7 +941,7 @@ local function Analyze(rows)
     local all = ShownRows(rows)
     rows = GroupRows(all)
     local d = { rows = rows, total = #rows, value = 0,
-        counts = { keep = 0, mail = 0, auction = 0, vendor = 0, look = 0, muted = 0 } }
+        counts = { keep = 0, mail = 0, auction = 0, disenchant = 0, vendor = 0, look = 0, muted = 0 } }
     -- 0.19.5: a muted verdict's rows are drawn under "Muted", so they count under
     -- "Muted" and not under their own verdict, and they are not mail targets. The
     -- summary bar, the mail button, the section badges and the list all read this
@@ -928,15 +960,21 @@ local function Analyze(rows)
     d.targets, d.targetCount = MailTargets(counted)
     -- QM-029: the summary's "mail N" is what Fill will send, so the auction
     -- rows the bank-alt rule routed count there beside the mail ones -- the
-    -- number and the target list next to it can never disagree.
+    -- number and the target list next to it can never disagree. QM-093: a
+    -- disenchant row the enchanter rule routed rides the same Fill, so it counts
+    -- there too -- and keeps its own "DE n" token (a row can be in both numbers,
+    -- exactly like a routed AH row today; nothing is counted twice in one token).
     for _, r in ipairs(counted) do
-        if VerdictOf(r) == "auction" and DeliveryTo(r) then d.counts.mail = d.counts.mail + 1 end
+        local v = VerdictOf(r)
+        if (v == "auction" or v == "disenchant") and DeliveryTo(r) then
+            d.counts.mail = d.counts.mail + 1
+        end
     end
     return d
 end
 
---- "58 items . keep 12 . mail 31 (Coppergate 18, Brigid 13) . AH 4 . vendor 6
---- . look 5 . ~14g 22s" -- the whole bag, never the filtered view.
+--- "58 items . keep 12 . mail 31 (Coppergate 18, Brigid 13) . AH 4 . DE 2
+--- . vendor 6 . look 5 . ~14g 22s" -- the whole bag, never the filtered view.
 local function SummaryText(d)
     local n = d.total
     if n == 0 then return "0 items" end
@@ -953,9 +991,15 @@ local function SummaryText(d)
         ("keep %d"):format(d.counts.keep),
         mail,
         ("AH %d"):format(d.counts.auction),
-        ("vendor %d"):format(d.counts.vendor),
-        ("look %d"):format(d.counts.look),
     }
+    -- QM-093: the DE pile gets its own token, right beside AH, and only when it
+    -- has rows (a permanent "DE 0" on every bag is noise). It is NOT added into
+    -- the mail number: that one is what Fill sends, and QM-029 owns what it counts.
+    if (d.counts.disenchant or 0) > 0 then
+        out[#out + 1] = ("DE %d"):format(d.counts.disenchant)
+    end
+    out[#out + 1] = ("vendor %d"):format(d.counts.vendor)
+    out[#out + 1] = ("look %d"):format(d.counts.look)
     if (d.counts.muted or 0) > 0 then
         out[#out + 1] = ("muted %d"):format(d.counts.muted)
     end
@@ -1006,7 +1050,12 @@ local function BuildSections(d)
             -- AH bulk button, Fill and /fac debug all keep reading it). A row
             -- with no destination (the bank alt itself, or no bank alt set)
             -- keeps the Auction house header. Mute is still checked first.
-            local routedTo = (v == "auction") and DeliveryTo(r) or nil
+            -- QM-093: a disenchant row follows the SAME rule -- mailed to the
+            -- enchanter it is one more Mail row (merged with the other mail
+            -- piles); with no destination (this toon IS the enchanter) it gets
+            -- the Disenchant header. A regular toon therefore never shows a
+            -- Disenchant section, exactly as QM-091 removed the AH one there.
+            local routedTo = ((v == "auction" or v == "disenchant") and DeliveryTo(r)) or nil
             if mutedVerdict[v] then
                 s = section("muted", "muted", SECTION_LABEL.muted)
             elseif routedTo then
@@ -1023,7 +1072,9 @@ local function BuildSections(d)
     end
     local seq = { "keep" }
     for _, to in ipairs(d.targets) do seq[#seq + 1] = "mail:" .. to end
-    for _, key in ipairs({ "auction", "vendor", "look", "muted" }) do seq[#seq + 1] = key end
+    -- QM-093: the local Disenchant pile sits where the AH pile does -- after the
+    -- outgoing mail, before Vendor (it is loot you act on here, not a sale).
+    for _, key in ipairs({ "auction", "disenchant", "vendor", "look", "muted" }) do seq[#seq + 1] = key end
     local out = {}
     for _, key in ipairs(seq) do
         local s = byKey[key]
@@ -1386,6 +1437,13 @@ OpenMenu = function(row)
         if InCombat() then return end
         HideMenu()
         ns.ApplyVerdict({ entry.itemID }, "auction", nil, single)
+    end)
+    -- QM-093: the fifth category, reachable without the chip too. A bound item
+    -- can only be disenchanted here, so the destination is nil for it.
+    add("Disenchant it", function()
+        if InCombat() then return end
+        HideMenu()
+        ns.ApplyVerdict({ entry.itemID }, "disenchant", DisenchantTarget(entry), single)
     end)
     add("Vendor it", function()
         if InCombat() then return end

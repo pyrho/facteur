@@ -93,12 +93,14 @@ local function RowFor(itemID)
     return first
 end
 
---- The chip's word for a verdict, from UI/Main.lua's one TAG table.
-local function Tag(verdict)
+--- The block's decision word: the long word when the verdict has one, else the
+--- chip's own tag. Both come from UI/Main.lua's single tables (QM-093: "DE -"
+--- on a tooltip reads as a code; the block says "Disenchant -").
+local function Word(verdict)
     local main = ns.Main
-    if type(main) == "table" and type(main.VerdictTag) == "function" then
-        local ok, tag = pcall(main.VerdictTag, verdict)
-        if ok and type(tag) == "string" and tag ~= "" then return tag end
+    if type(main) == "table" and type(main.VerdictWord) == "function" then
+        local ok, word = pcall(main.VerdictWord, verdict)
+        if ok and type(word) == "string" and word ~= "" then return word end
     end
     return tostring(verdict or "?"):upper()
 end
@@ -113,6 +115,9 @@ local function DeliveryLabel(row)
     local bank = ns.Alts and ns.Alts.Bank and ns.Alts:Bank() or nil
     local label = (type(bank) == "string" and ns.SameToon(bank, to))
         and "bank alt" or (to:match("^(%S+)") or to)
+    -- QM-093: a disenchant row that leaves this toon IS a mail, and the block
+    -- says so. A bare "-> Brinwen" would read like a mail row the player set.
+    if row.verdict == "disenchant" then label = "Mail to " .. label end
     local e = type(row.entry) == "table" and row.entry or {}
     local units = tonumber(row.sendCount) or tonumber(row.units)
     local count = tonumber(e.count) or 1
@@ -199,7 +204,7 @@ local function Block(itemID, link)
     end
     local reason = (type(row.reason) == "string" and row.reason ~= "") and row.reason
         or "no reason"
-    lines[#lines + 1] = { ("%s - %s"):format(Tag(row.verdict), reason), tr, tg, tb }
+    lines[#lines + 1] = { ("%s - %s"):format(Word(row.verdict), reason), tr, tg, tb }
     local label = DeliveryLabel(row)
     if label and not ReasonNames(reason, label) and #lines < MAX_LINES then
         lines[#lines + 1] = { "-> " .. label, dr, dg, db }
