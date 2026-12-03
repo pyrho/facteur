@@ -31,6 +31,16 @@ PM at close (gate re-run, not the worker's report).
 |---|---|---|---|---|
 | Backlog | QM-090 **gate**: `countall.sh` answers `TOTAL ok=0 fail=0` and exit 0 when `NODE_PATH` is gone — a zero-check run must be RED | easy | — | not created — awaiting PM go |
 
+## Queued — the Disenchant release
+
+| Lane | Card | Tier | Owner | DB task | Gated by |
+|---|---|---|---|---|---|
+| Todo | QM-092 (Logic): Enchanter role + a `disenchant` verdict priced from Auctionator — sell vs DE | hard | deepseek-v4.1 | t_a4448601 | QM-091 |
+| Todo | QM-093 (UI): the Disenchant category — chip, section, settings box, tooltip | hard | deepseek-v4.1 | t_b132b7b8 | QM-091, QM-092 |
+
+Release plan: **QM-091 → 0.27.4** (section grouping alone), **QM-092 + QM-093 → 0.28.0** (one new
+category, routing + draw together). One release, one behaviour class.
+
 Baseline taken at the 2026-12-03 session start: **47 suites, TOTAL ok=4803 fail=0**, 2m39s
 (`tools/harness/countall.sh` against `src/Facteur`). The first attempt printed every suite as
 `ok=0 fail=0` and still exited 0 — the `luacheck` `node_modules` had been pruned out of scratch.
