@@ -32,7 +32,8 @@ NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/l
 
 MAIN = "UI/Main.lua"
 
-ROUTED = '            local routedTo = (v == "auction") and DeliveryTo(r) or nil\n'
+ROUTED = ('            local routedTo = ((v == "auction" or v == "disenchant") '
+          'and DeliveryTo(r)) or nil\n')
 
 NO_BANK_SELF = "[3] ...and no Mail section to itself exists"
 BANK_SECTION = "[3] the bank alt keeps a real Auction house section with its grouped row"
@@ -42,12 +43,12 @@ ROW_STILL_AH = "[1] the AH row rides the bank alt's MAIL header; no Auction hous
 MUTANTS = [
     ("MA-merge-every-auction-row", [
         (MAIN, ROUTED,
-         '            local routedTo = (v == "auction") and (DeliveryTo(r) or "?") or nil   -- MUTANT MA\n'),
+         '            local routedTo = ((v == "auction" or v == "disenchant") and (DeliveryTo(r) or "?")) or nil   -- MUTANT MA\n'),
     ], [("qm029.lua", BANK_SECTION)]),
     ("MB-forget-DeliveryTo-and-IsMe", [
         (MAIN, ROUTED,
          '            local routedTo = nil   -- MUTANT MB: route by the bank alt, not by the row\n'
-         '            if v == "auction" then\n'
+         '            if v == "auction" or v == "disenchant" then\n'
          '                local b = (ns.Alts and type(ns.Alts.Bank) == "function") and ns.Alts:Bank() or nil\n'
          '                routedTo = DeliveryTo(r) or ((type(b) == "string" and b ~= "") and b or nil)\n'
          '            end\n'),

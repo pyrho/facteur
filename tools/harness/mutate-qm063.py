@@ -51,6 +51,11 @@ NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/l
 SCALES = ("0.5", "0.64", "0.75", "1.0", "1.25")
 
 # tag, [(file, exact old text, new text)], suite, expected ("red" | "green")
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("G1-site-back-on-the-template", [
         ("UI/GoldGraph.lua",

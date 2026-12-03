@@ -35,7 +35,7 @@ JUDGE = "Logic/Judge.lua"
 
 BANK_SKIP = '        return bank ~= nil and ns.SameToon(name, bank)\n'
 ME_SKIP = '        if me ~= "" and ns.SameToon(name, me) then return true end\n'
-SINK = '    local sink = ovTo or (not onBank and st.bank) or nil\n'
+SINK = '    local sink = ovTo or (not onBank and not sentBy and st.bank) or nil\n'
 
 G_HINT = "[7] QM-096: the row hint names the short toon, not the bank alt"
 G_SINK = "[12] the unclaimed surplus still lands on the bank alt (the SINK)"

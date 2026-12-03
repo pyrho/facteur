@@ -27,6 +27,11 @@ MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
 MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 
 # (name, file, original, replacement, what it breaks)
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("A auction-always-local",
      r"Logic\Judge.lua",

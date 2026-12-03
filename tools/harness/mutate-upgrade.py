@@ -67,6 +67,11 @@ PICK_ANSWER = (
 BOW_REFUSED = "[8] A1: a hunter's bow at a sufficient level is NOT refused"
 
 # (name, file, [(original, replacement), ...], expected FAIL text, what it breaks)
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("M1 every weapon passes WearGate again", JUDGE,
      [('        if probe.answer == nil then return true end\n',

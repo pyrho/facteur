@@ -45,6 +45,11 @@ FILL = '    mailButton = Make("Fill mail", 210, function() Main.FillMail() end, 
 #       (notes/thinking/QM-070.md records why QM-042/061 tuned a box that should never
 #       have existed). The corner flag, the rounded art and the nineslice line the
 #       three mutants patched are all gone from UI/Main.lua.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("i header-back-to-plain-A", MAIN,
      "ns.PaintText(h.label, C.accent)",

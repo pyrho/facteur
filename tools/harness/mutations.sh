@@ -39,7 +39,17 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 HERE_W="$(cygpath -m "$HERE")"        # python3 is a native exe: no /c/... paths
 REPO="$(cd "$HERE/../.." && pwd)"
-SRC="$REPO/src/Facteur"
+# QM-105: ONE tree for the whole sweep. QM_SRC / QM_HARNESS let a caller point the
+# sweep at a frozen export (a copy no worker can write to); without them the tree
+# next to this script is it. They are EXPORTED, so the per-script mutants and the
+# anchor guard below can never disagree about which src/ is under test -- the
+# anchor guard read $SRC while 40 scripts read their own hardcoded repo.
+SRC="${QM_SRC:-$REPO/src/Facteur}"
+HARNESS="${QM_HARNESS:-$HERE}"
+# python3 / node are NATIVE exes: they cannot open an MSYS /c/... path, and a
+# native path in QM_MUT is the same trap one level down (a mutant copied to
+# C:\c\Users\... reads as SURVIVED, not INVALID). Convert once, here.
+export QM_SRC="$(cygpath -m "$SRC")" QM_HARNESS="$(cygpath -m "$HARNESS")"
 
 # The sweep. Every mutation script that guards shipped behaviour goes here; the
 # UNREGISTERED check below fails a canonical-summary script that is missing.

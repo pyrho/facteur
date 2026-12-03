@@ -42,6 +42,11 @@ G = "Logic/Gold.lua"
 C = "Logic/Credits.lua"
 U = "UI/GoldGraph.lua"
 
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("A-total-ignores-the-credit", [
         (G, "    snap.total = known + credit",

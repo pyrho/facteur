@@ -65,6 +65,11 @@ TIP_ADMIT = "        if type(name) == \"string\" and name ~= \"\" and v then\n"
 #
 #   ii collapsed-ramp -- the per-segment alpha ramp became QM-072's single ramp
 #       function (0.26.7 b79a0aa); mutate-goldgraphgeom.py owns it.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("i order-reversed", [
         (ORDER, "        return ca < cb   -- MUTANT: largest on top again\n"),

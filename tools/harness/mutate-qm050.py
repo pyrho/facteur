@@ -87,6 +87,11 @@ DEBUG_TOKEN = ('    local line = ("source=%s toons=%d ' + WORD.lower() + '=%s"):
 #   iii details-row-back -- the details row was replaced by QM-073's RowLayout.
 #
 #   iv debug-token-back -- the /fac debug gold token moved with QM-069/072's debug lines.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     # The source scan itself: a plain mention of the word in a COMMENT is still
     # the word (a card that must not name a feature cannot keep a comment about

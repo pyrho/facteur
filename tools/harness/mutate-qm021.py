@@ -25,6 +25,11 @@ env = dict(os.environ, NODE_PATH=SCR + "/luacheck/node_modules")
 
 J = "Logic/Judge.lua"
 # (tag, what, file, old, new, [suites that must FAIL])
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 M = [
  ("A1", "the short character is not capped at its shortfall (first one takes the lot)", J,
   "local take = math.min(need, pc.left)", "local take = pc.left", ["qm021"]),
@@ -45,9 +50,12 @@ M = [
   "if kept > 0 then", "if false then", ["qm021", "qm020a"]),
  ("A8", "nobody is the fallback sink (the surplus just stays)", J,
   "if left > 0 and sink and not ns.SameToon(sink, st.me) then", "if false then", ["qm021", "qm020b"]),
+ # QM-105: QM-097's Allocate rewrite moved the sink line (it now also has to skip
+ # a bank alt that MAILED the item here, QM-100), so the old anchor no longer
+ # applied. The idea is unchanged: the player's mail target is the fallback.
  ("A14", "the player's mail target is ignored as the fallback destination", J,
-  "local sink = ovTo or (not onBank and st.bank) or nil",
-  "local sink = (not onBank and st.bank) or nil", ["qm020b"]),
+  "local sink = ovTo or (not onBank and not sentBy and st.bank) or nil",
+  "local sink = (not onBank and not sentBy and st.bank) or nil", ["qm020b"]),
  # QM-096 RETIRED A9 ("the bank alt competes on the short roster"), which removed
  # Judge's own `not (st.bank and ns.SameToon(name, st.bank))` filter: Short now
  # applies that policy upstream, so the filter is defence in depth that NO suite

@@ -42,6 +42,11 @@ NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/l
 #       count still passes. The event cannot be attributed to the skin's watch from
 #       outside; the size rule it exists for is pinned by M2-scale-read-once and by
 #       the 'CTA label is re-sized for the new scale' assertions.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", REPO + "/src/Facteur")
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("M1-physpx-no-division", "UI/Skin.lua",
      "    return (tonumber(n) or 0) / Skin.Scale()",
@@ -111,7 +116,7 @@ def run(tag, relpath, old, new, why):
     dst = os.path.join(MUT, "qm061-" + tag)
     if os.path.exists(dst):
         shutil.rmtree(dst)
-    shutil.copytree(REPO + "/src/Facteur", dst)
+    shutil.copytree(SRC, dst)
     target = os.path.join(dst, relpath.replace("/", os.sep))
     with open(target, "r", encoding="utf-8", newline="") as f:
         text = f.read()

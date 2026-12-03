@@ -83,6 +83,11 @@ BUSY = """    if busy then return end
 BUSY_GONE = """    -- MUTANT: no re-entry guard
 """
 
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("i duplicate-block", TOOLTIP, REWRITE, REWRITE_GONE,
      "[3] three fires leave one block",

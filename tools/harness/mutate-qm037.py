@@ -80,6 +80,11 @@ DISABLED_BG = "            ns.PaintTex(mailButton.bg, C.text, act.off)"
 #
 #   xii ghost-wears-the-accent -- the ghost's accent came from the shared action-button
 #      factory QM-070 split into the ActionFont/ghost paths; the factory line is gone.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
 
     ("vi disabled-still-clickable", MAIN,

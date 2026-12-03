@@ -52,6 +52,11 @@ DETAIL_NAME = "            r.name:SetText(row.name)"
 DEFAULT_KEEP = "set a keep amount - a Fill mail to the bank alt then carries whatever is over the keep"
 
 # (name, file, original, replacement, expected FAIL text, suite, what it breaks)
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("i  total-line-back", SETTINGS,
      TOON_HINT,

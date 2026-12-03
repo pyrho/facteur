@@ -105,6 +105,11 @@ SOURCE_FLAT = """    if live >= 0 then snap.source = "live" end   -- MUTANT: pro
 #   iii invented-age / iv provenance-ignored -- `row.live and 'live' or 'syndicator'`
 #      and the snap.source branch became Credits' provenance in QM-066/067;
 #      mutate-goldledger.py owns it.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("ii write-path-survives", GOLD, SAMPLE_HEAD, SAMPLE_WRITE,
      "[18] no file reads or writes ns.db.gold",

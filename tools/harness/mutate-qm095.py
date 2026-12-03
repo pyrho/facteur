@@ -18,7 +18,7 @@ Run:  python tools/harness/mutate-qm095.py
 CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
 SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = the suite never ran (no PASS/FAIL), or the pattern was gone.
--- anchors: UI/Main.lua: RowAt.hl, RowAt.selBorder, RowAt.hint:Hide, FillRow.reason, Main.RowBox.h, RowAt.chip
+-- anchors: UI/Main.lua: RowAt, row.hover, row.selBorder, row.hint, Fit, ROW_H, row.chip, row.icon
 """
 import os
 import shutil

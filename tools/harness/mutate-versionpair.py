@@ -56,6 +56,11 @@ SRC = REPO + "/src/Facteur"
 MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
 
 
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 def native(path):
     # mutations.sh exports QM_MUT as an MSYS path (/c/Users/...), which a native
     # python reads as C:\c\Users\... -- the copy would land somewhere bash's

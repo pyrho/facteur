@@ -71,6 +71,11 @@ QUOTE_BODY_NEW = (
 #   iv look-loses-sources -- Judge's `look` verdict no longer assembles its own source
 #       list: QM-079/QM-087 moved the reagent verdict and Prices.TriedText carries the
 #       sources now (mutate-qm087.py M2 asserts exactly that check).
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("i auctionator-before-cj", PRICES,
      QUOTE_BODY_OLD, QUOTE_BODY_NEW,

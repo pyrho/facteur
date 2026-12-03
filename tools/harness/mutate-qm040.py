@@ -61,6 +61,11 @@ HEIGHTS_MODE = "    local heights, lo, hi, floor, ceiling = GoldGraph.Heights(ba
 #
 #   vi heights-ignore-the-axis -- GoldGraph.Heights was replaced by QM-048's axis maths
 #      and then by QM-073's RowLayout; mutate-goldaxis.py owns the heights.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("i zero-still-floors-at-min", GRAPH,
      ZERO_FLOOR,

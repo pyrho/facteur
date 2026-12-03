@@ -59,6 +59,11 @@ SCALES = ("0.5", "0.64", "0.75", "1.0", "1.25")
 # version either, or the sweep rots on the next ship exactly the way the guard
 # did. {VER} is read out of Core.lua at run time, {NEXT} is that version with its
 # patch bumped, {NEXTMAJOR} the next whole major.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 def current_version():
     with open(SRC + "/Core/Core.lua", encoding="utf-8") as fh:
         m = re.search(r'ns\.version\s*=\s*"([^"]+)"', fh.read())

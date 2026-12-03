@@ -55,6 +55,11 @@ DEBUG_FMT_OLD = DEBUG_FMT.replace(" bars=%d carried=%d of %d draws=%d ", " bars=
 DEBUG_ARGS_NEW = ("            Floor(win.bars), Floor(win.carried), Floor(win.points), Floor(win.draws),")
 DEBUG_ARGS_OLD = ("            Floor(win.bars), Floor(win.draws),")
 
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("A-fit-eats-the-carried-hours", [
         (G, "    local carried, points = Gold.SeriesInfo(range, now)",

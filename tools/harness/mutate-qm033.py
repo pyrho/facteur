@@ -60,6 +60,11 @@ VENDOR = os.path.join("UI", "Vendor.lua")
 #       RefreshFonts() call from Replay() changes nothing font.lua [4] can see: it
 #       passes either way. The face is still pinned by i (the helper no-ops) and by
 #       [4]'s own stale-face audit.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("i helper-no-ops", SKIN,
      "    local path = Skin.FontPath()\n    if not path then return fs end",

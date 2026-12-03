@@ -60,6 +60,11 @@ NEW_LINE = ('    local line = ("mark %.1fx%.1f UI at (%.1f, %.1f) -> %s device p
 OLD_LINE = '    local line = ("mark %.1fx%.1f UI at (%.1f, %.1f) -> %s device px"):format('
 
 # tag, suite, [(file, exact old text, new text)], the FAIL fragment it must print
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("A-mark-back-on-the-window-artwork", "media", [
         (M, MARK_CREATE,

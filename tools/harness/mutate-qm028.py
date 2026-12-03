@@ -39,6 +39,11 @@ NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/l
 #       block was rewritten when Settings became a tab page (QM-080, the Orders tab
 #       card rebuilt the page contract). The `return frame` tail and the pcall(dbg.Hide)
 #       line the mutants patched no longer exist in UI/Settings.lua.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+OUTROOT = os.path.join(os.environ.get("QM_MUT", os.path.dirname(OUTROOT)), "qm028")
 MUTANTS = [
     ("esc-debug", "Logic/Debug.lua",
      "    win = { frame = f, edit = edit, scroll = scroll }\n    return win\nend",

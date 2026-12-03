@@ -46,6 +46,11 @@ EUI = os.path.join("UI", "Eui.lua")
 #   v   fill-is-not-primary -- QM-070 removed the CTA's OUTLINE, and with it the
 #       `primary and C.accent or C.borderControl` border the mutant reverted
 #       (notes/thinking/QM-070.md). mutate-qm070.py owns the CTA's look.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("i no-pcall-on-the-accent-reader", SKIN,
      "        local ok, r, g, b = pcall(s.GetAccentColor)\n        if ok and IsNum(r)",

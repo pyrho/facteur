@@ -66,6 +66,11 @@ DRAW_SOURCE = """        local ok, got = pcall(ns.Gold.Snapshot)
 #       was replaced when QM-067 made Facteur's ledger the only source for purses
 #       (notes/thinking/QM-067.md). Logic/Gold.lua builds no such row any more;
 #       mutate-goldledger.py owns the reads that replaced it.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("i per-ignored-single-band", GRAPH,
      STACK_LEGACY,

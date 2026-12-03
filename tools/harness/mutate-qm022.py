@@ -39,6 +39,11 @@ MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 #       0.23.0's one-window rewrite (be14fef). The code path still exists but
 #       nothing asserts it any more, so the mutant cannot prove anything: recorded
 #       here as lost coverage, NOT as a passing check.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("A1 render-null",
      r"UI\DebugMenu.lua",

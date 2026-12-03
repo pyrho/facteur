@@ -86,6 +86,11 @@ HINT_TAG = '    ns.PaintText(targetHint, ns.Ink("textSection"))   -- MUTANT: the
 PITCH = "        local x = (i - 1) * DASH_PITCH\n"
 PITCH_2 = "        local x = (i - 1) * DASH_ON   -- MUTANT: 2px pitch\n"
 
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("i line-with-no-target", GRAPH, GUARD, GUARD_GONE,
      "[19] no target: no dash and no label is on screen",

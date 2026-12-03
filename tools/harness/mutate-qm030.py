@@ -35,6 +35,11 @@ MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 # re-adding the template line to a stub run is invisible and would "survive"
 # for the wrong reason. The mutant injects the same second region that the
 # template (and EUI's skin) draws, which is what the suite can count.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("A template-glyph-region",
      os.path.join("Core", "Core.lua"),

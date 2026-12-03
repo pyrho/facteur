@@ -40,6 +40,11 @@ env = dict(os.environ, NODE_PATH=SCR + "/luacheck/node_modules")
 #       (0.26.0, commit 3f741ab, rewrote the floors/caps pass). The surplus split is
 #       asserted by qm020a/qm020b's current checks; there is no separate RouteFloorSends
 #       call left to remove a guard from.
+# QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
+# and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
+# read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
+SRC = os.environ.get("QM_SRC", SRC)
+AFTER = os.environ.get("QM_HARNESS", AFTER)
 M = [
  ("A1", "straddle off by one: one unit past the floor stays home", "Logic/Judge.lua",
   "        local keep = math.min(budget, count)", "        local keep = math.min(budget + 1, count)", ["qm020a"]),
