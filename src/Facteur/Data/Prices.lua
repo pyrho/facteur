@@ -71,52 +71,112 @@ local AUC_CALLER = "Facteur"        -- v357's InternalVerifyID only rejects a ni
                                      -- there is NO registration step to perform.
 local AUC_STALE_DAYS = 7             -- older than a week, the row says its age
 
+--- Is this value a usable price? Auctionator seeds an empty slot with 0 and a
+--- shaved build can answer a string; neither is a price.
+local function Worth(value)
+    return type(value) == "number" and value == value and value > 0
+end
+
+--- The dbKeys Auctionator itself would walk for this link, in ITS order
+--- (`gr:<itemID>:<suffixLabel>` first, the bare item id as the fallback --
+--- Utilities/DBKeyFromLink.lua's IsForever branch). nil when its utilities are
+--- absent or the answer is asynchronous (the item's data is not cached yet).
+---
+--- QM-107: this is used for the AGE only. The price comes from Auctionator's own
+--- GetFirstPrice walk inside GetAuctionPriceByItemLink, so this file never
+--- re-implements that walk -- it only needs to know WHICH key answered.
+local function LinkKeys(auc, link)
+    local utils = rawget(auc, "Utilities")
+    local fn = type(utils) == "table" and rawget(utils, "DBKeyFromLink") or nil
+    if type(fn) ~= "function" then return nil end
+    local keys
+    local ok = pcall(fn, link, function(list) keys = list end)
+    if ok and type(keys) == "table" and type(keys[1]) == "string" then return keys end
+    return nil
+end
+
 --- Auctionator's last-scanned unit buyout for one item, plus how many DAYS old
---- that price is (nil when it cannot be told). nil price when Auctionator is
---- absent, knows nothing about the item, or throws inside either read -- a
---- broken/older Auctionator must degrade to "no price", never error the judge.
+--- that price is (nil when it cannot be told) and which KEY answered
+--- ("link" | "id", nil with no price). nil price when Auctionator is absent,
+--- knows nothing about the item, or throws inside any read -- a broken/older
+--- Auctionator must degrade to "no price", never error the judge.
 --- Read fresh on every call, not cached: a new Auctionator scan updates the
 --- database under us, and a cache would hide that for the session.
-local function AuctionatorUnit(itemID)
+---
+--- QM-107: THE LINK FIRST. On Forever, gear is priced per random suffix: the
+--- item is filed under `gr:<itemID>:<suffixLabel>` and the bare item id is only
+--- the fallback key of that list. Asking by id alone priced "Conjurer's Mantle
+--- of the Owl" (9850) from the PLAIN Mantle's row -- 22s 63c for an item the
+--- player's tooltip priced at 65s 99c -- and flipped the verdict to vendor.
+local function AuctionatorUnit(itemID, link)
     local auc = rawget(_G, "Auctionator")
     if type(auc) ~= "table" then return nil end
     local id = tonumber(itemID)
     if not id or id <= 0 then return nil end
 
-    local price
-    -- 1. the public v1 API (Source/API/v1/GetAuctionPrice.lua:1). It ERRORS on a
-    --    non-number id (ComposeError -> error), hence the check above and the
-    --    pcall: a throw is "no price", not a broken judge.
     local api = rawget(auc, "API")
     local v1 = type(api) == "table" and rawget(api, "v1") or nil
-    local byID = type(v1) == "table" and rawget(v1, "GetAuctionPriceByItemID") or nil
-    if type(byID) == "function" then
-        local ok, value = pcall(byID, AUC_CALLER, id)
-        if ok then price = value end
-    end
-    -- 2. the database read the API wraps: no caller id, and it still answers
-    --    when an older/shaved Auctionator has no public v1 table.
     local db = rawget(auc, "Database")
-    if type(price) ~= "number" and type(db) == "table" then
+
+    local price, via, answered, keys
+    -- 1. the suffix-aware key, through the public v1 API (Source/API/v1/
+    --    GetAuctionPrice.lua:24). It ERRORS on a non-string link (ComposeError
+    --    -> error), hence the shape check and the pcall: a throw is "no price",
+    --    not a broken judge.
+    local byLink = type(v1) == "table" and rawget(v1, "GetAuctionPriceByItemLink") or nil
+    if type(byLink) == "function" and type(link) == "string" and link ~= "" then
+        local ok, value = pcall(byLink, AUC_CALLER, link)
+        -- A NUMBER is an answer, 0 included: Auctionator seeds an unscanned slot
+        -- with 0 (`Database:GetFirstPrice` stops at the first non-nil `.m`), and
+        -- that means "this exact item had nothing listed". Falling through to
+        -- the bare id there would price the suffix off the PLAIN item again.
+        if ok and type(value) == "number" and value == value then
+            price, via, answered = value, "link", true
+            keys = LinkKeys(auc, link)
+        end
+    end
+    -- 2. the bare id, through the public v1 API (GetAuctionPrice.lua:1) when the
+    --    item has no link (a chat link already carries one, Scan:Entry has none
+    --    when the cache is cold) or Auctionator has no v1 link reader.
+    if not answered then
+        local byID = type(v1) == "table" and rawget(v1, "GetAuctionPriceByItemID") or nil
+        if type(byID) == "function" then
+            local ok, value = pcall(byID, AUC_CALLER, id)
+            if ok and type(value) == "number" and value == value then
+                price, via, answered = value, "id", true
+            end
+        end
+    end
+    -- 3. the database read the API wraps: no caller id, and it still answers
+    --    when an older/shaved Auctionator has no public v1 table.
+    if not answered and type(db) == "table" then
         local get = rawget(db, "GetPrice") or db.GetPrice
         if type(get) == "function" then
             local ok, value = pcall(get, db, tostring(id))
-            if ok then price = value end
+            if ok and type(value) == "number" and value == value then
+                price, via, answered = value, "id", true
+            end
         end
     end
     -- 0 is an empty slot, not a price (Auctionator seeds `.m` with 0); a string
-    -- id or the like is not a price either.
-    if type(price) ~= "number" or price ~= price or price <= 0 then return nil end
+    -- or a NaN is not a price either.
+    if not answered or not Worth(price) then return nil end
 
     local age
     if type(db) == "table" then
         local getAge = rawget(db, "GetPriceAge") or db.GetPriceAge
         if type(getAge) == "function" then
-            local ok, value = pcall(getAge, db, tostring(id))
+            -- The key that answered. For a link answer that is the link's FIRST
+            -- dbKey (the suffix row); when Auctionator's key list is not
+            -- available the age is asked by the item id, as it always was -- the
+            -- age is a display tail, never part of the price.
+            local ageKey = tostring(id)
+            if via == "link" and keys and keys[1] then ageKey = keys[1] end
+            local ok, value = pcall(getAge, db, ageKey)
             if ok and type(value) == "number" and value == value and value >= 0 then age = value end
         end
     end
-    return math.floor(price + 0.5), age
+    return math.floor(price + 0.5), age, via
 end
 
 --- The key Crafter's Journal files THIS client's auction house under, or nil
@@ -210,8 +270,9 @@ end
 --- `parsed` false is the cold cache.
 function Prices.Status()
     local cj, auc, none = Prices.Tally()
+    local viaLink, viaID = Prices.ViaTally()
     local out = { parsed = scan ~= nil, auctionator = Prices.AuctionatorReady(),
-        cj = cj, auc = auc, none = none }
+        cj = cj, auc = auc, none = none, viaLink = viaLink, viaID = viaID }
     local record = Track()
     if not record then
         out.source = "none"
@@ -247,10 +308,14 @@ end
 
 -- QM-041: how many items the CURRENT pass priced from each source. Reset by
 -- Judge:Verdicts so /fac debug counts the bags as they were just judged.
-local tally = {}
+-- QM-107: `viaTally` is the same keyed-by-item map for the Auctionator answers
+-- only, recording WHICH key answered ("link" = the suffix-aware gr key,
+-- "id" = the bare item id). Keyed by item id, like `tally`, so a second read of
+-- the same item in one pass cannot double it.
+local tally, viaTally = {}, {}
 
 function Prices.ResetTally()
-    tally = {}
+    tally, viaTally = {}, {}
 end
 
 --- The counts behind the "cj=n auc=m none=k" part of the /fac debug line.
@@ -264,31 +329,53 @@ function Prices.Tally()
     return cj, auc, none
 end
 
+--- How many Auctionator-priced items of the last pass answered through each
+--- key (QM-107): link = the suffix-aware key the player's tooltip also shows,
+--- id = the bare item id (no link, or an Auctionator without the v1 link API).
+function Prices.ViaTally()
+    local link, id = 0, 0
+    for _, via in pairs(viaTally) do
+        if via == "link" then link = link + 1
+        elseif via == "id" then id = id + 1 end
+    end
+    return link, id
+end
+
 --- The unit price for ONE item and where it came from, or nil when no source has
---- one: { unit = copper, source = "CJ"|"Auctionator", ageDays = days|nil }.
+--- one: { unit = copper, source = "CJ"|"Auctionator", ageDays = days|nil,
+--- via = "link"|"id"|nil }.
 --- PRIORITY (QM-041): CraftersJournal first -- it is the scan this addon's AH
 --- maths trusts -- and Auctionator only when CJ has nothing. The two numbers are
 --- never blended: one item, one source, one number.
-function Prices.Quote(itemID)
+--- QM-107: `link` is the row's own item link. On Forever a random-suffix item is
+--- priced under `gr:<id>:<suffix>`, so Auctionator is asked by LINK first; the id
+--- stays the fallback. `via` says which key answered, so a mismatch is visible
+--- in /fac debug instead of only in a screenshot.
+function Prices.Quote(itemID, link)
     local id = tonumber(itemID)
     if not id then return nil end
     local entry = Prices.Stats(id)
     if entry and entry.minUnit then
         tally[id] = "CJ"
+        viaTally[id] = nil
         return { unit = math.floor(entry.minUnit + 0.5), source = "CJ" }
     end
-    local unit, age = AuctionatorUnit(id)
+    local unit, age, via = AuctionatorUnit(id, link)
     if unit then
         tally[id] = "Auctionator"
-        return { unit = unit, source = "Auctionator", ageDays = age }
+        viaTally[id] = via
+        return { unit = unit, source = "Auctionator", ageDays = age, via = via }
     end
     tally[id] = "none"
+    viaTally[id] = nil
     return nil
 end
 
---- Which source priced one item, or nil: "CJ" | "Auctionator".
-function Prices.Provenance(itemID)
-    local quote = Prices.Quote(itemID)
+--- Which source priced one item, or nil: "CJ" | "Auctionator". `link` is the
+--- row's own link (QM-107): passing it keeps the answer -- and the `via` tally --
+--- on the suffix-aware key the row actually asked with.
+function Prices.Provenance(itemID, link)
+    local quote = Prices.Quote(itemID, link)
     if not quote then return nil end
     return quote.source
 end
@@ -297,13 +384,13 @@ end
 --- " (CJ -, Auctionator -)" / " (CJ 12c, Auctionator -)". A source that HAS a
 --- price but lost the AH rule still shows its number -- the row then says why it
 --- was left alone instead of pretending nothing was ever priced.
-function Prices.TriedText(itemID)
+function Prices.TriedText(itemID, link)
     local id = tonumber(itemID)
     local cj
     local entry = id and Prices.Stats(id)
     if entry and entry.minUnit then cj = Prices.Money(math.floor(entry.minUnit + 0.5)) end
-    local unit = id and AuctionatorUnit(id)
-    return (" (CJ %s, Auctionator %s)"):format(cj or "-", unit and Prices.Money(unit) or "-")
+    local unit = id and AuctionatorUnit(id, link)
+    return ((" (CJ %s, Auctionator %s)"):format(cj or "-", unit and Prices.Money(unit) or "-"))
 end
 
 --- Whether Auctionator's price database is readable right now (it only becomes
@@ -315,9 +402,10 @@ function Prices.AuctionatorReady()
     return ok and type(db) == "table"
 end
 
---- Copper buyout for ONE item, or nil when nothing is known.
-function Prices.Unit(itemID)
-    local quote = Prices.Quote(itemID)
+--- Copper buyout for ONE item, or nil when nothing is known. `link` (QM-107) is
+--- the row's own link when it has one: the suffix-aware Auctionator key.
+function Prices.Unit(itemID, link)
+    local quote = Prices.Quote(itemID, link)
     if not quote then return nil end
     return quote.unit
 end
@@ -359,7 +447,9 @@ function Prices:Compare(entry)
     local vendor = unitVendor * count
     local tradeGood = IsTradeGood(entry)
 
-    local quote = Prices.Quote(entry.itemID)
+    -- QM-107: the row's own link, so a random-suffix item is priced off ITS
+    -- Auctionator row (`gr:<id>:<suffix>`) and not the plain item's.
+    local quote = Prices.Quote(entry.itemID, entry.link)
     if not quote then return false, nil, vendor, nil, nil, nil, "no_quote" end
     local unit, source, ageDays = quote.unit, quote.source, quote.ageDays
 

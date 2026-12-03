@@ -1149,7 +1149,7 @@ function Judge:Verdicts()
         -- QM-041: which price source produced this row's AH number -- "CJ" or
         -- "Auctionator", nil when no source priced it. Display only.
         if verdict == "auction" and ns.Prices and ns.Prices.Provenance then
-            local okSource, source = pcall(ns.Prices.Provenance, entry.itemID)
+            local okSource, source = pcall(ns.Prices.Provenance, entry.itemID, entry.link)
             if okSource then row.priceSource = source end
         end
         -- QM-029: an auction row the bank-alt rule routed carries its whole

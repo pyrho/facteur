@@ -21,8 +21,12 @@
 --       does not; an unknown age is silent.
 --   [6] NO AUCTIONATOR: identical numbers and record shape to before, and the
 --       "look" reason names both sources.
---   [7] /fac debug counts the pass by source (cj/auc/none) and says whether
+--   [7] /fac debug counts the pass by source (cj/auc/none), says which
+--       Auctionator KEY answered each price (via=link/id, QM-107) and whether
 --       Auctionator's database is readable at all.
+--   [8] QM-107: a random-suffix green is priced off ITS Auctionator row
+--       ("gr:9850:4" = "of the Owl"), not the plain item's id row. Link first,
+--       the id as the fallback, and the record says which key answered.
 
 unpack = unpack or table.unpack
 
@@ -115,6 +119,22 @@ local function link(id)
     return ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, d and d.name or "?")
 end
 
+-- QM-107: the reported item. A random-suffix green (cloth shoulders), and the
+-- key Auctionator files it under on Forever: "gr:<id>:<suffixLabel>", where 4 is
+-- "of the Owl" in Auctionator's own Data_Forever/Suffixes.lua table.
+-- 2263 = the PLAIN mantle's row (the bug's number); 6599 = the "of the Owl" row
+-- the player's tooltip showed (65s 99c). The worn shoulder keeps the item OUT of
+-- the upgrade branch so it reaches the sell rule, as it does in game.
+local SUFFIX_ITEM, WORN_ITEM = 9850, 41100
+local SUFFIX_KEY = "gr:9850:4"
+INFO[SUFFIX_ITEM] = { name = "Conjurer's Mantle of the Owl", quality = 2, iLvl = 36,
+    classID = 4, subclassID = 1, equipLoc = "INVTYPE_SHOULDER", sell = 2394,
+    class = "Armor", subclass = "Cloth" }
+INFO[WORN_ITEM] = { name = "Worn Mantle", quality = 2, iLvl = 40,
+    classID = 4, subclassID = 1, equipLoc = "INVTYPE_SHOULDER", sell = 5000,
+    class = "Armor", subclass = "Cloth" }
+local SUFFIX_LINK = link(SUFFIX_ITEM)
+
 --- One bag world with the given item ids. CraftersJournal carries ONE listing
 --- for CJ_ITEM (20g, scanned 3 hours ago) unless `noCJ` is set.
 --- The bag itself is installed separately so a case can change what the player
@@ -188,18 +208,38 @@ local function buildWorld(w, chat)
     end
 end
 
---- A fake Auctionator. `opts.prices` is keyed by tostring(itemID) and answers
---- BOTH the public v1 API and Database:GetPrice, exactly like v357 does (the API
---- wraps GetPrice). Counters prove which path was taken.
+--- A fake Auctionator. `opts.prices` is keyed like its database keys are: the
+--- bare item id ("9850") and, on Forever, the random-suffix key
+--- ("gr:9850:4" -- Source/Utilities/DBKeyFromLink.lua's IsForever branch).
+--- It answers BOTH public v1 readers exactly like v357 does:
+---   GetAuctionPriceByItemID  -> Database:GetPrice(tostring(id))
+---   GetAuctionPriceByItemLink -> the dbKeys walk (GetFirstPrice): the FIRST of
+---     `opts.linkKeys[link]` (default: the bare id parsed out of the link) whose
+---     `prices` entry is non-nil. 0 counts as non-nil there, as it does in
+---     Auctionator (`if price then return price end`).
+--- Counters prove which path was taken.
 ---   opts.api = false       no public API table at all
----   opts.apiThrow = true   the public API errors (ComposeError style)
+---   opts.noLinkAPI = true  the v1 table without GetAuctionPriceByItemLink
+---   opts.apiThrow = true   the id API errors (ComposeError style)
+---   opts.linkThrow = true  the link API errors
 ---   opts.dbThrow = true    Database:GetPrice errors
 ---   opts.ageThrow = true   Database:GetPriceAge errors
+---   opts.utils = false     no Utilities.DBKeyFromLink (no age key for a link)
+---   opts.deferKeys = true  DBKeyFromLink answers ASYNCHRONOUSLY (item not cached)
 local function fakeAuctionator(opts)
     opts = opts or {}
-    local a = { calls = { api = 0, db = 0, age = 0 } }
+    local a = { calls = { api = 0, db = 0, age = 0, link = 0 } }
     local prices = opts.prices or {}
     local ages = opts.ages or {}
+
+    --- The dbKeys Auctionator would walk for this link, in its order.
+    local function keysFor(itemLink)
+        local explicit = opts.linkKeys and opts.linkKeys[itemLink]
+        if explicit then return explicit end
+        local id = tostring(itemLink):match("Hitem:(%d+)") or tostring(itemLink):match("^item:(%d+)")
+        return id and { id } or {}
+    end
+
     a.Database = {
         GetPrice = function(self, key)
             a.calls.db = a.calls.db + 1
@@ -226,6 +266,27 @@ local function fakeAuctionator(opts)
                 return prices[tostring(itemID)]
             end,
         } }
+        if not opts.noLinkAPI then
+            a.API.v1.GetAuctionPriceByItemLink = function(callerID, itemLink)
+                a.calls.link = a.calls.link + 1
+                a.lastCaller = callerID
+                a.lastLink = itemLink
+                if opts.linkThrow then error("link boom") end
+                if type(itemLink) ~= "string" then
+                    error("Contact the maintainer of " .. tostring(callerID))
+                end
+                for _, key in ipairs(keysFor(itemLink)) do
+                    if prices[key] ~= nil then return prices[key] end
+                end
+                return nil
+            end
+        end
+    end
+    if opts.utils ~= false then
+        a.Utilities = { DBKeyFromLink = function(itemLink, callback)
+            if opts.deferKeys then return end
+            callback(keysFor(itemLink))
+        end }
     end
     return a
 end
@@ -242,6 +303,14 @@ end
 --- in "RUN error" with no FAIL line at all.
 local function quoteOf(ns, id)
     local ok, quote = pcall(ns.Prices.Quote, id)
+    if not ok then return nil, tostring(quote) end
+    return quote
+end
+
+--- The same, WITH the row's own item link: the path every bag row takes
+--- (Prices:Compare passes entry.link). QM-107.
+local function quoteWith(ns, id, itemLink)
+    local ok, quote = pcall(ns.Prices.Quote, id, itemLink)
     if not ok then return nil, tostring(quote) end
     return quote
 end
@@ -502,11 +571,14 @@ do
     check("[7] Status counts the pass by source: cj=1 auc=1 none=1",
         status.cj == 1 and status.auc == 1 and status.none == 1,
         ("cj=%s auc=%s none=%s"):format(tostring(status.cj), tostring(status.auc), tostring(status.none)))
+    check("[7] the one Auctionator price answered through the LINK key",
+        status.viaLink == 1 and status.viaID == 0,
+        ("via=link:%s id:%s"):format(tostring(status.viaLink), tostring(status.viaID)))
     check("[7] Status reports Auctionator as readable", status.auctionator == true,
         tostring(status.auctionator))
     local ok, text = pcall(ns.Debug.Build)
-    check("[7] the debug prices line carries the counts and the auctionator flag",
-        ok and has(text, "prices     : source=CraftersJournal entries=1 cj=1 auc=1 none=1 auctionator=yes"),
+    check("[7] the debug prices line carries the counts, the key split and the auctionator flag",
+        ok and has(text, "prices     : source=CraftersJournal entries=1 cj=1 auc=1 none=1 via=link:1 id:0 auctionator=yes"),
         ok and tostring(text:match("prices     : ([^\n]*)")) or tostring(text))
     -- A second pass counts the bags AS THEY ARE NOW: the tally is per pass, not a
     -- running total, so an item that left the bag stops being counted.
@@ -516,6 +588,137 @@ do
     check("[7] a second pass counts the new bags only (the one item left is CJ)",
         again.cj == 1 and again.auc == 0 and again.none == 0,
         ("cj=%s auc=%s none=%s"):format(tostring(again.cj), tostring(again.auc), tostring(again.none)))
+    check("[7] ...and the via split resets with it (no Auctionator answer left)",
+        again.viaLink == 0 and again.viaID == 0,
+        ("via=link:%s id:%s"):format(tostring(again.viaLink), tostring(again.viaID)))
+end
+
+-- ====================================================================== 8
+-- QM-107: a random-suffix green is priced off ITS Auctionator row.
+-- A world a priest can actually sell from: cloth shoulders in the bag, a better
+-- shoulder worn, so the item is not an upgrade and reaches the sell rule.
+local function suffixWorld()
+    local chat = {}
+    buildWorld({ items = { SUFFIX_ITEM } }, chat)
+    override("UnitClass", function() return "Priest", "PRIEST" end)
+    override("GetInventoryItemLink", function() return link(WORN_ITEM) end)
+    return chat
+end
+
+do   -- the row has its link: the suffix row answers (65s 99c), and it is an AH row
+    reset()
+    suffixWorld()
+    local auc = fakeAuctionator({
+        prices = { ["9850"] = 2263, [SUFFIX_KEY] = 6599 },
+        ages = { ["9850"] = 9, [SUFFIX_KEY] = 2 },
+        linkKeys = { [SUFFIX_LINK] = { SUFFIX_KEY, "9850" } },
+    })
+    override("Auctionator", auc)
+    local ns = loadFresh(files)
+    local rows = ns.Judge:Verdicts()
+    local row = rowsFor(rows, SUFFIX_ITEM)[1] or {}
+    check("[8] the suffix green is auction, not vendor", row.verdict == "auction",
+        tostring(row.verdict) .. "/" .. tostring(row.reason))
+    -- floor(6599 * 0.95) = 6269 -> 62s 69c net, 65s 99c ea. The exact string also
+    -- proves the AGE came off the suffix row (2d, silent) and not the plain one
+    -- (9d, which would print ", 9d old").
+    check("[8] the reason names the SUFFIX net 62s 69c and the suffix unit 65s 99c ea",
+        row.reason == "AH 62s 69c (65s 99c ea)", tostring(row.reason))
+    check("[8] the row still says priceSource Auctionator", row.priceSource == "Auctionator",
+        tostring(row.priceSource))
+    check("[8] the link reader is the one that was asked, with callerID 'Facteur'",
+        auc.calls.link >= 1 and auc.lastCaller == "Facteur",
+        ("link=%d caller=%s"):format(auc.calls.link, tostring(auc.lastCaller)))
+    local quote = quoteWith(ns, SUFFIX_ITEM, SUFFIX_LINK)
+    check("[8] the price record says the LINK key answered: 65s 99c, age off the suffix row",
+        type(quote) == "table" and quote.unit == 6599 and quote.via == "link"
+        and quote.source == "Auctionator" and quote.ageDays == 2,
+        quote and ("%s/%s/age=%s"):format(tostring(quote.unit), tostring(quote.via), tostring(quote.ageDays)))
+    local tried = ns.Prices.TriedText(SUFFIX_ITEM, SUFFIX_LINK)
+    check("[8] TriedText quotes the number the verdict used, not the plain item's",
+        has(tried, "Auctionator 65s 99c") and not has(tried, "22s 63c"), tried)
+end
+
+do   -- no link at all: the bare id row still prices it (the fallback never dies)
+    reset()
+    buildWorld({ items = {} }, {})
+    local auc = fakeAuctionator({
+        prices = { ["9850"] = 2263, [SUFFIX_KEY] = 6599 },
+        linkKeys = { [SUFFIX_LINK] = { SUFFIX_KEY, "9850" } },
+    })
+    override("Auctionator", auc)
+    local ns = loadFresh(files)
+    local quote = quoteOf(ns, SUFFIX_ITEM)                 -- no link passed: the id path
+    check("[8] without a link the bare id row still prices it (22s 63c)",
+        type(quote) == "table" and quote.unit == 2263 and quote.source == "Auctionator",
+        type(quote) == "table" and tostring(quote.unit) or tostring(quote))
+    check("[8] ...and the record says the ID key answered", type(quote) == "table" and quote.via == "id",
+        type(quote) == "table" and tostring(quote.via) or tostring(quote))
+    local tried = ns.Prices.TriedText(SUFFIX_ITEM)
+    check("[8] no crash on the no-link path: TriedText answers with the same number",
+        has(tried, "Auctionator 22s 63c"), tried)
+end
+
+do   -- an Auctionator with no v1 link reader: the id path, i.e. the report's vendor row
+    reset()
+    suffixWorld()
+    local auc = fakeAuctionator({ noLinkAPI = true,
+        prices = { ["9850"] = 2263, [SUFFIX_KEY] = 6599 } })
+    override("Auctionator", auc)
+    local ns = loadFresh(files)
+    local row = rowsFor(ns.Judge:Verdicts(), SUFFIX_ITEM)[1] or {}
+    -- 2263 * 0.95 = 2149 net < 2 x 2394 vendor: the thin margin the player saw.
+    check("[8] no link reader -> the id row, and the report's vendor sentence is unchanged",
+        row.verdict == "vendor" and row.reason == "Vendor 23s 94c (AH 21s 49c)",
+        tostring(row.verdict) .. "/" .. tostring(row.reason))
+    local status = ns.Prices.Status()
+    check("[8] the dump counts that answer as the ID key (via=link:0 id:1)",
+        status.viaLink == 0 and status.viaID == 1,
+        ("via=link:%s id:%s"):format(tostring(status.viaLink), tostring(status.viaID)))
+end
+
+do   -- unsuffixed item: its link walk returns the bare key, so nothing moves
+    reset()
+    buildWorld({ items = { AUC_ITEM } }, {})
+    local auc = fakeAuctionator({ prices = { [tostring(AUC_ITEM)] = 1234 } })
+    override("Auctionator", auc)
+    local ns = loadFresh(files)
+    local byLink = quoteWith(ns, AUC_ITEM, link(AUC_ITEM))
+    local byID = quoteOf(ns, AUC_ITEM)
+    check("[8] an unsuffixed item prices identically through the link (bare key) and the id",
+        type(byLink) == "table" and type(byID) == "table"
+        and byLink.unit == byID.unit and byLink.unit == 1234,
+        tostring(byLink and byLink.unit) .. "/" .. tostring(byID and byID.unit))
+    check("[8] ...the link record says via=link, the id record says via=id",
+        type(byLink) == "table" and type(byID) == "table"
+        and byLink.via == "link" and byID.via == "id",
+        tostring(byLink and byLink.via) .. "/" .. tostring(byID and byID.via))
+end
+
+do   -- a link reader that throws: the id path still answers, nothing propagates
+    reset()
+    buildWorld({ items = {} }, {})
+    local auc = fakeAuctionator({ linkThrow = true, prices = { ["9850"] = 2263 } })
+    override("Auctionator", auc)
+    local ns = loadFresh(files)
+    local quote = quoteWith(ns, SUFFIX_ITEM, SUFFIX_LINK)
+    check("[8] a link reader that throws falls through to the id (22s 63c, via=id)",
+        type(quote) == "table" and quote.unit == 2263 and quote.via == "id",
+        type(quote) == "table" and (tostring(quote.unit) .. "/" .. tostring(quote.via)) or tostring(quote))
+end
+
+do   -- the suffix row is seeded but unscanned (0): no price, and NOT the plain row's
+    reset()
+    buildWorld({ items = {} }, {})
+    local auc = fakeAuctionator({
+        prices = { ["9850"] = 2263, [SUFFIX_KEY] = 0 },
+        linkKeys = { [SUFFIX_LINK] = { SUFFIX_KEY, "9850" } },
+    })
+    override("Auctionator", auc)
+    local ns = loadFresh(files)
+    local quote = quoteWith(ns, SUFFIX_ITEM, SUFFIX_LINK)
+    check("[8] a seeded 0 on the suffix row is 'no price', never the plain item's 22s 63c",
+        quote == nil, tostring(quote and quote.unit))
 end
 
 out(("\n%d passed, %d failure(s)"):format(passes, failures))

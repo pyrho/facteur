@@ -610,10 +610,13 @@ local function Prices()
     -- QM-041: cj/auc/none count the items of the LAST judged pass by which
     -- source priced them; auctionator= says whether its database is readable at
     -- all (it is only loaded in game), so "QM ignores my Auctionator prices" has
-    -- an answer in the dump.
-    return { ("source=%s entries=%s cj=%d auc=%d none=%d auctionator=%s cache=%s"):format(
+    -- an answer in the dump. QM-107: via=link:n id:m says which Auctionator KEY
+    -- answered those auc items -- a suffix row priced off the plain item's id
+    -- key used to be invisible here.
+    return { ("source=%s entries=%s cj=%d auc=%d none=%d via=link:%d id:%d auctionator=%s cache=%s"):format(
         T(status.source), status.entries and tostring(status.entries) or "?",
         tonumber(status.cj) or 0, tonumber(status.auc) or 0, tonumber(status.none) or 0,
+        tonumber(status.viaLink) or 0, tonumber(status.viaID) or 0,
         status.auctionator and "yes" or "no", cache) }
 end
 

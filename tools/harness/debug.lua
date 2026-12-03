@@ -319,7 +319,7 @@ local function run(files)
         ns.Judge:SetOverride(2770, "mail", "Brigid")
         local cold = ns.Debug.Build()
         check("[3] cold price cache: reported cold with the scan's age",
-            has(cold, "prices     : source=CraftersJournal entries=? cj=0 auc=0 none=0 auctionator=no cache=cold (scan 1.5d old, not parsed yet)"),
+            has(cold, "prices     : source=CraftersJournal entries=? cj=0 auc=0 none=0 via=link:0 id:0 auctionator=no cache=cold (scan 1.5d old, not parsed yet)"),
             cold:match("prices     : ([^\n]*)"))
         check("[3] READ-ONLY: building the dump did not parse the price scan", ns.Prices.Status().parsed == false)
         clock = 2000
@@ -346,7 +346,7 @@ local function run(files)
         -- pass priced nothing from either source; the ore row is the player's
         -- own override and never reaches Compare.
         check("[3] warm price cache: entry count, per-source counts and the scan's age",
-            has(text, "prices     : source=CraftersJournal entries=1 cj=0 auc=0 none=1 auctionator=no cache=1.5d"),
+            has(text, "prices     : source=CraftersJournal entries=1 cj=0 auc=0 none=1 via=link:0 id:0 auctionator=no cache=1.5d"),
             text:match("prices     : ([^\n]*)"))
         check("[3] roles line names the bank alt (QM-031: the only role left)",
             has(text, "roles      : bank=Brigid"), text:match("roles      : (%S+)"))
