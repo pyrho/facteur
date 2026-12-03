@@ -183,10 +183,12 @@ MUTANTS = [
             "        domain = GoldGraph.ProjectionDomain(#bars, perBar, proj.etaSeconds, rsp, true)"),
     ]),
     # (b) a refusal state still expands the axis (the domain is built for any
-    #     page with a target, ready or not).
+    #     page with a target, ready or not). QM-108 moved the switch in front of
+    #     the ready guard, so the mutant drops `projReady` only -- AXIS stays on,
+    #     which is the state [26] tests.
     ("P15-expansion-when-the-state-is-not-ready", [
-        (U, "    if projReady and target > 0 then",
-            "    if target > 0 then"),
+        (U, "    if extendAxis and projReady and target > 0 then",
+            "    if extendAxis and target > 0 then"),
     ]),
     # (c) the bar loop runs to the DOMAIN, not to the measurements: a hit frame
     #     (and its no-sample tick) for a bucket that has not happened yet.

@@ -339,6 +339,12 @@ end
 
 -- ------------------------------------------------------------- the gold column
 
+-- QM-108: the chart's AXIS switch (does the x-domain grow to the projected
+-- date?). Declared HERE, defined with the switch vocabulary below (it needs
+-- OutlineSquare, which is a later local), so BuildGold can call it.
+local BuildExtendSwitch
+local extendSwitch
+
 --- A one-pixel rule, so the two columns read apart without a second backdrop.
 local function Hairline(parent, x, topY, bottomY)
     local t = parent:CreateTexture(nil, "BORDER")
@@ -530,6 +536,11 @@ local function BuildGold()
     targetHint:SetPoint("TOPLEFT", goldTargetBox, "BOTTOMLEFT", 0, -4)
     targetHint:SetText("drawn on the gold chart as a dotted line")
     ns.PaintText(targetHint, ns.Ink("textMuted"))
+
+    -- QM-108: the chart's axis switch, under the target block. The gold column
+    -- is clear between here (~242) and the Orders switch at the bottom band, so
+    -- this is one row + its hint, not a third column.
+    BuildExtendSwitch(targetY + 62)
 end
 
 -- ------------------------------------------------- QM-020c: Everyone needs
@@ -784,6 +795,86 @@ local function OutlineSquare(target, col)
     edge("right")
 end
 
+-- --------------------------------------------------- QM-108: the axis switch
+-- The chart's x-axis toggle, in the gold column: same square + accent fill and
+-- the same whole-row click target as the item-tooltip switch above. It writes
+-- the SAME per-character key the AXIS chip on the GOLD page writes, through
+-- GoldGraph.SetExtendAxis (which re-lays the graph in place), so the two
+-- controls can never disagree.
+
+--- ON paints the accent square, OFF leaves it hollow. Reads the live answer, so
+--- a chip click on the GOLD page repaints this row on the next page reveal.
+local function PaintExtendSwitch()
+    if not extendSwitch or not extendSwitch.fill then return end
+    local graph = ns.GoldGraph
+    local on = type(graph) == "table" and type(graph.ExtendAxis) == "function"
+        and graph.ExtendAxis() or false
+    extendSwitch.on = on and true or false
+    extendSwitch.fill:SetShown(on and true or false)
+end
+Settings.PaintExtendSwitch = PaintExtendSwitch
+
+function BuildExtendSwitch(top)
+    local skinT = ns.Skin and ns.Skin.T
+    local ground = (skinT and skinT.panelAlt) or { 0.182, 0.190, 0.202, 1.00 }
+    local accent = (skinT and skinT.accent) or { 0.310, 0.545, 0.741, 0.90 }
+    local border = (skinT and skinT.borderControl) or { 1.000, 1.000, 1.000, 0.30 }
+    local hover = (skinT and skinT.hover) or { 1.000, 1.000, 1.000, 0.07 }
+
+    local sw = CreateFrame("Button", "FacteurExtendAxisToggle", frame)
+    sw:SetSize(280, 20)
+    sw:SetPoint("TOPLEFT", COL_G, -top)
+
+    local box = CreateFrame("Frame", "FacteurExtendAxisToggleBox", sw)
+    box:SetSize(16, 16)
+    box:SetPoint("TOPLEFT", 0, -2)
+    local bg = box:CreateTexture(nil, "BACKGROUND", nil, -4)
+    bg:SetTexture(WHITE8X8)
+    bg:SetAllPoints(box)
+    ns.PaintTex(bg, ground, ground[4] or 1)
+    OutlineSquare(box, border)
+    local fill = box:CreateTexture(nil, "ARTWORK", nil, 1)
+    fill:SetTexture(WHITE8X8)
+    fill:SetPoint("TOPLEFT", 4, -4)
+    fill:SetPoint("BOTTOMRIGHT", -4, 4)
+    ns.PaintTex(fill, accent, accent[4] or 0.9)
+    sw.fill = fill
+
+    local label = FS(sw, "GameFontNormalSmall", "body")
+    label:SetPoint("LEFT", box, "RIGHT", 8, 0)
+    label:SetText("Extend the chart to the projected date")
+    ns.PaintText(label, ns.Ink("text"))
+    sw.label = label
+
+    local hl = sw:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE8X8)
+    hl:SetAllPoints(sw)
+    ns.PaintTex(hl, hover, hover[4] or 0.07)
+
+    sw:SetScript("OnClick", function()
+        local graph = ns.GoldGraph
+        if type(graph) ~= "table" or type(graph.SetExtendAxis) ~= "function" then
+            ns.Print("gold graph module not loaded (UI/GoldGraph.lua)")
+            return
+        end
+        local on = not graph.ExtendAxis()
+        graph.SetExtendAxis(on)
+        PaintExtendSwitch()
+        ns.Print(on and "chart: extended to the projected date"
+            or "chart: keeping the range you picked")
+    end)
+
+    -- The hint is the .53 grey behind the switch, exactly like the tooltip row:
+    -- it explains the switch, it is not a tag.
+    local hint = FS(frame, "GameFontNormalSmall", "meta")
+    hint:SetPoint("TOPLEFT", COL_G, -(top + 20))
+    hint:SetText("off: the chart keeps the range you picked")
+    ns.PaintText(hint, ns.Ink("textDim"))
+
+    extendSwitch = sw
+    PaintExtendSwitch()
+end
+
 --- ON paints the accent square, OFF leaves it hollow. Reads the live answer, so
 --- a value written anywhere else repaints from here.
 local function PaintTooltipSwitch()
@@ -962,6 +1053,9 @@ function Settings.RefreshPage()
     RefreshGold()
     RefreshFloors()
     PaintTooltipSwitch()
+    -- QM-108: the axis switch follows the saved per-character key (the AXIS chip
+    -- on the GOLD page can flip it while this page is hidden).
+    if Settings.PaintExtendSwitch then Settings.PaintExtendSwitch() end
     -- QM-080: the Orders switch follows the saved flag (it can be flipped by
     -- /fac feature orders on from another window and must read the truth here).
     if Settings.PaintOrdersSwitch then Settings.PaintOrdersSwitch() end

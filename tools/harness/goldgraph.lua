@@ -2598,10 +2598,19 @@ local function run(files)
         check("[20] ...and the off-chart note's box clears the 'account total' caption to its left", (function()
             local capFS = findText(page0, "account total")
             local noteFS = headerNote(page0)
-            if not capFS or not noteFS then return false end
-            local noteLeft = GG.W - 230 - GG.TARGET_W - 8 - noteFS:GetWidth()
-            return noteFS:GetWidth() == 240 and noteLeft > 10 + capFS:GetStringWidth() + 4
-                and noteLeft + noteFS:GetWidth() <= GG.W - 230
+            local axisChip = chipFor(page0, "AXIS")
+            if not capFS or not noteFS or not axisChip then return false end
+            local pt = rawget(noteFS, "__pt") or {}
+            local cpt = rawget(axisChip, "__pt") or {}
+            -- QM-108: the note is anchored RIGHT to the cluster's leftmost chip
+            -- (AXIS now, PROJ before) and its box is right-justified, so what has
+            -- to clear the caption is the INK -- a wide empty box on the left is
+            -- not a collision, and the box width now comes from the room left.
+            local right = GG.W + (tonumber(cpt[4]) or 0) - 8
+            local inkLeft = right - noteFS:GetStringWidth()
+            return pt[1] == "RIGHT" and pt[2] == axisChip and tonumber(pt[4]) == -8
+                and noteFS:GetWidth() > 0 and right <= GG.W
+                and inkLeft > 10 + capFS:GetStringWidth() + 4
         end)(), "note/caption geometry")
         check("[20] the default is OFF: no saved key means the data scale (today's behaviour)",
             ns.db.goldGraph == nil and GG.ShowTarget() == false, tostring(ns.db.goldGraph))

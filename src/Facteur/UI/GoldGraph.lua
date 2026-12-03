@@ -297,6 +297,15 @@ GoldGraph.TARGET_LABEL = "TARGET"
 -- clipped-label bug class).
 GoldGraph.PROJ_LABEL = "PROJ"
 local PROJ_W = 42
+-- QM-108: the AXIS switch -- does the x-domain grow AT ALL? Same view-switch
+-- language and the same four-glyph width; it sits immediately left of PROJ.
+-- OFF is the fixed span the player asked to get back (QM-099's unconditional
+-- 7-day floor squashed a 7d window to 14d); ON lets ProjectionDomain run, where
+-- PROJ then buys room for the fit's own crossing.
+-- NOTE the name: AXIS_LABEL above is the Y-axis mode table, so this own key is
+-- AXIS_TOGGLE_LABEL (a clobber there reads as a nil chip key).
+GoldGraph.AXIS_TOGGLE_LABEL = "AXIS"
+local AXIS_TOGGLE_W = 42
 -- QM-089: how far the x-domain may grow when the switch is on: 4x the selected
 -- range, and never past 366 days. Past either, the axis stops at the cap and the
 -- line falls back to QM-072's clip + arrowhead (and the sentence says so).
@@ -368,6 +377,63 @@ function GoldGraph.SetShowProjection(on)
     local cfg = ns.db.goldGraph
     if type(cfg) ~= "table" then cfg = {}; ns.db.goldGraph = cfg end
     cfg.showProjection = on and true or false
+    if S.frame and S.frame:IsShown() then GoldGraph.Draw() end
+    return true
+end
+
+-- ------------------------------------------------- QM-108: the AXIS switch
+-- The player's report, verbatim: the projection-wide axis "squishes the graph a
+-- lot ... make it a toggle". QM-099 had made the 7-day floor unconditional, so
+-- a 7d window was drawn as 14d and 49 bars shared the plot with 168 empty ones.
+-- This switch decides whether the x-domain grows AT ALL; showProjection (PROJ)
+-- is untouched and still only buys room for the fit's own crossing inside it.
+--
+-- STORED PER CHARACTER. `ns.db` is the account-wide FacteurDB, so a plain
+-- boolean here would be one answer for every toon -- unlike the gold graph's
+-- range/axis, which are view state. The book is keyed by Gold.PurseKey's rule
+-- (first word, lowercased), the same key the purse ledger uses, so "Brinwen"
+-- and "Brinwen Stonecursed" are ONE character and a renamed-surname save keeps
+-- its choice.
+
+--- The toon being played, as the purse ledger spells it. nil when the client
+--- has not answered a name yet (then the switch is simply OFF and writes
+--- nothing -- never a shared fallback key that would leak across toons).
+local function AxisKey()
+    local gold = ns.Gold
+    if type(gold) ~= "table" or type(gold.PurseKey) ~= "function" then return nil end
+    local name = type(ns.PlayerName) == "function" and ns.PlayerName() or nil
+    if type(name) ~= "string" or name == "" then return nil end
+    local ok, key = pcall(gold.PurseKey, name)
+    if ok and type(key) == "string" and key ~= "" then return key end
+    return nil
+end
+GoldGraph.AxisKey = AxisKey
+
+--- Is the x-axis extended for the toon being played? Only an explicit `true`
+--- under ITS key says yes: no key, an older save, a book from another toon or a
+--- typo is OFF -- an existing save must never suddenly re-squash the chart.
+function GoldGraph.ExtendAxis()
+    local cfg = type(ns.db) == "table" and ns.db.goldGraph or nil
+    if type(cfg) ~= "table" then return false end
+    local book = cfg.extendAxis
+    if type(book) ~= "table" then return false end
+    local key = AxisKey()
+    if not key then return false end
+    return book[key] == true
+end
+
+--- Store the switch for the toon being played and redraw in place -- the same
+--- one path SetAxis / SetShowTarget / SetShowProjection take (no rebuild, no
+--- range change, nothing drawn while the page is away).
+function GoldGraph.SetExtendAxis(on)
+    if type(ns.db) ~= "table" then return false end
+    local key = AxisKey()
+    if not key then return false end
+    local cfg = ns.db.goldGraph
+    if type(cfg) ~= "table" then cfg = {}; ns.db.goldGraph = cfg end
+    local book = cfg.extendAxis
+    if type(book) ~= "table" then book = {}; cfg.extendAxis = book end
+    book[key] = on and true or false
     if S.frame and S.frame:IsShown() then GoldGraph.Draw() end
     return true
 end
@@ -1486,9 +1552,14 @@ function GoldGraph.Model(range, now)
     -- y-axis then has to carry the target on every page with a forecast: a line
     -- that ends on the plot's top edge is the report this card is closing.
     local showProj = GoldGraph.ShowProjection()
+    -- QM-108: and the AXIS switch, which decides whether the x-domain grows AT
+    -- ALL. OFF is the fixed span (the page the player asked to get back, with
+    -- the pre-QM-099 pitch); ON lets ProjectionDomain run -- its 7-day floor
+    -- unconditionally, and PROJ buys room past it for the fit's own crossing.
+    local extendAxis = GoldGraph.ExtendAxis()
     local projReady = type(proj) == "table" and proj.state == "ready"
     local domain
-    if projReady and target > 0 then
+    if extendAxis and projReady and target > 0 then
         local newest
         for i = #bars, 1, -1 do
             local bar = bars[i]
@@ -1566,6 +1637,9 @@ function GoldGraph.Model(range, now)
         -- QM-089: the PROJ switch as this draw saw it (the chip's active box and
         -- the /fac debug line read THIS, never the db a second time).
         showProjection = showProj,
+        -- QM-108: the AXIS switch as this draw saw it -- the chip's box, the
+        -- /fac debug line and "did the domain expand" all read this one fact.
+        extendAxis = extendAxis,
         empty = stats.count < 2,
         now = now, span = ns.Gold.RANGES[range], at = {},
         -- QM-066: `total` is the account as the player reads it (purses plus the
@@ -2231,6 +2305,16 @@ local function Paint(model)
             Tint(projChip.label, model.showProjection and C.text or C.textMuted)
         end
     end
+    -- QM-108: and the AXIS switch beside it, in the same language and on the
+    -- same condition: its accent box says the x-axis is allowed to grow at all.
+    local axisChip = S.axisChip
+    if axisChip then
+        axisChip:SetShown(chartable and true or false)
+        if chartable then
+            Skin("ChipActive", axisChip, model.extendAxis == true)
+            Tint(axisChip.label, model.extendAxis and C.text or C.textMuted)
+        end
+    end
     -- QM-057: and the header says where a target the scale left behind went.
     local note = S.targetNote
     if note then
@@ -2825,13 +2909,39 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
         C.borderControl, PROJ_W)
     S.projChip = projChip
     projChip:Hide()
+    -- QM-108: the AXIS switch, one chip further out (left of PROJ), in the same
+    -- language and on the same visibility rule. It is the master switch over the
+    -- x-domain: off keeps the range the reader picked. The sentence is the
+    -- setting's own, so the chip and the settings page never disagree.
+    local axisX = axBase + #GoldGraph.AXIS_ORDER * (CHIP_W + CHIP_GAP)
+        + TARGET_W + CHIP_GAP + PROJ_W + CHIP_GAP
+    local axisChip = MakeChip(f, GoldGraph.AXIS_TOGGLE_LABEL, -axisX,
+        function() GoldGraph.SetExtendAxis(not GoldGraph.ExtendAxis()) end,
+        C.borderControl, AXIS_TOGGLE_W)
+    axisChip:SetScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("extend the chart to the date the target is projected to be met",
+            1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    axisChip:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+    S.axisChip = axisChip
+    axisChip:Hide()
     -- the note that explains an off-chart target, right-aligned against the
-    -- switch cluster so "[target 90g - off chart] [PROJ][TARGET] [MIN][0]" reads
-    -- as one group. Explicit height + MIDDLE (a width with no height is the
+    -- switch cluster so "[target 90g - off chart] [AXIS][PROJ][TARGET] [MIN][0]"
+    -- reads as one group (QM-108: AXIS is now the cluster's leftmost chip, so the
+    -- note anchors to IT -- anchoring to PROJ would draw over the new switch).
+    -- Explicit height + MIDDLE (a width with no height is the
     -- QM-042 clip pattern); never wraps -- it is one short line.
     local targetNote = FS(f, "GameFontNormalSmall", "meta")
-    targetNote:SetPoint("RIGHT", projChip, "LEFT", -8, 0)
-    targetNote:SetWidth(240)
+    targetNote:SetPoint("RIGHT", axisChip, "LEFT", -8, 0)
+    -- QM-108: the width comes from the room LEFT of the cluster, not a literal:
+    -- the cluster gained a 42+4 px chip, and a fixed 240 would have started 4 px
+    -- off the page. The note is right-justified, so the left edge lands on PAD.
+    targetNote:SetWidth(math.max(120, W - axisX - PAD - 8))
     Box(targetNote, "meta")
     targetNote:SetJustifyH("RIGHT")
     targetNote:SetJustifyV("MIDDLE")
@@ -3140,6 +3250,10 @@ function GoldGraph.Info()
         -- either way, so "the axis did not move" is one number to read.
         showProjection = S.model and S.model.showProjection == true or GoldGraph.ShowProjection(),
         projSwitch = S.projChip ~= nil and S.projChip:IsShown() or false,
+        -- QM-108: the AXIS switch as the last draw saw it -- the box, and the
+        -- extent the domain was given (0 extra = the fixed span).
+        extendAxis = S.model and S.model.extendAxis == true or GoldGraph.ExtendAxis(),
+        axisSwitch = S.axisChip ~= nil and S.axisChip:IsShown() or false,
         domainBuckets = (S.model and S.model.domain and S.model.domain.buckets)
             or (S.model and #S.model.bars) or 0,
         projExtra = S.model and S.model.domain and S.model.domain.extra or 0,

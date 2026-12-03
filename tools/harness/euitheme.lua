@@ -710,6 +710,11 @@ local function run(files)
                     -- rather than called stray.
                     elseif rawget(f, "__name") == "FacteurOrdersToggleBox" then
                         owner = "orders switch on-state"
+                    -- QM-108: the GOLD page's AXIS switch is the same job (an
+                    -- on-state control painted in the accent), on the settings
+                    -- page -- named here so the audit reads the job, not a stray.
+                    elseif rawget(f, "__name") == "FacteurExtendAxisToggleBox" then
+                        owner = "axis switch on-state"
                     -- QM-058: the gold stack's BASELINE band is the live accent
                     -- (the tints above it are white mixes, so they never enter
                     -- this audit). The bar's container is the named frame.
