@@ -14,7 +14,7 @@ The board of record for execution is the Hermes kanban DB (`hermes kanban list`,
 
 ## State — 2026-12-03 (PM sync)
 
-**Nothing is open.** DB board: 77 done / 22 archived / 0 ready / 0 running. Tree and game install
+One card is live (QM-091, below). DB board: 77 done / 22 archived / 0 ready / 0 running. Tree and game install
 are both **0.27.3** (`diff -rq -x '*.bak*' -x backups` empty), `git status` clean apart from the
 untracked `scratch/`, last tag `v0.27.3-harness`. Every card in the tables below was verified by the
 PM at close (gate re-run, not the worker's report).
@@ -23,7 +23,7 @@ PM at close (gate re-run, not the worker's report).
 
 | Lane | Card | Tier | Owner | DB task |
 |---|---|---|---|---|
-| — | *empty — QM-089 (PROJ switch) was the last card, shipped in 0.27.3* | — | — | t_586901a3 |
+| Doing | QM-091 **player request**: on a regular toon the AH pile merges into "Mail to &lt;bank alt&gt;" — the Auction house section stays for the bank alt only | hard | deepseek-v4.1 | t_5db1ba9b |
 
 ## Backlog (spec'd, not dispatched)
 
