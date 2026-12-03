@@ -378,6 +378,12 @@ Judge.EQUIPLOC_SLOTS = EQUIPLOC_SLOTS
 --- row (MailTargets, the summary, Fill), and UnitName is not cached by the
 --- client: without this every draw made one call per row.
 local myName
+
+--- QM-098: the account-wide stock pass (Judge.StockPass), memoised for one scan.
+--- Declared up here because Verdicts, SetMinimum and ClearMinimum -- all above
+--- the function that fills it -- must be able to throw it away.
+local stockPass
+
 local function MyName()
     if myName == nil then
         myName = ns.PlayerName and ns.PlayerName() or (ns.Call({ "UnitName" }, "player") or "")
@@ -1051,6 +1057,9 @@ function Judge:Verdicts()
     local rows = {}
     -- QM-029: a fresh pass re-reads the toon's name (the cache MyName keeps).
     myName = nil
+    -- QM-098: and a fresh stock pass (bags, the bank alt and the floors may all
+    -- have moved since the last one).
+    stockPass = nil
     -- QM-054: a fresh pass is a fresh wearability count for /fac debug's
     -- `wear:` line, and a fresh per-item probe cache (QM-077: the probe holds
     -- every argument shape's answer, so it must not survive the pass).
@@ -1169,6 +1178,9 @@ function Judge:SetMinimum(itemID, count)
     if n <= 0 then return self:ClearMinimum(id) end
     if type(ns.db.minPerToon) ~= "table" then ns.db.minPerToon = {} end
     ns.db.minPerToon[id] = n
+    -- QM-098: the settings list asks for the stock pass between scans; a floor
+    -- that just changed must not be answered from the previous floor's numbers.
+    stockPass = nil
     return true
 end
 
@@ -1176,6 +1188,7 @@ function Judge:ClearMinimum(itemID)
     local id = tonumber(itemID)
     if not id then return false, "no item" end
     if type(ns.db.minPerToon) == "table" then ns.db.minPerToon[id] = nil end
+    stockPass = nil
     return true
 end
 
@@ -1232,6 +1245,68 @@ local function FloorRoster(st, id, floor)
     end
     route.short = short
     return short
+end
+
+--- QM-098: is the ACCOUNT short of the stock its floors ask for? One pass over
+--- the floors (ns.db.minPerToon, NOT the scan rows: an item floored with none in
+--- the bags is exactly the one worth reporting), memoised until the next scan /
+--- floor edit. Per floored item:
+---   demand  = what the short characters need, summed off the SAME roster the
+---             allocator uses (FloorRoster -- no second "who is short" rule)
+---   onHand  = what the whole account holds (Synd.Stock: bank alt included)
+---   missing = demand - onHand, low = onHand < demand
+--- An item Syndicator cannot answer for is `unknown`, never "fine" and never
+--- "0 short". `missing` on the pass is UNITS (the sum over the low items), so
+--- the window, the settings list and /fac debug say one number.
+function Judge.StockPass()
+    if stockPass then return stockPass end
+    local pass = { items = {}, byID = {}, low = 0, missing = 0, unknown = 0, total = 0 }
+    stockPass = pass
+    local floors = type(ns.db) == "table" and type(ns.db.minPerToon) == "table"
+        and ns.db.minPerToon or {}
+    local ids = {}
+    for key in pairs(floors) do
+        local id = tonumber(key)
+        if id and Judge:Minimum(id) and Judge:Minimum(id) > 0 then ids[#ids + 1] = id end
+    end
+    table.sort(ids)
+    local bank = ns.Alts and type(ns.Alts.Bank) == "function" and ns.Alts:Bank() or nil
+    if type(bank) ~= "string" or bank == "" then bank = nil end
+    local me = MyName()
+    local st = { me = me, bank = bank, onBank = bank ~= nil and ns.SameToon(bank, me),
+        rosters = {} }
+    -- Dot-declared on purpose: Synd.Stock(itemID) takes no self.
+    local ask = ns.Synd and ns.Synd.Stock
+    for _, id in ipairs(ids) do
+        local floor = Judge:Minimum(id)
+        pass.total = pass.total + 1
+        local ok, stock = false, nil
+        if type(ask) == "function" then ok, stock = pcall(ask, id) end
+        local roster = ok and type(stock) == "table" and FloorRoster(st, id, floor) or nil
+        if roster == nil then
+            pass.unknown = pass.unknown + 1
+        else
+            local demand = 0
+            for _, who in ipairs(roster) do demand = demand + who.need end
+            local onHand = tonumber(stock.onHand) or 0
+            local item = { id = id, floor = floor, onHand = onHand, demand = demand,
+                missing = math.max(0, demand - onHand), low = onHand < demand }
+            pass.items[#pass.items + 1] = item
+            pass.byID[id] = item
+            if item.low then
+                pass.low = pass.low + 1
+                pass.missing = pass.missing + item.missing
+            end
+        end
+    end
+    if pass.unknown > 0 then pass.why = "syndicator off" end
+    return pass
+end
+
+--- QM-098: one floored item's stock, or nil when it has no floor or Syndicator
+--- cannot answer -- a caller can always tell "unknown" from "fine".
+function Judge.Stock(itemID)
+    return Judge.StockPass().byID[tonumber(itemID) or -1]
 end
 
 --- QM-097: how many units each short character gets when the surplus cannot

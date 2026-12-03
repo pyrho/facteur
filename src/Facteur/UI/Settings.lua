@@ -568,19 +568,64 @@ local function RedrawMain()
     if ns.Main and ns.Main.Refresh then pcall(ns.Main.Refresh) end
 end
 
+--- QM-098: the account's stock pass (Judge.StockPass) -- the SAME table the
+--- window's LOW STOCK line was built from -- or nil when Judge is missing or the
+--- pass throws (the shortfall column then simply does not exist).
+local function StockPassNow()
+    if not (ns.Judge and type(ns.Judge.StockPass) == "function") then return nil end
+    local ok, pass = pcall(ns.Judge.StockPass)
+    return ok and type(pass) == "table" and pass or nil
+end
+
+--- QM-098: the row's tooltip, "on hand 26 . everyone needs 60", from the item's
+--- entry in the stock pass; "on hand unknown (syndicator off)" when the pass
+--- could not answer for it. Built here at hover time and written nowhere:
+--- RefreshFloors stays the only place that writes row text.
+local function FloorTip(row)
+    local id = row.__id
+    if not id or not GameTooltip then return end
+    local pass = StockPassNow()
+    local item = pass and pass.byID[id]
+    local line
+    if item then
+        line = ("on hand %d %s everyone needs %d"):format(item.onHand,
+            (ns.Main and ns.Main.DOT) or "-", item.demand)
+    else
+        line = ("on hand unknown (%s)"):format(pass and pass.why or "syndicator off")
+    end
+    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(row.__name or FloorItemName(id), ns.Shade(ns.Ink("text")))
+    GameTooltip:AddLine(line, ns.Shade(ns.Ink("textDim")))
+    GameTooltip:Show()
+end
+
 --- Redraw the section from saved state: on build, on show, after a clear.
 local function RefreshFloors()
     if not floorUI.title then return end
     local list = FloorList()
+    local pass = StockPassNow()
     for i = 1, FLOOR_ROWS do
         local row, e = floorUI.rows[i], list[i]
         if e then
             row.__id, row.__name = e.id, e.name
             row.name:SetText(e.name)
             row.count:SetText(("at least %d"):format(e.n))
+            -- QM-098: "-34", only for an item the pass KNOWS is low; unknown
+            -- and fine both leave it empty. It prints `missing` (units short
+            -- of what the other toons need), never the floor.
+            local item = pass and pass.byID[e.id]
+            if item and item.low then
+                row.short:SetText(("-%d"):format(item.missing))
+                row.short:Show()
+            else
+                row.short:SetText("")
+                row.short:Hide()
+            end
             row:Show()
         else
             row.__id, row.__name = nil, nil
+            row.short:SetText("")
+            row.short:Hide()
             row:Hide()
         end
     end
@@ -636,21 +681,40 @@ local function BuildFloors(top)
         local row = CreateFrame("Frame", nil, frame)
         row:SetSize(290, 18)
         row:SetPoint("TOPLEFT", 20, -(top + 24 + (i - 1) * FLOOR_STEP))
+        -- QM-098: name 0..116, count 120..190, the shortfall column 194..228
+        -- (right-aligned), Clear 230..290 -- the row still closes at 290, inside
+        -- the hairline that starts the gold column. Clear stays last.
         row.name = FS(row, "GameFontNormalSmall", "body")
         row.name:SetPoint("LEFT", 0, 0)
-        row.name:SetWidth(130)
+        row.name:SetWidth(116)
         row.name:SetJustifyH("LEFT")
         row.name:SetWordWrap(false)
         ns.PaintText(row.name, ns.Ink("text"))
         row.count = FS(row, "GameFontNormalSmall", "meta")
-        row.count:SetPoint("LEFT", 138, 0)
-        row.count:SetWidth(80)
+        row.count:SetPoint("LEFT", 120, 0)
+        row.count:SetWidth(70)
         row.count:SetJustifyH("LEFT")
         row.count:SetWordWrap(false)
         row.count:SetTextColor(1.0, 0.82, 0.25)
+        -- QM-098: "-34", shown only for an item known to be low (RefreshFloors).
+        row.short = FS(row, "GameFontNormalSmall", "meta")
+        row.short:SetPoint("LEFT", 194, 0)
+        row.short:SetWidth(34)
+        row.short:SetJustifyH("RIGHT")
+        row.short:SetWordWrap(false)
+        ns.PaintText(row.short, ns.Ink("warn"))
+        row.short:SetText("")
+        row.short:Hide()
+        -- ...and the row says why on hover: what the account holds against what
+        -- the other toons need. A tooltip, not a control.
+        row:EnableMouse(true)
+        row:SetScript("OnEnter", FloorTip)
+        row:SetScript("OnLeave", function()
+            if GameTooltip then GameTooltip:Hide() end
+        end)
         row.clear = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
         row.clear:SetSize(60, 18)
-        row.clear:SetPoint("LEFT", 224, 0)
+        row.clear:SetPoint("LEFT", 230, 0)
         row.clear:SetText("Clear")
         row.clear:SetScript("OnClick", function() ClearFloor(row) end)
         ns.Eui.Button(row.clear)

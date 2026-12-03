@@ -290,6 +290,42 @@ local function Minimums(ctx)
         ("%d set"):format(#list)
 end
 
+--- QM-098: is the whole account short of what the floors ask for? One line, read
+--- from the SAME pass the window's LOW STOCK notice and the settings column
+--- read (ns.Judge.StockPass) -- nothing is re-derived here, and it runs under
+--- Quiet so the dump moves no counter. "unknown" means Syndicator could not
+--- answer; it is never printed as "0 short".
+---   2 low (2318 -34, 2592 -8)            ids and the units each is short by
+---   2 low (2318 -34) unknown=1           ...and one floor nobody could answer
+---   unknown (syndicator off, 3 floored)  no floor could be answered at all
+---   none low
+local function Stock()
+    local judge = ns.Judge
+    if type(judge) ~= "table" or type(judge.StockPass) ~= "function" then
+        return { "unknown (judge missing)" }, "unknown"
+    end
+    local ok, pass = Quiet(judge.StockPass)
+    if not ok or type(pass) ~= "table" then
+        return { "unknown (unreadable)" }, "unknown"
+    end
+    local total, unknown, low = Floor(pass.total), Floor(pass.unknown), Floor(pass.low)
+    if total > 0 and unknown >= total then
+        return { ("unknown (%s, %d floored)"):format(T(pass.why or "syndicator off", 30), total) },
+            "unknown"
+    end
+    local tail = unknown > 0 and (" unknown=%d"):format(unknown) or ""
+    if low < 1 then return { "none low" .. tail }, "none low" end
+    local cells = {}
+    for _, item in ipairs(type(pass.items) == "table" and pass.items or {}) do
+        if type(item) == "table" and item.low and #cells < MAX_MINIMUMS then
+            cells[#cells + 1] = ("%d -%d"):format(Floor(item.id), Floor(item.missing))
+        end
+    end
+    local more = low > #cells and (" +%d"):format(low - #cells) or ""
+    return { ("%d low (%s%s)%s"):format(low, table.concat(cells, ", "), more, tail) },
+        ("%d low"):format(low)
+end
+
 local function Scan(ctx)
     local last = ctx.last
     if not ctx.rows then
@@ -1009,7 +1045,7 @@ end
 
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
-    { "keep", Keep }, { "minimums", Minimums }, { "scan", Scan }, { "verdicts", Verdicts }, { "de", DisenchantNumbers }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
+    { "keep", Keep }, { "minimums", Minimums }, { "stock", Stock }, { "scan", Scan }, { "verdicts", Verdicts }, { "de", DisenchantNumbers }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
     { "header", HeaderMark },
     { "orders", OrdersLine },
     { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "ahpanel", AuctionPanel }, { "money", Money },
@@ -1135,7 +1171,7 @@ local function Join(dump)
 end
 
 --- The dump as one multi-line string. Never throws; section order is fixed:
---- client, player, zone, roles, keep, minimums, scan, verdicts, sections,
+--- client, player, zone, roles, keep, minimums, stock, scan, verdicts, sections,
 --- header, prices, mail, vendor, ahpanel, money, gold, goldgraph, frames,
 --- overrides, errors.
 function Debug.Build(arg)

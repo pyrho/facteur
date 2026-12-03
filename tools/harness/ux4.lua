@@ -28,6 +28,14 @@
 --       glyph then replaces ours, ours hides). Skin.Caret puts exactly TWO
 --       textures on a header, both turned, with no third mark, and the open and
 --       folded poses place the two arms on opposite sides of the apex.
+--  [13] QM-098: LOW STOCK. One pass (Judge.StockPass) feeds the notice above the
+--       footer, the shortfall column in Settings and /fac debug's `stock` line:
+--       1 item / 2 items, UNITS not items, exactly-enough is not low, Syndicator
+--       off is `unknown` (never 0 short), an unfloored item never appears, the
+--       notice is not a click target, clearing the floor removes the line.
+--  [14] QM-098: at 0.5 / 0.64 / 0.75 / 1.0 the strip fits its own text, sits on
+--       the footer's top edge, hint / list / bulk bar move up by exactly its
+--       height, the footer's children do not move, nothing low = today's edges.
 --
 -- Every check reads what a widget drew or what Judge stored after driving the
 -- real handler (OnEnterPressed, OnEscapePressed, OnClick, OnMouseUp).
@@ -159,8 +167,10 @@ local function person(name, bags)
 end
 local function plantSyndicator(rows, chars)
     override("Syndicator", { API = {
-        GetInventoryInfoByItemID = function()
-            return { characters = rows, guilds = {} }
+        -- QM-098: `rows` may be a function(itemID) -> rows, for a fixture whose
+        -- stock differs per item; a table answers every item alike (as before).
+        GetInventoryInfoByItemID = function(itemID)
+            return { characters = type(rows) == "function" and rows(itemID) or rows, guilds = {} }
         end,
         GetAllCharacters = function() return chars end,
         IsReady = function() return true end,
@@ -195,6 +205,21 @@ local function instrument()
             rawset(s, "__pts", pts)
         end
         w.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
+        -- QM-098: the hint line is a FontString and its bottom edge is read from
+        -- the anchors it was given, so strings record their points too; and the
+        -- mouse state is recorded, so a notice's EnableMouse(false) can be seen.
+        local cfs = w.CreateFontString
+        w.CreateFontString = function(self, ...)
+            local fs = cfs(self, ...)
+            fs.SetPoint = function(s, ...)
+                local pts = rawget(s, "__pts") or {}
+                pts[#pts + 1] = { ... }
+                rawset(s, "__pts", pts)
+            end
+            fs.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
+            return fs
+        end
+        w.EnableMouse = function(s, on) rawset(s, "__mouseOn", on and true or false) end
         return w
     end)
 end
@@ -252,6 +277,13 @@ local function openWindow(files, contents, opts)
     override("InCombatLockdown", function() return false end)
     override("GetCurrentKeyBoardFocus", function() return nil end)
     installBags(contents)
+    -- QM-098: the player's uiScale, planted before the load (Skin reads it once),
+    -- the way ctafit does: C_CVar.GetCVar, there is no bare GetCVar on 16001.
+    if opts.scale then
+        override("C_CVar", { GetCVar = function(name)
+            if name == "uiScale" then return tostring(opts.scale) end
+        end })
+    end
     if opts.synd then plantSyndicator(opts.synd.rows, opts.synd.chars) end
     if opts.eui then plantEui() end
     local ns = loadFresh(files)
@@ -347,6 +379,111 @@ end
 
 local ROLES = { bank = "Coppergate" }
 local BAGS = { [0] = { 2318, 2770, 2589, 7001 } }
+
+-- ------------------------------------------------------------ QM-098 fixture
+-- The account's stock of each item: the bank alt Thessaly holds `held[id]`, the
+-- three toons the floor is for (Amelia, Brinwen, Demetrius) hold nothing, the
+-- toon you are on is Nocturne. A floor of 20 therefore asks 3 x 20 = 60 of the
+-- account, and the bank alt's units are what it has on hand (Synd.Stock counts
+-- the bank alt; Synd.Short, the roster, does not).
+local STOCK_CHARS = { "Amelia-Test", "Brinwen-Test", "Demetrius-Test", "Nocturne-Test",
+    "Thessaly-Test" }
+local function stockWorld(files, held, opts)
+    opts = opts or {}
+    local ns = openWindow(files, BAGS, { roles = { bank = "Thessaly" }, scale = opts.scale,
+        synd = { chars = STOCK_CHARS, rows = function(id)
+            return { person("Brinwen", 0), person("Amelia", 0), person("Demetrius", 0),
+                person("Thessaly", held[id] or 0) }
+        end } })
+    for id, n in pairs(opts.floors or {}) do ns.Judge:SetMinimum(id, n) end
+    ns.Main.Refresh()
+    return ns
+end
+
+--- The settings row of this item name (the page redrawn from saved state first).
+local function floorRow(ns, name)
+    ns.Settings:Open()
+    for _, row in ipairs(settingsRows()) do
+        if rawget(row, "__shown") and text(row.name) == name then return row end
+    end
+end
+--- What the shortfall column shows on a row: its text when it is shown, else nil.
+local function shortOf(row)
+    if not row or not rawget(row.short, "__shown") then return nil end
+    local t = text(row.short)
+    return (t ~= nil and t ~= "") and t or nil
+end
+--- The lines the row's tooltip draws on hover.
+local function hoverTip(row)
+    local tips = {}
+    _G.GameTooltip.AddLine = function(_, line) tips[#tips + 1] = line end
+    row.__scripts.OnEnter(row)
+    _G.GameTooltip.AddLine = nil
+    return tips
+end
+
+-- Where a widget's edges sit, in UI units measured UP from the window's bottom
+-- edge, read from the anchors the stub recorded (`__pts`) and the heights the
+-- addon set -- nothing is re-derived from the addon's constants.
+local function ptsOf(w) return rawget(w, "__pts") or {} end
+local function edgeY(w, side, win)
+    if w == win then return side == "bottom" and 0 or rawget(win, "__h") end
+    local hgt = rawget(w, "__h")
+    if hgt == nil and rawget(w, "__kind") == "FontString" then hgt = w:GetHeight() end
+    local function anchored(prefix)
+        for _, p in ipairs(ptsOf(w)) do
+            if p[1]:sub(1, #prefix) == prefix and type(p[2]) == "table" then
+                local rel = p[3]:sub(1, 3) == "TOP" and "top" or "bottom"
+                return edgeY(p[2], rel, win) + (tonumber(p[5]) or 0)
+            end
+        end
+    end
+    if side == "bottom" then
+        local b = anchored("BOTTOM")
+        if b then return b end
+        local t = anchored("TOP")
+        return t and hgt and (t - hgt) or nil
+    end
+    local t = anchored("TOP")
+    if t then return t end
+    local b = anchored("BOTTOM")
+    return b and hgt and (b + hgt) or nil
+end
+
+--- Everything [14] reads off one built window.
+local function measure(ns)
+    local win = _G.FacteurFrame
+    local m = { ns = ns, win = win, strip = ns.Main.lowStrip, fs = ns.Main.lowText,
+        scroll = _G.FacteurScrollFrame, bulk = ns.Main.bulkBar }
+    m.footer = ptsOf(m.strip)[1] and ptsOf(m.strip)[1][2]
+    for _, k in ipairs(kids(win)) do
+        if rawget(k, "__kind") == "FontString" and has(rawget(k, "__text"), "Click a row to select") then
+            m.hint = k
+        end
+    end
+    m.fb, m.ft = edgeY(m.footer, "bottom", win), edgeY(m.footer, "top", win)
+    m.sb, m.st = edgeY(m.strip, "bottom", win), edgeY(m.strip, "top", win)
+    m.hintB, m.scrollB = edgeY(m.hint, "bottom", win), edgeY(m.scroll, "bottom", win)
+    m.bulkB, m.bulkT = edgeY(m.bulk, "bottom", win), edgeY(m.bulk, "top", win)
+    for _, k in ipairs(kids(m.footer)) do
+        if rawget(k, "__primary") then m.mail = k end
+        if rawget(k, "__qmGhost") then m.refresh = k end
+        if rawget(k, "__name") == "FacteurFooterNote" then m.note = k end
+    end
+    return m
+end
+--- One widget's anchors as a string, the relative frame named (the footer, a
+--- button, the window), so two windows can be compared point for point.
+local function pointSig(m, w)
+    local parts = {}
+    for _, p in ipairs(ptsOf(w)) do
+        local rel = (p[2] == m.footer and "footer") or (p[2] == m.mail and "mail")
+            or (p[2] == m.refresh and "refresh") or (p[2] == m.win and "window") or "?"
+        parts[#parts + 1] = table.concat({ tostring(p[1]), rel, tostring(p[3]), tostring(p[4]),
+            tostring(p[5]) }, ",")
+    end
+    return table.concat(parts, ";") .. "|h=" .. tostring(rawget(w, "__h"))
+end
 
 -- ---------------------------------------------------------------------- RUN
 local function run(files)
@@ -930,6 +1067,341 @@ local function run(files)
             local ok, err = pcall(btn.__scripts.OnClick, btn)
             return ok and _G.FacteurDebugMenu:IsShown() == false, err
         end)())
+    end
+
+    -- ================================================== 13 QM-098: low stock
+    -- "Inform the user that some 'keep in stock' items are in low stock." One
+    -- pass (Judge.StockPass) feeds three surfaces -- the notice above the
+    -- footer, the shortfall column in Settings, the /fac debug `stock` line --
+    -- and every check below reads the SAME fixture through all three.
+    do
+        local LOW1 = "LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 34 short"
+        local LOW2 = "LOW STOCK " .. DOT .. " 2 items " .. DOT .. " 42 short"
+        -- Light Leather: floor 20 x three short toons = demand 60; the bank
+        -- alt holds 26, so the account is 34 short.
+        local held = { [2318] = 26 }
+        local ns = stockWorld(files, held, { floors = { [2318] = 20 } })
+        local pass = ns.Judge.StockPass()
+        local win = ns.Main.LayoutInfo()
+        check("[13] 1: the window says " .. LOW1, win.lowStock == LOW1, tostring(win.lowStock))
+        check("[13] 1: ...and the strip draws that very sentence",
+            ns.Main.lowText:GetText() == LOW1 and ns.Main.lowStrip:IsShown() == true,
+            tostring(ns.Main.lowText:GetText()))
+        check("[13] 1: the pass answers missing == 34 (UNITS, one computation)",
+            pass.missing == 34 and pass.low == 1 and pass.unknown == 0 and pass.total == 1,
+            ("missing=%s low=%s unknown=%s total=%s"):format(tostring(pass.missing),
+                tostring(pass.low), tostring(pass.unknown), tostring(pass.total)))
+        local item = pass.byID[2318]
+        check("[13] 1: ...the item: floor 20, on hand 26, demand 60, missing 34",
+            item and item.floor == 20 and item.onHand == 26 and item.demand == 60
+            and item.missing == 34 and item.low == true,
+            item and ("%s/%s/%s/%s"):format(tostring(item.floor), tostring(item.onHand),
+                tostring(item.demand), tostring(item.missing)))
+        check("[13] 1: Judge.Stock(2318) is that same entry", ns.Judge.Stock(2318) == item)
+        check("[13] 1: the window hands its pass to the layout record (no second one)",
+            win.stock == pass)
+        local row = floorRow(ns, "Light Leather")
+        check("[13] 1: the settings row shows -34", shortOf(row) == "-34", tostring(shortOf(row)))
+        local tips = hoverTip(row)
+        check("[13] 1: ...and its tooltip says on hand 26 " .. DOT .. " everyone needs 60",
+            tips[2] == "on hand 26 " .. DOT .. " everyone needs 60", table.concat(tips, " / "))
+        local dump = ns.Debug.Build()
+        check("[13] 1: /fac debug says stock      : 1 low (2318 -34)",
+            has(dump, "\nstock      : 1 low (2318 -34)\n"), (dump:match("stock      : ([^\n]*)") or "?"))
+        check("[13] 1: ...right after the minimums line, before scan",
+            (dump:find("\nminimums   :", 1, true) or 0) < (dump:find("\nstock      :", 1, true) or 0)
+            and (dump:find("\nstock      :", 1, true) or 0) < (dump:find("\nscan       :", 1, true) or 1))
+
+        -- 2: a second item that is in NO bag (the floor is the point).
+        held[2592] = 52
+        ns.Judge:SetMinimum(2592, 20)
+        ns.Main.Refresh()
+        win = ns.Main.LayoutInfo()
+        check("[13] 2: two low items -> " .. LOW2, win.lowStock == LOW2, tostring(win.lowStock))
+        check("[13] 2: the 'items' count is the number of low ITEMS and the next number UNITS",
+            ns.Judge.StockPass().low == 2 and ns.Judge.StockPass().missing == 42,
+            ("low=%s missing=%s"):format(tostring(ns.Judge.StockPass().low),
+                tostring(ns.Judge.StockPass().missing)))
+        dump = ns.Debug.Build()
+        check("[13] 2: /fac debug says stock      : 2 low (2318 -34, 2592 -8)",
+            has(dump, "\nstock      : 2 low (2318 -34, 2592 -8)\n"),
+            (dump:match("stock      : ([^\n]*)") or "?"))
+        check("[13] 2: the second row shows -8 (item 2592 is in no bag)",
+            shortOf(floorRow(ns, "item 2592")) == "-8", tostring(shortOf(floorRow(ns, "item 2592"))))
+
+        -- 5: an item with NO floor never appears, whatever it holds in the bags
+        -- (Copper Ore is in the bags) or nowhere (5555).
+        local drawn = {}
+        for _, r in ipairs(settingsRows()) do
+            if rawget(r, "__shown") then drawn[#drawn + 1] = text(r.name) end
+        end
+        check("[13] 5: an unfloored item is in no pass entry, no row, no dump line",
+            ns.Judge.Stock(2770) == nil and ns.Judge.Stock(5555) == nil
+            and ns.Judge.StockPass().byID[2770] == nil and #ns.Judge.StockPass().items == 2
+            and not has(table.concat(drawn, "|"), "Copper Ore")
+            and not has(dump:match("stock      : ([^\n]*)") or "", "2770")
+            and not has(dump:match("stock      : ([^\n]*)") or "", "5555"),
+            table.concat(drawn, "|"))
+
+        -- 3: exactly enough is NOT low (onHand 60 against demand 60).
+        held[2318], held[2592] = 60, 60
+        ns.Main.Refresh()
+        win = ns.Main.LayoutInfo()
+        check("[13] 3: onHand exactly equal to demand -> no window line", win.lowStock == nil,
+            tostring(win.lowStock))
+        check("[13] 3: ...the strip is hidden and says nothing",
+            ns.Main.lowStrip:IsShown() == false and ns.Main.lowText:GetText() == "")
+        check("[13] 3: ...no settings column", shortOf(floorRow(ns, "Light Leather")) == nil
+            and shortOf(floorRow(ns, "item 2592")) == nil)
+        check("[13] 3: ...and the debug line says none low",
+            has(ns.Debug.Build(), "\nstock      : none low\n"),
+            (ns.Debug.Build():match("stock      : ([^\n]*)") or "?"))
+        check("[13] 3: ...the pass still KNOWS both items (fine is not unknown)",
+            ns.Judge.Stock(2318) ~= nil and ns.Judge.Stock(2318).low == false
+            and ns.Judge.StockPass().unknown == 0)
+
+        -- 4: Syndicator off. "Don't know" is `unknown`, never `0 short`.
+        held[2318], held[2592] = 10, 10
+        override("Syndicator", nil)
+        ns.Synd.Invalidate()
+        ns.Main.Refresh()
+        win = ns.Main.LayoutInfo()
+        check("[13] 4: Syndicator off -> no window line", win.lowStock == nil, tostring(win.lowStock))
+        check("[13] 4: ...no settings column", shortOf(floorRow(ns, "Light Leather")) == nil
+            and shortOf(floorRow(ns, "item 2592")) == nil)
+        dump = ns.Debug.Build()
+        -- (the stock LINE is what is read for "0 short": the verdict lines of the
+        -- dump legitimately say "N short of what's needed" for other reasons)
+        check("[13] 4: ...the dump says unknown, never 0 short",
+            has(dump, "\nstock      : unknown (syndicator off, 2 floored)\n")
+            and not has(dump:match("stock      : ([^\n]*)") or "", "0 short")
+            and not has(dump:match("stock      : ([^\n]*)") or "", " low"),
+            (dump:match("stock      : ([^\n]*)") or "?"))
+        local offPass = ns.Judge.StockPass()
+        check("[13] 4: ...the pass counts the two floors it could not answer",
+            offPass.unknown == 2 and offPass.total == 2 and offPass.low == 0
+            and offPass.why == "syndicator off" and ns.Judge.Stock(2318) == nil,
+            ("unknown=%s total=%s low=%s why=%s"):format(tostring(offPass.unknown),
+                tostring(offPass.total), tostring(offPass.low), tostring(offPass.why)))
+        tips = hoverTip(floorRow(ns, "Light Leather"))
+        check("[13] 4: ...and the row's tooltip says on hand unknown (syndicator off)",
+            tips[2] == "on hand unknown (syndicator off)", table.concat(tips, " / "))
+    end
+
+    do
+        -- 6: the notice is a notice, not a control.
+        local ns = stockWorld(files, { [2318] = 26 }, { floors = { [2318] = 20 } })
+        local strip, fs = ns.Main.lowStrip, ns.Main.lowText
+        local scripts = 0
+        for _ in pairs(strip.__scripts) do scripts = scripts + 1 end
+        for _ in pairs(fs.__scripts) do scripts = scripts + 1 end
+        check("[13] 6: the strip is shown and its mouse is OFF (EnableMouse(false))",
+            strip:IsShown() == true and rawget(strip, "__mouseOn") == false,
+            tostring(rawget(strip, "__mouseOn")))
+        check("[13] 6: ...no script of any kind on the strip or its text", scripts == 0, scripts)
+        check("[13] 6: ...and it is not a Button", rawget(strip, "__kind") == "Frame",
+            tostring(rawget(strip, "__kind")))
+
+        -- 7: clearing the floor (the Settings row's own Clear) removes the line.
+        local row = floorRow(ns, "Light Leather")
+        check("[13] 7: before the clear: the line and the column are there",
+            ns.Main.LayoutInfo().lowStock ~= nil and shortOf(row) == "-34")
+        row.clear.__scripts.OnClick(row.clear)
+        check("[13] 7: clearing the floor removes the window line",
+            ns.Main.LayoutInfo().lowStock == nil and ns.Main.lowStrip:IsShown() == false,
+            tostring(ns.Main.LayoutInfo().lowStock))
+        check("[13] 7: ...the column and the dump line follow it",
+            #settingsRows() >= 1 and shortOf(floorRow(ns, "Light Leather")) == nil
+            and has(ns.Debug.Build(), "\nstock      : none low\n"))
+        -- ...and the API path (not the settings button) does the same.
+        ns.Judge:SetMinimum(2318, 20)
+        ns.Main.Refresh()
+        check("[13] 7: a floor set again brings it back", ns.Main.LayoutInfo().lowStock ~= nil,
+            tostring(ns.Main.LayoutInfo().lowStock))
+        ns.Judge:ClearMinimum(2318)
+        ns.Main.Refresh()
+        check("[13] 7: Judge:ClearMinimum removes it again", ns.Main.LayoutInfo().lowStock == nil)
+
+        -- no Skin: the notice still builds and says the same thing.
+        local bare = without(files, "UI/Skin.lua")
+        local ns2 = stockWorld(bare, { [2318] = 26 }, { floors = { [2318] = 20 } })
+        check("[13] 8: without UI/Skin.lua the notice still says it (and ns.Ink answers warn)",
+            ns2.Skin == nil and ns2.Main.LayoutInfo().lowStock
+            == "LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 34 short"
+            and ns2.Ink("warn")[1] == 0.94, tostring(ns2.Main.LayoutInfo().lowStock))
+        check("[13] 8: ...with a real height from its own box (no skin: ceil(7/scale) + 2 + the pads)",
+            (rawget(ns2.Main.lowStrip, "__h") or 0) > 9, tostring(rawget(ns2.Main.lowStrip, "__h")))
+    end
+
+    -- ======================= 14 QM-098: the footer band fits its own line
+    -- At every scale the player might run: the strip is tall enough for its own
+    -- text, sits on the footer's top edge, and everything above the footer moves
+    -- up by EXACTLY its height -- read from the rects the widgets drew, against
+    -- the same window with nothing low (today's geometry), not from constants.
+    for _, scale in ipairs({ 0.5, 0.64, 0.75, 1.0 }) do
+        local tag = ("[14] scale %s"):format(scale)
+        local bareWin = measure(stockWorld(files, {}, { scale = scale }))            -- no floors at all
+        local fineWin = measure(stockWorld(files, { [2318] = 60 }, { scale = scale,   -- a floor, fully stocked
+            floors = { [2318] = 20 } }))
+        local m = measure(stockWorld(files, { [2318] = 26 }, { scale = scale, floors = { [2318] = 20 } }))
+        local px = m.fb                                  -- the footer's own inset from the window edge
+        local H = rawget(m.strip, "__h")
+        local skin = m.ns.Skin
+        local box = skin.TextBox(m.fs, skin.PX.meta)
+
+        check(tag .. ": the notice is up and says LOW STOCK",
+            m.strip:IsShown() == true and has(m.fs:GetText(), "LOW STOCK"), tostring(m.fs:GetText()))
+        check(tag .. ": the strip is at least as tall as its own text box (Skin.TextBox)",
+            H ~= nil and H >= box, ("h=%s box=%s"):format(tostring(H), tostring(box)))
+        check(tag .. ": its top sits above the footer's top edge, inside the window",
+            m.st ~= nil and m.st > m.ft and m.st <= rawget(m.win, "__h")
+            and math.abs(m.sb - m.ft) < 1e-9,
+            ("strip %s..%s footer top %s window %s"):format(tostring(m.sb), tostring(m.st),
+                tostring(m.ft), tostring(rawget(m.win, "__h"))))
+        check(tag .. ": the hint line and the list end at or above the strip's top",
+            m.hintB >= m.st - 1e-9 and m.scrollB >= m.st - 1e-9,
+            ("hint %s scroll %s strip top %s"):format(tostring(m.hintB), tostring(m.scrollB),
+                tostring(m.st)))
+        check(tag .. ": the bulk bar sits on the strip (the same one-pixel overlap it has with the footer)",
+            m.bulkB >= m.st - px - 1e-9 and m.bulkB <= m.st + 1e-9,
+            ("bulk bottom %s strip top %s inset %s"):format(tostring(m.bulkB), tostring(m.st),
+                tostring(px)))
+        check(tag .. ": hint, list and bulk bar each moved up by EXACTLY the strip's height",
+            math.abs(m.hintB - (bareWin.hintB + H)) < 1e-9
+            and math.abs(m.scrollB - (bareWin.scrollB + H)) < 1e-9
+            and math.abs(m.bulkB - (bareWin.bulkB + H)) < 1e-9,
+            ("hint %s/%s scroll %s/%s bulk %s/%s +%s"):format(tostring(m.hintB), tostring(bareWin.hintB),
+                tostring(m.scrollB), tostring(bareWin.scrollB), tostring(m.bulkB),
+                tostring(bareWin.bulkB), tostring(H)))
+        check(tag .. ": the footer keeps its height and its edges",
+            rawget(m.footer, "__h") == rawget(bareWin.footer, "__h")
+            and m.fb == bareWin.fb and m.ft == bareWin.ft,
+            ("%s/%s"):format(tostring(rawget(m.footer, "__h")), tostring(rawget(bareWin.footer, "__h"))))
+        check(tag .. ": the note and both buttons are exactly where they were (every point, every height)",
+            m.note and m.mail and m.refresh and bareWin.note
+            and pointSig(m, m.note) == pointSig(bareWin, bareWin.note)
+            and pointSig(m, m.mail) == pointSig(bareWin, bareWin.mail)
+            and pointSig(m, m.refresh) == pointSig(bareWin, bareWin.refresh),
+            m.note and (pointSig(m, m.note) .. " vs " .. pointSig(bareWin, bareWin.note)))
+        local function inside(w)
+            local hgt = rawget(w, "__h")
+            if hgt == nil then hgt = w:GetHeight() end
+            local mid = (m.fb + m.ft) / 2           -- these are anchored LEFT/RIGHT, centred on the footer
+            return mid - hgt / 2 >= m.fb - 1e-9 and mid + hgt / 2 <= m.ft + 1e-9
+        end
+        check(tag .. ": ...and all three sit inside the footer's own rect",
+            m.note and m.mail and m.refresh and inside(m.note) and inside(m.mail) and inside(m.refresh))
+        check(tag .. ": the note keeps its two anchors (the ghost at 12, the footer at -16)",
+            m.note and #ptsOf(m.note) == 2
+            and ptsOf(m.note)[1][1] == "LEFT" and ptsOf(m.note)[1][2] == m.refresh
+            and ptsOf(m.note)[1][4] == 12
+            and ptsOf(m.note)[2][1] == "RIGHT" and ptsOf(m.note)[2][2] == m.footer
+            and ptsOf(m.note)[2][4] == -16)
+        local _, size = m.fs:GetFont()
+        local phys = (tonumber(size) or 0) * scale
+        check(tag .. ": the notice's stated size x uiScale is a WHOLE number of pixels",
+            size ~= nil and math.abs(phys - math.floor(phys + 0.5)) < 1e-6,
+            ("size=%s x %s = %s"):format(tostring(size), tostring(scale), tostring(phys)))
+
+        -- ...with the list's selection bar up as well: the bar owns the next
+        -- band above the strip, and the hint and the list sit above THAT.
+        local win = m.win
+        win.SetPropagateKeyboardInput = function() end
+        override("IsControlKeyDown", function() return true end)
+        win.__scripts.OnKeyDown(win, "A")
+        local sel = measure(m.ns)
+        check(tag .. ": with rows selected the bulk bar is up, on the strip, and the hint and list sit above it",
+            sel.bulk:IsShown() == true and math.abs(sel.bulkB - m.bulkB) < 1e-9
+            and sel.hintB >= sel.bulkT - 1e-9 and sel.scrollB >= sel.bulkT - 1e-9,
+            ("bar %s..%s hint %s scroll %s"):format(tostring(sel.bulkB), tostring(sel.bulkT),
+                tostring(sel.hintB), tostring(sel.scrollB)))
+
+        -- Nothing low: the strip is gone and today's geometry is back, exactly.
+        check(tag .. ": nothing low (a floor that is fully stocked): the strip is hidden",
+            fineWin.strip:IsShown() == false and fineWin.fs:GetText() == "")
+        check(tag .. ": ...and the footer, hint, list and bulk bar are back at today's edges",
+            fineWin.ft == bareWin.ft and fineWin.hintB == bareWin.hintB
+            and fineWin.scrollB == bareWin.scrollB and fineWin.bulkB == bareWin.bulkB,
+            ("%s/%s %s/%s %s/%s"):format(tostring(fineWin.hintB), tostring(bareWin.hintB),
+                tostring(fineWin.scrollB), tostring(bareWin.scrollB),
+                tostring(fineWin.bulkB), tostring(bareWin.bulkB)))
+    end
+
+    -- ================ 15 QM-098: what the stock numbers are MADE of
+    -- [13]/[14] hold every short toon at ZERO and keep every unit in `bags`, so
+    -- they cannot tell "demand = the sum of the SHORTFALLS" from "demand = the
+    -- sum of the FLOORS", nor a Synd.Stock that forgets `bank` or `mail`. The
+    -- expected numbers here are written out by hand and never derived from the
+    -- addon.
+    do
+        local function rowsWorld(rowsFn)
+            local ns = openWindow(files, BAGS, { roles = { bank = "Thessaly" },
+                synd = { chars = STOCK_CHARS, rows = rowsFn } })
+            ns.Judge:SetMinimum(2318, 20)
+            ns.Main.Refresh()
+            return ns
+        end
+        --- A Syndicator character row with every counted place spelled out.
+        local function holds(name, bags, bank, mail)
+            return { character = name, realmNormalized = "Test", className = "PALADIN",
+                race = "Human", sex = 2, bags = bags, bank = bank, mail = mail,
+                equipped = 0, auctions = 0, void = 0 }
+        end
+
+        -- A: a short toon already holds some. Floor 20: Brinwen holds 13 (needs
+        -- 7), Amelia 0 (20), Demetrius 0 (20) -> demand 7 + 20 + 20 = 47. The
+        -- account holds 13 (Brinwen) + 4 (Thessaly) = 17 -- Brinwen's 13 is a
+        -- unit on hand like any other -- so it is 30 short. (Summing the FLOOR
+        -- instead of the shortfall would say 60 - 17 = 43.)
+        local ns = rowsWorld(function()
+            return { holds("Brinwen", 13, 0, 0), holds("Amelia", 0, 0, 0),
+                holds("Demetrius", 0, 0, 0), holds("Thessaly", 4, 0, 0) }
+        end)
+        local pass = ns.Judge.StockPass()
+        local item = pass.items[1]
+        check("[15] A: partially held: demand is the sum of SHORTFALLS (47), not of floors (60)",
+            item ~= nil and item.demand == 47, item and tostring(item.demand))
+        check("[15] A: ...on hand 17 (every record counts), missing 30 (and not 43)",
+            item ~= nil and item.onHand == 17 and item.missing == 30 and item.low == true
+            and pass.missing == 30 and pass.low == 1,
+            item and ("onHand=%s missing=%s pass.missing=%s"):format(tostring(item.onHand),
+                tostring(item.missing), tostring(pass.missing)))
+        check("[15] A: the window says LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 30 short",
+            ns.Main.LayoutInfo().lowStock == "LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 30 short",
+            tostring(ns.Main.LayoutInfo().lowStock))
+        local row = floorRow(ns, "Light Leather")
+        check("[15] A: the settings row shows -30", shortOf(row) == "-30", tostring(shortOf(row)))
+        local tips = hoverTip(row)
+        check("[15] A: ...its tooltip says on hand 17 " .. DOT .. " everyone needs 47",
+            tips[2] == "on hand 17 " .. DOT .. " everyone needs 47", table.concat(tips, " / "))
+        check("[15] A: /fac debug says stock      : 1 low (2318 -30)",
+            has(ns.Debug.Build(), "\nstock      : 1 low (2318 -30)\n"),
+            (ns.Debug.Build():match("stock      : ([^\n]*)") or "?"))
+
+        -- B: the bank alt's units are in the bank, and mail on the way counts.
+        -- Thessaly holds 26 in the BANK (bags 0), the toon you are on has 8 in
+        -- MAIL (it is not on the short roster, so demand stays 3 x 20 = 60):
+        -- on hand 26 + 8 = 34, 26 short.
+        ns = rowsWorld(function()
+            return { holds("Brinwen", 0, 0, 0), holds("Amelia", 0, 0, 0),
+                holds("Demetrius", 0, 0, 0), holds("Thessaly", 0, 26, 0),
+                holds("Nocturne", 0, 0, 8) }
+        end)
+        pass = ns.Judge.StockPass()
+        item = pass.byID[2318]
+        check("[15] B: units in the bank and in mail are on hand (26 + 8 = 34)",
+            item ~= nil and item.onHand == 34, item and tostring(item.onHand))
+        check("[15] B: ...against a demand of 60: missing 26",
+            item ~= nil and item.demand == 60 and item.missing == 26 and pass.missing == 26,
+            item and ("demand=%s missing=%s"):format(tostring(item.demand), tostring(item.missing)))
+        check("[15] B: the window says LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 26 short",
+            ns.Main.LayoutInfo().lowStock == "LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 26 short",
+            tostring(ns.Main.LayoutInfo().lowStock))
+        row = floorRow(ns, "Light Leather")
+        check("[15] B: the settings row shows -26", shortOf(row) == "-26", tostring(shortOf(row)))
+        check("[15] B: /fac debug says stock      : 1 low (2318 -26)",
+            has(ns.Debug.Build(), "\nstock      : 1 low (2318 -26)\n"),
+            (ns.Debug.Build():match("stock      : ([^\n]*)") or "?"))
     end
 
     out((("\n%d passed, %d failure(s)"):format(passes, failures)))

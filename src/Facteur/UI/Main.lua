@@ -1626,15 +1626,26 @@ function Main.ClearSelection()
     if SyncSelectionUI then SyncSelectionUI() end
 end
 
+--- QM-098: where everything that sits ABOVE the footer starts, measured up from
+--- the window's bottom edge: the footer's height plus the LOW STOCK strip's
+--- (`Main.lowH`, 0 while the strip is hidden). The hint line, the list, the bulk
+--- bar and every build-time anchor ask this ONE function, so they can never
+--- disagree about how tall the footer band currently is. Hangs off Main: the
+--- chunk is at the 200-locals edge.
+function Main.Lift()
+    return FOOT_H + (tonumber(Main.lowH) or 0)
+end
+
 local function ApplyBottomAnchors(bulkShown)
     if not (frame and scroll and hintFS) then return end
     local extra = bulkShown and BULK_H or 0
+    local lift = Main.Lift()
     hintFS:ClearAllPoints()
-    hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 16, FOOT_H + extra + 9)
-    hintFS:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, FOOT_H + extra + 9)
+    hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 16, lift + extra + 9)
+    hintFS:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, lift + extra + 9)
     scroll:ClearAllPoints()
     scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -LIST_TOP)
-    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, FOOT_H + extra + 26)
+    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, lift + extra + 26)
     if scroll.UpdateScrollChildRect then scroll:UpdateScrollChildRect() end
     if scroll.GetVerticalScrollRange then
         local range = tonumber(scroll:GetVerticalScrollRange()) or 0
@@ -1642,6 +1653,80 @@ local function ApplyBottomAnchors(bulkShown)
             scroll:SetVerticalScroll(range)
         end
     end
+end
+
+--- QM-098: the bulk bar's two anchors, from Main.Lift(). It used to sit at a
+--- constant FOOT_H; with the LOW STOCK strip between it and the footer its
+--- bottom edge moves with the strip, so it is re-anchored here (build time and
+--- every time the strip's height changes).
+function Main.AnchorBulk()
+    if not (frame and bulkBar) then return end
+    local px = Pixel(frame)
+    bulkBar:ClearAllPoints()
+    bulkBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", px, Main.Lift())
+    bulkBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -px, Main.Lift())
+end
+
+--- QM-098: the notice's sentence, built ONCE from the stock pass, here and
+--- nowhere else: "LOW STOCK . 2 items . 42 short". `pass.low` is the number of
+--- ITEMS that are low, `pass.missing` the UNITS they are short by. nil when
+--- nothing is low (or there is no pass): no text, no strip.
+function Main.LowStockText(pass)
+    local low = type(pass) == "table" and tonumber(pass.low) or 0
+    if low < 1 then return nil end
+    return ("LOW STOCK %s %d %s %s %d short"):format(DOT, low,
+        low == 1 and "item" or "items", DOT, tonumber(pass.missing) or 0)
+end
+
+--- QM-098: the strip's height from its own content -- a pad of four physical
+--- pixels, the meta-size line box (Skin.TextBox, the helper the rest of the
+--- window sizes boxes with: it adds the outline's pixel a side for an outlined
+--- face and rounds the line up to a whole UI unit), a pad. Never a literal, and
+--- asked again on every Render, because a UI scale change rewrites the string's
+--- size. Without UI/Skin.lua: the 7 px line at the live scale, plus the 2.
+function Main.LowStockHeight(fs)
+    local skin = ns.Skin
+    local role = type(skin) == "table" and type(skin.PX) == "table" and tonumber(skin.PX.meta) or nil
+    local box
+    if type(skin) == "table" and type(skin.TextBox) == "function" then
+        local ok, n = pcall(skin.TextBox, fs, role or 7)
+        box = ok and tonumber(n) or nil
+    end
+    box = box or (math.ceil(7 / Main.Scale()) + 2)
+    local pad = Main.PhysPx(4)
+    return pad + box + pad
+end
+
+--- QM-098: draw (or hide) the LOW STOCK strip for the pass Judge answers NOW,
+--- and move everything above the footer by the strip's height. Returns the text
+--- shown (or nil) and the pass, so Render can put both on its layout record. The
+--- strip is a notice: no mouse, no scripts. Judge missing, or its pass throwing,
+--- disables this one line and nothing else.
+function Main.SyncLowStock()
+    local strip, fs = Main.lowStrip, Main.lowText
+    if not (frame and strip and fs) then return nil, nil end
+    local pass
+    if Judge and type(Judge.StockPass) == "function" then
+        local ok, got = pcall(Judge.StockPass)
+        if ok and type(got) == "table" then pass = got end
+    end
+    local text = Main.LowStockText(pass)
+    local h = 0
+    if text then
+        fs:SetText(text)
+        h = Main.LowStockHeight(fs)
+        strip:SetHeight(h)
+        strip:Show()
+    else
+        fs:SetText("")
+        strip:Hide()
+    end
+    if h ~= (tonumber(Main.lowH) or 0) then
+        Main.lowH = h
+        Main.AnchorBulk()
+        ApplyBottomAnchors(bulkBar and bulkBar:IsShown() and true or false)
+    end
+    return text, pass
 end
 
 local function SyncBulkButtons()
@@ -2685,6 +2770,11 @@ Render = function()
     -- exactly what the footer says.
     info.footNote = mailButton and rawget(mailButton, "note") and mailButton.note:GetText() or nil
     info.mailEnabled = mailButton and mailButton:IsEnabled() and true or false
+    -- QM-098: the LOW STOCK notice above the footer, drawn from the pass Judge
+    -- answers now. `lowStock` is the sentence on screen (nil = no strip) and
+    -- `stock` the pass behind it, so /fac debug and a suite read the window's
+    -- own answer without walking frames.
+    info.lowStock, info.stock = Main.SyncLowStock()
     -- QM-018: headers are pooled, so the drop outline has to be re-asked for on
     -- every draw (a header redrawn while an item was on the cursor keeps it).
     Main.SyncDropTargets()
@@ -2754,7 +2844,9 @@ Main.Refresh = Refresh
 
 --- What the last Render drew: { sections = { {key, verdict, label, to, count,
 --- collapsed, mixedAuction} }, rowsShown, matched, filter, muted, summary, empty,
---- mailButton, footNote, mailEnabled }. nil until the window has drawn once.
+--- mailButton, footNote, mailEnabled, lowStock, stock }. nil until the window has
+--- drawn once. QM-098: `lowStock` is the LOW STOCK sentence the strip shows (nil
+--- when it is hidden), `stock` the Judge.StockPass table it was built from.
 --- QM-091: `mixedAuction` is the count of those rows whose OWN verdict is
 --- "auction" -- on a regular toon the Mail section the bank-alt rule feeds
 --- carries them, and /fac debug proves they stayed auction rows.
@@ -3238,8 +3330,8 @@ function Main.BuildHeader()
     if ns.Skin then ns.Skin.VersionChip(frame, close) end
 
     hintFS = Main.Px(ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
-    hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 16, FOOT_H + 9)
-    hintFS:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, FOOT_H + 9)
+    hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 16, Main.Lift() + 9)
+    hintFS:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, Main.Lift() + 9)
     hintFS:SetJustifyH("LEFT")
     hintFS:SetWordWrap(false)
     hintFS:SetText("Click a row to select " .. DOT .. " shift = range " .. DOT .. " drag onto a group to move")
@@ -3347,7 +3439,7 @@ end
 function Main.BuildList()
     scroll = CreateFrame("ScrollFrame", "FacteurScrollFrame", frame, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -LIST_TOP)
-    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, FOOT_H + 26)
+    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, Main.Lift() + 26)
     scroll:EnableMouseWheel(true)
     scroll:SetScript("OnMouseWheel", function(self, delta)
         local current = self:GetVerticalScroll() or 0
@@ -3379,8 +3471,8 @@ end
 function Main.BuildBulkBar(px)
     -- Bulk action bar: appears above the footer buttons when >= 1 item is selected.
     bulkBar = CreateFrame("Frame", "FacteurBulkBar", frame)
-    bulkBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", px, FOOT_H)
-    bulkBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -px, FOOT_H)
+    bulkBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", px, Main.Lift())
+    bulkBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -px, Main.Lift())
     bulkBar:SetHeight(BULK_H)
 
     local bulkBg = Solid(bulkBar, "BACKGROUND", -5, C.panel)
@@ -3633,6 +3725,39 @@ function Main.BuildFooter(px)
     ns.PaintText(note, C.textMuted)
     note:SetText("")
     rawset(mailButton, "note", note)
+
+    Main.BuildLowStrip(footer, px)
+end
+
+--- QM-098: the LOW STOCK notice. Its own frame on the footer's TOP edge, in the
+--- footer's colour with its own 1px top divider, so the player sees ONE taller
+--- band while the footer keeps its height and its children exactly where they
+--- were (a suite pins the note's two anchors and the buttons). Height is set by
+--- Main.SyncLowStock from the text it holds; hidden until there is something to
+--- say. It is a notice, not a control: no mouse, no scripts.
+function Main.BuildLowStrip(footer, px)
+    local strip = CreateFrame("Frame", nil, frame)
+    strip:SetPoint("BOTTOMLEFT", footer, "TOPLEFT", 0, 0)
+    strip:SetPoint("BOTTOMRIGHT", footer, "TOPRIGHT", 0, 0)
+    strip:SetHeight(1)
+    if strip.EnableMouse then strip:EnableMouse(false) end
+
+    local bg = Solid(strip, "BACKGROUND", -5, C.footer)
+    bg:SetAllPoints(strip)
+    local div = Solid(strip, "BORDER", 6, C.border)
+    div:SetPoint("TOPLEFT", strip, "TOPLEFT", 0, 0)
+    div:SetPoint("TOPRIGHT", strip, "TOPRIGHT", 0, 0)
+    div:SetHeight(px)
+
+    local fs = Main.Px(ns.FontString(strip, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
+    fs:SetPoint("LEFT", strip, "LEFT", 16, 0)
+    fs:SetPoint("RIGHT", strip, "RIGHT", -16, 0)
+    fs:SetJustifyH("LEFT")
+    fs:SetWordWrap(false)
+    ns.PaintText(fs, ns.Ink("warn"))
+    fs:SetText("")
+    strip:Hide()
+    Main.lowStrip, Main.lowText = strip, fs
 end
 
 -- /fac test : run the addon against the live game and report PASS/FAIL to

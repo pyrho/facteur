@@ -298,6 +298,9 @@ local PLAIN_INK = {
     text      = { 0.95, 0.95, 0.97, 1 },
     textDim   = { 0.70, 0.70, 0.70, 1 },
     textMuted = { 0.55, 0.55, 0.55, 1 },
+    -- QM-098: the amber of "LOW STOCK" and the settings shortfall column. NOT a
+    -- Skin token (Skin.NAMES is pinned); a theme that publishes Skin.T.warn wins.
+    warn      = { 0.94, 0.72, 0.25, 1 },
 }
 
 --- A text token table by name ("text", "textDim", "textMuted"): the live skin

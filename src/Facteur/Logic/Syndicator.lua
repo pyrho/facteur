@@ -104,6 +104,38 @@ function Synd.Held(toon, itemID)
     return HeldFrom(info, toon)
 end
 
+--- QM-098: what the WHOLE account holds of itemID, in units: bags + bank + mail
+--- summed over EVERY character record Syndicator answers with -> { onHand, names }
+--- (`names` = how many records carried a number). The bank alt and the toon you
+--- are on are INCLUDED, on purpose: this is the opposite policy to SkipName /
+--- Synd.Short (QM-096), because there the question is "who should RECEIVE stock"
+--- (the bank alt is the sink, you keep your own floor) and here it is "how much
+--- stock exists" -- for stock the bank alt is the biggest part of the inventory.
+--- nil when Syndicator cannot answer (absent, threw, or the answer is not a
+--- table): "don't know" is never `{ onHand = 0 }`, the caller must be able to
+--- tell it from "the account holds none". An answer with an empty `characters`
+--- list IS an answer: nobody holds it.
+function Synd.Stock(itemID)
+    itemID = tonumber(itemID)
+    if not Probe() or not itemID then return nil end
+    local ok, called, info = ns.Silent(ns.PCall,
+        "Syndicator.API.GetInventoryInfoByItemID", itemID, false, false)
+    if not ok or not called or type(info) ~= "table" or type(info.characters) ~= "table" then
+        return nil
+    end
+    local onHand, names = 0, 0
+    for _, held in ipairs(info.characters) do
+        if type(held) == "table" then
+            local bags, bank, mail = tonumber(held.bags), tonumber(held.bank), tonumber(held.mail)
+            if bags or bank or mail then
+                names = names + 1
+                onHand = onHand + (bags or 0) + (bank or 0) + (mail or 0)
+            end
+        end
+    end
+    return { onHand = onHand, names = names }
+end
+
 --- The characters Facteur knows about, as plain names. Syndicator's own
 --- character list first (GetAllCharacters() returns "Name-NormalizedRealm"
 --- strings -- client proof: Syndicator's API/Main.lua:51), then the names the
