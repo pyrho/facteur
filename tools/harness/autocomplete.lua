@@ -80,8 +80,9 @@ local function run(files)
             roleBoxes[#roleBoxes + 1] = n
         end
     end
-    check("QM-031: exactly one role box on the page (the bank alt)",
-        #roleBoxes == 1 and roleBoxes[1] == "FacteurRole_bank",
+    check("QM-092: two role boxes on the page (the bank alt, the enchanter)",
+        #roleBoxes == 2 and roleBoxes[1] == "FacteurRole_bank"
+        and roleBoxes[2] == "FacteurRole_enchanter",
         table.concat(roleBoxes, ","))
     check("QM-031: no profession box exists",
         _G["FacteurRole_tailoring"] == nil and _G["FacteurRole_blacksmithing"] == nil

@@ -35,6 +35,7 @@ local MAX_PREV_ERRORS = 4
 local MAX_MISSING_SHOWN = 8
 local MAX_MINIMUMS = 6
 local MAX_SHORT = 4
+local MAX_DE_ITEMS = 8
 
 -- ------------------------------------------------------------------ helpers
 
@@ -166,6 +167,7 @@ end
 -- line has one cell and no (professions=...) column.
 local ROLE_ORDER = {
     { "bank", "bank" },
+    { "enchanter", "enchanter" },   -- QM-092: the disenchant mail target
 }
 
 local function Client()
@@ -309,7 +311,44 @@ local function Scan(ctx)
         #ctx.rows, unclassified, unknown, age and ("  age=" .. Age(age)) or "") }
 end
 
-local VERDICT_ORDER = { "keep", "mail", "auction", "vendor", "look" }
+local VERDICT_ORDER = { "keep", "disenchant", "mail", "auction", "vendor", "look" }
+
+--- QM-092: the disenchant numbers behind the last scan, one line per item: the
+--- estimate, the source that answered, the item's AH net and vendor price and
+--- who disenchants. READ-ONLY: it walks the table Judge filled during the
+--- verdict pass (Judge.deInfo) and asks neither Auctionator nor the tooltip
+--- probe, so reading the dump cannot move the numbers it prints.
+local function DisenchantNumbers(ctx)
+    local judge = ns.Judge
+    local record = type(judge) == "table" and judge.deInfo or nil
+    local name
+    if ns.Alts and type(ns.Alts.Enchanter) == "function" then
+        local ok, got = pcall(ns.Alts.Enchanter, ns.Alts)
+        name = ok and type(got) == "string" and got ~= "" and got or nil
+    end
+    local who = T(name, 60)
+    if type(record) ~= "table" then
+        return { ("enchanter=%s de_src=- (no record)"):format(who) }, "enchanter=" .. who
+    end
+    local ids, n = {}, 0
+    for id in pairs(record) do ids[#ids + 1] = id; n = n + 1 end
+    table.sort(ids)
+    local lines = {}
+    if n == 0 then lines[1] = ("enchanter=%s items=0"):format(who) end
+    for i = 1, math.min(#ids, MAX_DE_ITEMS) do
+        local r = type(record[ids[i]]) == "table" and record[ids[i]] or {}
+        -- The card's shape, in its order: the estimate, the source that
+        -- answered, the AH net, the vendor price, who disenchants -- then the
+        -- item id, so a paste of two rows can still be told apart. The first
+        -- line carries the `de` label; the rest line up under it.
+        lines[#lines + 1] = ("%s de_src=%s ah=%s vendor=%s enchanter=%s item=%s"):format(
+            T(r.copper), T(r.source, 20), T(r.ah), T(r.vendor), who, T(ids[i]))
+    end
+    if n > MAX_DE_ITEMS then
+        lines[#lines + 1] = ("... %d more item(s)"):format(n - MAX_DE_ITEMS)
+    end
+    return lines, ("enchanter=%s items=%d"):format(who, n)
+end
 
 local function Verdicts(ctx)
     if not ctx.rows then
@@ -950,7 +989,7 @@ end
 
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
-    { "keep", Keep }, { "minimums", Minimums }, { "scan", Scan }, { "verdicts", Verdicts }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
+    { "keep", Keep }, { "minimums", Minimums }, { "scan", Scan }, { "verdicts", Verdicts }, { "de", DisenchantNumbers }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
     { "header", HeaderMark },
     { "orders", OrdersLine },
     { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "money", Money },

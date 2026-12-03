@@ -1,8 +1,8 @@
 -- Logic/Alts.lua
--- Who each toon is. QM-031: the only role left is the bank alt -- the
--- profession boxes (tailor / leatherworker / blacksmith / cook / alchemist /
--- enchanter) and everything that filled them are gone, because materials sell
--- on the AH (QM-023). Saved account wide. Every decision reads this once.
+-- Who each toon is. QM-031 cut the roles to the bank alt; QM-092 adds ONE back:
+-- the enchanter (the `disenchant` verdict's mail target). The old profession
+-- boxes (tailor / leatherworker / ...) stay gone -- materials sell on the AH
+-- (QM-023). Saved account wide. Every decision reads this once.
 --
 -- Saved variables (never renamed), under FacteurDB:
 --   roles = { [roleKey] = "Full Name" }   the toon that fills each role
@@ -77,6 +77,19 @@ end
 --- The bank alt's name, or nil.
 function Alts:Bank()
     return self:Toon("bank")
+end
+
+--- QM-092: the toon who disenchants. Account wide, like the bank alt: the
+--- `disenchant` verdict mails an unbound item here when it is not the toon
+--- playing. nil when nobody is set (then the DE number stays a row hint).
+function Alts:Enchanter()
+    return self:Toon("enchanter")
+end
+
+--- QM-092: am I the enchanter? Same rule as the bank alt -- ns.SameToon, so
+--- "Brinwen" and "Brinwen Stonecursed" are one toon.
+function Alts:IsEnchanter()
+    return self:IsMe("enchanter")
 end
 
 ns.Alts = Alts

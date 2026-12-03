@@ -96,9 +96,11 @@ MUTANTS = [
      os.path.join("UI", "Settings.lua"),
      "        RoleBox(role, role.label, y)\n        y = y + ROW_STEP\n    end\n",
      "        RoleBox(role, role.label, y)\n        y = y + ROW_STEP\n    end\n"
-     "    RoleBox({ key = \"tailoring\", label = \"Tailoring\" }, \"Tailoring\", y)   -- MUTANT\n",
-     "QM-031: exactly one role box on the page",
-     "a second (profession) role box on the page"),
+     "    RoleBox({ key = \"tailoring\", label = \"Tailoring\" }, \"Tailoring\", y)   -- MUTANT\n"
+     "    -- QM-092 re-aim: the expected FAIL is the two-box pin now; a third\n"
+     "    -- (profession) box breaks it exactly as it broke QM-031's one-box pin.\n",
+     "QM-092: two role boxes on the page",
+     "a third (profession) role box on the page"),
     ("C login-filler-back", "harness.lua",
      os.path.join("Core", "Core.lua"),
      "--- QM-030: the one close-button factory",

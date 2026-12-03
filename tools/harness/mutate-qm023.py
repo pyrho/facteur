@@ -32,20 +32,14 @@ J = "Logic/Judge.lua"
 #       reagents always go to the AH and QM-087 removed the last `look` fallback for
 #       an unquoted reagent (notes/thinking/QM-079.md). goldfoot.lua and pricesgate.lua
 #       assert the new rule, pinned by mutate-qm087.py M1/M2.
+#   A3  -- "a DE number above the vendor/AH mails the item to the enchanter again"
+#       anchored on the hint-only block `if disenchant and disenchant > math.max(...)`.
+#       QM-092 turned that block into the shipped `disenchant` route (gated on the
+#       `enchanter` role), so the anchor is gone by design and the old mutant would
+#       now re-test a behaviour the addon is supposed to have. Superseded by
+#       mutate-qm092.py MB (route without an enchanter) and MA (a bound item routed
+#       to another toon -- the mail a mailbox cannot make).
 M = [
-
- ("A3", "a DE number above the vendor/AH mails the item to the enchanter again", J,
-  "        if disenchant and disenchant > math.max(vendor, ahNet or 0) then\n"
-  "            hint = (\"DE ~%s\"):format(Money(disenchant))\n"
-  "        end\n",
-  "        if disenchant and disenchant > math.max(vendor, ahNet or 0) then\n"
-  "            local enchanter = ns.Alts:Toon(\"enchanting\")\n"
-  "            if enchanter and not IsMe(enchanter) then\n"
-  "                return \"mail\", (\"DE ~%s\"):format(Money(disenchant)), enchanter\n"
-  "            end\n"
-  "            hint = (\"DE ~%s\"):format(Money(disenchant))\n"
-  "        end\n",
-  ["qm016"]),
 
  ("A4", "a bound item is kept for disenchanting when the enchanter is this toon", J,
   "            if vendor > 0 then\n"

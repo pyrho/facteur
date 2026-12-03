@@ -653,10 +653,16 @@ end
 function Judge.DeliveryTo(row)
     if type(row) ~= "table" then return nil end
     local verdict = row.verdict
-    if verdict ~= "mail" and verdict ~= "auction" then return nil end
+    if verdict ~= "mail" and verdict ~= "auction" and verdict ~= "disenchant" then return nil end
     local to = row.to
     if type(to) ~= "string" or to == "" then return nil end
     if IsMe(to) then return nil end        -- defence in depth: never self-mail
+    -- QM-092: the mailbox refuses a soulbound item, so a `disenchant` row can
+    -- only ride it for an unbound stack. A bound row that somehow carries a
+    -- destination (a hand-set override) is never delivered.
+    if verdict == "disenchant" and type(row.entry) == "table" and row.entry.bound then
+        return nil
+    end
     return to
 end
 
@@ -748,18 +754,71 @@ function Judge.RefusalText(why, net, vendor)
     return nil
 end
 
---- QM-023: no Enchanter() any more -- the enchanting role is not a mail
---- destination, so the verdict never asks who fills it.
+--- QM-023 removed the enchanter route with the profession roles; QM-092 brings
+--- back exactly ONE role and a route: the DE number stops being hint-only when
+--- an enchanter is set (see DEEstimate / EnchanterRoute below).
 
---- What Disenchant Buddy says the stack is worth disenchanted, or nil when it
---- has no answer (absent addon, no price data, bracket still probing). Read
---- only: Logic/Disenchant.lua never touches the addon's tables.
-local function DEValue(entry)
+--- QM-092: the numbers behind each item's disenchant estimate, per item id,
+--- filled during a pass and cleared at its start. /fac debug walks THIS table
+--- instead of asking again, so the dump cannot move the numbers it prints.
+local deInfo = {}
+Judge.deInfo = deInfo
+
+--- QM-092: what the stack is worth disenchanted, and WHICH source answered.
+--- Auctionator's own estimate first (its Enchant source loads on this client);
+--- Disenchant Buddy's tooltip probe only when Auctionator has no answer.
+--- nil when neither does. Both readers live in Logic/Disenchant.lua and touch
+--- no other addon's tables.
+local function DEEstimate(entry)
     local de = ns.DE
-    if type(de) ~= "table" or type(de.Value) ~= "function" then return nil end
-    local ok, copper = pcall(de.Value, entry)
-    if not ok then return nil end
-    return tonumber(copper)
+    if type(de) ~= "table" then return nil, nil end
+    if type(de.AuctionatorValue) == "function" then
+        local ok, copper = pcall(de.AuctionatorValue, entry)
+        copper = ok and tonumber(copper) or nil
+        if copper and copper > 0 then return copper, "Auctionator" end
+    end
+    if type(de.Value) == "function" then
+        local ok, copper = pcall(de.Value, entry)
+        copper = ok and tonumber(copper) or nil
+        if copper and copper > 0 then return copper, "probe" end
+    end
+    return nil, nil
+end
+
+--- QM-092: remember one item's estimate for /fac debug (read-only afterwards).
+local function RecordDE(entry, copper, source, ah, vendor)
+    local id = type(entry) == "table" and tonumber(entry.itemID) or nil
+    if not id then return end
+    deInfo[id] = { copper = tonumber(copper), source = source,
+        ah = tonumber(ah), vendor = tonumber(vendor) or 0 }
+end
+
+--- QM-092: who disenchants. Returns the mail destination (nil when the toon
+--- playing IS the enchanter), the state ("none" | "me" | "other") and the name.
+--- The toon playing is never a destination: no self-mail, ever (same rule as
+--- the bank alt).
+local function EnchanterRoute()
+    local name
+    if ns.Alts and type(ns.Alts.Enchanter) == "function" then
+        local ok, got = pcall(ns.Alts.Enchanter, ns.Alts)
+        name = ok and got or nil
+    end
+    if type(name) ~= "string" or name == "" then return nil, "none", nil end
+    if IsMe(name) then return nil, "me", name end
+    return name, "other", name
+end
+
+--- QM-092: "DE 1g 20s (Auctionator) > AH 90s" -- both numbers and the source
+--- that answered. The right-hand side is whichever of the AH net and the vendor
+--- pays more (the same max the route gate uses); "nothing" when neither pays.
+local function DEWhy(copper, source, rivalWord, rival)
+    local why = ("DE %s (%s)"):format(Money(copper),
+        source == "Auctionator" and "Auctionator" or "disenchant probe")
+    rival = tonumber(rival)
+    if rivalWord and rival and rival > 0 then
+        return why .. (" > %s %s"):format(rivalWord, Money(rival))
+    end
+    return why .. " > nothing"
 end
 
 --- QM-023: the DE line above the vendor/AH value is only ever a row HINT
@@ -796,6 +855,13 @@ local function VerdictOf(self, entry)
         -- QM-029: an override TO the AH category follows the category's own
         -- rule -- it is mailed to the bank alt on any other toon.
         if ov.verdict == "auction" then return AuctionVerdict("You set this") end
+        -- QM-092: the player's own DE call. `to` is the enchanter (SetOverride
+        -- refuses the toon playing); nil means "disenchant here".
+        if ov.verdict == "disenchant" then
+            local to = ov.to
+            if type(to) == "string" and ns.SameToon(to, MyName()) then to = nil end
+            return "disenchant", "You set this", to
+        end
         return ov.verdict, "You set this"
     end
     -- 0. Quest item.
@@ -814,10 +880,19 @@ local function VerdictOf(self, entry)
             -- on a comparison that could not be made.
             if upgrade == nil then return "keep", "Soulbound" end
             local vendor = VendorValue(entry)
-            local disenchant = DEValue(entry)
+            local disenchant, deSource = DEEstimate(entry)
+            RecordDE(entry, disenchant, deSource, nil, vendor)
+            local beats = disenchant ~= nil and disenchant > vendor
             local hint
-            if disenchant and disenchant > vendor then
+            if beats then
                 hint = ("DE ~%s"):format(Money(disenchant))
+            end
+            -- QM-092: a soulbound item stays on this toon -- the mailbox refuses
+            -- it -- so the route exists only when the toon holding it IS the
+            -- enchanter. For anyone else this is today's vendor/keep + hint.
+            if beats and select(2, EnchanterRoute()) == "me" then
+                return "disenchant",
+                    "Disenchant here: " .. DEWhy(disenchant, deSource, "vendor", vendor), nil
             end
             if vendor > 0 then
                 return "vendor", ("Vendor %s"):format(Money(vendor)), nil, hint
@@ -857,10 +932,31 @@ local function VerdictOf(self, entry)
         ahVendor = vendor
         ahWhy = ok and type(why) == "string" and why or nil
         -- 3b. Disenchanting beats both the vendor and the auction house: the
-        -- number rides the row as a hint (QM-016), it never picks a toon.
-        local disenchant = DEValue(entry)
-        if disenchant and disenchant > math.max(vendor, ahNet or 0) then
+        -- number rides the row as a hint (QM-016). QM-092: with an enchanter
+        -- set, the SAME comparison becomes the route -- the row is mailed to
+        -- that toon, or (when it IS the toon playing) disenchanted here -- and
+        -- the reason names both numbers and the source that answered.
+        local disenchant, deSource = DEEstimate(entry)
+        RecordDE(entry, disenchant, deSource, ahNet, vendor)
+        local rival, rivalWord = 0, nil
+        if ahNet and ahNet >= vendor then
+            rival, rivalWord = ahNet, "AH"
+        elseif vendor > 0 then
+            rival, rivalWord = vendor, "vendor"
+        end
+        if disenchant and disenchant > rival then
             hint = ("DE ~%s"):format(Money(disenchant))
+            -- Only armour and weapons disenchant; a trade good never takes this
+            -- route (QM-079 keeps reagents on the AH).
+            local disenchantable = entry.classID == ARMOR or entry.classID == WEAPON
+            local to, state = EnchanterRoute()
+            if disenchantable and state ~= "none" then
+                local why = DEWhy(disenchant, deSource, rivalWord, rival)
+                if state == "me" then
+                    return "disenchant", "Disenchant here: " .. why, nil
+                end
+                return "disenchant", why, to
+            end
         end
         if ok and worth and net then
             -- "AH 14s 82c (78c ea, 3h)": the net for the whole stack after the cut,
@@ -965,6 +1061,8 @@ function Judge:Verdicts()
     upgrade.pawn, upgrade.ilvl, upgrade.none, upgrade.noLink = 0, 0, 0, 0
     -- QM-041: a fresh pass is a fresh per-source count for /fac debug.
     if ns.Prices and ns.Prices.ResetTally then ns.Prices.ResetTally() end
+    -- QM-092: and a fresh record of the DE estimate behind each item.
+    for id in pairs(deInfo) do deInfo[id] = nil end
     local ok, slots = pcall(function() return ns.Scan:All() end)
     if not ok or type(slots) ~= "table" then return rows end
     for _, entry in ipairs(slots) do
@@ -986,7 +1084,8 @@ function Judge:Verdicts()
         -- QM-029: an auction row the bank-alt rule routed carries its whole
         -- stack the way a mail row does, so Fill, MailTargets and the /fac debug
         -- column all read the same number off the row.
-        if verdict == "auction" and to then
+        -- QM-092: a `disenchant` row mailed to the enchanter is the same shape.
+        if (verdict == "auction" or verdict == "disenchant") and to then
             row.sendCount = tonumber(entry.count) or 1
             row.keepCount = nil
         end
@@ -1555,12 +1654,20 @@ function Judge:SetOverride(itemID, verdict, to)
     itemID = tonumber(itemID)
     if not itemID then return false, "no item" end
     if verdict ~= "keep" and verdict ~= "mail" and verdict ~= "look"
-        and verdict ~= "auction" and verdict ~= "vendor" then
+        and verdict ~= "auction" and verdict ~= "vendor"
+        and verdict ~= "disenchant" then
         return false, "unknown verdict"
     end
     if verdict == "mail" then
         if type(to) ~= "string" or to == "" then return false, "no toon to mail to" end
         if ns.SameToon(to, MyName()) then return false, "that's you" end
+    elseif verdict == "disenchant" then
+        -- QM-092: `to` is optional (nil = "disenchant here"); when given it is a
+        -- mail target, so the self-mail refusal applies exactly as for mail.
+        if to ~= nil then
+            if type(to) ~= "string" or to == "" then return false, "no toon to mail to" end
+            if ns.SameToon(to, MyName()) then return false, "that's you" end
+        end
     else
         to = nil
     end

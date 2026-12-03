@@ -258,6 +258,59 @@ function DE.Value(entry)
     return math.floor(known * (tonumber(entry.count) or 1) + 0.5)
 end
 
+--------------------------------------------------------------------------------
+-- QM-092: Auctionator's own estimate -- the PRIMARY answer.
+--
+-- Auctionator ships Source_Classic/Enchant on this client (Auctionator.toc:44,
+-- game type `camelot`) and publishes exactly the call wanted here:
+--
+--   Auctionator.Enchant.GetDisenchantAuctionPrice(itemLink, itemInfo)
+--     Source_Classic/Enchant/Main.lua:106
+--
+-- It sums `chance * count * unitPrice` over the bracket's (chance, count,
+-- material) triplets and returns `math.floor(sum / 100)` (`:74`). The chance
+-- column is PERCENT -- a classic row reads `18.75, 2, 11083`, not `0.1875` --
+-- and Auctionator.Database:GetPrice answers COPPER, so the /100 is exactly the
+-- percent scaling coming back out: the answer is COPPER and NOTHING is scaled
+-- here. It is per ONE item (Source/Tooltips/Main.lua:70 multiplies by the
+-- stack), so a stack is multiplied by its count.
+--
+-- Degrades to nil -- on to the tooltip probe -- when Auctionator is absent, the
+-- flavor's Enchant source is not loaded, the client has not cached the item, no
+-- probability bracket matches, or the addon throws.
+--------------------------------------------------------------------------------
+
+--- The 18 returns of C_Item.GetItemInfo, positions preserved, or nil when the
+--- client has not cached the item (Auctionator reads [3] quality, [12] classID).
+local function ItemInfo(itemID)
+    local info = { ns.Call({ "C_Item.GetItemInfo" }, itemID) }
+    if type(info[12]) ~= "number" or type(info[3]) ~= "number" then return nil end
+    return info
+end
+
+--- Copper for the WHOLE stack from Auctionator, or nil. Read-only: it calls
+--- Auctionator's published entry point and never touches its tables.
+function DE.AuctionatorValue(entry)
+    if type(entry) ~= "table" then return nil end
+    local atr = rawget(_G, "Auctionator")
+    if type(atr) ~= "table" then return nil end
+    local enchant = rawget(atr, "Enchant")
+    if type(enchant) ~= "table" then return nil end
+    local ask = rawget(enchant, "GetDisenchantAuctionPrice")
+    if type(ask) ~= "function" then return nil end
+    local id = tonumber(entry.itemID)
+    if not id then return nil end
+    local info = ItemInfo(id)
+    if not info then return nil end
+    local link = type(info[2]) == "string" and info[2] or entry.link
+    if type(link) ~= "string" then return nil end
+    local ok, one = pcall(ask, link, info)
+    if not ok then return nil end
+    one = tonumber(one)
+    if not one or one <= 0 then return nil end
+    return math.floor(one * (tonumber(entry.count) or 1) + 0.5)
+end
+
 --- One line for /fac debug: "off", "off, modifier set ...", "on, n bracket(s)".
 function DE.Status()
     if not DE.Enabled() then return "off" end

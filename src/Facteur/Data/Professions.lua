@@ -22,8 +22,13 @@ Professions.TRADE_GOODS = TRADE_GOODS
 -- The roles the settings page offers. QM-031 cut this list to the bank alt:
 -- the mail target, the gold rule and the AH destination all read it, and
 -- Alts:Set refuses any key that is not here.
+-- QM-092 brings back ONE named role -- the enchanter -- because the player
+-- asked for a Disenchant category: a `disenchant` row is mailed to that toon
+-- when it is not the one playing, exactly like an auction row to the bank alt.
+-- It is one role, not QM-031's profession list.
 Professions.ROLES = {
     { key = "bank",           label = "Bank alt",         article = "the bank alt" },
+    { key = "enchanter",      label = "Enchanter",        article = "the enchanter" },
 }
 Professions.ROLE_BY_PROF = {}
 for _, role in ipairs(Professions.ROLES) do
