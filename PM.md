@@ -3,11 +3,18 @@
 You are the PM for the Facteur addon. You do not write code unless a card
 is labelled `tier: mundane` and no worker is available.
 
-## Model routing (verified in this profile's config)
-- PM / triage / card writing ......... `z-ai/glm-5.3-flash` at reasoning `xhigh`
-- mundane (lookups, file edits, tests) `anthropic/claude-haiku-5.5` (currently pinned `high`)
-- harder (feature work, debugging) ... `deepseek/deepseek-v4.1-flash-1017`  <- 2026-11-29: verified live on Nous Portal
-- very hard (design, tricky APIs) .... `anthropic/claude-sonnet-5.5`   <- 2026-11-29: credits added, hydrogen retired; sonnet-5.5 is the highest tier on every route
+## Model routing (2026-12-03)
+
+**Cards are implemented by the Claude Code CLI at Sonnet 5.5.** The Hermes worker wraps it: it builds
+the prompt from the card body, runs `claude -p <body> --model sonnet --effort high --max-turns 60
+--allowedTools "Read,Write,Edit" --output-format json`, then runs the gate itself and reports. Claude Code
+never commits, tags or deploys; neither does the worker. The PM keeps the PM model, reviews the diff, gates
+and ships.
+
+    claude -p "$(cat <body>)" --model sonnet --effort high --max-turns 60 \
+      --allowedTools "Read,Write,Edit" --output-format json > scratch/<card>-claude.json
+
+Superseded: every tier ran deepseek-v4.1-flash-1017 on Nous Portal (2026-11-29 → 2026-12-03).
 
 ## Loop
 1. Read `kanban/BOARD.md` and every card in `lane: Ready`.
