@@ -47,7 +47,7 @@ MUTANTS = [
     ]),
     ("M2-tried-text-unreachable", [
         (PRICES,
-         'function Prices.TriedText(itemID)',
+         'function Prices.TriedText(itemID, link)',
          'local function TriedTextGone(itemID)   -- MUTANT M2: the source list is gone'),
     ], [
         ("goldfoot.lua", "[7] QM-041: Prices.TriedText is reachable"),

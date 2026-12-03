@@ -41,23 +41,27 @@ QUOTE_BODY_OLD = (
     "    local entry = Prices.Stats(id)\n"
     "    if entry and entry.minUnit then\n"
     "        tally[id] = \"CJ\"\n"
+    "        viaTally[id] = nil\n"
     "        return { unit = math.floor(entry.minUnit + 0.5), source = \"CJ\" }\n"
     "    end\n"
-    "    local unit, age = AuctionatorUnit(id)\n"
+    "    local unit, age, via = AuctionatorUnit(id, link)\n"
     "    if unit then\n"
     "        tally[id] = \"Auctionator\"\n"
-    "        return { unit = unit, source = \"Auctionator\", ageDays = age }\n"
+    "        viaTally[id] = via\n"
+    "        return { unit = unit, source = \"Auctionator\", ageDays = age, via = via }\n"
     "    end\n"
 )
 QUOTE_BODY_NEW = (
-    "    local unit, age = AuctionatorUnit(id)   -- MUTANT: Auctionator first\n"
+    "    local unit, age, via = AuctionatorUnit(id, link)   -- MUTANT: Auctionator first\n"
     "    if unit then\n"
     "        tally[id] = \"Auctionator\"\n"
-    "        return { unit = unit, source = \"Auctionator\", ageDays = age }\n"
+    "        viaTally[id] = via\n"
+    "        return { unit = unit, source = \"Auctionator\", ageDays = age, via = via }\n"
     "    end\n"
     "    local entry = Prices.Stats(id)\n"
     "    if entry and entry.minUnit then\n"
     "        tally[id] = \"CJ\"\n"
+    "        viaTally[id] = nil\n"
     "        return { unit = math.floor(entry.minUnit + 0.5), source = \"CJ\" }\n"
     "    end\n"
 )
@@ -87,8 +91,8 @@ MUTANTS = [
      "[3] a public API that throws is swallowed",
      "an Auctionator API that throws propagates out of the price lookup"),
     ("iii zero-is-a-price", PRICES,
-     "    if type(price) ~= \"number\" or price ~= price or price <= 0 then return nil end",
-     "    if type(price) ~= \"number\" or price ~= price or price < 0 then return nil end   -- MUTANT",
+     "    if not answered or not Worth(price) then return nil end",
+     "    if not answered or (not Worth(price) and price ~= 0) then return nil end   -- MUTANT",
      "[4] GetPrice returning 0 is not a price",
      "a 0 price is accepted and the item goes to the AH with nothing"),
     ("v age-always-shown", PRICES,
@@ -97,8 +101,8 @@ MUTANTS = [
      "[5] a 3-day-old price reads exactly like a fresh one",
      "every Auctionator price shows an age, however fresh"),
     ("vi provenance-lies", PRICES,
-     "        return { unit = unit, source = \"Auctionator\", ageDays = age }",
-     "        return { unit = unit, source = \"CJ\", ageDays = age }   -- MUTANT",
+     "        return { unit = unit, source = \"Auctionator\", ageDays = age, via = via }",
+     "        return { unit = unit, source = \"CJ\", ageDays = age, via = via }   -- MUTANT",
      "[2] its row carries priceSource == Auctionator",
      "an Auctionator price is labelled as CJ"),
     ("vii tally-never-reset", JUDGE,
