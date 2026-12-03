@@ -200,6 +200,32 @@ local function mailPage(opts)
         end
         return sent
     end
+
+    -- QM-100: the letter's attachment slots, answering the way the client does.
+    -- GetSendMailItem(i) returns itemName, itemID, itemTexture, stackCount, quality
+    -- IN THAT ORDER (Blizzard_MailFrame/MailFrame.lua:1300). The stack is 7 and the
+    -- quality 1 on purpose: a read of the wrong index yields 1 or a texture string,
+    -- never a number that happens to be right. HasSendMailItem(i) is the "is slot i
+    -- occupied" call. `w.letter` is the fixture's list: { { id =, name =, count = } }.
+    w.letter = {}
+    override("HasSendMailItem", function(i) return w.letter[i] ~= nil end)
+    override("GetSendMailItem", function(i)
+        local it = w.letter[i]
+        if not it then return nil end
+        return it.name, it.id, "Interface\\Icons\\INV_Fabric_Linen_01", it.count or 7, 1
+    end)
+    -- The Send button, a plain table so HookScript RECORDS the hook (the strict
+    -- widget stub's HookScript is a no-op). w.clickSend() is the click Blizzard's own
+    -- OnClick would be followed by.
+    w.sendButton = { hooks = {} }
+    function w.sendButton:HookScript(event, fn)
+        self.hooks[event] = self.hooks[event] or {}
+        table.insert(self.hooks[event], fn)
+    end
+    _G.SendMailMailButton = w.sendButton
+    function w.clickSend()
+        for _, fn in ipairs(w.sendButton.hooks.OnClick or {}) do fn(w.sendButton) end
+    end
     return w
 end
 
@@ -208,9 +234,21 @@ local function run(files)
     local inCombat = false
     local chat = {}
     local realPrint = _G.print
+    -- QM-100: the wall clock (`time()`, what the ledger and Credits use; GetTime is
+    -- the session clock) and the toon being played (UnitName's one return, so
+    -- ns.PlayerName() is the first name and a reason reads "Sent here by Amelia").
+    local DAY = 86400
+    local EPOCH0 = 1796000000
+    local epoch, me = EPOCH0, "Nocturne"
 
     local function world()
         reset()
+        epoch, me = EPOCH0, "Nocturne"
+        override("time", function() return epoch end)
+        override("UnitName", function(unit)
+            if unit == "player" then return me end
+            return nil
+        end)
         override("GetTime", function() return clock end)
         override("InCombatLockdown", function() return inCombat end)
         override("C_Container", {
@@ -500,6 +538,242 @@ local function run(files)
         local zero = ns.Mail:MoneyOnMail(0)
         check("[11] 0 copper is refused before anything is touched",
             zero == false and w.radio.sets == 1)
+    end
+
+    -- ================================================================= 12
+    -- QM-100: "never send back". A trade good (classID 7) is the worst case: its
+    -- verdict is `auction`, which on any toon but the bank alt MAILS IT TO HIM --
+    -- so an item he sent here is exactly the one that used to bounce.
+    local function cloth(count)
+        return { itemID = 51001, count = count or 3, link = "item:51001",
+            name = "Linen Cloth", classID = 7, bag = 0, slot = 1 }
+    end
+    -- The real pass: Judge:Verdicts reads the bags through ns.Scan:All(), judges
+    -- every slot through Judge:Verdict and then runs ApplyKeepCounts. Only the
+    -- bag reader is faked; the rows come out of the production path.
+    local function rowsFor(ns, entries)
+        ns.Scan.All = function() return entries end
+        return ns.Judge:Verdicts()
+    end
+
+    -- [1] the branch that already shipped, now pinned: the bank alt set
+    -- "Mail to Brinwen"; on Brinwen the row is KEEP and nothing is mailed.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        check("[12] the bank alt sets Mail to Brinwen", ns.Judge:SetOverride(51001, "mail", "Brinwen") == true)
+        me = "Brinwen"
+        local rows = rowsFor(ns, { cloth(3) })
+        local row = rows[1]
+        check("[12] on Brinwen the row is keep / 'You set this (your own toon)'",
+            row and row.verdict == "keep" and row.reason == "You set this (your own toon)",
+            row and (tostring(row.verdict) .. " / " .. tostring(row.reason)))
+        check("[12] ...it carries no destination",
+            row and row.to == nil and ns.Judge.DeliveryTo(row) == nil, row and tostring(row.to))
+        check("[12] ...and it is not in the Fill plan", ns.Judge:FirstDeliveryFrom(rows) == nil)
+    end
+
+    -- [2] the Fill path: a successful send from the bank alt to Brinwen writes the
+    -- ledger, and on Brinwen the row is keep / "Sent here by Amelia".
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        w.letter = { { id = 51001, name = "Linen Cloth", count = 7 } }
+        _G.SendMailNameEditBox:SetText("Brinwen")
+        ns.Credits.Stash()                     -- MAIL_SEND_INFO_UPDATE / the Send click
+        -- the client's own order: SendMailFrame_Reset() empties the page FIRST
+        _G.SendMailNameEditBox:SetText("")
+        w.letter = {}
+        ns.Credits.Capture()                   -- MAIL_SEND_SUCCESS
+        local rec = ns.db.sent and ns.db.sent[51001]
+        check("[13] a successful send records to / from / count / stamp",
+            type(rec) == "table" and rec.to == "Brinwen" and rec.from == "Amelia"
+            and rec.count == 7 and rec.at == epoch,
+            rec and ("to=" .. tostring(rec.to) .. " from=" .. tostring(rec.from)
+                .. " count=" .. tostring(rec.count) .. " at=" .. tostring(rec.at)))
+        me = "Brinwen"
+        local rows = rowsFor(ns, { cloth(7) })
+        local row = rows[1]
+        check("[13] on Brinwen the sent row is keep / 'Sent here by Amelia'",
+            row and row.verdict == "keep" and row.reason == "Sent here by Amelia",
+            row and (tostring(row.verdict) .. " / " .. tostring(row.reason)))
+        check("[13] ...it never yields a destination",
+            row and row.to == nil and ns.Judge.DeliveryTo(row) == nil, row and tostring(row.to))
+        check("[13] ...and it is not under mail:Amelia", ns.Judge:FirstDeliveryFrom(rows) == nil)
+        local text = ns.Debug.Build("mail")
+        check("[13] /fac debug names the ledger",
+            has(text, "sent: 1 recorded, 1 here (51001 from Amelia"), text:match("sent[^\n]*"))
+    end
+
+    -- [3] a refused send writes nothing: no MAIL_SEND_SUCCESS, and a success with
+    -- an empty page writes nothing either.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        me = "Amelia"
+        w.letter = { { id = 51001, name = "Linen Cloth", count = 7 } }
+        _G.SendMailNameEditBox:SetText("Brinwen")
+        ns.Credits.Stash()
+        check("[14] a letter that was never sent writes nothing", ns.db.sent == nil)
+        _G.SendMailNameEditBox:SetText("Brinwen")
+        w.letter = {}
+        ns.Mail:StashSent()
+        _G.SendMailNameEditBox:SetText("")
+        ns.Credits.Capture()
+        check("[14] ...a money-only letter records no item", ns.db.sent == nil,
+            ns.db.sent and next(ns.db.sent) and tostring(next(ns.db.sent)))
+    end
+
+    -- [5]+[6] expiry and the player's override clearing the record.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.db.sent = { [51001] = { to = "Brinwen", from = "Amelia", at = epoch - 31 * DAY, count = 7 } }
+        local rows = rowsFor(ns, { cloth(7) })
+        local row = rows[1]
+        check("[15] a 31-day-old record is ignored", row and not has(tostring(row.reason), "Sent here"),
+            row and tostring(row.reason))
+        check("[15] ...and it is gone from the save", ns.db.sent[51001] == nil)
+        check("[15] ...so the item routes to the bank alt again (today's behaviour)",
+            row and row.to == "Amelia" and row.verdict == "auction",
+            row and (tostring(row.verdict) .. " -> " .. tostring(row.to)))
+
+        ns.db.sent = { [51001] = { to = "Brinwen", from = "Amelia", at = epoch, count = 7 } }
+        ns.Judge:SetOverride(51001, "keep")
+        check("[16] the player's override clears the record", ns.db.sent[51001] == nil)
+        rows = rowsFor(ns, { cloth(7) })
+        row = rows[1]
+        check("[16] ...and the override then owns the row",
+            row and row.verdict == "keep" and row.reason == "You set this",
+            row and (tostring(row.verdict) .. " / " .. tostring(row.reason)))
+    end
+
+    -- [7] floor + sender-bank: the floor keeps its N, and the surplus that would
+    -- have gone to the bank alt STAYS HERE. Before/after on the same bags.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end     -- nobody is short
+        ns.db.minPerToon = { [51001] = 20 }
+        local function dump(rows)
+            local parts = {}
+            for _, r in ipairs(rows) do
+                parts[#parts + 1] = ("%s/%s/%dx->%s"):format(tostring(r.verdict),
+                    tostring(r.reason), tonumber(r.sendCount or r.keepCount) or 0, tostring(r.to or "-"))
+            end
+            return table.concat(parts, " | ")
+        end
+        local rows = rowsFor(ns, { cloth(26) })
+        local mailed = 0
+        for _, r in ipairs(rows) do if r.to == "Amelia" then mailed = mailed + (r.sendCount or 0) end end
+        check("[17] before: without a record the floor's surplus goes to the bank alt (the bug)",
+            mailed == 6, dump(rows))
+        ns.db.sent = { [51001] = { to = "Brinwen", from = "Amelia", at = epoch, count = 6 } }
+        rows = rowsFor(ns, { cloth(26) })
+        local row = rows[1]
+        mailed = 0
+        for _, r in ipairs(rows) do if r.to == "Amelia" then mailed = mailed + (r.sendCount or 0) end end
+        check("[17] after: nothing is mailed to the sender", mailed == 0 and #rows == 1, dump(rows))
+        check("[17] ...the floor keeps its N and the surplus stays here",
+            row and row.verdict == "keep" and has(tostring(row.reason), "Everyone needs 20"), dump(rows))
+        check("[17] ...and the reason names the sender",
+            row and has(tostring(row.reason), "sent here by Amelia"), row and tostring(row.reason))
+        check("[17] ...with no destination anywhere", row and row.to == nil
+            and ns.Judge.DeliveryTo(row) == nil)
+    end
+
+    -- [7b] the same for a keep CAP: the surplus used to be mailed to the bank alt.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.db.keepCounts = { [51001] = 5 }
+        local rows = rowsFor(ns, { cloth(26) })
+        local row = rows[1]
+        check("[18] before: a cap mails the surplus to the bank alt",
+            row and row.to == "Amelia" and row.sendCount == 21,
+            row and (tostring(row.verdict) .. " -> " .. tostring(row.to) .. " " .. tostring(row.sendCount)))
+        ns.db.sent = { [51001] = { to = "Brinwen", from = "Amelia", at = epoch, count = 21 } }
+        rows = rowsFor(ns, { cloth(26) })
+        row = rows[1]
+        check("[18] after: the sent stack keeps the lot, nothing goes back",
+            row and row.verdict == "keep" and row.to == nil and row.sendCount == nil
+            and has(tostring(row.reason), "sent here by Amelia"),
+            row and (tostring(row.verdict) .. " / " .. tostring(row.reason)))
+    end
+
+    -- [8] /fac debug: one line, read-only and idempotent.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        me = "Brinwen"
+        local function firstDiff(x, y)
+            for i = 1, math.min(#x, #y) do
+                if x:sub(i, i) ~= y:sub(i, i) then
+                    return ("at %d: [%s] vs [%s]"):format(i, x:sub(math.max(1, i - 40), i + 40),
+                        y:sub(math.max(1, i - 40), i + 40))
+                end
+            end
+            return ("lengths %d/%d"):format(#x, #y)
+        end
+        local empty = ns.Debug.Build("mail")
+        check("[19] an empty book says 'sent: none'",
+            empty:find("sent%s*: sent: none") ~= nil, empty:match("sent[^\n]*"))
+        ns.db.sent = { [51001] = { to = "Brinwen", from = "Amelia", at = epoch - 2 * DAY, count = 7 },
+                       [51002] = { to = "Nocturne", from = "Amelia", at = epoch, count = 1 } }
+        local a = ns.Debug.Build("mail")
+        local b = ns.Debug.Build("mail")
+        check("[19] the sent line reads '2 recorded, 1 here (51001 from Amelia 2d)'",
+            has(a, "sent: 2 recorded, 1 here (51001 from Amelia 2d)"), a:match("sent[^\n]*"))
+        -- the LINE is idempotent (the rest of the dump carries session counters that
+        -- legitimately move between two calls: `ns.Call since login ... calls=`)
+        local la, lb = a:match("sent%s*: ([^\n]*)"), b:match("sent%s*: ([^\n]*)")
+        check("[19] ...two dumps in a row print the same sent line (read-only)",
+            la ~= nil and la == lb, firstDiff(tostring(la), tostring(lb)))
+        check("[19] ...and the book did not move",
+            ns.db.sent[51001] ~= nil and ns.db.sent[51002] ~= nil)
+    end
+
+    -- [9] the cap: at most 500 ids, the OLDEST dropped first, so a long-lived
+    -- save cannot grow without bound.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        me = "Amelia"
+        local book = {}
+        for i = 1, 500 do
+            book[10000 + i] = { to = "Brinwen", from = "Amelia",
+                at = epoch - (501 - i) * 60, count = 1 }
+        end
+        ns.db.sent = book
+        w.letter = { { id = 51001, name = "Linen Cloth", count = 1 } }
+        _G.SendMailNameEditBox:SetText("Brinwen")
+        ns.Credits.Stash()
+        _G.SendMailNameEditBox:SetText("")
+        w.letter = {}
+        ns.Credits.Capture()
+        local n = 0
+        for _ in pairs(ns.db.sent) do n = n + 1 end
+        check("[20] the book is capped at 500 ids", n == 500, n)
+        check("[20] ...the oldest id went first", ns.db.sent[10001] == nil and ns.db.sent[10002] ~= nil)
+        check("[20] ...and the new send is recorded", ns.db.sent[51001] ~= nil)
     end
 
     _G.print = realPrint

@@ -842,6 +842,28 @@ local function PlayerOverride(entry)
     return nil
 end
 
+--- QM-100: the record saying the toon PLAYING was mailed this item id (by whom,
+--- when), or nil. Logic/Mail.lua owns the ledger (it also prunes an expired row
+--- it meets); this is only the read, and it answers nil when the module is not
+--- there. The ledger is per item ID, not per stack -- see Mail.lua.
+local function SentHere(id)
+    local mail = ns.Mail
+    if type(mail) ~= "table" or type(mail.Sent) ~= "function" then return nil end
+    local ok, rec = pcall(mail.Sent, mail, id)
+    if ok and type(rec) == "table" then return rec end
+    return nil
+end
+
+--- QM-100: SentHere, but only when the sender IS the bank alt -- the one case
+--- where the bank-alt sink would bounce the item straight back to where it came
+--- from. nil when there is no bank alt or somebody else sent it.
+local function SentByBank(id, bank)
+    if type(bank) ~= "string" or bank == "" then return nil end
+    local sent = SentHere(id)
+    if sent and ns.SameToon(sent.from, bank) then return sent end
+    return nil
+end
+
 --- The single verdict for one slot. QM-054 renamed this to VerdictOf: the
 --- public Judge:Verdict below wraps it with the "can't use" note.
 local function VerdictOf(self, entry)
@@ -869,6 +891,17 @@ local function VerdictOf(self, entry)
             return "disenchant", "You set this", to
         end
         return ov.verdict, "You set this"
+    end
+    -- QM-100: never send back. The bank alt mailed this item here, so it stays:
+    -- the bank-alt / auction catch-alls below would only mail it home again. The
+    -- rule sits directly below the player's own call (which clears the record,
+    -- Judge:SetOverride) and never carries a `to` -- it produces no mail in any
+    -- arrangement of state. A soulbound copy is left to the ladder below: it can
+    -- never be mailed, and what the ladder says about it (upgrade / vendor) is
+    -- still true.
+    if not entry.bound then
+        local sent = SentHere(entry.itemID)
+        if sent then return "keep", ("Sent here by %s"):format(tostring(sent.from)) end
     end
     -- 0. Quest item.
     if InQuest(entry) then return "keep", "Quest item" end
@@ -1479,7 +1512,10 @@ local function FloorRows(g, id, st)
     local left = 0
     for _, pc in ipairs(pieces) do left = left + pc.left end
     local ovTo = g.override and type(g.override.to) == "string" and g.override.to or nil
-    local sink = ovTo or (not onBank and st.bank) or nil
+    -- QM-100: never send back. When the bank alt is the one who mailed this item
+    -- here it is not a sink for it: the surplus nobody claims stays on this toon.
+    local sentBy = (not onBank) and SentByBank(id, st.bank) or nil
+    local sink = ovTo or (not onBank and not sentBy and st.bank) or nil
     if left > 0 and sink and not ns.SameToon(sink, st.me) then
         local rest = {}
         for _, pc in ipairs(pieces) do
@@ -1518,7 +1554,14 @@ local function FloorRows(g, id, st)
             -- QM-022: units nobody could take stay where they are; say why
             -- instead of pretending the floor was met and the rest left.
             if stuck[i] then
-                reason = reason .. (onBank and " (stays here)" or " (no bank alt set)")
+                if onBank then
+                    reason = reason .. " (stays here)"
+                elseif sentBy and not ovTo then
+                    -- QM-100: the bank alt exists, it just sent this here
+                    reason = reason .. (" (sent here by %s)"):format(ShortName(sentBy.from))
+                else
+                    reason = reason .. " (no bank alt set)"
+                end
             end
             row.verdict, row.reason, row.to = "keep", reason, nil
             row.sendCount, row.floorHint, row.parts, row.fillRank = nil, nil, nil, nil
@@ -1630,9 +1673,17 @@ function Judge:ApplyKeepCounts(rows)
             g.rows[#g.rows + 1] = row
             g.override = g.override or PlayerOverride(row.entry)
         elseif cap then
+            -- QM-100: the bank alt mailed this item here -- it is not where the
+            -- surplus goes back to.
+            local sentBy = (not onBankAlt) and SentByBank(id, bank) or nil
             if onBankAlt then
                 -- The bank alt is where the surplus lands: keep the lot.
                 row.verdict, row.reason, row.to = "keep", ("Keep %d here (bank alt)"):format(cap), nil
+                row.sendCount, row.keepCount = nil, nil
+            elseif sentBy then
+                -- Same shape: keep the lot, and say who sent it.
+                row.verdict, row.reason, row.to = "keep",
+                    ("Keep %d here (sent here by %s)"):format(cap, ShortName(sentBy.from)), nil
                 row.sendCount, row.keepCount = nil, nil
             else
                 local count = tonumber(row.entry.count) or 1
@@ -1809,6 +1860,10 @@ function Judge:SetOverride(itemID, verdict, to)
         verdict = verdict, to = to,
         at = (type(time) == "function") and time() or true,
     }
+    -- QM-100: the player changed their mind about this item, so the override owns
+    -- the row again: a "sent here by ..." record must not outrank or outlive it.
+    -- Any verdict clears it.
+    if type(ns.db.sent) == "table" then ns.db.sent[itemID] = nil end
     return true
 end
 

@@ -491,9 +491,22 @@ function C.ReadMoneyField()
     return nil
 end
 
---- Remember the money on the send page before the client resets it. A zero
---- CLEARS the stash: an item-only letter must not inherit the last amount.
+--- Remember the letter on the send page before the client resets it: the money,
+--- and (QM-100) who it is for and what it carries. A zero CLEARS the money stash:
+--- an item-only letter must not inherit the last amount.
+--- QM-100: SendMailFrame_Reset() runs on MAIL_SEND_SUCCESS before this module's
+--- handler does (Blizzard_MailFrame/MailFrame.lua:144-151), so by then the name
+--- box and the attachment slots are empty. The recipient is kept here (a box that
+--- answers nothing leaves the last name standing -- every send passes through a
+--- Stash that reads its own, and Capture spends it) and the items go to
+--- Mail:StashSent, which owns the ledger of what was sent.
 function C.Stash()
+    local who = C.Recipient()
+    if who then C.stashTo = who end
+    local mail = ns.Mail
+    if type(mail) == "table" and type(mail.StashSent) == "function" then
+        pcall(mail.StashSent, mail)
+    end
     local copper = C.ReadMoneyField()
     if copper and copper > 0 then
         C.stash = { copper = copper, at = Epoch() }
@@ -565,12 +578,22 @@ function C.Capture(now)
     now = tonumber(now) or Epoch()
     local info = C.info
     info.seen = info.seen + 1
-    local to = C.Recipient()
+    -- QM-100: in game the live box is already empty here (the client reset the
+    -- page first), so the recipient comes from the stash Stash() wrote.
+    local to = C.Recipient() or C.stashTo
     -- The amount is read BEFORE anything can clear it, and the stash is spent
     -- by this send whatever happens next (a skipped send still resets the page).
     local copper = C.Amount(now)
     C.stash = nil
+    C.stashTo = nil
     local from = C.Me()
+    -- QM-100: the sent-item ledger. BEFORE the copper checks: an item-only letter
+    -- has no amount and must still be recorded. RecordSent refuses a missing
+    -- recipient and a send to yourself, and spends the item stash either way.
+    local mail = ns.Mail
+    if type(mail) == "table" and type(mail.RecordSent) == "function" then
+        pcall(mail.RecordSent, mail, to, from, now)
+    end
     if not to then
         info.unknown = info.unknown + 1
         info.lastSkip = "no recipient in the name box"

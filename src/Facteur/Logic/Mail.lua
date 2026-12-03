@@ -872,4 +872,249 @@ function Mail:Fit(items, maxSlots)
     return out
 end
 
+--------------------------------------------------------------------------------
+-- QM-100: "never send back" -- the sent-item ledger.
+--
+-- The player: "If the bank alt has set 'send to Y' on item I, Y should not have I
+-- as 'send to $bank_alt'." The menu path (right-click -> Mail to Y) writes an
+-- account-wide override that already keeps the item on Y. The Fill path wrote
+-- NOTHING, so an item the bank alt mailed to Y fell into the bank-alt catch-all on
+-- Y and bounced straight back. This ledger is what Fill leaves behind:
+--
+--   ns.db.sent[itemID] = { to = "Brinwen", from = "Amelia", at = <epoch>, count = 7 }
+--
+-- WHEN it is written: on MAIL_SEND_SUCCESS (Credits.Capture, the addon's one
+-- witness -- UI/GoldGraph.lua registers the event, this file registers nothing),
+-- never on Fill and never on Send-click: a refused send must leave no record.
+--
+-- WHAT it can read: nothing, by then. Blizzard's own MailFrame listens first (it
+-- registered at load) and runs SendMailFrame_Reset() on that event
+-- (Blizzard_MailFrame/MailFrame.lua:144-151): the name box, the subject, the body
+-- AND the attachment slots are already empty when our handler runs. So the letter
+-- is STASHED before the event (Mail:StashSent, called from Credits.Stash on
+-- MAIL_SEND_INFO_UPDATE / MAIL_CLOSED / MAIL_SHOW and the Send button's own click)
+-- exactly like the money is, and Mail:RecordSent spends the stash.
+--
+-- KNOWN LIMITATION, by design: the ledger is per ITEM ID, not per stack. A second
+-- stack of the same id that the player farms himself on Y is indistinguishable
+-- from the stack that was sent, so it is kept on Y too. Tracking one stack would
+-- mean following a bag slot, and a slot's identity dies the moment the bags are
+-- sorted (or a stack is split or merged); an id is the only key that survives.
+-- The record expires after SENT_MAX_AGE, the player's own override clears it
+-- (Judge:SetOverride), and the book is capped at SENT_CAP ids (oldest out).
+--------------------------------------------------------------------------------
+
+--- A record is forgotten after this long (seconds of wall clock).
+Mail.SENT_MAX_AGE = 30 * 86400
+--- At most this many item ids are remembered; the oldest go first.
+Mail.SENT_CAP = 500
+--- How long a stashed letter is trusted. It is spent by the send that uses it, so
+--- this only bounds a mailbox left open with a letter on the page.
+Mail.SENT_STASH_TTL = 600
+
+--- Wall clock, NOT ns.Now(): the ledger is saved, and GetTime() restarts with
+--- the machine, so a 30-day expiry measured on it would be meaningless.
+local function Epoch()
+    local fn = rawget(_G, "time")
+    if type(fn) ~= "function" then return 0 end
+    local ok, t = pcall(fn)
+    return (ok and tonumber(t)) or 0
+end
+
+--- ns.db.sent, created on the first write. nil without a db (never in game).
+local function SentBook(create)
+    local db = type(ns.db) == "table" and ns.db or nil
+    if not db then return nil end
+    local book = db.sent
+    if type(book) ~= "table" then
+        if not create then return nil end
+        book = {}
+        db.sent = book
+    end
+    return book
+end
+
+--- A row this file can use that is still inside SENT_MAX_AGE. Pure.
+local function SentFresh(rec, now)
+    if type(rec) ~= "table" then return false end
+    if type(rec.to) ~= "string" or rec.to == "" then return false end
+    local at = tonumber(rec.at)
+    if not at then return false end
+    return (now - at) <= Mail.SENT_MAX_AGE
+end
+
+--- "34s" / "5m" / "3h" / "2d": the age style Credits.Age uses, whole units.
+local function SentAge(seconds)
+    seconds = math.max(0, tonumber(seconds) or 0)
+    if seconds < 90 then return ("%ds"):format(math.floor(seconds)) end
+    if seconds < 5400 then return ("%dm"):format(math.floor(seconds / 60)) end
+    if seconds < 172800 then return ("%dh"):format(math.floor(seconds / 3600)) end
+    return ("%dd"):format(math.floor(seconds / 86400))
+end
+
+--- Read the letter on the Send Mail page into Mail.sentStash. An EMPTY letter
+--- (money only, or nothing) clears the stash: it must never inherit the previous
+--- letter's items. Called from Credits.Stash, never from a Fill.
+function Mail:StashSent()
+    local has, get = rawget(_G, "HasSendMailItem"), rawget(_G, "GetSendMailItem")
+    local items = {}
+    if type(has) == "function" and type(get) == "function" then
+        for i = 1, Mail.ATTACHMENTS do
+            local okHas, held = pcall(has, i)
+            if okHas and held then
+                -- GetSendMailItem(i) returns itemName, itemID, itemTexture,
+                -- stackCount, quality, in that order (Blizzard_MailFrame/
+                -- MailFrame.lua:1300). ns.PCall puts its own `ok` in front, so the
+                -- id is the 3rd value here and the stack size the 5th.
+                local ok, _, itemID, _, stackCount = ns.PCall(get, i)
+                itemID = ok and tonumber(itemID) or nil
+                if itemID then
+                    items[#items + 1] = { itemID = itemID,
+                        count = math.max(1, math.floor(tonumber(stackCount) or 1)) }
+                end
+            end
+        end
+    end
+    if #items == 0 then
+        Mail.sentStash = nil
+        return nil
+    end
+    Mail.sentStash = { at = Epoch(), items = items }
+    return #items
+end
+
+--- Drop every expired (or unreadable) entry; returns how many went. Never
+--- creates the book.
+function Mail:PruneSent(now)
+    local book = SentBook(false)
+    if not book then return 0 end
+    now = tonumber(now) or Epoch()
+    local gone = 0
+    for id, rec in pairs(book) do
+        if not SentFresh(rec, now) then
+            book[id] = nil
+            gone = gone + 1
+        end
+    end
+    return gone
+end
+
+--- MAIL_SEND_SUCCESS: the stashed letter really left, so remember each item id as
+--- "sent to `to` by `from`". Returns how many ids it wrote, or nil when there was
+--- nothing to write: no recipient, no sender, a send to yourself, no stash, or a
+--- stash older than SENT_STASH_TTL. The stash is spent whatever happens.
+function Mail:RecordSent(to, from, now)
+    local stash = Mail.sentStash
+    Mail.sentStash = nil
+    if type(to) ~= "string" or to == "" then return nil end
+    if type(from) ~= "string" or from == "" then return nil end
+    if ns.SameToon(to, from) then return nil end
+    if type(stash) ~= "table" or type(stash.items) ~= "table" then return nil end
+    now = tonumber(now) or Epoch()
+    if (now - (tonumber(stash.at) or 0)) > Mail.SENT_STASH_TTL then return nil end
+
+    -- one id on two stacks of the same letter is one record with the total
+    local total, order = {}, {}
+    for _, it in ipairs(stash.items) do
+        local id = tonumber(it.itemID)
+        if id then
+            id = math.floor(id)
+            if total[id] == nil then
+                total[id] = 0
+                order[#order + 1] = id
+            end
+            total[id] = total[id] + math.max(1, math.floor(tonumber(it.count) or 1))
+        end
+    end
+    if #order == 0 then return nil end
+    local book = SentBook(true)
+    if not book then return nil end
+    for _, id in ipairs(order) do
+        book[id] = { to = to, from = from, at = now, count = total[id] }
+    end
+    Mail:PruneSent(now)
+    -- the cap: the oldest ids go first (an id breaks a tie, so the pass is stable)
+    local ids = {}
+    for id in pairs(book) do ids[#ids + 1] = id end
+    if #ids > Mail.SENT_CAP then
+        table.sort(ids, function(a, b)
+            local ra, rb = tonumber(book[a].at) or 0, tonumber(book[b].at) or 0
+            if ra ~= rb then return ra < rb end
+            return a < b
+        end)
+        for i = 1, #ids - Mail.SENT_CAP do book[ids[i]] = nil end
+    end
+    return #order
+end
+
+--- The record that says `id` was mailed to the toon playing, or nil. An expired
+--- entry it meets is pruned right here (a verdict pass is the read path, so a
+--- stale row goes without a login hook). A record for another toon is never
+--- returned and never touched.
+function Mail:Sent(id, now)
+    id = tonumber(id)
+    if not id then return nil end
+    local book = SentBook(false)
+    if not book then return nil end
+    local rec = book[id]
+    if rec == nil then return nil end
+    now = tonumber(now) or Epoch()
+    if not SentFresh(rec, now) then
+        book[id] = nil
+        return nil
+    end
+    if not ns.SameToon(rec.to, ns.PlayerName()) then return nil end
+    return rec
+end
+
+--- How many item ids the book holds (fresh or not: it is a count of rows).
+function Mail:SentCount()
+    local book = SentBook(false)
+    if not book then return 0 end
+    local n = 0
+    for _ in pairs(book) do n = n + 1 end
+    return n
+end
+
+--- How many fresh ids were mailed to the toon playing. Read-only.
+function Mail:SentHere(now)
+    local book = SentBook(false)
+    if not book then return 0 end
+    now = tonumber(now) or Epoch()
+    local me, n = ns.PlayerName(), 0
+    for _, rec in pairs(book) do
+        if SentFresh(rec, now) and ns.SameToon(rec.to, me) then n = n + 1 end
+    end
+    return n
+end
+
+--- /fac debug's one line: "sent: 3 recorded, 2 here (51001 from Amelia 2d)", the
+--- parenthesis naming the NEWEST record mailed to the toon playing; "sent: none"
+--- for an empty book. Read-only and idempotent: it creates nothing, prunes
+--- nothing, and two calls in a row answer the same string.
+function Mail:SentLine(now)
+    local total = Mail:SentCount()
+    if total == 0 then return "sent: none" end
+    local book = SentBook(false)
+    now = tonumber(now) or Epoch()
+    local me = ns.PlayerName()
+    local here, newestID, newest = 0, nil, nil
+    for id, rec in pairs(book) do
+        if SentFresh(rec, now) and ns.SameToon(rec.to, me) then
+            here = here + 1
+            local at = tonumber(rec.at) or 0
+            if newest == nil or at > newest.at or (at == newest.at and id < newestID) then
+                newestID, newest = id, { at = at, from = rec.from }
+            end
+        end
+    end
+    local line = ("sent: %d recorded, %d here"):format(total, here)
+    if newest then
+        line = line .. (" (%s from %s %s)"):format(tostring(newestID),
+            tostring(newest.from):match("^%s*(%S+)") or tostring(newest.from),
+            SentAge(now - newest.at))
+    end
+    return line
+end
+
 ns.Mail = Mail

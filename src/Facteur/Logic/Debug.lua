@@ -1117,6 +1117,13 @@ local function MailBlock()
             T(m.to), m.setterOk == false and ("  setter THREW: " .. T(m.setterErr)) or "",
             MoneyDetail(m)))
     end
+    -- QM-100: what the bank alt mailed to this toon (the "never send back" ledger).
+    -- Read-only: Mail:SentLine creates, prunes and writes nothing.
+    local okSent, sentText = false, nil
+    if ns.Mail and type(ns.Mail.SentLine) == "function" then
+        okSent, sentText = pcall(ns.Mail.SentLine, ns.Mail)
+    end
+    add("sent", okSent and type(sentText) == "string" and sentText or "none")
     lines[#lines + 1] = "--- end mail ---"
     return lines
 end
