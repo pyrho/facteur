@@ -23,7 +23,8 @@ PM at close (gate re-run, not the worker's report).
 
 | Lane | Card | Tier | Owner | DB task |
 |---|---|---|---|---|
-| Doing | QM-091 **player request**: on a regular toon the AH pile merges into "Mail to &lt;bank alt&gt;" — the Auction house section stays for the bank alt only | hard | deepseek-v4.1 | t_5db1ba9b |
+| Doing | QM-092 (Logic): Enchanter role + a `disenchant` verdict priced from Auctionator | hard | deepseek-v4.1 | t_a4448601 |
+| Done | QM-091: the AH pile merges into "Mail to &lt;bank alt&gt;" — verified by the PM, **not deployed yet** (tree busy) | hard | deepseek-v4.1 | t_5db1ba9b |
 
 ## Backlog (spec'd, not dispatched)
 

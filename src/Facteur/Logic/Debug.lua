@@ -712,9 +712,15 @@ local function Sections()
         return { "(window not drawn yet - open /fac)" }, "window not drawn yet - open /fac"
     end
     local parts, folded = {}, {}
+    -- QM-091: the auction rows the DRAW filed under a Mail header (the
+    -- bank-alt rule). Their own verdict is still "auction", so the section
+    -- stays a mail section while this counts what rode along -- 0 on the bank
+    -- alt itself and with no bank alt set.
+    local auctionInMail = 0
     for _, s in ipairs(type(info.sections) == "table" and info.sections or {}) do
         if type(s) == "table" then
             parts[#parts + 1] = ("%s %d"):format(T(s.key, 40), Floor(s.count))
+            if s.verdict == "mail" then auctionInMail = auctionInMail + Floor(s.mixedAuction) end
             if s.collapsed then folded[#folded + 1] = T(s.key, 40) end
         end
     end
@@ -727,9 +733,10 @@ local function Sections()
     local curs = type(main.CursorInfo) == "function" and T(main.CursorInfo(), 40) or "?"
     local lines = {
         (#parts > 0 and table.concat(parts, ", ") or "none") .. drawn,
-        ("folded=%s muted=%s filter=%s selected=%d drop=%s curs=%s"):format(
+        ("folded=%s muted=%s filter=%s selected=%d drop=%s curs=%s auctionInMail=%d"):format(
             #folded > 0 and table.concat(folded, ",") or "none",
-            muted ~= "" and muted or "none", filter, Floor(info.selected), T(dropInfo, 80), curs),
+            muted ~= "" and muted or "none", filter, Floor(info.selected), T(dropInfo, 80), curs,
+            auctionInMail),
         "window: " .. T(info.summary, 200),
     }
     return lines, (#parts > 0 and table.concat(parts, ", ") or "none") .. drawn

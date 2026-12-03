@@ -988,7 +988,7 @@ local function BuildSections(d)
     local function section(key, verdict, label, to)
         local s = byKey[key]
         if not s then
-            s = { key = key, verdict = verdict, label = label, to = to, rows = {} }
+            s = { key = key, verdict = verdict, label = label, to = to, rows = {}, mixedAuction = 0 }
             byKey[key] = s
         end
         return s
@@ -998,8 +998,19 @@ local function BuildSections(d)
         if filterText == "" or Name_of(e):lower():find(filterText, 1, true) then
             local v = VerdictOf(r)
             local s
+            -- QM-091: the AH pile on a regular toon IS the mail pile to the bank
+            -- alt. An auction row Judge routed there is filed under that toon's
+            -- Mail header -- one action, one section, one count -- while the
+            -- row's OWN verdict stays "auction" (so the value text, the
+            -- "-> bank alt" reason, d.counts.auction, the summary's "AH n", the
+            -- AH bulk button, Fill and /fac debug all keep reading it). A row
+            -- with no destination (the bank alt itself, or no bank alt set)
+            -- keeps the Auction house header. Mute is still checked first.
+            local routedTo = (v == "auction") and DeliveryTo(r) or nil
             if mutedVerdict[v] then
                 s = section("muted", "muted", SECTION_LABEL.muted)
+            elseif routedTo then
+                s = section("mail:" .. routedTo, "mail", "Mail to " .. routedTo, routedTo)
             elseif v == "mail" then
                 local to = (type(r.to) == "string" and r.to ~= "") and r.to or "?"
                 s = section("mail:" .. to, "mail", "Mail to " .. to, to)
@@ -1007,6 +1018,7 @@ local function BuildSections(d)
                 s = section(v, v, SECTION_LABEL[v])
             end
             s.rows[#s.rows + 1] = r
+            if v == "auction" then s.mixedAuction = s.mixedAuction + 1 end
         end
     end
     local seq = { "keep" }
@@ -2424,7 +2436,8 @@ Render = function()
 
         local folded = collapsed[s.key] == true
         info.sections[#info.sections + 1] = { key = s.key, verdict = s.verdict,
-            label = s.label, to = s.to, count = #s.rows, collapsed = folded }
+            label = s.label, to = s.to, count = #s.rows, collapsed = folded,
+            mixedAuction = s.mixedAuction or 0 }
         info.matched = info.matched + #s.rows
         if not folded then
             -- QM-017: air under the header rule, and air between rows.
@@ -2564,8 +2577,11 @@ end
 Main.Refresh = Refresh
 
 --- What the last Render drew: { sections = { {key, verdict, label, to, count,
---- collapsed} }, rowsShown, matched, filter, muted, summary, empty,
+--- collapsed, mixedAuction} }, rowsShown, matched, filter, muted, summary, empty,
 --- mailButton, footNote, mailEnabled }. nil until the window has drawn once.
+--- QM-091: `mixedAuction` is the count of those rows whose OWN verdict is
+--- "auction" -- on a regular toon the Mail section the bank-alt rule feeds
+--- carries them, and /fac debug proves they stayed auction rows.
 --- Read-only, for /fac debug.
 function Main.LayoutInfo() return layout end
 

@@ -343,21 +343,33 @@ local function run(files)
         -- QM-017: rows are grouped by itemID per destination, so the two Linen
         -- stacks (auction) are ONE drawn row, and a section count is rows
         -- drawn, not bag stacks. The bag still holds 8 stacks.
+        -- QM-091 re-pin: on a regular toon the priced AH row IS mail to the
+        -- bank alt (Coppergate), so it merges into that toon's Mail section --
+        -- one header, one count, and the target list already named it.
         check("[1] sections in the required order, with the right counts",
-            sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Zephyrine=1 auction=1 vendor=1",
+            sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Coppergate=1 mail:Zephyrine=1 vendor=1",
             sectionKeys(ns))
         local labels = {}
         for _, h in ipairs(shownHeaders()) do labels[#labels + 1] = text(h.label) .. text(h.count) end
         check("[1] header rows read label + count, in that order",
-            table.concat(labels, " | ") == "Keep(2) | Mail to Brigid(2) | Mail to Zephyrine(1) | Auction house(1) | Vendor(1)",
+            table.concat(labels, " | ") == "Keep(2) | Mail to Brigid(2) | Mail to Coppergate(1) | Mail to Zephyrine(1) | Vendor(1)",
             table.concat(labels, " | "))
         check("[1] the mail sections are sorted by item count, biggest first",
-            info.sections[2].to == "Brigid" and info.sections[3].to == "Zephyrine")
+            info.sections[2].to == "Brigid" and info.sections[2].count == 2
+            and info.sections[3].to == "Coppergate" and info.sections[3].count == 1
+            and info.sections[4].to == "Zephyrine" and info.sections[4].count == 1,
+            info.sections[2].to .. "/" .. info.sections[3].to .. "/" .. info.sections[4].to)
         check("[1] each header carries the verdict chip (TAG in COLOR)",
             has(text(headerFor("keep").chip.label), "|cff4dd44dKEEP|r")
             and has(text(headerFor("mail:Brigid").chip.label), "|cffffd200MAIL|r")
-            and has(text(headerFor("auction").chip.label), "|cff6bd999AH|r")
             and has(text(headerFor("vendor").chip.label), "|cffa2a5a9VEND|r"))
+        -- QM-091: the merged header's chip is the section's ACTION (MAIL), and
+        -- no "Auction house" header is drawn here -- the row's own chip still
+        -- reads AH, which is how the two facts stay distinguishable.
+        check("[1] the AH row rides the bank alt's MAIL header; no Auction house header",
+            headerFor("auction") == nil
+            and text(rowFor("Linen Cloth").chip.label) == "|cff6bd999AH|r",
+            text(rowFor("Linen Cloth").chip.label))
         -- QM-030: the caret is exactly two hairlines -- the small turned square
         -- "dart" that used to sit in the apex is gone (it read as a third mark).
         local caret = headerFor("keep").caret
@@ -529,8 +541,11 @@ local function run(files)
         check("[3] a left click calls Judge:SetOverride with the next verdict (AH)",
             #calls == 1 and calls[1].id == 2318 and calls[1].verdict == "auction" and calls[1].to == nil,
             #calls .. ":" .. tostring(calls[1] and calls[1].verdict))
-        check("[3] the item moved to the AH section on that Refresh",
-            has(sectionKeys(ns), "auction=2") and not has(sectionKeys(ns), "mail:Zephyrine"), sectionKeys(ns))
+        -- QM-091: an item overridden to auction on a regular toon is mailed to
+        -- the bank alt, so it lands in that toon's Mail section beside the priced
+        -- Linen row -- Light Leather's own verdict stays auction.
+        check("[3] the item moved into the bank alt's Mail section on that Refresh",
+            sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Coppergate=2 vendor=1", sectionKeys(ns))
         check("[3] the chip now reads AH", has(text(rowFor("Light Leather").chip.label), "AH"))
         clickChip(rowFor("Light Leather"))
         clickChip(rowFor("Light Leather"))
@@ -654,7 +669,9 @@ local function run(files)
         -- QM-017: the two matching stacks are one grouped row now.
         check("[4] typing 'linen' leaves the one grouped Linen row", #rows == 1
             and has(names[1], "Linen Cloth"), table.concat(names, " | "))
-        check("[4] only the section that still has rows is drawn", sectionKeys(ns) == "auction=1", sectionKeys(ns))
+        -- QM-091: the one matching row is the AH-priced Linen, which rides the
+        -- bank alt's Mail header here.
+        check("[4] only the section that still has rows is drawn", sectionKeys(ns) == "mail:Coppergate=1", sectionKeys(ns))
         check("[4] typing does not rescan the bags", verdictCalls == 0 and reads.info == readsBefore,
             verdictCalls .. "/" .. (reads.info - readsBefore))
         local summary = ns.Main.LayoutInfo().summary
@@ -672,7 +689,7 @@ local function run(files)
         box:SetText("")
         box.__scripts.OnTextChanged(box, true)
         check("[4] clearing the box restores all 7 rows", #shownRows() == 7, #shownRows())
-        check("[4] ...and every section", sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Zephyrine=1 auction=1 vendor=1",
+        check("[4] ...and every section", sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Coppergate=1 mail:Zephyrine=1 vendor=1",
             sectionKeys(ns))
         check("[4] a pattern character in the box is matched literally", (function()
             box:SetText("%")
@@ -713,11 +730,20 @@ local function run(files)
         check("[4] the summary files a muted verdict under muted, not under AH",
             has(mutedSummary, "muted 1") and not has(mutedSummary, "AH 1"), mutedSummary)
         chips.auction.__scripts.OnClick(chips.auction, "LeftButton")
-        check("[4] un-muting puts them back", sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Zephyrine=1 auction=1 vendor=1"
+        check("[4] un-muting puts them back", sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Coppergate=1 mail:Zephyrine=1 vendor=1"
             and rawget(rowFor("Linen Cloth"), "__alpha") == 1, sectionKeys(ns))
         chips.mail.__scripts.OnClick(chips.mail, "LeftButton")
-        check("[4] muting MAIL files every target's rows under the one Muted header",
-            sectionKeys(ns) == "keep=2 auction=1 vendor=1 muted=3", sectionKeys(ns))
+        -- QM-091: muting MAIL honours the ROW's verdict -- the three mail rows go
+        -- to Muted, while the routed AH row keeps its Mail to Coppergate header
+        -- (mixedAuction=1: it is still an auction row, so MAIL is not its class).
+        check("[4] muting MAIL files every mail row under Muted; the routed AH row stays",
+            sectionKeys(ns) == "keep=2 mail:Coppergate=1 vendor=1 muted=3"
+            and (function()
+                for _, s in ipairs(ns.Main.LayoutInfo().sections) do
+                    if s.key == "mail:Coppergate" then return s.mixedAuction == 1 and s.count == 1 end
+                end
+                return false
+            end)(), sectionKeys(ns))
         chips.mail.__scripts.OnClick(chips.mail, "LeftButton")
         check("[4] mute is session-only", ns.db.muted == nil and ns.db.mutedVerdict == nil)
     end
@@ -1114,7 +1140,7 @@ local function run(files)
         local ns = openWindow(files, EIGHT, ROLES, true)
         local text = ns.Debug.Build()
         check("[9] after a draw: one count per section, in display order",
-            has(text, "sections   : keep 2, mail:Brigid 2, mail:Zephyrine 1, auction 1, vendor 1 (rows drawn=7)"),
+            has(text, "sections   : keep 2, mail:Brigid 2, mail:Coppergate 1, mail:Zephyrine 1, vendor 1 (rows drawn=7)"),
             text:match("sections   : ([^\n]*)"))
         check("[9] ...with folds, mutes and the filter on the next line",
             has(text, "folded=none muted=none filter=none"), text)
@@ -1129,7 +1155,7 @@ local function run(files)
         check("[9] a fold, a mute and a filter all show up",
             has(t2, "folded=keep muted=vendor filter=\"o\""), t2:match("folded=[^\n]*"))
         check("[9] a folded section keeps its count, its rows are not drawn; the filter narrows the counts",
-            has(t2, "sections   : keep 1, mail:Brigid 2, auction 1 (rows drawn=3)"), t2:match("sections   : ([^\n]*)"))
+            has(t2, "sections   : keep 1, mail:Brigid 2, mail:Coppergate 1 (rows drawn=3)"), t2:match("sections   : ([^\n]*)"))
 
         -- Reading the dump moves nothing: not the bag reads, not the draw.
         local verdictCalls, layoutBefore = 0, ns.Main.LayoutInfo()
@@ -1197,8 +1223,8 @@ local function run(files)
         -- QM-088: 58 rows need every section open; the open state is 5 LOOK rows.
         OpenEverySection(ns)
         local info = ns.Main.LayoutInfo()
-        check("[10] 4 sections: Keep, AH, Vendor, Look (every reagent is an AH row now)",
-            sectionKeys(ns) == "keep=12 auction=35 vendor=6 look=5", sectionKeys(ns))
+        check("[10] 4 sections: Keep, Mail to Coppergate, Vendor, Look (every reagent is an AH row, mailed to the bank alt)",
+            sectionKeys(ns) == "keep=12 mail:Coppergate=35 vendor=6 look=5", sectionKeys(ns))
         -- 4 Fine Silk at 100000c each, minus the 5% cut = 95000c each; 6 rags at 40c each.
         -- QM-029 re-pin: those AH stacks are mailed to the bank alt now, so
         -- "mail 35 (Coppergate 35)" beside "AH 35" -- the same rows, two facts.
@@ -1227,7 +1253,7 @@ local function run(files)
         -- QM-079: the 13 ore rows are AH rows now (unpriced reagents), so the
         -- filter's own count is unchanged and only its section label moved.
         check("[10] 'ore' leaves only the 13 ore rows (Spare Cloth, Fine Silk... do not match)",
-            #shownRows() == 13 and sectionKeys(ns) == "auction=13", #shownRows() .. " " .. sectionKeys(ns))
+            #shownRows() == 13 and sectionKeys(ns) == "mail:Coppergate=13", #shownRows() .. " " .. sectionKeys(ns))
         local visible = 0
         for _, k in ipairs(kids(_G.FacteurScrollContent)) do
             if rawget(k, "__entry") and rawget(k, "__shown") then visible = visible + 1 end
@@ -1242,7 +1268,7 @@ local function run(files)
         capture()
         clickChip(silk)
         check("[10] AH -> VEND moves that one item and nothing else",
-            sectionKeys(ns) == "keep=12 auction=34 vendor=7 look=5"
+            sectionKeys(ns) == "keep=12 mail:Coppergate=34 vendor=7 look=5"
             and ns.db.overrides[itemId].verdict == "vendor", sectionKeys(ns))
     end
 
@@ -1252,8 +1278,9 @@ local function run(files)
         -- item with a price: the same shape section 10's five look rows have) --
         -- so "only LOOK's rows" is a claim with rows behind it. Opened with
         -- keepFolds: the OPEN state, untouched. Sections: keep, mail:Brigid,
-        -- mail:Coppergate (the uncached-priced Misc thing goes to the bank alt),
-        -- mail:Zephyrine, auction, vendor, look.
+        -- mail:Coppergate (the uncached-priced Misc thing goes to the bank alt,
+        -- and so does the priced Linen -- QM-091 means there is NO auction
+        -- header here), mail:Zephyrine, vendor, look.
         ITEMS[10001] = { name = "Odd Thing", classID = 15, sub = 0, ilvl = 1, q = 1, sell = 5, uncached = true }
         local NINE = { [0] = { 1234, 3322, 2318, 2770, 2771, 2589, 2589, 7001, 9999, 10001 } }
         local ns = openWindow(files, NINE, ROLES, true, true)
@@ -1267,7 +1294,7 @@ local function run(files)
             if s.key == "look" then lookRows = s.count end
         end
         check("[11] on open: every header folded except LOOK",
-            #wrong == 0 and #info.sections == 7 and lookRows > 0, table.concat(keys, " "))
+            #wrong == 0 and #info.sections == 6 and lookRows > 0, table.concat(keys, " "))
         check("[11] ...and the render draws only LOOK's rows",
             lookRows > 0 and #shownRows() == lookRows,
             #shownRows() .. " drawn / look=" .. lookRows .. " :: " .. table.concat(keys, " "))

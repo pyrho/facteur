@@ -280,7 +280,8 @@ local function openWindow(files, contents, roles, priced)
     -- is the PLAYER's own classification of the fixture's cloth. Same ids the
     -- old routing used to move, so every section key below stays what it was.
     -- A PRICED world is left alone: there the linen is sold, which is what the
-    -- AH-header case in [4] needs.
+    -- QM-091 merge case in [4] needs (and the AH-header case uses a no-bank
+    -- world, where the sold row keeps its own section).
     if not priced then
         local present = {}
         for _, list in pairs(contents or {}) do
@@ -390,18 +391,23 @@ local function run(files)
         check("[4] ...without nagging a second time", said("can't take a drop") == 1)
 
         -- The AH header takes a drop like any other verdict. Priced Linen is an
-        -- auction row, so the window has a real AH section to aim at.
+        -- auction row: on a regular toon with a bank alt QM-091 merges it into
+        -- that toon's Mail header, so the AH header itself is proved on a toon
+        -- the bank-alt rule cannot route (no bank alt, the row stays local).
         local ns2 = openWindow(files, BAGS, ROLES, true)
-        check("[4] priced Linen lands in the AH section",
-            sectionKeys(ns2) == "keep=1 auction=1 vendor=1", sectionKeys(ns2))
+        check("[4] priced Linen lands in the bank alt's Mail section on a regular toon",
+            sectionKeys(ns2) == "keep=1 mail:Amelia Bankerson=1 vendor=1", sectionKeys(ns2))
+        local ns3 = openWindow(files, BAGS, {}, true)
+        check("[4] with no bank alt the same priced Linen is a real AH section",
+            sectionKeys(ns3) == "keep=1 auction=1 vendor=1", sectionKeys(ns3))
         cur.id = 7001
         local ah = headerFor("auction")
-        check("[4] the AH header is a drop target", ns2.Main.DropVerdict(ah) == "auction")
+        check("[4] the AH header is a drop target", ns3.Main.DropVerdict(ah) == "auction")
         release(ah)
-        check("[4] ...and writes auction", ns2.db.overrides[7001].verdict == "auction",
-            ns2.db.overrides[7001] and ns2.db.overrides[7001].verdict)
-        check("[4] ...re-sectioning the rag under AH", sectionKeys(ns2) == "keep=1 auction=2",
-            sectionKeys(ns2))
+        check("[4] ...and writes auction", ns3.db.overrides[7001].verdict == "auction",
+            ns3.db.overrides[7001] and ns3.db.overrides[7001].verdict)
+        check("[4] ...re-sectioning the rag under AH", sectionKeys(ns3) == "keep=1 auction=2",
+            sectionKeys(ns3))
         -- Piggy-backed rows: a header record is only a target when SetOverride
         -- would accept its verdict (Look included, Muted and a toonless Mail out).
         check("[4] Look is a drop target, Muted and toonless Mail are not",
@@ -545,7 +551,11 @@ local function run(files)
         -- routed to her -- that is the rule now. Amelia's section exists because
         -- the ore is the player's own classification (see openWindow); the
         -- card's acceptance (a row that really moves) is what this block drives.
-        local roles9 = { bank = "Amelia Bankerson", tailoring = "Threadbare" }
+        -- QM-091: no bank alt here on purpose. The mail:Amelia section comes
+        -- from the player's own classification of the ore (see openWindow), and
+        -- with nowhere to route the Felcloth keeps its own AH section -- so the
+        -- drop below still MOVES a row instead of re-filing it in place.
+        local roles9 = { tailoring = "Threadbare" }
         local ns = openWindow(files, { [0] = { 9999, 2770, 7001, 3333 } }, roles9)
         check("[9] Felcloth starts as an AH row with no price (QM-079: reagents go to the AH), tailor set or not",
             sectionKeys(ns) == "keep=1 mail:Amelia Bankerson=1 auction=1 vendor=1",

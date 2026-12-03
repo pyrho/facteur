@@ -450,7 +450,10 @@ local function run(files)
         check("[1] the overrides are really stored", ns.db.overrides[2589].verdict == "mail"
             and ns.db.overrides[2770].to == "Coppergate" and ns.Judge:OverrideCount() == 3, ns.Judge:OverrideCount())
         -- QM-017: 3 itemIDs make 3 rows (the two Linen stacks are one group).
-        check("[1] the redraw put them in the new section", has(sectionKeys(ns), "mail:Coppergate=3"), sectionKeys(ns))
+        -- QM-091: the priced Linen is also a mail row now (it rides the bank
+        -- alt), so the three re-classified items join it under the one header.
+        check("[1] the redraw put them in the new section", sectionKeys(ns) == "keep=2 mail:Coppergate=4 vendor=1",
+            sectionKeys(ns))
 
         s.reset() capture()
         local okE, rE = pcall(ns.ApplyVerdict, {}, "vendor")
@@ -478,6 +481,27 @@ local function run(files)
         check("[1] a partly refused batch applies the good ones and says what was refused",
             nPart == 1 and s.refresh == 1 and said("1 item -> vendor (1 refused: no item)") == 1,
             table.concat(chat, " / "))
+    end
+
+    -- ====================================== 1b the AH bulk button (QM-091)
+    do
+        -- The bulk bar applies a VERDICT, never a section: on a regular toon the
+        -- row it writes to "auction" is drawn under the bank alt's Mail header
+        -- and still reads AH on its own chip.
+        local ns = openWindow(files, eight(), ROLES, true)
+        local s = spy(ns)
+        ns.db.overrides = {}
+        capture()
+        clickRow(rowFor("Tattered Rag"))
+        ns.Main.bulkButtons.auction.__scripts.OnClick(ns.Main.bulkButtons.auction)
+        check("[1b] the AH bulk button writes the verdict 'auction'",
+            #s.applied == 1 and s.applied[1].verdict == "auction" and s.applied[1].to == nil
+            and ns.db.overrides[7001] and ns.db.overrides[7001].verdict == "auction",
+            #s.applied .. "/" .. tostring(s.applied[1] and s.applied[1].verdict))
+        check("[1b] ...and the row it wrote rides the Mail header with its own AH chip",
+            sectionKeys(ns) == "keep=2 mail:Coppergate=5"
+            and text(rowFor("Tattered Rag").chip.label) == "|cff6bd999AH|r",
+            sectionKeys(ns) .. " / " .. tostring(text(rowFor("Tattered Rag").chip.label)))
     end
 
     -- ============================================================ 2 selection
@@ -791,9 +815,11 @@ local function run(files)
         local ns, win = dragSetup()
         local s = spy(ns)
         local rows = shownRows()
-        clickRow(rows[3]) clickRow(rows[5], "shift")         -- Copper Ore .. Light Leather (3 items)
+        clickRow(rows[3]) clickRow(rows[5], "shift")         -- Copper Ore .. Linen Cloth (3 items)
         local sel3 = selSet(ns)
-        check("[4] setup: three rows selected", sel3 == "2318,2770,2771", sel3)
+        -- QM-091 re-pin: the bank alt's Mail header now sits between the ore and
+        -- the vendor rows, so the same 3-row range is Copper, Tin, Linen.
+        check("[4] setup: three rows selected", sel3 == "2589,2770,2771", sel3)
         capture()
 
         -- drag starts after the cursor has moved
@@ -843,13 +869,16 @@ local function run(files)
         press(rows[4], 300, 300)
         cur.x, cur.y = 330, 300
         rows[4].__scripts.OnDragStart(rows[4])
-        foci = headerFor("auction")
+        foci = headerFor("mail:Coppergate")
         s.reset()
         release(rows[4])
         rows[4].__scripts.OnDragStop(rows[4])
+        -- QM-091: a drop on the merged header writes MAIL to that toon -- never
+        -- "auction" -- because the section's verdict is its ACTION.
         check("[4] mouse-up before drag-stop: applied exactly once, selection kept",
-            #s.applied == 1 and s.applied[1].verdict == "auction" and s.applied[1].ids == sel3 and selSet(ns) == sel3,
-            #s.applied .. "/" .. selSet(ns))
+            #s.applied == 1 and s.applied[1].verdict == "mail" and s.applied[1].to == "Coppergate"
+            and s.applied[1].ids == sel3 and selSet(ns) == sel3,
+            #s.applied .. "/" .. selSet(ns) .. " " .. tostring(s.applied[1] and s.applied[1].verdict))
     end
 
     do
@@ -934,9 +963,10 @@ local function run(files)
         check("[4] dropping on a bulk-bar button applies that verdict", #s.applied == 1 and s.applied[1].verdict == "look"
             and s.applied[1].ids == one, #s.applied .. " :: " .. ns.Main.DropInfo())
 
-        drag(headerFor("auction").chip)
-        check("[4] dropping on the chip inside a header counts as the header", #s.applied == 1
-            and s.applied[1].verdict == "auction", #s.applied .. " :: " .. ns.Main.DropInfo())
+        drag(headerFor("mail:Coppergate").chip)
+        check("[4] dropping on the chip inside the merged header counts as the header and mails to its toon",
+            #s.applied == 1 and s.applied[1].verdict == "mail" and s.applied[1].to == "Coppergate",
+            #s.applied .. " :: " .. ns.Main.DropInfo())
 
         -- a mail header carries its toon
         drag(headerFor("mail:Zephyrine"))
@@ -1095,11 +1125,15 @@ local function run(files)
 
         -- the chip is a click control: no drag starts on it, and its click still works
         local c = rows[5].chip
+        -- QM-091: read the id BEFORE the click -- the click re-sections the item
+        -- and the repaint puts a DIFFERENT item in this pooled widget.
+        local chipID = idOf(rows[5])
         check("[4] the chip has no drag handlers", c.__scripts.OnDragStart == nil and c.__scripts.OnDragStop == nil
             and c.__drag == nil)
         s.reset()
         c.__scripts.OnClick(c, "LeftButton")
-        check("[4] ...and a chip click still moves its own item", #s.set == 1 and s.set[1].id == idOf(rows[5]), #s.set)
+        check("[4] ...and a chip click still moves its own item", #s.set == 1 and s.set[1].id == chipID,
+            #s.set .. " wrote " .. tostring(s.set[1] and s.set[1].id) .. " for chip " .. tostring(chipID))
     end
 
     do
