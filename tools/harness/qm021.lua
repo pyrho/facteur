@@ -23,6 +23,13 @@
 --   [7] bag order must not matter (20-stack first, then the 6-stack).
 --   [8] less on the bank than the shortfalls add up to: the first short
 --       character takes it all, the second gets no row, nothing is invented.
+--       (QM-022 narrowed [8] to "nothing over the floor stays"; the shortage
+--       itself is [1] and [10], and since QM-097 the fair split is [13].)
+--   [13] QM-097: when the stock cannot fill the floor it is split FAIRLY
+--       (water-fill: lowest final holding first, ties -> bigger need -> name),
+--       never first-come: 0/0/0 x 30 -> 10/10/10, 18/0/0 x 10 -> 0/5/5, 0/0 x 45
+--       -> 20/20 + 5 to the sink, 0/0/0 x 2 -> 1/1/0; the shortfall is named in
+--       the mail rows' reason; the same bag always gives the same grants.
 
 unpack = unpack or table.unpack
 local DOT = "\194\183"   -- U+00B7, the middle dot the CTA label carries (QM-037)
@@ -292,6 +299,11 @@ local function run(files)
             noc and noc.reason ~= "You set this" and has(noc.reason, "Everyone needs 20"),
             noc and tostring(noc.reason))
         check("[1] the mail row carries the floor value", noc and noc.floor == 20)
+        -- QM-097: 6 to give against 14 + 5 needed -- the floor is NOT met, and
+        -- the row says so (19 needed, 6 given: 13 short).
+        check("[1] QM-097: the half-filled floor says so (13 short of what's needed)",
+            noc and noc.reason == "Everyone needs 20 (13 short of what's needed, send 6)",
+            noc and tostring(noc.reason))
         check("[1] the mail override is not counted as skipped",
             ns.Judge.SkipCount() == 0, ns.Judge.SkipCount())
 
@@ -481,6 +493,12 @@ local function run(files)
             bank and bank.floorHint == "everyone has 20 - surplus to the bank"
             and noc.floorHint == nil and brin.floorHint == nil, bank and tostring(bank.floorHint))
         check("[5] all 45 units are accounted for", accounted(rows) == 45, accounted(rows))
+        -- QM-097: 25 to give against 14 + 5 needed -- the floor IS met, so no
+        -- row may claim a shortfall.
+        check("[5] QM-097: the stock covers the demand, so no row says 'short of what's needed'",
+            countOf(rows, function(r) return has(r.reason, "short of what's needed") end) == 0
+            and noc and noc.reason == "Everyone needs 20 (send 14)",
+            noc and tostring(noc.reason))
         check("[5] the bank row is the whole 25-stack's leftovers (one stack, 6 split)",
             bank and bank.parts and #bank.parts == 1 and bank.parts[1].count == 6)
         check("[5] Nocturne's 14 came out of the 25-stack too (whole stack is surplus)",
@@ -631,6 +649,10 @@ local function run(files)
         check("[10] the 10 surplus go to Nocturne (short 14), not to the bank first",
             noc and noc.sendCount == 10 and byTo(rows, "Amelia") == nil,
             noc and tostring(noc.sendCount))
+        -- QM-097: 10 to give against 14 needed: the floor stays 4 short, said out loud.
+        check("[10] QM-097: ...and the row says the floor stays 4 short",
+            noc and noc.reason == "Everyone needs 20 (4 short of what's needed, send 10)",
+            noc and tostring(noc.reason))
     end
 
     -- ================================================================== 11
@@ -730,6 +752,10 @@ local function run(files)
         check("[12] nobody mails the surplus as a second short recipient", noc == nil)
         check("[12] nothing is addressed to the toon you are on", byTo(rows, "Demetrius") == nil)
         check("[12] all 30 units are accounted for", accounted(rows) == 30, accounted(rows))
+        check("[12] QM-097: 10 to give against 5 needed -- no shortfall is claimed",
+            brin and brin.reason == "Everyone needs 20 (send 5)"
+            and countOf(rows, function(r) return has(r.reason, "short of what's needed") end) == 0,
+            brin and tostring(brin.reason))
 
         -- Acceptance 4: the exclusion is conditional. With no bank alt set the
         -- same fixture names Amelia again (and still not you).
@@ -746,6 +772,214 @@ local function run(files)
             ns.Main.FloorHint(KIT) == "everyone needs 20 " .. DOT .. " short: Amelia, Brinwen",
             tostring(ns.Main.FloorHint(KIT)))
         ns.Alts:Set("bank", BANK)
+    end
+
+    -- ================================================================== 13
+    -- QM-097: the stock cannot fill the floor -> split it FAIRLY, not first-come.
+    -- Water-fill: the next unit goes to the recipient whose FINAL holding
+    -- (held + granted) is lowest; a tie goes to the bigger need, then the name;
+    -- nobody takes more than its own need. When the stock DOES cover every
+    -- shortfall nothing changes (the order and the sink are QM-021/022's).
+    -- The player's toon is Demetrius (floor 20, kit), the bank alt is the sink;
+    -- the three short toons sort A < B < N by name and all share one need (20)
+    -- unless a case says otherwise. Every expectation below is hand-computed.
+    local ALDOUS = "Aldous Quillfeather"
+    local FULL = { Aldous = ALDOUS, Brinwen = BRINWEN, Nocturne = NOCTURNE }
+
+    --- Demetrius holds `stacks` (bag order), the toons in `heldBy` hold what it
+    --- says (a toon not named has no record at all), the bank alt holds 100.
+    local function floorCase(floor, stacks, heldBy)
+        reset()
+        local slots, total = {}, 0
+        for i, count in ipairs(stacks) do
+            slots[i] = { id = KIT, count = count }
+            total = total + count
+        end
+        local held = { [BANK] = { bags = 100 }, [DEMETRIUS] = { bags = total } }
+        for name, units in pairs(heldBy) do held[FULL[name]] = { bags = units } end
+        buildWorld(userWorld({ me = "Demetrius", slots = slots, held = held }), {})
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.Judge:SetMinimum(KIT, floor)
+        return kitRows(ns.Judge:Verdicts()), ns
+    end
+
+    --- first word of the recipient -> units mailed to it (every mail row).
+    local function grantsOf(rows)
+        local g = {}
+        for _, r in ipairs(rows) do
+            if r.verdict == "mail" and type(r.to) == "string" then
+                local who = r.to:match("^(%S+)")
+                g[who] = (g[who] or 0) + (tonumber(r.sendCount) or 0)
+            end
+        end
+        return g
+    end
+
+    --- "10/10/10": the grants of the named recipients, in the order given.
+    local function shown(g, names)
+        local parts = {}
+        for _, n in ipairs(names) do parts[#parts + 1] = tostring(g[n] or 0) end
+        return table.concat(parts, "/")
+    end
+
+    --- The rows' mail lines in row order, "to:units" -- the whole plan as text.
+    local function plan(rows)
+        local parts = {}
+        for _, r in ipairs(rows) do
+            if r.verdict == "mail" then
+                parts[#parts + 1] = tostring(r.to):match("^(%S+)") .. ":" .. tostring(r.sendCount)
+            end
+        end
+        return table.concat(parts, ",")
+    end
+
+    --- No recipient may be handed more than floor - held (its own need).
+    local function overNeed(g, floor, heldBy)
+        local bad = {}
+        for name, units in pairs(g) do
+            if heldBy[name] ~= nil and units > floor - heldBy[name] then
+                bad[#bad + 1] = ("%s got %d of a need of %d"):format(name, units, floor - heldBy[name])
+            end
+        end
+        table.sort(bad)
+        return #bad == 0, table.concat(bad, "; ")
+    end
+
+    local ABN = { "Aldous", "Brinwen", "Nocturne" }
+    local function sentence(n) return ("%d short of what's needed"):format(n) end
+
+    -- (a) 0/0/0 holding, 30 to give: 10/10/10. The greedy loop gave 20/10/0.
+    do
+        local heldBy = { Aldous = 0, Brinwen = 0, Nocturne = 0 }
+        local rows = floorCase(20, { 20, 20, 10 }, heldBy)
+        local g = grantsOf(rows)
+        check("[13] 0/0/0 holding, floor 20, 30 to give: 10/10/10 (not 20/10/0)",
+            shown(g, ABN) == "10/10/10", shown(g, ABN))
+        local capped, why = overNeed(g, 20, heldBy)
+        check("[13] ...no recipient takes more than its own need", capped, why)
+        check("[13] ...all 50 units are accounted for, none invented",
+            accounted(rows) == 50, accounted(rows))
+        check("[13] ...nothing goes to the bank alt (the 30 are all claimed)",
+            g.Amelia == nil, tostring(g.Amelia))
+        local reasons = {}
+        for _, r in ipairs(rows) do
+            if r.verdict == "mail" then reasons[#reasons + 1] = r.reason end
+        end
+        check("[13] ...each mail row says the floor is NOT met: 30 short of what's needed",
+            #reasons == 3 and reasons[1] == "Everyone needs 20 (" .. sentence(30) .. ", send 10)"
+            and reasons[2] == reasons[1] and reasons[3] == reasons[1], table.concat(reasons, " | "))
+        check("[13] ...while the units that stay carry the plain floor reason",
+            rows[1].verdict == "keep" and rows[1].reason == "Everyone needs 20",
+            tostring(rows[1].reason))
+    end
+
+    -- (b) 18/0/0 holding, 10 to give: 0/5/5. The 18-holder (need 2) never gets any.
+    do
+        local heldBy = { Aldous = 18, Brinwen = 0, Nocturne = 0 }
+        local rows = floorCase(20, { 20, 10 }, heldBy)
+        local g = grantsOf(rows)
+        check("[13] 18/0/0 holding, 10 to give: 0/5/5 (the 18-holder gets none)",
+            shown(g, ABN) == "0/5/5", shown(g, ABN))
+        local capped, why = overNeed(g, 20, heldBy)
+        check("[13] ...no recipient takes more than its own need (18/0/0)", capped, why)
+        local brin = byTo(rows, "Brinwen")
+        check("[13] ...the reason names the gap: 32 short (2 + 20 + 20 needed, 10 given)",
+            brin and brin.reason == "Everyone needs 20 (" .. sentence(32) .. ", send 5)",
+            brin and tostring(brin.reason))
+    end
+
+    -- (c) 0/0 holding, 45 to give: 20/20, the 5 left over go to the sink. Stock
+    -- covers the demand, so this is the OLD path: no shortage sentence anywhere.
+    do
+        local heldBy = { Aldous = 0, Brinwen = 0 }
+        local rows = floorCase(20, { 20, 25, 20 }, heldBy)
+        local g = grantsOf(rows)
+        check("[13] 0/0 holding, 45 to give: 20/20 and 5 left over for the bank alt",
+            shown(g, { "Aldous", "Brinwen", "Amelia" }) == "20/20/5",
+            shown(g, { "Aldous", "Brinwen", "Amelia" }))
+        local capped, why = overNeed(g, 20, heldBy)
+        check("[13] ...no recipient takes more than its own need (0/0)", capped, why)
+        local bank = byTo(rows, "Amelia")
+        check("[13] ...the leftover keeps QM-022's sink hint (the bank alt)",
+            bank and bank.floorHint == "everyone has 20 - surplus to the bank",
+            bank and tostring(bank.floorHint))
+        check("[13] ...all 65 units are accounted for", accounted(rows) == 65, accounted(rows))
+        local told = 0
+        for _, r in ipairs(rows) do
+            if has(r.reason, "short of what's needed") then told = told + 1 end
+        end
+        check("[13] ...and when the stock covers the demand NO row claims a shortfall",
+            told == 0, told)
+        local aldous = byTo(rows, "Aldous")
+        check("[13] ...the reasons are the old ones",
+            aldous and aldous.reason == "Everyone needs 20 (send 20)",
+            aldous and tostring(aldous.reason))
+    end
+
+    -- (d) 0/0/0 holding, only 2 to give: 1/1/0. All three tie on everything, so
+    -- the NAME decides, and the same bag always gives the same answer.
+    do
+        local heldBy = { Aldous = 0, Brinwen = 0, Nocturne = 0 }
+        local rows = floorCase(20, { 20, 2 }, heldBy)
+        local g = grantsOf(rows)
+        check("[13] 0/0/0 holding, 2 to give: 1/1/0 (the tie goes to the name)",
+            shown(g, ABN) == "1/1/0", shown(g, ABN))
+        local capped, why = overNeed(g, 20, heldBy)
+        check("[13] ...no recipient takes more than its own need (2 to give)", capped, why)
+        check("[13] ...the last toon in the alphabet gets no row at all",
+            byTo(rows, "Nocturne") == nil)
+        local aldous = byTo(rows, "Aldous")
+        check("[13] ...and the reason says 58 short",
+            aldous and aldous.reason == "Everyone needs 20 (" .. sentence(58) .. ", send 1)",
+            aldous and tostring(aldous.reason))
+    end
+
+    -- (e) a TIE with unequal needs: Aldous holds 10 (needs 10), Brinwen holds 0
+    -- (needs 20), 11 to give. Brinwen climbs 0 -> 10 alone, then both sit on 10:
+    -- the 11th goes to the BIGGER need (Brinwen), not to the earlier name (Aldous).
+    do
+        local heldBy = { Aldous = 10, Brinwen = 0 }
+        local rows = floorCase(20, { 20, 11 }, heldBy)
+        local g = grantsOf(rows)
+        check("[13] 10/0 holding, 11 to give: 0/11 (the tie goes to the bigger need, not the name)",
+            shown(g, { "Aldous", "Brinwen" }) == "0/11", shown(g, { "Aldous", "Brinwen" }))
+        local capped, why = overNeed(g, 20, heldBy)
+        check("[13] ...no recipient takes more than its own need (10/0)", capped, why)
+        local brin = byTo(rows, "Brinwen")
+        check("[13] ...the reason says 19 short (10 + 20 needed, 11 given)",
+            brin and brin.reason == "Everyone needs 20 (" .. sentence(19) .. ", send 11)",
+            brin and tostring(brin.reason))
+    end
+
+    -- (f) determinism: the same bag twice gives the same plan; the bag ORDER of
+    -- the stacks may change how the units are packed, never WHO gets WHAT.
+    do
+        local heldBy = { Aldous = 0, Brinwen = 0, Nocturne = 0 }
+        local first = plan((floorCase(20, { 20, 20, 10 }, heldBy)))
+        local again = plan((floorCase(20, { 20, 20, 10 }, heldBy)))
+        check("[13] the same bag twice gives the same plan", first == again, first .. " vs " .. again)
+        local same, seen = true, {}
+        for _, order in ipairs({ { 10, 20, 20 }, { 20, 10, 20 } }) do
+            local g = grantsOf((floorCase(20, order, heldBy)))
+            seen[#seen + 1] = shown(g, ABN)
+            if shown(g, ABN) ~= "10/10/10" then same = false end
+        end
+        check("[13] stacks 10/20/20 and 20/10/20: still 10/10/10 (bag order moves the packing only)",
+            same, table.concat(seen, " | "))
+        local tiny = {}
+        for _, order in ipairs({ { 2, 20 }, { 20, 2 } }) do
+            tiny[#tiny + 1] = shown(grantsOf((floorCase(20, order, heldBy))), ABN)
+        end
+        check("[13] stacks 2/20 and 20/2 with 2 to give: both 1/1/0",
+            tiny[1] == "1/1/0" and tiny[2] == "1/1/0", table.concat(tiny, " | "))
+        local fair = {}
+        local heldFair = { Aldous = 18, Brinwen = 0, Nocturne = 0 }
+        for _, order in ipairs({ { 10, 20 }, { 20, 10 } }) do
+            fair[#fair + 1] = shown(grantsOf((floorCase(20, order, heldFair))), ABN)
+        end
+        check("[13] stacks 10/20 and 20/10 with 18/0/0 holding: both 0/5/5",
+            fair[1] == "0/5/5" and fair[2] == "0/5/5", table.concat(fair, " | "))
     end
 
     out(("\n%d passed, %d failed"):format(passes, failures))

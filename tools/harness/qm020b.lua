@@ -577,6 +577,15 @@ local function run(files)
             kept .. "/" .. tostring(mailed["Nocturne Shadowglide"]))
         check("[11] ...every unit is in exactly one row (20 stay + 6 sent = 26)",
             kept + (mailed["Nocturne Shadowglide"] or 0) == 26)
+        -- QM-097: 6 to give against 14 + 5 needed: the floor stays 13 short and
+        -- the mail row says so (Nocturne is the only one who gets anything).
+        local mailRow
+        for _, r in ipairs(rows) do
+            if r.verdict == "mail" and r.to == "Nocturne Shadowglide" then mailRow = r end
+        end
+        check("[11] QM-097: ...and the half-filled floor says so (13 short of what's needed)",
+            mailRow and mailRow.reason == "Everyone needs 20 (13 short of what's needed, send 6)",
+            mailRow and tostring(mailRow.reason))
         check("[11] the 6 go to the biggest shortfall (Nocturne) and nobody else",
             mailed["Brinwen Stonecursed"] == nil and mailed["Amelia Bankerson"] == nil,
             tostring(mailed["Brinwen Stonecursed"]))

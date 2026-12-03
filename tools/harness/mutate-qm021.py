@@ -60,6 +60,51 @@ M = [
  ("A12", "the override's yielding is said every scan", J,
   "if g.override and #grants > 0 and not overrideWarned[id] then",
   "if g.override and #grants > 0 then", ["qm021"]),
+ # QM-097: the fair split when the stock cannot fill the floor. D1 restores the
+ # greedy first-come loop; D2 / D2b are the two "obvious" fair-looking splits
+ # (equal shares, shares proportional to need) that are NOT the water-fill; D3
+ # lets a recipient be offered more than its need; D4 / D5 break the tie rule
+ # (D5: the name before the bigger need); D6 / D9 forget what a toon already
+ # holds; D7 / D8 / D10 break the shortfall sentence. NOTE the cap inside
+ # WaterFill (`give[i] < s.need`) has no mutant: the water-fill can never reach
+ # it (a full recipient sits at the floor, above every recipient still short),
+ # so removing it is an EQUIVALENT mutant -- like QM-096's retired A9 it is
+ # defence in depth. The cap that CAN be broken is the packing quota (D3, A1).
+ ("D1", "the greedy first-come loop is back (the first toon takes up to its whole need)", J,
+  "quota = WaterFill(shorts, supply)",
+  "quota = (function() local q, left = {}, supply; "
+  "for i, s in ipairs(shorts) do q[i] = math.min(s.need, left); left = left - q[i] end; "
+  "return q end)()", ["qm021"]),
+ ("D2", "equal shares with rounding, whatever each toon holds", J,
+  "quota = WaterFill(shorts, supply)",
+  "quota = (function() local q = {}; "
+  "for i, s in ipairs(shorts) do q[i] = math.min(s.need, math.floor(supply / #shorts + 0.5)) end; "
+  "return q end)()", ["qm021"]),
+ ("D2b", "shares proportional to need with rounding", J,
+  "quota = WaterFill(shorts, supply)",
+  "quota = (function() local q = {}; "
+  "for i, s in ipairs(shorts) do q[i] = math.floor(supply * s.need / demand + 0.5) end; "
+  "return q end)()", ["qm021"]),
+ ("D3", "a recipient is offered more than its own need (the whole stock)", J,
+  "for i, s in ipairs(shorts) do quota[i] = s.need end",
+  "for i, s in ipairs(shorts) do quota[i] = supply end", ["qm021"]),
+ ("D4", "the name tie-break runs backwards (last name first)", J,
+  "or (s.need == b.need and s.name < b.name))) then",
+  "or (s.need == b.need and s.name > b.name))) then", ["qm021"]),
+ ("D5", "a tie goes to the earlier NAME instead of the bigger need", J,
+  "(mine == theirs and (s.need > b.need",
+  "(mine == theirs and (s.name < b.name", ["qm021"]),
+ ("D6", "water-fill ignores what a toon already holds (levels the grants, not the holdings)", J,
+  "local mine, theirs = s.held + give[i], b.held + give[best]",
+  "local mine, theirs = give[i], give[best]", ["qm021"]),
+ ("D9", "the roster hands over held = 0 for everybody", J,
+  "held = floor - owed }", "held = 0 }", ["qm021"]),
+ ("D7", "the shortfall sentence is said even when the stock covered the floor", J,
+  "shortBy > 0 and", "shortBy >= 0 and", ["qm021"]),
+ ("D8", "the shortfall sentence is never said", J,
+  "shortBy > 0 and", "false and", ["qm021", "qm020b"]),
+ ("D10", "the sentence names the whole demand, not the part the stock could not cover", J,
+  "return grants, math.max(0, demand - supply)", "return grants, demand", ["qm021"]),
  ("B1", "Fill pile counted in rows, not in stacks", "UI/Main.lua",
   "counts[to] = counts[to] + ((type(r.parts) == \"table\" and #r.parts > 0) and #r.parts or 1)",
   "counts[to] = counts[to] + 1", ["qm021"]),

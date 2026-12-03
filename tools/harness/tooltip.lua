@@ -356,8 +356,11 @@ local function run(files)
     check("[3] the floored item: 4 lines and no more (decision, destination, floor)",
         #tipTexts(tip) == 4, #tipTexts(tip))
     texts = tipTexts(tip)
-    check("[3] ...the decision names the send amount",
-        texts[2] == "MAIL - Everyone needs 20 (send 6)", texts[2])
+    -- QM-097: 6 to give against 14 + 5 needed -- the decision line says the
+    -- floor stays 13 short (it read "(send 6)" alone while the first-come loop
+    -- looked like a met floor).
+    check("[3] ...the decision names the send amount and the shortfall",
+        texts[2] == "MAIL - Everyone needs 20 (13 short of what's needed, send 6)", texts[2])
     check("[3] ...the destination carries the share (-> Nocturne +6)",
         texts[3] == "-> Nocturne +6", texts[3])
     check("[3] ...the floor line names the floor and the shortfall roster",

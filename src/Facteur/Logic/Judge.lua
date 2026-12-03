@@ -1225,23 +1225,74 @@ local function FloorRoster(st, id, floor)
         if type(name) == "string" and name ~= "" and need and need >= 1
             and not ns.SameToon(name, st.me)
             and not (st.bank and ns.SameToon(name, st.bank)) then
-            short[#short + 1] = { name = name, need = math.floor(need) }
+            local owed = math.floor(need)
+            -- QM-097: `held` rides along so the fair split never re-derives it.
+            short[#short + 1] = { name = name, need = owed, held = floor - owed }
         end
     end
     route.short = short
     return short
 end
 
---- QM-021: pour the surplus into the short characters IN ORDER, each capped at
---- its own shortfall. `pieces` is the surplus per bag stack, smallest first
---- (so whole stacks go out whole and the fewest stacks are split); every piece
---- carries `left`, the units nobody has claimed yet. Returns the grants, one per
---- recipient that got something: { to, units, parts = { {entry, count} } }.
+--- QM-097: how many units each short character gets when the surplus cannot
+--- fill every shortfall (supply < demand). Water-fill: hand out ONE unit at a
+--- time to the recipient whose FINAL holding (`held + granted`) is lowest, so
+--- the holdings end as equal as the stock allows. A tie goes to the bigger
+--- need, then to the name, so the same bag always yields the same grants. A
+--- recipient is never offered more than its own need (the cap). Returns
+--- `give[i]` for `shorts[i]`.
+local function WaterFill(shorts, supply)
+    local give = {}
+    for i = 1, #shorts do give[i] = 0 end
+    while supply > 0 do
+        local best
+        for i, s in ipairs(shorts) do
+            if give[i] < s.need then
+                if best == nil then
+                    best = i
+                else
+                    local b = shorts[best]
+                    local mine, theirs = s.held + give[i], b.held + give[best]
+                    if mine < theirs
+                        or (mine == theirs and (s.need > b.need
+                            or (s.need == b.need and s.name < b.name))) then
+                        best = i
+                    end
+                end
+            end
+        end
+        if best == nil then break end      -- everybody is full
+        give[best] = give[best] + 1
+        supply = supply - 1
+    end
+    return give
+end
+
+--- QM-021: pour the surplus into the short characters, each capped at its own
+--- shortfall. `pieces` is the surplus per bag stack, smallest first (so whole
+--- stacks go out whole and the fewest stacks are split); every piece carries
+--- `left`, the units nobody has claimed yet. `shorts` is { name, need, held },
+--- best shortfall first. QM-097: when the stock covers every shortfall each
+--- gets its full need in that order (as before); when it does NOT, WaterFill
+--- decides how many units each gets (the fair split) and the same packing runs
+--- on those quotas. Returns the grants, one per recipient that got something:
+--- { to, units, parts = { {entry, count} } }, and the units the floor stays
+--- short by (0 when the stock covered it).
 local function Allocate(pieces, shorts)
+    shorts = shorts or {}
+    local supply, demand = 0, 0
+    for _, pc in ipairs(pieces) do supply = supply + pc.left end
+    for _, s in ipairs(shorts) do demand = demand + s.need end
+    local quota = {}
+    if supply >= demand then
+        for i, s in ipairs(shorts) do quota[i] = s.need end
+    else
+        quota = WaterFill(shorts, supply)
+    end
     local grants, p = {}, 1
-    for _, s in ipairs(shorts or {}) do
+    for i, s in ipairs(shorts) do
         if not pieces[p] then break end
-        local need, parts, units = s.need, {}, 0
+        local need, parts, units = quota[i], {}, 0
         while need > 0 and pieces[p] do
             local pc = pieces[p]
             local take = math.min(need, pc.left)
@@ -1253,7 +1304,7 @@ local function Allocate(pieces, shorts)
         end
         if units > 0 then grants[#grants + 1] = { to = s.name, units = units, parts = parts } end
     end
-    return grants
+    return grants, math.max(0, demand - supply)
 end
 
 --- QM-020e: rows the floor/cap pass must leave alone. A soulbound item can
@@ -1284,9 +1335,13 @@ end
 --- How many rows the last pass left alone (0 when no floor/cap is set).
 function Judge.SkipCount() return skipped.total end
 
---- "Everyone needs 20 (send 14, overrides keep 5)".
-local function FloorReason(floor, cap, detail)
+--- "Everyone needs 20 (30 short of what's needed, send 14, overrides keep 5)".
+local function FloorReason(floor, cap, detail, shortBy)
     local parts = {}
+    -- QM-097: the stock could not fill the floor; a half-filled floor must not
+    -- read like a satisfied one. First, so the row's 36-char reason column
+    -- still shows it.
+    if shortBy then parts[#parts + 1] = shortBy end
     if detail then parts[#parts + 1] = detail end
     if cap then parts[#parts + 1] = ("overrides keep %d"):format(cap) end
     local reason = ("Everyone needs %d"):format(floor)
@@ -1299,8 +1354,10 @@ local overrideWarned = {}
 
 --- QM-021: what one floored ITEM becomes on this toon. `g.rows` are its bag
 --- stacks in bag order. The first `floor` units stay here; the rest is surplus
---- and is poured into the short characters in order, each capped at its
---- shortfall. QM-022: the floor means the same thing ON THE BANK ALT -- keep N
+--- and is poured into the short characters, each capped at its shortfall: in
+--- order when the stock covers every shortfall, split FAIRLY (QM-097, see
+--- Allocate) when it does not, and the mail rows then say how far short the
+--- floor stays. QM-022: the floor means the same thing ON THE BANK ALT -- keep N
 --- there too, send the surplus (the GOLD rule's bank-alt exemption is another
 --- rule and stays). What nobody claims goes to the player's own mail target when
 --- the item carries one, else to the bank alt, else (on the bank alt, or with
@@ -1339,7 +1396,7 @@ local function FloorRows(g, id, st)
         return a.i < b.i
     end)
     -- 2. the short characters, in order, each up to its shortfall
-    local grants = Allocate(pieces, shorts)
+    local grants, shortBy = Allocate(pieces, shorts)
     -- 3. what nobody claimed: the player's own mail target when the item carries
     -- a `mail` override (QM-022: the floor owns the local amount, the override
     -- owns the fallback destination), else the bank alt -- unless it IS the bank
@@ -1410,7 +1467,8 @@ local function FloorRows(g, id, st)
         seq = seq + 1
         made[#made + 1] = { at = at, seq = seq, row = {
             verdict = "mail", to = grant.to, entry = first.entry,
-            reason = FloorReason(floor, capShown, ("send %d"):format(grant.units)),
+            reason = FloorReason(floor, capShown, ("send %d"):format(grant.units),
+                shortBy > 0 and ("%d short of what's needed"):format(shortBy) or nil),
             deHint = source and source.deHint or nil,
             floor = floor, floorHint = grant.hint,
             sendCount = grant.units, units = grant.units, parts = grant.parts,
