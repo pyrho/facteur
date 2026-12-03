@@ -14,7 +14,7 @@ The board of record for execution is the Hermes kanban DB (`hermes kanban list`,
 
 ## State — 2026-12-03 (PM sync)
 
-One card is live (QM-091, below). DB board: 77 done / 22 archived / 0 ready / 0 running. Tree and game install
+One card is live (QM-091, below). DB board: 77 done / 22 archived, 1 ready. Tree and game install
 are both **0.27.3** (`diff -rq -x '*.bak*' -x backups` empty), `git status` clean apart from the
 untracked `scratch/`, last tag `v0.27.3-harness`. Every card in the tables below was verified by the
 PM at close (gate re-run, not the worker's report).
