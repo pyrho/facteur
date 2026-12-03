@@ -26,6 +26,8 @@ PM at close (gate re-run, not the worker's report).
 | Doing | QM-092 (Logic): Enchanter role + a `disenchant` verdict priced from Auctionator | hard | deepseek-v4.1 | t_a4448601 |
 | Shipped | QM-091: the AH pile merges into "Mail to &lt;bank alt&gt;" — **0.27.4, deployed** (install gate 4813/0, tag `v0.27.4`) | hard | deepseek-v4.1 | t_5db1ba9b |
 | Done | QM-092 (Logic): Enchanter role + `disenchant` verdict priced from Auctionator — verified (4877/0, mutants 5/5), committed, ships in 0.28.0 with QM-093 | hard | deepseek-v4.1 | t_a4448601 |
+| Done | QM-093 (UI): the Disenchant category — verified (disenchant.lua 98/0, mutants 6/6), **self-committed `029a1d6`** (violation audited + kept), ships in 0.28.0 | hard | deepseek-v4.1 | t_b132b7b8 |
+| Done | QM-099 (bug): projection geometry + 7-day floor — verified scoped (goldprojection 156/0, mutants 21/21), **uncommitted**, ships in 0.28.0 | hard | deepseek-v4.1 | t_5186b05a |
 
 ## Backlog (spec'd, not dispatched)
 
