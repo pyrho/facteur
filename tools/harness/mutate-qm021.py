@@ -48,8 +48,11 @@ M = [
  ("A14", "the player's mail target is ignored as the fallback destination", J,
   "local sink = ovTo or (not onBank and st.bank) or nil",
   "local sink = (not onBank and st.bank) or nil", ["qm020b"]),
- ("A9", "the bank alt competes on the short roster", J,
-  "            and not (st.bank and ns.SameToon(name, st.bank)) then", "            then", ["qm021"]),
+ # QM-096 RETIRED A9 ("the bank alt competes on the short roster"), which removed
+ # Judge's own `not (st.bank and ns.SameToon(name, st.bank))` filter: Short now
+ # applies that policy upstream, so the filter is defence in depth that NO suite
+ # can reach through the product path -- the mutant read SURVIVED because nothing
+ # the player does can see the difference. The filter stays in Judge on purpose.
  ("A10", "with no roster the override no longer stands", J,
   "if #pieces > 0 and shorts == nil and g.override then", "if #pieces > 0 and shorts == nil and g.override and false then", ["qm021"]),
  ("A11", "mail rows lose their allocation rank", J,

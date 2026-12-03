@@ -832,6 +832,26 @@ local function VendorPanel()
     return lines, chat
 end
 
+--- The AH helper panel (QM-094), read from what it last drew and did. READ-ONLY:
+--- it never builds, opens, draws or re-judges anything, so a dead drag or an
+--- empty panel is visible without a screenshot.
+local function AuctionPanel()
+    local v = ns.AuctionPanel
+    if type(v) ~= "table" or type(v.Info) ~= "function" then
+        return { "no auction panel module" }, "none"
+    end
+    local ok, info = Quiet(v.Info)
+    if not ok or type(info) ~= "table" then
+        return { "panel state unreadable" }, "unreadable"
+    end
+    local line = ("shown=%s side=%s rows=%d picked=%d recat=%d blocked=%s ahOpen=%s"):format(
+        B(info.shown), T(info.side or "none"), Floor(info.rows), Floor(info.picked),
+        Floor(info.recat), T(info.lastBlock or "-", 60), B(info.ahOpen))
+    local chat = ("shown=%s rows=%d picked=%d recat=%d"):format(
+        B(info.shown), Floor(info.rows), Floor(info.picked), Floor(info.recat))
+    return { line }, chat
+end
+
 --- The gold history (QM-026), read from the saved rows and the sampler's own
 --- counters. READ-ONLY: it never samples, redraws or opens the window.
 local function GoldGraphLine()
@@ -992,7 +1012,7 @@ local SECTIONS = {
     { "keep", Keep }, { "minimums", Minimums }, { "scan", Scan }, { "verdicts", Verdicts }, { "de", DisenchantNumbers }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
     { "header", HeaderMark },
     { "orders", OrdersLine },
-    { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "money", Money },
+    { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "ahpanel", AuctionPanel }, { "money", Money },
     { "gold", GoldSource }, { "goldgraph", GoldGraphLine },
     { "tooltip", TooltipState }, { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },
 }
@@ -1116,7 +1136,8 @@ end
 
 --- The dump as one multi-line string. Never throws; section order is fixed:
 --- client, player, zone, roles, keep, minimums, scan, verdicts, sections,
---- header, prices, mail, money, gold, goldgraph, frames, overrides, errors.
+--- header, prices, mail, vendor, ahpanel, money, gold, goldgraph, frames,
+--- overrides, errors.
 function Debug.Build(arg)
     local ok, text = pcall(function() return Join(Collect(arg)) end)
     if ok and type(text) == "string" then return text end

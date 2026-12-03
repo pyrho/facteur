@@ -302,6 +302,14 @@ local PROJ_W = 42
 -- line falls back to QM-072's clip + arrowhead (and the sentence says so).
 local PROJ_CAP_MULT, PROJ_CAP_DAYS = 4, 366
 GoldGraph.PROJ_CAP_MULT, GoldGraph.PROJ_CAP_DAYS = PROJ_CAP_MULT, PROJ_CAP_DAYS
+-- QM-099: the future the axis ALWAYS shows, in seconds. The player's report
+-- ("the projection line looks weird ... always show at least 7 days ahead") has
+-- two halves and this is the second: every chart that draws a projection
+-- reserves this much room past its newest drawn bar, switch on or off. It is a
+-- FLOOR on `extra`, never a cap -- a longer ETA (PROJ on) still gets its own
+-- room, and QM-089's 4x cap still stops a 400-day fit from eating the plot.
+local PROJ_MIN_AHEAD = 7 * 86400
+GoldGraph.PROJ_MIN_AHEAD = PROJ_MIN_AHEAD
 
 --- The saved mode. "zero" only when the save says exactly so; anything else
 --- (no key, an older save, a typo) is "min", which is today's look.
@@ -553,36 +561,54 @@ local function SpanText(hours)
     return ("%dh"):format(math.floor(hours + 0.5))
 end
 
---- QM-089: how wide the plot's x-domain is when the PROJ switch is on.
+--- QM-089: how wide the plot's x-domain is.
+--- QM-099: and it is built whenever a projection LINE will be drawn, not only
+--- while the PROJ switch is on. The report's first half ("the projection line
+--- looks weird") was a line that stopped on whichever edge the axis happened to
+--- have; the second half is the rule below. `useEta` IS the switch: with it on
+--- the domain also makes room for the fit's own crossing (`ceil(eta / perBar)`
+--- bars) -- the only thing the chip still decides. The 7-day floor does not
+--- depend on it.
 ---   `history`     the drawn bar count (the axis' own window)
 ---   `perBar`      one bar's duration in seconds (`merged` rows * ROLLUP)
 ---   `eta`         the fit's seconds to the target
 ---   `spanSeconds` the selected range in seconds, nil for "all"
+---   `useEta`      true while the PROJ switch is on
 ---
---- Returns { history, extra, buckets, capped, want, capExtra, capSeconds,
---- capText } or nil when there is nothing to expand (no bar, no ETA).
+--- Returns { history, extra, ahead, buckets, capped, want, capExtra, capSeconds,
+--- capText } or nil when there is no bar to expand.
 ---
---- * `extra` is the ETA in BARS (`ceil(eta / perBar)`), not in hours: the QM-072
----   card's `ceil(eta/ROLLUP)` is the same number only when one bar is one hour
----   (a 7d window is downsampled to 2-hour bars, and an hour count there would
----   expand the axis by half the distance the line actually runs).
+--- * `extra` is the wider of the 7-day floor and (PROJ on) the ETA, in BARS:
+---   ceil(span / perBar), not in hours. A 7d window is downsampled to 2-hour
+---   bars, and an hour count there would reserve half the distance the line
+---   actually runs.
 --- * the cap is 4x the selected range and never past PROJ_CAP_DAYS: an unbounded
----   axis turns a 7d chart into a 400-bucket sliver of bars. Past it the axis
----   stops at the cap and the line falls back to QM-072's clip + arrowhead.
+---   axis turns a 7d chart into a 400-bucket sliver of bars. It may never cut
+---   into the floor, though (4 x a 1-day range is 4 days, not the 7 the reader
+---   asked for), so it is at least base + the floor's own seconds.
 --- * `capText` is what the sentence's "(runs past 28d)" clause states -- the
 ---   CAP's own duration, spelled with the sentence's own SpanText.
-function GoldGraph.ProjectionDomain(history, perBar, eta, spanSeconds)
+function GoldGraph.ProjectionDomain(history, perBar, eta, spanSeconds, useEta)
     history = math.floor(tonumber(history) or 0)
     perBar = tonumber(perBar) or 0
     eta = tonumber(eta) or 0
-    if history < 1 or perBar <= 0 or eta <= 0 then return nil end
-    local want = math.ceil(eta / perBar)
-    if want < 1 then want = 1 end
+    if history < 1 or perBar <= 0 then return nil end
+    local ahead = math.ceil(PROJ_MIN_AHEAD / perBar)
+    if ahead < 1 then ahead = 1 end       -- a bar longer than 7 days still shows its slot
+    local want = ahead
+    if useEta and eta > 0 then
+        local etaBars = math.ceil(eta / perBar)
+        if etaBars > want then want = etaBars end
+    end
     -- The 4x cap is measured against the range the reader picked; "all" has no
     -- pick, so its own drawn window is the base.
     local base = tonumber(spanSeconds)
     if not base or base <= 0 then base = history * perBar end
     local capSeconds = base * PROJ_CAP_MULT
+    local floorSeconds = base + ahead * perBar
+    if capSeconds < floorSeconds then capSeconds = floorSeconds end
+    -- The 366-day ceiling is above base + 7d for every range this client builds
+    -- (base <= 30d, one bar <= ~9h), so the floor always fits under the cap.
     local yearSeconds = PROJ_CAP_DAYS * 86400
     if capSeconds > yearSeconds then capSeconds = yearSeconds end
     local capExtra = math.floor((capSeconds - base) / perBar)
@@ -590,7 +616,7 @@ function GoldGraph.ProjectionDomain(history, perBar, eta, spanSeconds)
     local capped = want > capExtra
     local extra = capped and capExtra or want
     return {
-        history = history, extra = extra, buckets = history + extra,
+        history = history, extra = extra, ahead = ahead, buckets = history + extra,
         capped = capped, want = want,
         capExtra = capExtra, capSeconds = base + capExtra * perBar,
         capText = SpanText((base + capExtra * perBar) / 3600),
@@ -883,15 +909,21 @@ end
 ---   * a bucket is `merged` hours of the drawn series (a 7d window is 168 hours
 ---     downsampled to MAX_BARS buckets), so the ETA becomes bars at THAT pitch;
 ---     etaSeconds / ROLLUP is only the count when one bar is one hour.
----   * an ETA past the plot's last column is CLIPPED (`clipped = true`): the
----     segment ends on the right edge, with the y the straight line has there.
----     The axis is never rescaled to fit a forecast -- it belongs to the samples.
---- QM-089: unless the PROJ switch is ON, in which case the axis HAS been expanded
---- (`model.domain`, built by `ProjectionDomain`) and the crossing is inside the
---- plot: then `x1` is the expanded plot's right edge minus PAD, `y1` is exactly
---- the target's own y, `clipped` is false and `expanded` is true. A CAPPED
---- expansion (`domain.capped`) falls back to the clip above and says so in the
---- sentence: the axis stopped at 4x the range, and the arrowhead points past it.
+--- QM-099: ONE geometry. The segment ALWAYS ends where the fit crosses the
+--- target (`x0 + (eta / perBar) * pitch`, `y1` = the target's own y). The axis'
+--- width never defines the slope: `model.domain` (ProjectionDomain) exists to
+--- make ROOM for the crossing, never to redefine it. The old branch that pinned
+--- `x1` to `PLOT_W - PAD` was only right when the expansion happened to be
+--- exactly the ETA's distance -- on a 7-day axis with a 2-day ETA it drew a
+--- segment that disagreed with its own sentence and with the bars.
+---   * only the DRAW clips. When the crossing is past the axis' right edge
+---     (a capped fit, or an ETA longer than the room PROJ bought), the segment
+---     stops ON that edge with the y the straight line has there and
+---     `clipped = true` puts QM-072's arrowhead on it; nothing is drawn between
+---     the edge and the crossing.
+---   * the edge is the LAYOUT's own boundary (`startDev + buckets * slotDev`),
+---     not `PLOT_W - PAD`: the row is centred (QM-073), so a wide domain ends
+---     before the plot's frame and the forecast must stop with it.
 --- nil for every state that has no crossing to draw: insufficient / flat /
 --- falling (a line for a refusal would be a lie: the sentence carries the
 --- reason), reached (nothing to cross), no target, no measured bar.
@@ -928,28 +960,19 @@ function GoldGraph.ProjectionLine(model, layout)
     local rollup = (type(ns.Gold) == "table" and tonumber(ns.Gold.ROLLUP)) or 3600
     local perBar = (tonumber(bars[index].merged) or 1) * rollup
     if perBar <= 0 then return nil end
-    -- QM-089: the switch is on and the axis was expanded to the crossing -- the
-    -- line is drawn WHOLE: it ends on the target's own level at the expanded
-    -- plot's right edge (PAD in from the edge, so it never touches the frame),
-    -- and there is nothing to clip and nothing to point at.
-    local dom = model.domain
-    if type(dom) == "table" and not dom.capped then
-        local edge = PLOT_W - PAD
-        local yEnd = (targetY >= PLOT_H) and (PLOT_H - 1) or targetY
-        if yEnd < 0 then yEnd = 0 end
-        local xEnd = edge
-        if xEnd < x0 then xEnd = x0 end
-        return {
-            x0 = x0, y0 = y0, x1 = xEnd, y1 = yEnd,
-            clipped = false, expanded = true, index = index,
-            slot = pitch, merged = perBar / rollup,
-        }
-    end
+    -- QM-099: the crossing, from the fit's own rate and nothing else.
     local dx = (eta / perBar) * pitch
     local y1 = (targetY >= PLOT_H) and (PLOT_H - 1) or targetY
     if y1 < 0 then y1 = 0 end
     local x1 = x0 + dx
-    local edge = PLOT_W - 1                       -- the last column INSIDE the plot
+    -- the axis' right edge, off the layout that drew the row (see above)
+    local edge = PLOT_W - 1
+    local dom = model.domain
+    if type(dom) == "table" then
+        local domainEdge = (startDev + dom.buckets * slotDev) * devUi
+        if domainEdge < edge then edge = domainEdge end
+    end
+    if edge < x0 then edge = x0 end
     local clipped = false
     if x1 > edge then
         clipped = true
@@ -960,7 +983,8 @@ function GoldGraph.ProjectionLine(model, layout)
     if y1 < 0 then y1 = 0 elseif y1 > PLOT_H - 1 then y1 = PLOT_H - 1 end
     return {
         x0 = x0, y0 = y0, x1 = x1, y1 = y1,
-        clipped = clipped, index = index, slot = pitch, merged = perBar / rollup,
+        clipped = clipped, expanded = (type(dom) == "table") or nil,
+        index = index, slot = pitch, merged = perBar / rollup, edge = edge,
     }
 end
 
@@ -1456,10 +1480,15 @@ function GoldGraph.Model(range, now)
     -- crosses the target, so the whole dashed line is drawn; every refusal state
     -- still draws nothing and still says why, and an ETA past the cap keeps the
     -- capped axis and the clip + arrowhead.
+    -- QM-099: the DOMAIN is built whenever a line will be drawn, switch or no
+    -- switch -- the 7-day floor is unconditional ("always show at least 7 days
+    -- ahead"), and the switch only buys room for an ETA past that floor. The
+    -- y-axis then has to carry the target on every page with a forecast: a line
+    -- that ends on the plot's top edge is the report this card is closing.
     local showProj = GoldGraph.ShowProjection()
     local projReady = type(proj) == "table" and proj.state == "ready"
     local domain
-    if showProj and projReady and target > 0 then
+    if projReady and target > 0 then
         local newest
         for i = #bars, 1, -1 do
             local bar = bars[i]
@@ -1471,13 +1500,18 @@ function GoldGraph.Model(range, now)
         local rollup = (type(ns.Gold) == "table" and tonumber(ns.Gold.ROLLUP)) or 3600
         local perBar = newest and ((tonumber(bars[newest].merged) or 1) * rollup) or rollup
         local rsp = type(ns.Gold.RANGES) == "table" and ns.Gold.RANGES[range] or nil
-        domain = GoldGraph.ProjectionDomain(#bars, perBar, proj.etaSeconds, rsp)
+        domain = GoldGraph.ProjectionDomain(#bars, perBar, proj.etaSeconds, rsp, showProj)
     end
-    -- QM-089: with the switch on and a line to draw, the ceiling must contain the
-    -- target or the line has nowhere to end -- the same rule the TARGET switch
-    -- applies, applied implicitly here WITHOUT touching that switch's stored
-    -- state (the chip keeps reading `showScale`, above).
-    local carryTarget = showScale or (domain ~= nil)
+    -- QM-089: with the switch on and a line to draw, the ceiling must contain
+    -- the target or the line has nowhere to end -- the same rule the TARGET
+    -- switch applies, applied implicitly here WITHOUT touching that switch's
+    -- stored state (the chip keeps reading `showScale`, above).
+    -- QM-099: the 7-day floor does NOT widen the y-axis. QM-048/QM-057 stay in
+    -- force: a target within 2x already pulls the ceiling up to itself (Scale's
+    -- own rule, no pad), and one beyond 2x stays pinned with the header's
+    -- "off chart" note -- the reader who wants its true height turns TARGET or
+    -- PROJ on. The card's "one geometry" governs X, the axis this page owns.
+    local carryTarget = showScale or (showProj and domain ~= nil)
     local heights, lo, hi, floor, ceiling = GoldGraph.Heights(bars, PLOT_H, MIN_BAR_H, axis, target, carryTarget)
     -- QM-057: the switch decides which rule runs. With it on, the ceiling
     -- already carries the target, so nothing is pinned: the line is at its true

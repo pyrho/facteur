@@ -91,6 +91,12 @@ local HEAD_ROW_H = 28               -- section header rows
 local CONTENT_W = 592               -- scroll frame minus slim scrollbar gutter
 local REASON_W = 200
 local CHIP_W, CHIP_H = 44, 18
+-- QM-095: the name column's width, derived from the row's own columns so the box
+-- the text is fitted to and the box the anchors draw are ONE number. The row
+-- puts the icon at LEFT 9 and 16 wide and the label at icon.RIGHT + 8, so the
+-- label starts at 9 + 16 + 8 = 33; then 8 (gap) - 200 (reason) - 8 (gap) - 44
+-- (chip) - 10 (the chip's right inset): 592 - 33 - 8 - 200 - 8 - 44 - 10 = 289.
+local LABEL_W = CONTENT_W - 33 - 8 - REASON_W - 8 - CHIP_W - 10   -- 289
 -- QM-017 margin pass (Polestar Hairline's "room round it"): lists are spaced,
 -- not packed. Between two rows, between a header's accent rule and its first
 -- row, and between one section's last row and the next header.
@@ -175,6 +181,10 @@ local QUALITY_RGB = {
 -- View state. Session only: a /reload forgets it, SavedVariables never see it.
 local collapsed = {}                -- section key -> true
 local mutedVerdict = {}             -- verdict -> true (dimmed, listed under "Muted")
+--- QM-094: a read-only view of the mute state, for the AH panel (mute is display
+--- state and wins everywhere). It sits here, not by VerdictTag, because it has
+--- to come after the local it reads.
+function Main.IsMuted(verdict) return mutedVerdict[verdict] and true or false end
 local filterText = ""               -- lower-cased, trimmed
 local selected = {}                 -- itemID -> true (session-only, never in SavedVariables)
 local lastClickedID, lastClickedRowIdx
@@ -258,6 +268,50 @@ Main.NameOf = Name_of
 local function Truncate(s, max)
     if #s <= max then return s end
     return s:sub(1, max - 1) .. "..."
+end
+
+--- QM-095: how wide `s` draws in `fs`'s own font, or nil when the face cannot be
+--- measured (FontString:GetStringWidth is on 16001, SimpleFontStringAPI). 16001
+--- has no "measure this string" call, so set it, read it and put the old text
+--- back; the caller sets the final text right after.
+local function TextWidth(fs, s)
+    if type(fs) ~= "table" or type(fs.GetStringWidth) ~= "function"
+        or type(fs.SetText) ~= "function" or type(fs.GetText) ~= "function" then
+        return nil
+    end
+    local old = fs:GetText()
+    local set = pcall(fs.SetText, fs, s)
+    local ok, w
+    if set then ok, w = pcall(fs.GetStringWidth, fs) end
+    pcall(fs.SetText, fs, old or "")
+    if ok and type(w) == "number" and w > 0 then return w end
+    return nil
+end
+
+--- QM-095: the widest whole-character prefix of `s` that measures inside `box`,
+--- ended with "..." when anything had to go. A string that already fits is
+--- returned untouched; a face that cannot be measured returns `s` (so a
+--- missing GetStringWidth can never blank a row). Each step drops the last
+--- whole character -- a UTF-8 continuation byte (0x80-0xBF) is never left
+--- alone, so a multibyte name is not cut in half.
+local function Fit(fs, s, box)
+    if type(s) ~= "string" or s == "" or not box or box <= 0 then return s end
+    local w = TextWidth(fs, s)
+    if not w or w <= box then return s end
+    local dots = "..."
+    local dw = TextWidth(fs, dots) or 0
+    local n = #s
+    while n > 1 do
+        n = n - 1
+        while n > 1 do
+            local b = s:byte(n + 1)
+            if b and b >= 0x80 and b < 0xC0 then n = n - 1 else break end
+        end
+        local cut = s:sub(1, n)
+        local cw = TextWidth(fs, cut)
+        if cw and cw + dw <= box then return cut .. dots end
+    end
+    return dots
 end
 
 local function ShiftDown()
@@ -376,10 +430,16 @@ local function MakeChip(parent, kind)
     Shadow(chip.label)
 
     if kind == "Button" then
-        local hl = chip:CreateTexture(nil, "HIGHLIGHT")
+        -- QM-095: a HIGHLIGHT texture paints over the OVERLAY label; the wash
+        -- sits on BACKGROUND above chip.bg (-4), under the label. A plain layer
+        -- is not hover-driven the way HIGHLIGHT is, so it starts hidden and
+        -- ChipTip's OnEnter/OnLeave show and hide it.
+        local hl = chip:CreateTexture(nil, "BACKGROUND", nil, -3)
         hl:SetTexture(WHITE8X8)
         ns.PaintTex(hl, C.hover)
         hl:SetAllPoints(chip)
+        hl:Hide()
+        chip.hover = hl
         -- QM-013: pressed wash while the button is held (verdict colours are
         -- untouched -- PaintChip keeps repainting them).
         if ns.Skin then ns.Skin.ChipPress(chip) end
@@ -399,6 +459,7 @@ end
 
 local function ChipTip(chip, lines)
     chip:SetScript("OnEnter", function(self)
+        if self and self.hover then self.hover:Show() end   -- QM-095: the wash is a BACKGROUND texture now
         if not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         for _, line in ipairs(lines) do
@@ -409,7 +470,8 @@ local function ChipTip(chip, lines)
         end
         GameTooltip:Show()
     end)
-    chip:SetScript("OnLeave", function()
+    chip:SetScript("OnLeave", function(self)
+        if self and self.hover then self.hover:Hide() end
         if GameTooltip then GameTooltip:Hide() end
     end)
 end
@@ -420,14 +482,18 @@ local function RowAt(i)
     local row = rowPool[i]
     if not row then
         row = CreateFrame("Frame", nil, content)
-        row:SetSize(CONTENT_W, ROW_H)
         row:EnableMouse(true)
         row:RegisterForDrag("LeftButton")
 
-        local hl = row:CreateTexture(nil, "HIGHLIGHT")
+        -- QM-095: the hover wash used to be a HIGHLIGHT texture, which paints
+        -- OVER the OVERLAY name/reason/hint. BACKGROUND -4 sits above the stripe
+        -- (-6) and the selection wash (-5) and under every fontstring.
+        local hl = row:CreateTexture(nil, "BACKGROUND", nil, -4)
         hl:SetTexture(WHITE8X8)
         ns.PaintTex(hl, C.hover)
         hl:SetAllPoints(row)
+        hl:Hide()
+        row.hover = hl
 
         row.selBg = Solid(row, "BACKGROUND", -5, C.selBg)
         row.selBg:SetAllPoints(row)
@@ -470,8 +536,6 @@ local function RowAt(i)
         Shadow(row.reason)
 
         row.label = Main.Px(ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall"), "body")
-        row.label:SetPoint("LEFT", row.icon, "RIGHT", 8, 0)
-        row.label:SetPoint("RIGHT", row.reason, "LEFT", -8, 0)
         row.label:SetJustifyH("LEFT")
         row.label:SetWordWrap(false)
         row.label:SetNonSpaceWrap(false)
@@ -482,8 +546,6 @@ local function RowAt(i)
         -- hint only -- it never hides a row or blocks a click. Empty and hidden
         -- unless the last scan found a stocked target for this mail row.
         row.hint = Main.Px(ns.FontString(row, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
-        row.hint:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -1)
-        row.hint:SetPoint("RIGHT", row.reason, "LEFT", -8, 0)
         row.hint:SetJustifyH("LEFT")
         row.hint:SetWordWrap(false)
         row.hint:SetNonSpaceWrap(false)
@@ -491,6 +553,7 @@ local function RowAt(i)
         row.hint:Hide()
 
         row:SetScript("OnEnter", function(self)
+            if self.hover then self.hover:Show() end   -- QM-095: a BACKGROUND wash is not hover-driven
             local e = self.__entry
             if not e or not GameTooltip then return end
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -505,7 +568,8 @@ local function RowAt(i)
             end
             GameTooltip:Show()
         end)
-        row:SetScript("OnLeave", function()
+        row:SetScript("OnLeave", function(self)
+            if self and self.hover then self.hover:Hide() end
             if GameTooltip then GameTooltip:Hide() end
         end)
         row:SetScript("OnMouseDown", function(self, button)
@@ -550,6 +614,7 @@ local function RowAt(i)
             end
         end)
         row:SetScript("OnHide", function(self)
+            if self.hover then self.hover:Hide() end
             if pressDown and pressDown.row == self then pressDown = nil end
             if pendingDrag == self then
                 pendingDrag = nil
@@ -559,6 +624,30 @@ local function RowAt(i)
 
         rowPool[i] = row
     end
+    -- QM-095: the pool outlives a uiScale change, so the height and the two-line
+    -- block are laid out on EVERY call. The label is the TOP of the block and
+    -- carries the same width the fit measures against (LABEL_W); the hint hangs
+    -- under it. 33 = icon LEFT 9 + 16 wide + 8, as LABEL_W's comment says.
+    local rowH, labelBox, lineGap, _, topPad = Main.RowBox()
+    row:SetSize(CONTENT_W, rowH)
+    -- QM-095: the chip and the reason ride the NAME line, not the row's middle
+    -- -- the label is the top of the centred two-line block, so the row's
+    -- centre is (topPad + labelBox/2) above it. The reason hangs off the chip.
+    row.chip:ClearAllPoints()
+    row.chip:SetPoint("RIGHT", row, "RIGHT", -10, rowH / 2 - topPad - labelBox / 2)
+    -- QM-095: the icon and its quality border ride the name line too -- the row's
+    -- centre is (topPad + labelBox/2) above it, and these three used to line up
+    -- only because everything took the row's middle.
+    row.iconBorder:ClearAllPoints()
+    row.iconBorder:SetPoint("LEFT", row, "LEFT", 8, rowH / 2 - topPad - labelBox / 2)
+    row.icon:ClearAllPoints()
+    row.icon:SetPoint("LEFT", row, "LEFT", 9, rowH / 2 - topPad - labelBox / 2)
+    row.label:ClearAllPoints()
+    row.label:SetWidth(LABEL_W)
+    row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 33, -topPad)
+    row.hint:ClearAllPoints()
+    row.hint:SetWidth(LABEL_W)
+    row.hint:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -lineGap)
     return row
 end
 
@@ -2192,9 +2281,15 @@ local function FillRow(widget, r, isMuted)
         widget.iconBorder:SetVertexColor(1, 1, 1, 0.18)
     end
 
-    widget.label:SetText(Truncate(Name_of(e), 38)
-        .. (count > 1 and (" |cffa2a5a9x" .. count .. "|r") or ""))
-    widget.reason:SetText(Truncate(tostring(r.reason or ""), 36))
+    -- QM-095: each string is fitted to the box it draws in, measured in its own
+    -- face; Truncate's character caps stay as the outer bound. The " xN" suffix
+    -- is measured on its own so the ellipsis never lands under the count.
+    local name = Truncate(Name_of(e), 38)
+    local suffix = (count > 1) and (" x" .. count) or ""
+    local suffixW = TextWidth(widget.label, suffix) or 0
+    widget.label:SetText(Fit(widget.label, name, LABEL_W - suffixW)
+        .. ((suffix ~= "") and (" |cffa2a5a9x" .. count .. "|r") or ""))
+    widget.reason:SetText(Fit(widget.reason, Truncate(tostring(r.reason or ""), 36), REASON_W))
     -- QM-012: the destination hint, if the last scan produced one. Never part
     -- of the verdict -- the row is drawn exactly as before when there is none.
     -- QM-016: a disenchant number the route could not use says so here.
@@ -2207,14 +2302,16 @@ local function FillRow(widget, r, isMuted)
     -- rows it is set on, so it wins over Main.FloorHint's generic one.
     hint = (type(r.floorHint) == "string" and r.floorHint ~= "" and r.floorHint)
         or Main.FloorHint(e.itemID) or hint
-    hint = hint ~= "" and Truncate(hint, 46) or ""
     -- QM-017: a grouped row says how its total was built ("240 total in 6
-    -- stacks"), after any hint the scan produced. The scan hint keeps its own
-    -- budget; the line is clipped by the row, so nothing here is cut away.
+    -- stacks"), after any hint the scan produced.
     if g and (tonumber(g.stacks) or 0) > 1 then
         local gt = ("%d total in %d stacks"):format(count, g.stacks)
         hint = hint ~= "" and (hint .. " " .. DOT .. " " .. gt) or gt
     end
+    -- QM-095: the COMPLETE hint is fitted once, at the end. The old
+    -- Truncate(hint, 46) put its "..." before the group tail was appended, in
+    -- the middle of the line.
+    hint = Fit(widget.hint, hint, LABEL_W)
     widget.__hint = hint ~= "" and hint or nil
     if hint ~= "" then
         widget.hint:SetText(hint)
@@ -2276,6 +2373,26 @@ end
 
 function Main.PhysPx(n)
     return (tonumber(n) or 0) / Main.Scale()
+end
+
+--- QM-095: the two text lines are the row's CONTENT. `ROW_H` is a floor, not the
+--- height: at uiScale 0.5 the label's line box (16) plus the gap (1) plus the
+--- hint's (14) is 31 UI units of text that a 30-unit row cannot hold, and at 0.64
+--- the hint's box hung 3.5 units BELOW the row's bottom -- under the selection
+--- wash and through its 1px border. Nothing grows at 0.64 / 0.75 / 1.0, where the
+--- block already fits. Returns height, labelBox, gap, hintBox, topPad.
+function Main.RowBox()
+    local skin = ns.Skin
+    local px = type(skin) == "table" and type(skin.PX) == "table" and skin.PX or nil
+    local labelPx = tonumber(px and px.body) or 8
+    local metaPx = tonumber(px and px.meta) or 7
+    local label = math.ceil(Main.PhysPx(labelPx))
+    local hint = math.ceil(Main.PhysPx(metaPx))
+    local gap = 1
+    local pad = Main.PhysPx(1)              -- one PHYSICAL pixel of air, top and bottom
+    local mine = label + gap + hint + pad * 2
+    local h = (mine > ROW_H) and mine or ROW_H
+    return h, label, gap, hint, (h - label - gap - hint) / 2
 end
 
 --- QM-061: size ONE string from the skin's physical-pixel role table (Skin.PX:
@@ -2481,6 +2598,7 @@ Render = function()
 
     local info = { sections = {}, muted = {}, rowsShown = 0, matched = 0, filter = filterText, selected = SelectedCount() }
     local y, nRows = 0, 0
+    local rowStep = Main.RowBox()   -- QM-095: the derived row height, once per pass
     for n, s in ipairs(sections) do
         -- QM-017: sections are spaced, not stacked (the header's own ground and
         -- accent rule never touch the section above).
@@ -2517,7 +2635,7 @@ Render = function()
                 -- long list reads across without added lines.
                 if ns.Skin then ns.Skin.RowStripe(w, nRows) end
                 w:Show()
-                y = y + ROW_H + ROW_GAP
+                y = y + rowStep + ROW_GAP
             end
             -- No trailing gap after a section's last row: SECTION_GAP is the
             -- one that separates it from the next header.
@@ -3234,7 +3352,7 @@ function Main.BuildList()
     scroll:SetScript("OnMouseWheel", function(self, delta)
         local current = self:GetVerticalScroll() or 0
         local top = self:GetVerticalScrollRange() or 0
-        local target = current - delta * ROW_H * 2
+        local target = current - delta * (Main.RowBox()) * 2   -- QM-095: the derived row height
         if target < 0 then target = 0 end
         if target > top then target = top end
         self:SetVerticalScroll(target)

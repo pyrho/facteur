@@ -334,11 +334,12 @@ local function run(files)
         local ns = loadFresh(files)
         ns.Alts:Set("bank", "Coppergate")
         ns.Judge:SetMinimum(2589, 6)
-        -- Positive control: the roster really does name this toon first.
+        -- QM-096: the roster is the SHORT list -- the toon you are on holds its
+        -- own floor locally and is never a recipient, so Short does not name it.
         local roster = ns.Synd.Short(2589, 6)
-        check("[3] the short roster names the toon you are on FIRST",
-            roster and roster[1] and roster[1].name == "Nocturne",
-            roster and roster[1] and tostring(roster[1].name))
+        check("[3] the short roster does NOT name the toon you are on",
+            roster and #roster == 1 and roster[1].name == "Brinwen",
+            roster and (#roster .. "/" .. tostring(roster[1] and roster[1].name)))
         local rows = clothRows(ns.Judge:Verdicts())
         check("[3] surplus 1 skips the toon you are on, to the next short character",
             rows[2] and rows[2].to == "Brinwen", rows[2] and tostring(rows[2].to))
@@ -624,9 +625,20 @@ local function run(files)
         check("[12] the player's mail override is stored",
             ns.Judge:SetOverride(2589, "mail", "Amelia") == true)
         local roster = ns.Synd.Short(2589, 20)
-        check("[12] positive control: the only shortfall is the bank alt's own",
-            type(roster) == "table" and #roster == 1 and roster[1].name == "Coppergate"
-            and roster[1].short == 20, tostring(roster and roster[1] and roster[1].name))
+        -- QM-096: the bank alt holds 0, i.e. short 20 on paper -- and is still
+        -- NOT a recipient: he is the surplus sink. The roster is empty.
+        check("[12] positive control: the bank alt is short on paper yet not on the roster",
+            type(roster) == "table" and #roster == 0,
+            type(roster) == "table" and #roster or tostring(roster))
+        -- The exclusion is the bank role and it is conditional: clear the role
+        -- and the same fixture names Coppergate again.
+        ns.Alts:Set("bank", nil)
+        local rawRoster = ns.Synd.Short(2589, 20)
+        check("[12] ...and with no bank alt the same fixture names him",
+            type(rawRoster) == "table" and #rawRoster == 1
+            and rawRoster[1].name == "Coppergate" and rawRoster[1].short == 20,
+            type(rawRoster) == "table" and #rawRoster or tostring(rawRoster))
+        ns.Alts:Set("bank", "Coppergate")
         local okV, verdicts = pcall(ns.Judge.Verdicts, ns.Judge)
         check("[12] judging does not throw", okV == true, tostring(verdicts))
         local rows = clothRows(okV and verdicts or {})

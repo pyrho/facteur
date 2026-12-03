@@ -103,6 +103,12 @@ local ITEMS = {
     [2589] = { name = "Linen Cloth", classID = 7, sub = 5, ilvl = 1, q = 1, sell = 1, stack = 6 },
     [7001] = { name = "Tattered Rag", classID = 15, sub = 0, ilvl = 1, q = 0, sell = 40 },
     [9999] = { name = "Mystery Thing", classID = 15, sub = 0, ilvl = 1, q = 1, sell = 0, uncached = true },
+    -- QM-095: the long-name fixture and the floor item section [17] draws.
+    -- Truncate's name cap is 38 characters, so a name longer than that ends in
+    -- "..." at EVERY scale and could never be "whole at 1.0": the fixture is the
+    -- longest name Truncate leaves alone (38), which only the measured fit cuts.
+    [765] = { name = "Silverleaf", classID = 7, sub = 9, ilvl = 1, q = 1, sell = 10 },
+    [9501] = { name = "Everburning Superior Healing Potion of", classID = 7, sub = 5, ilvl = 1, q = 2, sell = 40 },
 }
 
 --- Put a bag world in place: contents = { [bag] = { itemID, ... } }. Returns a
@@ -189,6 +195,8 @@ local function instrument()
             rawset(t, "__layer", layer)
             t.SetVertexColor = function(s, r, g, b, a) rawset(s, "__vc", { r, g, b, a }) end
             t.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+            -- QM-095: a wash that fills its frame says so through SetAllPoints.
+            t.SetAllPoints = function(s, rel) rawset(s, "__all", rel or rawget(s, "__parent")) end
             -- QM-017: the caret arms are placed by their centres and turned by
             -- SetRotation, so the suite has to see a texture's points too.
             t.SetPoint = function(s, ...)
@@ -264,9 +272,18 @@ end
 --- way a player would, because the older blocks are about what the list draws.
 local shift = false          -- what IsShiftKeyDown() answers
 local bootFrames             -- QM-088: frames created at LOAD (the boot frame's OnEvent)
+local scaleCvar             -- QM-095: nil = the stub's own answer; a string = C_CVar uiScale
 local function openWindow(files, contents, roles, withPrices, keepFolds)
     reset()
     override("IsShiftKeyDown", function() return shift end)
+    -- Skin.Scale caches per load, so a scale is set BEFORE the files load and
+    -- the window is re-opened for every scale (ctafit.lua does the same).
+    if scaleCvar then
+        override("C_CVar", { GetCVar = function(name)
+            if name == "uiScale" then return scaleCvar end
+            return nil
+        end })
+    end
     local reads = installBags(contents)
     if withPrices then installPrices() end
     -- QM-010/QM-088: the mailbox events are delivered by the frame the addon
@@ -1399,6 +1416,252 @@ local function run(files)
         fireEvent("MAIL_SHOW")
         check("[11] ...and MAIL_SHOW in combat still does not open it", win:IsShown() == false)
         _G.InCombatLockdown = nil
+    end
+
+    -- ======== 17 QM-095: a highlighted row keeps its own text, inside its rect
+    -- The player's screenshot (v0.27.3, "potion", uiScale 0.64): the hover wash
+    -- painted OVER the text (a HIGHLIGHT texture), the reason ran past its
+    -- column, the hint line hung out of the bottom of the row. Every rect below
+    -- is read off the anchors AS WRITTEN (SetPoint(own, relTo, their, x, y): p[1]
+    -- is the point on THIS frame, p[3] the point on the relative one), never
+    -- hard-coded; the one pinned number is LABEL_W.
+    do
+        local LONGNAME = { [0] = { 2770, 2589, 2589, 765, 9501 } }
+        local EPS = 1e-6
+        local function near(a, b) return a ~= nil and b ~= nil and math.abs(a - b) < EPS end
+        local function plain(s)
+            local t = tostring(s or "")
+            t = t:gsub("|c%x%x%x%x%x%x%x%x", "")
+            t = t:gsub("|r", "")
+            return t
+        end
+        --- How wide `fs` draws its VISIBLE text (colour escapes are not ink).
+        local function measure(fs)
+            local old = fs:GetText()
+            fs:SetText(plain(old))
+            local w = fs:GetStringWidth()
+            fs:SetText(old)
+            return w
+        end
+        local function fmt(r)
+            if not r then return "nil" end
+            return ("x %.2f..%.2f y %.2f..%.2f"):format(r.l, r.r, r.b, r.t)
+        end
+
+        local CONTENT = { l = 0, r = 592, t = 0, b = -100000 }
+        local function anchorPoint(rect, anchor, x, y)
+            local a = tostring(anchor)
+            local px, py
+            if a:find("LEFT") then px = rect.l + (x or 0)
+            elseif a:find("RIGHT") then px = rect.r + (x or 0)
+            else px = (rect.l + rect.r) / 2 + (x or 0) end
+            if a:find("TOP") then py = rect.t + (y or 0)
+            elseif a:find("BOTTOM") then py = rect.b + (y or 0)
+            else py = (rect.t + rect.b) / 2 + (y or 0) end
+            return px, py
+        end
+        local function sizeOf(w)
+            local sz = rawget(w, "__size")
+            return rawget(w, "__w") or (sz and sz[1]), rawget(w, "__h") or (sz and sz[2])
+        end
+        local rectOf
+        rectOf = function(w, depth)
+            depth = (depth or 0) + 1
+            if depth > 8 or type(w) ~= "table" then return nil end
+            local all = rawget(w, "__all")
+            if type(all) == "table" then return rectOf(all, depth) end
+            local pts = rawget(w, "__pts") or {}
+            if #pts == 0 then return nil end
+            local l, r, t, b, cx, cy
+            for _, p in ipairs(pts) do
+                local rel = p[2] or rawget(w, "__parent")
+                local rect = (rel == _G.FacteurScrollContent) and CONTENT
+                    or (type(rel) == "table" and rectOf(rel, depth) or nil)
+                if rect then
+                    local own = tostring(p[1] or "CENTER")
+                    local their = tostring(p[3] or own)
+                    local px, py = anchorPoint(rect, their, p[4], p[5])
+                    if own:find("LEFT") then l = px
+                    elseif own:find("RIGHT") then r = px
+                    else cx = px end
+                    if own:find("TOP") then t = py
+                    elseif own:find("BOTTOM") then b = py
+                    else cy = py end
+                end
+            end
+            local ww, hh = sizeOf(w)
+            if hh == nil and rawget(w, "__kind") == "FontString" then
+                local f = rawget(w, "__font")
+                hh = math.ceil(tonumber(type(f) == "table" and f[2]) or 10)
+            end
+            if ww == nil then
+                if l ~= nil and r ~= nil then ww = r - l
+                elseif cx ~= nil then ww = 0 end
+            end
+            if l == nil then l = (r ~= nil and ww ~= nil) and (r - ww) or ((cx or 0) - (ww or 0) / 2) end
+            if r == nil then r = (l or 0) + (ww or 0) end
+            if t == nil then
+                if b ~= nil and hh ~= nil then t = b + hh
+                else t = (cy or 0) + (hh or 0) / 2 end
+            end
+            if b == nil then b = t - (hh or 0) end
+            return { l = l, r = r, t = t, b = b }
+        end
+
+        -- 592 - 33 (icon left 9 + 16 + 8) - 8 - 200 (reason) - 8 - 44 (chip) - 10
+        local LABEL_W, REASON_W = 289, 200
+        local SCALES = { { 0.5, "0.5" }, { 0.64, "0.64" }, { 0.75, "0.75" }, { 1.0, "1.0" } }
+        local drift, longText, lastNs = {}, {}, nil
+
+        for _, sc in ipairs(SCALES) do
+            local tag = sc[2]
+            scaleCvar = tag
+            local ns = openWindow(files, LONGNAME, ROLES, false)
+            ns.Judge:SetMinimum(765, 20)          -- "everyone needs 20" is the hint line
+            ns.Main.Refresh()
+            _G.OpenEverySection(ns)
+            lastNs = ns
+            local rowH = ns.Main.RowBox()
+            local rows = shownRows()
+
+            -- names, reasons, hints: measured against the box the anchors draw
+            local nameBad, reasonBad, hintBad, hintN = {}, {}, {}, 0
+            local labelBox, reasonBox
+            for _, row in ipairs(rows) do
+                local rowR, lr, rr = rectOf(row), rectOf(row.label), rectOf(row.reason)
+                local lbox = lr and (lr.r - lr.l) or nil
+                local rbox = rr and (rr.r - rr.l) or nil
+                labelBox = labelBox or lbox
+                reasonBox = reasonBox or rbox
+                local name, reason = text(row.label), text(row.reason)
+                local lw, rw = measure(row.label), measure(row.reason)
+                -- A cut string must FIT: ending in "..." explains a cut, it does not
+                -- excuse an overflow (Truncate's own "..." is a character cap, not a fit).
+                if not (lbox and lw <= lbox + EPS) then
+                    nameBad[#nameBad + 1] = ("%q w=%.1f box=%s"):format(plain(name), lw, tostring(lbox))
+                end
+                if not (rbox and rw <= rbox + EPS) then
+                    reasonBad[#reasonBad + 1] = ("%q w=%.1f box=%s"):format(plain(reason), rw, tostring(rbox))
+                end
+                if rawget(row.hint, "__shown") and plain(text(row.hint)) ~= "" then
+                    hintN = hintN + 1
+                    local hr = rectOf(row.hint)
+                    if not (hr and rowR and hr.t <= rowR.t + EPS and hr.b >= rowR.b - EPS) then
+                        hintBad[#hintBad + 1] = ("%q hint %s row %s"):format(plain(text(row.hint)), fmt(hr), fmt(rowR))
+                    end
+                end
+            end
+            drift[#drift + 1] = ("%s:label=%s,reason=%s"):format(tag, tostring(labelBox), tostring(reasonBox))
+            drift[tag] = { label = labelBox, reason = reasonBox }
+            local long = rowFor("Everburning")
+            longText[tag] = long and plain(text(long.label)) or ""
+
+            check(("[17] at %s every item name fits its box or ends in ..."):format(tag),
+                #rows > 0 and #nameBad == 0,
+                #rows .. " rows, rowH " .. tostring(rowH) .. " :: " .. table.concat(nameBad, " | "))
+            check(("[17] at %s every reason fits its column or ends in ..."):format(tag),
+                #rows > 0 and #reasonBad == 0,
+                #rows .. " rows :: " .. table.concat(reasonBad, " | "))
+            check(("[17] at %s the hint line sits inside the row it belongs to"):format(tag),
+                hintN > 0 and #hintBad == 0,
+                hintN .. " hints, rowH " .. tostring(rowH) .. " :: " .. table.concat(hintBad, " | "))
+
+            -- the reason, the chip and the icon (with its quality border) sit on the
+            -- NAME line's centre (the label is the top of the centred two-line
+            -- block, not the row's middle)
+            local lineBad = {}
+            for _, row in ipairs(rows) do
+                local function mid(rc) return rc and (rc.t + rc.b) / 2 or nil end
+                local lc, rc, cc = mid(rectOf(row.label)), mid(rectOf(row.reason)), mid(rectOf(row.chip))
+                local ic, bc = mid(rectOf(row.icon)), mid(rectOf(rawget(row, "iconBorder")))
+                local function on(c) return c and lc and math.abs(c - lc) <= 1 end
+                if not (lc and on(rc) and on(cc) and on(ic) and on(bc)) then
+                    lineBad[#lineBad + 1] = ("%q label %s reason %s chip %s icon %s border %s"):format(
+                        plain(text(row.label)), tostring(lc), tostring(rc), tostring(cc),
+                        tostring(ic), tostring(bc))
+                end
+            end
+            check(("[17] at %s the reason, the chip and the icon ride the name line"):format(tag),
+                #rows > 0 and #lineBad == 0,
+                #rows .. " rows, rowH " .. tostring(rowH) .. " :: " .. table.concat(lineBad, " | "))
+
+            -- selection: through the row's own scripts, the way the client drives it
+            local ore = rowFor("Copper Ore")
+            local geo = {}
+            if ore then
+                ore.__scripts.OnMouseDown(ore, "LeftButton")
+                ore.__scripts.OnMouseUp(ore, "LeftButton")
+                ore = rowFor("Copper Ore") or ore
+                local row = rectOf(ore)
+                local bg = rectOf(rawget(ore, "selBg"))
+                local e = {}
+                for i, edge in ipairs(rawget(ore, "selBorder") or {}) do e[i] = rectOf(edge) end
+                local top, bot, lef, rig = e[1], e[2], e[3], e[4]
+                local function inside(x) return x and row and x.l >= row.l - EPS and x.r <= row.r + EPS
+                    and x.t <= row.t + EPS and x.b >= row.b - EPS end
+                local ok = row ~= nil and bg ~= nil and top ~= nil and bot ~= nil and lef ~= nil and rig ~= nil
+                if ok then
+                    ok = near(bg.l, row.l) and near(bg.r, row.r) and near(bg.t, row.t) and near(bg.b, row.b)
+                        and inside(top) and inside(bot) and inside(lef) and inside(rig)
+                        and near(lef.l, row.l) and near(rig.r, row.r)
+                        and near(top.t, row.t) and near(bot.b, row.b)
+                        and near(lef.r - lef.l, rig.r - rig.l)
+                        and near(top.t - top.b, bot.t - bot.b)
+                end
+                geo = { ok = ok, detail = ("row %s | selBg %s | top %s | bottom %s | left %s | right %s | shown %s")
+                    :format(fmt(row), fmt(bg), fmt(top), fmt(bot), fmt(lef), fmt(rig),
+                        tostring(ore.selBg and ore.selBg:IsShown())) }
+            end
+            check(("[17] at %s the selection wash and its 4 edges cover exactly the row"):format(tag),
+                geo.ok == true, geo.detail or "no Copper Ore row")
+
+            -- nothing on HIGHLIGHT may paint over a row or a chip
+            local over = {}
+            for _, row in ipairs(rows) do
+                for _, owner in ipairs({ row, row.chip }) do
+                    for _, k in ipairs(kids(owner)) do
+                        if rawget(k, "__kind") == "Texture" and rawget(k, "__layer") == "HIGHLIGHT" then
+                            over[#over + 1] = plain(text(row.label)) .. (owner == row and "/row" or "/chip")
+                        end
+                    end
+                end
+            end
+            check(("[17] at %s no texture on HIGHLIGHT covers a row or a chip"):format(tag),
+                #rows > 0 and #over == 0, #rows .. " rows :: " .. table.concat(over, ", "))
+        end
+        scaleCvar = nil
+
+        -- the label's box is the box its anchors draw: ONE number, 289
+        local driftBad = {}
+        for _, sc in ipairs(SCALES) do
+            local d = drift[sc[2]]
+            if not (d and near(d.label, LABEL_W) and near(d.reason, REASON_W)) then
+                driftBad[#driftBad + 1] = sc[2] .. ":" .. tostring(d and d.label) .. "/" .. tostring(d and d.reason)
+            end
+        end
+        check("[17] the label's fit box is the box its anchors draw",
+            #driftBad == 0, table.concat(drift, " ") .. " want " .. LABEL_W .. "/" .. REASON_W)
+
+        local at5, at1 = longText["0.5"] or "", longText["1.0"] or ""
+        check("[17] the 40-char name is ellipsized at 0.5 and whole at 1.0",
+            at5:sub(-3) == "..." and at1:sub(-3) ~= "..." and at1:find("Everburning", 1, true) ~= nil,
+            ("0.5 %q | 1.0 %q"):format(at5, at1))
+
+        -- a folded section draws its header and no rows
+        local info = lastNs.Main.LayoutInfo() or {}
+        local pick
+        for _, s in ipairs(info.sections or {}) do
+            if not pick and s.count > 0 and not s.collapsed then pick = s end
+        end
+        local before = #shownRows()
+        local head = pick and headerFor(pick.key)
+        if head then head.__scripts.OnClick(head) end
+        local after = #shownRows()
+        local head2 = pick and headerFor(pick.key)
+        check("[17] a folded section draws its header and no rows",
+            pick ~= nil and head2 ~= nil and after == before - pick.count,
+            ("%s: rows %d -> %d (section had %d), header shown %s"):format(
+                tostring(pick and pick.key), before, after, pick and pick.count or -1, tostring(head2 ~= nil)))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

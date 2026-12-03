@@ -403,6 +403,44 @@ local function run(files)
     ns.Judge.Verdict = realVerdict
     check("[3] a cached row does not re-run the verdict", verdicts == 0, verdicts)
 
+    -- QM-096: a bank alt who holds LESS than the floor is the surplus SINK,
+    -- never a recipient -- so the floor line must not name him. Same fixture as
+    -- the row hint and /fac debug blocks: bank alt Amelia Bankerson 0, Brinwen
+    -- 15 (short 5), Nocturne exactly the floor of 20, Demetrius (you) 0.
+    reset()
+    plantProcessor()
+    instrumentFonts()
+    ns = loadFresh(files)
+    installWorld()
+    override("UnitName", function() return "Demetrius", nil end)
+    override("Syndicator", {
+        API = {
+            IsReady = function() return true end,
+            GetAllCharacters = function()
+                return { "Amelia Bankerson-Forever-Test", "Brinwen-Forever-Test",
+                    "Nocturne-Forever-Test", "Demetrius-Forever-Test" }
+            end,
+            GetInventoryInfoByItemID = function()
+                return { characters = {
+                    { character = "Amelia Bankerson", bags = 0, bank = 0, mail = 0 },
+                    { character = "Brinwen", bags = 15, bank = 0, mail = 0 },
+                    { character = "Nocturne", bags = 20, bank = 0, mail = 0 },
+                    { character = "Demetrius", bags = 0, bank = 0, mail = 0 },
+                } }
+            end,
+        },
+    })
+    ns.Synd.Invalidate()
+    ns.Alts:Set("bank", "Amelia Bankerson")
+    ns.Judge:SetMinimum(2589, 20)
+    ns.Judge:Verdicts()
+    local q = hover(2589)
+    local qt = tipTexts(q)
+    check("[3] QM-096: the floor line names the short toon, not the bank alt",
+        qt[#qt] == "Floor 20 / toon - short: Brinwen +5", join(qt))
+    check("[3] QM-096: ...the short list carries no bank-alt name",
+        not has(qt[#qt] or "", "Amelia"), tostring(qt[#qt]))
+
     -- ================================================================== [4]
     reset()
     plantProcessor()
@@ -416,7 +454,8 @@ local function run(files)
     texts = tipTexts(unknown)
     check("[4] an uncached item: header + one dim line saying why (2 lines)",
         #texts == 2 and texts[1] == ns.DisplayName
-            and texts[2] == "no decision - item not cached yet", join(texts))
+            and texts[2] == "no decision - item not cached yet",
+        tostring(#texts) .. " / " .. join(texts))
     local dr, dg, db = ns.Shade(ns.Ink("textDim"))
     check("[4] ...the refusal line is the dim ink",
         sameColour(tipColours(unknown)[2], dr, dg, db))

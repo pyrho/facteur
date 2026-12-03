@@ -24,12 +24,17 @@
 --       fits beside the sample stats with a six-toon six-figure account.
 --   [5] purity: the call writes nothing (the db is deep-compared before and
 --       after), and it is the shipped tree's own function.
---   [6] QM-089's PROJ switch: with it OFF the page is exactly QM-072's (the axis
---       is the history window, the line is clipped with its arrowhead); with it
---       ON the x-domain grows to the fit's crossing -- capped at 4x the selected
---       range -- the line ends on the target's own y with no arrowhead, a 1
---       device px "now" divider marks the boundary, only the real buckets are
---       bars, and the y-axis carries the target without the TARGET chip moving.
+--   [6] QM-089's PROJ switch: with it OFF the axis is the history window and the
+--       line runs to its edge; with it ON the x-domain grows to the fit's
+--       crossing -- capped at 4x the selected range -- the line ends on the
+--       target's own y with no arrowhead, a 1 device px "now" divider marks the
+--       boundary, only the real buckets are bars, and the y-axis carries the
+--       target without the TARGET chip moving.
+--   [7] QM-099's two rules: the segment always ends where the fit crosses the
+--       target (one geometry; only the DRAW clips at the axis' end), and the
+--       axis always reserves 7 days past its newest bar, PROJ on or off. Blocks
+--       [28] (a 2-day ETA on the 7-day axis) and [29] (the domain's `extra` per
+--       range, read off the pure function) are the card's acceptance 1 and 2.
 
 unpack = unpack or table.unpack
 
@@ -743,10 +748,17 @@ end
 
 -- ========================================== [12] the drawn line (QM-072)
 -- The card's fixture, hand-computed. 10g / 11g / 12g at -48h / -24h / now: the
--- drawn series is 49 hourly buckets -- one hour a bar -- so `slot` is
--- floor(536/49) = 10 and the line's two ends are arithmetic, not a screenshot.
--- The TARGET switch is ON so the target's y is an INTERIOR number; with it off
--- the scale stops at the target and every crossing lands on the top edge.
+-- drawn series is 49 hourly buckets -- one hour a bar -- and QM-099's 7-day
+-- floor lays the row out over 49 + 168 = 217 buckets, so `slot` is
+-- floor(536/217) = 2 (a 1 px bar + the 1 px gap) and the line's ends are
+-- arithmetic, not a screenshot. The TARGET switch is ON so the target's y is an
+-- INTERIOR number; the 7-day domain carries the target too (QM-099), so both
+-- scales are the same 98,000 / 123,420 pair.
+--
+--   217 slots of 2 span 433 device px (the trailing gap is not drawn), so
+--   startDev = floor((536 - 433) / 2) = 51 and bar i's centre is
+--   51 + (i-1)*2 + 1/2.
+--   x0 = 51 + 48*2 + 0.5 = 147.5; dx = (2.4 h / 1 h) * 2 = 4.8; x1 = 152.3.
 do
     local ns = world(files)
     ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
@@ -768,20 +780,17 @@ do
     check("[12] ...on the hand-computed axis: floor 98,000 / ceiling 123,420 copper",
         floor == 98000 and near(ceiling, 123420, 1e-6),
         tostring(floor) .. "/" .. tostring(ceiling))
-    check("[12] ...49 hourly bars at the plot's own 10-unit pitch",
-        info.bars == 49 and info.projSlot == 10,
+    check("[12] ...49 hourly bars across the 7-day domain, at the row's own 2 px pitch",
+        info.bars == 49 and info.projSlot == 2 and info.domainBuckets == 217,
         tostring(info.bars) .. " bars / slot " .. tostring(info.projSlot))
-    -- QM-073: the row is planned in DEVICE pixels and the group is CENTRED: 49
-    -- slots of 10 leave 536 - 490 = 46 device px, so startDev = floor(46/2) = 23.
-    -- Bar 49 runs 23 + 48*10 .. + 9 wide, and the line starts at its CENTRE:
-    -- 23 + 480 + 9/2 = 507.5.
-    check("[12] ...starting on the NEWEST measured bar's top edge (x 507.5, y = its height)",
-        line ~= nil and near(line.x0, 23 + 48 * 10 + 4.5, 1e-9) and near(line.y0, handY(G12), 1e-6),
-        line and (tostring(line.x0) .. "/" .. tostring(line.y0) .. " wanted 507.5/" .. tostring(handY(G12))))
-    -- 1,000 copper at 10,000 a day is 2.4 hours = 2.4 bars = 24 units along.
-    check("[12] ...ending where the fit crosses the target (x 531.5, y = the target's height)",
-        line ~= nil and near(line.x1, 531.5, 1e-9) and near(line.y1, handY(121000), 1e-6),
-        line and (tostring(line.x1) .. "/" .. tostring(line.y1) .. " wanted 531.5/" .. tostring(handY(121000))))
+    check("[12] ...starting on the NEWEST measured bar's top edge (x 147.5, y = its height)",
+        line ~= nil and near(line.x0, 147.5, 1e-9) and near(line.y0, handY(G12), 1e-6),
+        line and (tostring(line.x0) .. "/" .. tostring(line.y0) .. " wanted 147.5/" .. tostring(handY(G12))))
+    -- 1,000 copper at 10,000 a day is 2.4 hours = 2.4 bars = 4.8 units along.
+    -- QM-099: the segment stops there, not on the axis' right edge (485).
+    check("[12] ...ending where the fit crosses the target (x 152.3, y = the target's height)",
+        line ~= nil and near(line.x1, 152.3, 1e-9) and near(line.y1, handY(121000), 1e-6),
+        line and (tostring(line.x1) .. "/" .. tostring(line.y1) .. " wanted 152.3/" .. tostring(handY(121000))))
 
     -- the marks themselves: one polyline, the target rule's pitch, 1 px, accent.
     local px = shownPixels(win, GG.PROJ_ALPHA)
@@ -789,13 +798,16 @@ do
     for _, tex in ipairs(px) do
         xs[#xs + 1] = math.floor((rawget(tex, "__pt") or {})[4] + 0.5)
     end
-    local wantX = { 508, 509, 513, 514, 518, 519, 523, 524, 528, 529 }
+    -- 4.8 x 10.5 px: 11 steps at the 2-on/3-off pitch keep k = 0,1,5,6,10,11; the
+    -- two ends are nearly vertical, so each kept step is its own pixel (the
+    -- dedupe is on x AND y).
+    local wantX = { 148, 148, 150, 150, 152, 152 }
     local sameX = #xs == #wantX
     for i = 1, math.min(#xs, #wantX) do
         if xs[i] ~= wantX[i] then sameX = false end
     end
-    check("[12] ...drawn as ONE dashed polyline: 10 kept steps at the target's 2-on/3-off pitch",
-        #px == 10 and sameX and info.projDotsShown == 10 and info.projArrowShown == 0,
+    check("[12] ...drawn as ONE dashed polyline: 6 kept steps at the target's 2-on/3-off pitch",
+        #px == 6 and sameX and info.projDotsShown == 6 and info.projArrowShown == 0,
         table.concat(xs, ",") .. " shown=" .. tostring(info.projDotsShown)
         .. "/" .. tostring(info.projArrowShown))
     local oneDevicePx, accentOK = true, true
@@ -813,11 +825,16 @@ do
 end
 
 -- ================================ [13] an ETA past the plotted window (QM-072)
+-- QM-099: the 7-day floor gives the fit 168 future buckets (217 in all, 2 px a
+-- slot), so an 8-day ETA now runs PAST the axis' own end (51 + 217*2 = 485) and
+-- is clipped there -- not at the plot's frame (535), which the centred row never
+-- reaches. The y on that edge is the straight line's, measured from the two
+-- hand-computed ends.
 do
     local history = { { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }
     local ns = world(files)
     ns.db.goldHistory = rows(history, 1)
-    ns.db.goldTarget = G20                     -- 8 days at 1g/day on a 2-day plot
+    ns.db.goldTarget = G20                     -- 8 days at 1g/day, 7 days of room
     ns.db.goldGraph = { showTargetScale = true }
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
@@ -828,15 +845,16 @@ do
     local function handY(v)
         return GG.MIN_BAR_H + (v - floor) / (ceiling - floor) * (GG.PLOT_H - GG.MIN_BAR_H)
     end
-    -- QM-073: 49 slots of 10 centred on the 536-unit plot: startDev = 23, so the
-    -- newest bar's centre is 23 + 48*10 + 4.5 = 507.5 -- not 484.5, which was
-    -- the flush-left arithmetic of a row that is now centred.
-    local x0, xFull = 507.5, 507.5 + (8 * DAY / HOUR) * 10
-    local wantY = handY(G12) + (GG.PLOT_W - 1 - x0) * (handY(G20) - handY(G12)) / (xFull - x0)
+    -- 217 slots of 2: startDev 51, bar 49's centre 147.5; the fit needs
+    -- (8d / 1h) * 2 = 384 px, so the crossing is at 531.5 and the axis ends at
+    -- 51 + 217*2 = 485. The clipped y is linear between those two ends.
+    local x0, xFull = 147.5, 147.5 + (8 * DAY / HOUR) * 2
+    local edge = 51 + 217 * 2
+    local wantY = handY(G12) + (edge - x0) * (handY(G20) - handY(G12)) / (xFull - x0)
 
-    check("[13] an ETA outside the window still draws -- up to the plot's right edge",
-        line ~= nil and line.clipped == true and near(line.x1, GG.PLOT_W - 1, 1e-9),
-        line and (tostring(line.clipped) .. " x1=" .. tostring(line.x1)))
+    check("[13] an ETA outside the window still draws -- up to the axis' own right edge",
+        line ~= nil and line.clipped == true and near(line.x1, edge, 1e-9),
+        line and (tostring(line.clipped) .. " x1=" .. tostring(line.x1) .. " edge=" .. tostring(edge)))
     check("[13] ...ending ON that edge with the y the straight fit has there",
         line ~= nil and near(line.y1, wantY, 1e-6),
         line and (tostring(line.y1) .. " wanted " .. tostring(wantY)))
@@ -845,27 +863,23 @@ do
     check("[13] ...and the sentence trails off with an ellipsis",
         has(info.projectionText, "8 days …"), tostring(info.projectionText))
 
-    -- the axis is the SAMPLES': the same history without a target draws the same
-    -- buckets at the same pitch, so a forecast never reseats the x-axis.
-    local xsA = {}
-    for i = 1, info.bars do
-        local hit = _G["FacteurGoldBar" .. i]
-        xsA[i] = hit and (rawget(hit, "__pt") or {})[4] or "?"
-    end
+    -- and a page with NO target keeps the samples' own axis: the domain needs a
+    -- crossing to make room for (QM-099), so 49 bars at the 10 px pitch of a
+    -- 536-unit plot, exactly as QM-072 drew it.
     local nsB = world(files)
     nsB.db.goldHistory = rows(history, 1)
     nsB.db.goldTarget = nil
     nsB.db.goldGraph = { showTargetScale = true }
     nsB.Tabs.Show("gold")
     local infoB = nsB.GoldGraph.Info()
-    local sameAxis = infoB.bars == info.bars and infoB.projSlot == info.projSlot
-    for i = 1, infoB.bars do
-        local hit = _G["FacteurGoldBar" .. i]
-        if not hit or (rawget(hit, "__pt") or {})[4] ~= xsA[i] then sameAxis = false end
-    end
-    check("[13] ...and the x-axis bounds are UNCHANGED from the same fixture without a projection",
-        sameAxis, ("bars %s/%s slot %s/%s"):format(tostring(info.bars), tostring(infoB.bars),
-            tostring(info.projSlot), tostring(infoB.projSlot)))
+    local first = _G.FacteurGoldBar1
+    check("[13] ...and a targetless page keeps the samples' axis (49 bars, 10 px pitch, no domain)",
+        infoB.bars == 49 and infoB.projSlot == 10 and infoB.projExtra == 0
+        and infoB.domainBuckets == infoB.bars and infoB.projLine == nil
+        and first ~= nil and near((rawget(first, "__pt") or {})[4], 23, 1e-9),
+        ("bars %s slot %s extra %s target %s state %s"):format(tostring(infoB.bars),
+            tostring(infoB.projSlot), tostring(infoB.projExtra), tostring(infoB.target),
+            tostring(infoB.projectionState)))
 end
 
 -- ======================= [14] every state but ready draws nothing (QM-072)
@@ -1011,10 +1025,10 @@ do
     local info = GG.Info()
     local line = info.projLine
     local n, slot = info.bars, info.projSlot
-    -- QM-073: 57 slots of 9 device px (8 px bar + 1 px gap) span 57*9 - 1 = 512
-    -- device px (the trailing gap is not drawn), so startDev = floor((536-512)/2)
-    -- = 12 and bar i's centre is 12 + (i-1)*9 + 8/2.
-    local function centre(i) return 12 + (i - 1) * slot + 4 end
+    -- QM-073 + QM-099: 57 drawn buckets + the 168 the 7-day floor reserves = 225
+    -- slots of 2 device px: 225*2 - 1 = 449 px of row, so startDev =
+    -- floor((536 - 449) / 2) = 43 and bar i's centre is 43 + (i-1)*2 + 1/2.
+    local function centre(i) return 43 + (i - 1) * slot + 0.5 end
     local last = _G["FacteurGoldBar" .. tostring(n)]
     check("[18] the fixture's newest bar really is CARRIED (positive control)",
         last and last.__bar and last.__bar.carried == true and n == 57,
@@ -1114,29 +1128,39 @@ do
     local ns = world(files)
     local history = { { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }
     ns.db.goldHistory = rows(history, 1)
-    ns.db.goldTarget = G20                     -- 8 days at 1g/day on a 2-day plot
+    ns.db.goldTarget = G20                     -- 8 days at 1g/day on a 7-day domain
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
     local win = _G.FacteurGoldGraph
     local info = GG.Info()
     local line = info.projLine
-    check("[20] PROJ is off by default: no saved key, ShowProjection false, domain = history",
+    check("[20] PROJ is off by default: no saved key, ShowProjection false, and a line drawn",
         GG.ShowProjection() == false and info.showProjection == false
-        and info.domainBuckets == info.bars and info.bars == 49 and info.projExtra == 0,
+        and info.projectionState == "ready" and line ~= nil,
+        tostring(info.showProjection) .. " line=" .. tostring(line ~= nil))
+    -- QM-099: the floor does not depend on the chip -- 7 days is 168 one-hour
+    -- buckets, so the row is 49 + 168 = 217 slots of 2 device px.
+    check("[20] off: the 7-day floor still widens the axis -- 49 + 168 = 217 buckets",
+        info.bars == 49 and info.projExtra == 168 and info.domainBuckets == 217
+        and info.projCapped == false,
         tostring(info.domainBuckets) .. "/" .. tostring(info.bars))
-    check("[20] off: the line is still clipped at the plot's edge, with its arrowhead",
-        line ~= nil and line.clipped == true and near(line.x1, GG.PLOT_W - 1, 1e-9)
+    -- The 8-day crossing (147.5 + 8*24*2 = 531.5) is past the axis' own end
+    -- (51 + 217*2 = 485), so the segment clips there with QM-072's arrowhead.
+    check("[20] off: an 8-day ETA clips at the axis' end (x 485), with its arrowhead",
+        line ~= nil and line.clipped == true and near(line.x1, 485, 1e-9)
         and info.projArrowShown == 5,
         line and (tostring(line.clipped) .. " x1=" .. tostring(line.x1)
             .. " arrow=" .. tostring(info.projArrowShown)))
-    check("[20] off: no 'now' divider and no 'now' label anywhere on the page",
-        info.nowShown == 0 and info.nowX == nil
-        and not shown(findText(win, "now")), tostring(info.nowShown))
+    -- ...and the divider is no longer the chip's: the boundary between measured
+    -- and predicted hours exists on every page that draws a forecast.
+    check("[20] off: ONE 'now' divider at the history's end (x 149) and its label",
+        info.nowShown == 1 and near(info.nowX, 149, 1e-9)
+        and shown(findText(win, "now")), tostring(info.nowShown) .. " x=" .. tostring(info.nowX))
     -- the drawn bar geometry this block's numbers are compared against
     local first = _G.FacteurGoldBar1
-    check("[20] off: 49 real buckets, 10-unit pitch, 9-unit bars, a 1-unit gap",
-        info.bars == 49 and info.projSlot == 10 and first ~= nil
-        and near(rawget(first, "__barW"), 9, 1e-9) and near(rawget(first, "__slot"), 10, 1e-9),
+    check("[20] off: 49 real buckets at the 2 px pitch, 1 px bars, a 1 px gap",
+        info.bars == 49 and info.projSlot == 2 and first ~= nil
+        and near(rawget(first, "__barW"), 1, 1e-9) and near(rawget(first, "__slot"), 2, 1e-9),
         tostring(info.projSlot))
     -- QM-089 acceptance 1's other half: the switch is on screen (there IS a
     -- target), it just wears no accent box.
@@ -1157,15 +1181,22 @@ do
         tostring(nt.projSwitch) .. " domain=" .. tostring(nt.domainBuckets))
 end
 
--- ============================= [21] QM-089: ON -- the axis grows to the crossing
--- The [12] fixture: 10g / 11g / 12g over two days, target 12g10s -- 1,000 copper
--- at 1g/day is 2.4 hours of ETA. `ceil(2.4) = 3` future buckets of one hour, so
--- the domain is 49 + 3 = 52 at the same 10-unit pitch (floor(536/52) = 10), and
--- the line ends PAD in from the expanded plot's right edge, on the target.
+-- ============================= [21] QM-089/099: ON -- room for the crossing
+-- The fixture is 10g / 11g / 12g over two days, target 20g: 8 days at 1g/day.
+-- QM-099's floor buys 168 one-hour buckets and the ETA needs 192, so with PROJ
+-- ON the domain is 49 + 192 = 241 slots of 2 px -- and because the domain is
+-- EXACTLY the ETA, this block is also acceptance 3: the crossing lands on the
+-- target's own y, one half-slot inside the axis' end, with no arrowhead.
+--
+--   241 slots of 2 span 481 px: startDev = floor((536 - 481)/2) = 27,
+--   bar 49's centre = 27 + 48*2 + 0.5 = 123.5,
+--   dx = (8d / 1h) * 2 = 384, x1 = 507.5, the axis ends at 27 + 241*2 = 509.
+--   ceiling = max(120000, 200000) * 1.02 = 204,000 (the target is carried by the
+--   domain, not by the TARGET chip, which stays off).
 do
     local ns = world(files)
     ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
-    ns.db.goldTarget = 121000
+    ns.db.goldTarget = G20
     ns.db.goldGraph = { showProjection = true }        -- the switch; the TARGET chip stays off
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
@@ -1176,25 +1207,42 @@ do
     local function handY(v)
         return GG.MIN_BAR_H + (v - floor) / (ceiling - floor) * (GG.PLOT_H - GG.MIN_BAR_H)
     end
-    local targetY = handY(121000)
+    local targetY = handY(G20)
+    local rate = ns.Gold.Projection("7d", clock)
+    local perHour = (tonumber(rate and rate.ratePerDay) or 0) / 24
+    local pxPerCopper = (GG.PLOT_H - GG.MIN_BAR_H) / (ceiling - floor)
 
-    check("[21] on: the domain is history + ceil(eta / one bar) = 49 + 3 = 52",
-        info.bars == 49 and info.projExtra == 3 and info.domainBuckets == 52
-        and info.projectionState == "ready",
+    check("[21] on: the domain is the ETA's 192 bars (it is wider than the floor's 168) = 241",
+        info.bars == 49 and info.projExtra == 192 and info.domainBuckets == 241
+        and info.projectionState == "ready" and info.projCapped == false,
         ("bars=%s extra=%s domain=%s"):format(tostring(info.bars),
             tostring(info.projExtra), tostring(info.domainBuckets)))
-    check("[21] on: the line is drawn WHOLE -- end x is the plot's edge minus PAD (526)",
-        line ~= nil and line.clipped == false and near(line.x1, GG.PLOT_W - 10, 1e-9),
-        line and (tostring(line.x1) .. " clipped=" .. tostring(line.clipped)))
-    check("[21] on: it ends exactly on the target's own y (0 device px of slack)",
-        line ~= nil and math.abs(line.y1 - targetY) <= 0.5,
-        line and (tostring(line.y1) .. " wanted " .. tostring(targetY)))
+    check("[21] on: the segment ENDS at the crossing (x1 = x0 + 384), not on the axis' end",
+        line ~= nil and line.clipped == false
+        and near(line.x0, 123.5, 1e-9) and near(line.x1, 507.5, 1e-9)
+        and not near(line.x1, line.edge, 1e-9),
+        line and (tostring(line.x0) .. " -> " .. tostring(line.x1) .. " edge " .. tostring(line.edge)))
+    check("[21] on: ...and its slope is the FIT's rate, 1 device px over the whole segment",
+        line ~= nil and perHour > 0 and pxPerCopper > 0 and (function()
+            local want = perHour * pxPerCopper / info.projSlot     -- px of y per px of x
+            local got = (line.y1 - line.y0) / (line.x1 - line.x0)
+            return math.abs(got - want) * (line.x1 - line.x0) <= 1
+        end)(),
+        line and tostring((line.y1 - line.y0) / (line.x1 - line.x0)) .. " vs "
+            .. tostring(perHour * pxPerCopper / info.projSlot))
+    -- acceptance 3: the old "crossing on the edge" survives as this special case
+    -- (domain == ETA): the target's y exactly, unclipped, one slot inside the end.
+    check("[21] on: domain == ETA, so it lands on the target's y and a half-slot from the end",
+        line ~= nil and math.abs(line.y1 - targetY) <= 0.5
+        and near(line.x1, line.edge - 1.5, 1e-9) and line.clipped == false,
+        line and (tostring(line.y1) .. " wanted " .. tostring(targetY)
+            .. ", " .. tostring(line.edge - line.x1) .. " from the end"))
     check("[21] on: no arrowhead -- nothing is clipped, so nothing points past the edge",
         info.projArrowShown == 0 and info.projDotsShown > 0,
         tostring(info.projArrowShown) .. " dots=" .. tostring(info.projDotsShown))
     check("[21] on: the sentence says the crossing (no '…' -- the line is whole)",
         type(info.projectionText) == "string" and not has(info.projectionText, "…")
-        and has(info.projectionText, "to 12g 10s: "),
+        and has(info.projectionText, "to 20g: "),
         tostring(info.projectionText))
     check("[21] on: the chip wears the accent box, from the switch the model carries",
         (function()
@@ -1202,14 +1250,14 @@ do
             return info.showProjection == true and chip ~= nil and chip:IsShown() == true
                 and chipOn(chip) == true
         end)(), tostring(info.showProjection))
-    -- the pitch did not shrink (52 still fits 10-unit slots in 536), so the bars
-    -- are the same bars and the row is simply re-centred across the wider domain.
-    check("[21] on: the row is re-laid out (49 bars at slot 10, startDev 8), bars 9 wide",
-        info.projSlot == 10 and (function()
+    -- 241 slots still fit 2 px pitches, so the real bars keep their width and the
+    -- row is simply re-centred across the wider domain.
+    check("[21] on: the row is re-laid out (49 bars at slot 2, startDev 27), 1 px wide",
+        info.projSlot == 2 and (function()
             local first = _G.FacteurGoldBar1
             local pt = first and rawget(first, "__pt")
-            return first ~= nil and near(rawget(first, "__barW"), 9, 1e-9)
-                and type(pt) == "table" and near(pt[4], 8, 1e-9)
+            return first ~= nil and near(rawget(first, "__barW"), 1, 1e-9)
+                and type(pt) == "table" and near(pt[4], 27, 1e-9)
         end)(), tostring(info.projSlot))
 end
 
@@ -1282,11 +1330,11 @@ do
     local GG = ns.GoldGraph
     local win = _G.FacteurGoldGraph
     local info = GG.Info()
-    -- 52 slots of 10 centred on 536: extent 519, startDev = floor(17/2) = 8, so
-    -- the boundary between measured and predicted hours is 8 + 49*10 = 498.
-    local want = 498
+    -- QM-099: 217 slots of 2 centred on 536: extent 433, startDev = floor(103/2)
+    -- = 51, so the boundary between measured and predicted hours is 51 + 49*2 = 149.
+    local want = 149
     local divs = dividersAt(win, want, GG.PLOT_H)
-    check("[23] the switch on draws ONE divider at the history's end (x 498), full height",
+    check("[23] the switch on draws ONE divider at the history's end (x 149), full height",
         info.nowShown == 1 and #divs == 1 and near(info.nowX, want, 1e-9),
         tostring(info.nowShown) .. " x=" .. tostring(info.nowX) .. " found=" .. tostring(#divs))
     check("[23] ...in the skin's divider step, one DEVICE pixel wide",
@@ -1305,11 +1353,16 @@ do
         end)(), shown(nowFS) and tostring((rawget(nowFS, "__pt") or {})[4]) or "hidden")
 end
 
--- ======================= [24] QM-089: the y-axis contains the target, implicitly
--- 10g / 11g / 12g over six hours rising 1g/3h, target 30g: two and a half times
--- the data maximum, so with the switch OFF the target is pinned to the plot's
--- top edge and the ceiling stops at the data. With it ON the ceiling must carry
--- the target for THIS draw -- without the TARGET chip's stored state moving.
+-- ======================= [24] QM-089/099: the y-axis contains the target
+-- 10g / 11g / 12g over six hours rising 1g/3h, target 45g: nearly 4x the data
+-- maximum, so QM-048's pin applies with the TARGET chip OFF: the ceiling stops
+-- at the data and the line sits on the plot's top edge with the header note.
+-- With PROJ ON the ceiling must carry the target for THIS draw -- without the
+-- TARGET chip's stored state moving. QM-099 leaves this rule alone: the 7-day
+-- floor widens X only ("one geometry" is about the crossing, not the scale).
+--
+--   7 drawn buckets + 168 = 175 slots of 3 px: startDev = floor((536 - 524)/2)
+--   = 6; ceiling = 45g * 1.02 = 459,000, floor = 11g 40s * 0.98 = 111,720.
 do
     local history = { { -6 * HOUR, 114000 }, { -3 * HOUR, 117000 }, { 0, 120000 } }
     local target = 450000                       -- 45g: nearly 4x the 12g data maximum
@@ -1325,11 +1378,10 @@ do
     local nsOn, on = draw({ showProjection = true })
     check("[24] off (no TARGET chip): the target is pinned to the plot's top and the ceiling is the data's",
         off.targetPinned == true and off.targetOffChart == true
-        and near(off.ceiling, 120000 * 1.02, 1e-6)
-        and near(off.targetY, nsOff.GoldGraph.PLOT_H, 1e-9)
-        and off.axisShown <= 1,
+        and near(off.ceiling, 120000 * 1.02, 1e-6) and near(off.floor, 114000 * 0.98, 1e-6)
+        and near(off.targetY, nsOff.GoldGraph.PLOT_H, 1e-9),
         tostring(off.ceiling) .. " targetY=" .. tostring(off.targetY)
-            .. " step=" .. tostring(off.axisStep) .. " marks=" .. tostring(off.axisShown))
+            .. " of " .. tostring(nsOff.GoldGraph.PLOT_H))
     check("[24] on: the ceiling carries the target -- max(hi, target) * (1 + AXIS_PAD) = 459,000",
         near(on.ceiling, target * 1.02, 1e-6) and near(on.floor, 114000 * 0.98, 1e-6)
         and on.targetPinned == false and on.targetOffChart == false,
@@ -1415,23 +1467,29 @@ do
 end
 
 -- ================= [27] QM-089: the switch is saved, and a redraw is free
+-- QM-099: the chip no longer decides whether the axis grows -- the 7-day floor
+-- does, on every page with a forecast -- so this fixture uses an 8-day ETA to
+-- show the one job it has left: 192 bars of room instead of the floor's 168
+-- (217 -> 241), and back.
 do
     local history = { { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }
     local ns = world(files)
     ns.db.goldHistory = rows(history, 1)
-    ns.db.goldTarget = 121000
+    ns.db.goldTarget = G20
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
     local win = _G.FacteurGoldGraph
     local before = countTextures(win)
     local offBuckets = GG.Info().domainBuckets
+    check("[27] off: the floor is already there (217 buckets for a 49-bar window)",
+        offBuckets == 217, tostring(offBuckets))
     local chip = chipFor(win, "PROJ")
     local clicked, err = press(chip)
     local on = GG.Info()
-    check("[27] clicking PROJ stores the choice per character and redraws in place",
+    check("[27] clicking PROJ stores the choice per character and buys room for an 8-day ETA",
         clicked == true and type(ns.db.goldGraph) == "table"
         and ns.db.goldGraph.showProjection == true and GG.ShowProjection() == true
-        and on.domainBuckets == offBuckets + 3 and on.showProjection == true,
+        and on.domainBuckets == offBuckets + 24 and on.showProjection == true,
         tostring(err) .. " domain=" .. tostring(on.domainBuckets) .. "/" .. tostring(offBuckets))
     check("[27] ...without creating a single texture (the divider came from the pool)",
         countTextures(win) == before,
@@ -1446,14 +1504,109 @@ do
     local ns3 = world(files)
     ns3.db.goldGraph = { showProjection = true }       -- FacteurDB after the reload
     ns3.db.goldHistory = rows(history, 1)
-    ns3.db.goldTarget = 121000
+    ns3.db.goldTarget = G20
     ns3.Tabs.Show("gold")
     local i3 = ns3.GoldGraph.Info()
     check("[27] ...and survives a /reload: the saved db drives the first draw",
-        ns3.GoldGraph.ShowProjection() == true and i3.domainBuckets == 52
+        ns3.GoldGraph.ShowProjection() == true and i3.domainBuckets == 241
         and i3.nowShown == 1 and i3.projSwitch == true
         and chipOn(chipFor(_G.FacteurGoldGraph, "PROJ")) == true,
         tostring(i3.domainBuckets) .. " now=" .. tostring(i3.nowShown))
+end
+
+-- =========== [28] QM-099: a 2-day ETA on a 7-day axis ends at the crossing
+-- The card's acceptance 2, on the plainest page there is: PROJ OFF, TARGET ON,
+-- target 14g (2 days at 1g/day from 12g). The floor alone widens the axis to
+-- 217 buckets, and the segment must stop at the 2-day crossing -- 48 bars * 2 px
+-- = 96 px right of x0 -- with the FIT's slope, not at the axis' end (485) and
+-- not at QM-089's old PLOT_W - PAD (526).
+--
+--   ceiling = 14g * 1.02 = 142,800 (the TARGET chip's explicit carry); floor
+--   98,000; 266 px over 44,800 copper.
+--   y0 (12g) = 2 + 22,000 * 266/44,800 = 132.625
+--   y1 (14g) = 2 + 42,000 * 266/44,800 = 251.375   -> rise 118.75 over 96 px
+--   the fit's rate: 10,000 c/day = 416.67 c/h * 266/44,800 per c = 2.474 c/bar
+--   / 2 px a bar = 1.23698 px of y per px of x (the same 118.75/96).
+do
+    local ns = world(files)
+    ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
+    ns.db.goldTarget = 140000                   -- 2 days at 1g/day
+    ns.db.goldGraph = { showTargetScale = true }
+    ns.Tabs.Show("gold")                        -- PROJ off: the floor alone widens X
+    local GG = ns.GoldGraph
+    local info = GG.Info()
+    local line = info.projLine
+    local floor, ceiling = info.floor, info.ceiling
+    local rate = ns.Gold.Projection("7d", clock)
+    local perHour = (tonumber(rate and rate.ratePerDay) or 0) / 24
+    local pxPerCopper = (GG.PLOT_H - GG.MIN_BAR_H) / (ceiling - floor)
+    local wantSlope = perHour * pxPerCopper / info.projSlot
+
+    check("[28] PROJ off: the 7-day floor still makes 217 buckets (49 + 168)",
+        info.showProjection == false and info.bars == 49 and info.projExtra == 168
+        and info.domainBuckets == 217,
+        ("%s/%s/%s"):format(tostring(info.bars), tostring(info.projExtra),
+            tostring(info.domainBuckets)))
+    check("[28] the segment ends at the 2-day crossing (x 243.5), not the axis' end or the frame",
+        line ~= nil and line.clipped == false and near(line.x0, 147.5, 1e-9)
+        and near(line.x1, 243.5, 1e-9) and not near(line.x1, 485, 1e-9)
+        and not near(line.x1, GG.PLOT_W - 10, 1e-9),
+        line and (tostring(line.x0) .. " -> " .. tostring(line.x1))
+            .. " edge=" .. tostring(line and line.edge))
+    check("[28] ...ending on the target's own y (251.375), unclipped",
+        line ~= nil and near(line.y1, 251.375, 1e-6) and line.clipped == false,
+        line and tostring(line.y1))
+    check("[28] ...with the FIT's slope, 1 device px of tolerance over the whole segment",
+        line ~= nil and wantSlope > 0 and (function()
+            local got = (line.y1 - line.y0) / (line.x1 - line.x0)
+            return math.abs(got - wantSlope) * (line.x1 - line.x0) <= 1
+        end)(),
+        line and tostring((line.y1 - line.y0) / (line.x1 - line.x0))
+            .. " vs " .. tostring(wantSlope))
+end
+
+-- =========== [29] QM-099: `ProjectionDomain`'s extra on every range (pure)
+-- The card's acceptance 1, read off the pure function: the floor is in BARS
+-- (ceil(7d / perBar)), the switch only adds room past it, the cap never cuts
+-- into it, and the cap still bites (clipped = true + a capText sentence) when
+-- the fit is absurd.
+--
+--   the build has THREE ranges (Gold.RANGE_ORDER = 7d / 30d / all); the card's
+--   "24h" is not one of them. The 1-day case below is the closest range a chart
+--   can ask for and it is pinned too: 4 x 1d is only 4 days, so the cap has to
+--   stretch to base + 7d = 8 days for the floor to fit -- that IS the "always"
+--   decision, written as a number instead of prose.
+do
+    local ns = world(files)
+    local GG = ns.GoldGraph
+    local cases = {
+        -- label, history, perBar, eta, span, useEta, extra, capped, capText
+        { "7d, 2d ETA, PROJ off", 49, HOUR, 2 * DAY, 7 * DAY, false, 168, false, nil },
+        { "7d, 2d ETA, PROJ on", 49, HOUR, 2 * DAY, 7 * DAY, true, 168, false, nil },
+        { "7d, 8d ETA, PROJ off", 49, HOUR, 8 * DAY, 7 * DAY, false, 168, false, nil },
+        { "7d, 8d ETA, PROJ on", 49, HOUR, 8 * DAY, 7 * DAY, true, 192, false, nil },
+        { "7d, 400d ETA, PROJ on", 49, HOUR, 400 * DAY, 7 * DAY, true, 504, true, "28d" },
+        { "30d, 2h bars, PROJ off", 84, 2 * HOUR, 2 * DAY, 30 * DAY, false, 84, false, nil },
+        { "all, 2h bars, PROJ off", 84, 2 * HOUR, 2 * DAY, nil, false, 84, false, nil },
+        { "1d range, PROJ off", 24, HOUR, 2 * DAY, DAY, false, 168, false, nil },
+    }
+    for _, c in ipairs(cases) do
+        local label, history, perBar, eta, span, useEta, want, capped, capText =
+            c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9]
+        local d = GG.ProjectionDomain(history, perBar, eta, span, useEta)
+        local ahead = math.ceil(GG.PROJ_MIN_AHEAD / perBar)
+        check(("[29] %s: extra %d (floor %d), capped=%s%s"):format(label, want, ahead,
+                tostring(capped), capText and (" capText " .. capText) or ""),
+            d ~= nil and d.extra == want and d.extra >= ahead and d.ahead == ahead
+            and d.buckets == history + want and d.capped == capped
+            and (not capped or d.capText == capText),
+            d and ("extra=%s ahead=%s buckets=%s capped=%s capText=%s"):format(
+                tostring(d.extra), tostring(d.ahead), tostring(d.buckets),
+                tostring(d.capped), tostring(d.capText)))
+    end
+    -- the floor is the constant the sentence-behaviour reads; it is 7 days
+    check("[29] the floor itself is 7 days, exported for the suite and /fac debug",
+        GG.PROJ_MIN_AHEAD == 7 * DAY, tostring(GG.PROJ_MIN_AHEAD))
 end
 
 -- ========================================================== [5] purity + tree

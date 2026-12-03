@@ -140,10 +140,46 @@ local function KnownNames()
     return names
 end
 
+--- QM-096: the roster's POLICY -- who is never REPORTED as short. The allocator
+--- already applies it (Judge's FloorRoster): the toon you are on keeps its floor
+--- locally, and the bank alt is the SINK for unclaimed surplus, never a
+--- competing recipient. Applying the same rule here is what keeps the row hint,
+--- the tooltip and /fac debug from naming somebody no stock will ever be sent
+--- to -- one policy, so the three readers cannot disagree with the allocation.
+--- `me` is ns.PlayerName with the UnitName fallback the rest of the addon uses,
+--- read under ns.Silent: this whole file is hints, and a hint must not move the
+--- ns.Call counters /fac debug prints (qm020a [8]). `bank` is nil when no bank
+--- alt is set, and then only `me` is skipped.
+local function MeName()
+    if type(ns.PlayerName) == "function" then
+        local ok, name = ns.Silent(ns.PlayerName)
+        if ok and type(name) == "string" then return name end
+    end
+    local unitName = rawget(_G, "UnitName")
+    if type(unitName) == "function" then
+        local ok, name = pcall(unitName, "player")
+        if ok and type(name) == "string" then return name end
+    end
+    return ""
+end
+
+local function SkipName()
+    local me = MeName()
+    local bank = type(ns.Alts) == "table" and type(ns.Alts.Bank) == "function"
+        and ns.Alts:Bank() or nil
+    return function(name)
+        if type(name) ~= "string" or name == "" then return true end
+        if me ~= "" and ns.SameToon(name, me) then return true end
+        return bank ~= nil and ns.SameToon(name, bank)
+    end
+end
+
 --- QM-020a: who is SHORT of itemID, i.e. every known character holding less
---- than `minimum` units. Returns a list of { name, held, short } sorted by
---- shortfall (biggest first), then name. A character Syndicator has no record
---- for holds 0 as far as we can tell, so it counts as short.
+--- than `minimum` units, minus the toon you are on and the bank alt (QM-096:
+--- SkipName -- they are the recipient's own floor and the surplus sink, never
+--- "short"). Returns a list of { name, held, short } sorted by shortfall
+--- (biggest first), then name. A character Syndicator has no record for holds 0
+--- as far as we can tell, so it counts as short.
 --- nil, "syndicator off" when Syndicator cannot answer at all -- the caller
 --- must be able to tell that from an empty list ("nobody is short").
 function Synd.Short(itemID, minimum)
@@ -155,11 +191,14 @@ function Synd.Short(itemID, minimum)
     local ok, called, info = ns.Silent(ns.PCall,
         "Syndicator.API.GetInventoryInfoByItemID", id, false, false)
     if not ok or not called or type(info) ~= "table" then return nil, "syndicator off" end
+    local skip = SkipName()
     local list = {}
     for _, name in ipairs(KnownNames()) do
-        local held = HeldFrom(info, name) or 0
-        if held < floor then
-            list[#list + 1] = { name = name, held = held, short = floor - held }
+        if not skip(name) then
+            local held = HeldFrom(info, name) or 0
+            if held < floor then
+                list[#list + 1] = { name = name, held = held, short = floor - held }
+            end
         end
     end
     table.sort(list, function(a, b)

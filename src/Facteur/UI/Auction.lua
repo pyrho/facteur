@@ -1,0 +1,817 @@
+-- UI/Auction.lua
+-- QM-094: the AH helper. While the auction house is open, Facteur opens a small
+-- panel beside Blizzard's own AuctionHouseFrame and lists the AUCTION PILE: every
+-- stack the scan judges `auction`, one row per item (stacks grouped, like /fac),
+-- in bag order, with the very sentence the /fac window shows for it
+-- ("AH 14s 82c (78c ea, 3h)") and, when the bank-alt rule routed the item, a
+-- "-> <toon>" tag, because on a regular toon putting it up here is an alternative
+-- to mailing it.
+--
+-- The panel is the vendor panel's cousin (UI/Vendor.lua), minus the action:
+--   * Facteur NEVER puts anything up for auction. There is no post call, no click
+--     sent to Blizzard's sell button, no timer that does either. The player drags
+--     and clicks; the drop onto the sell frame is Blizzard's.
+--   * Dragging a row picks that row's own stack up onto the cursor through
+--     C_Container.PickupContainerItem (the same call the addon's bag writes use).
+--   * Recategorize from here: right-click = "not for the AH" (writes the player's
+--     `keep` override, the vendor panel's verb), and the row's chip walks the
+--     shipped chip order. Both go through ns.ApplyVerdict, then the panel redraws,
+--     so an item that is no longer `auction` leaves the list in the same frame.
+--   * In combat the drag, the right-click and the chip all refuse, and
+--     /fac debug (`ahpanel:`) says why.
+--
+-- The price and the route are READ off the judged row (row.reason, and
+-- Judge.DeliveryTo), never recomputed: this file asks the price module nothing.
+--
+-- Client facts (flavor forever): AuctionHouseFrame is a LAZY global, nil at login
+-- and loaded on demand, so nothing here touches it at load time -- it is read with
+-- rawget inside the placement code, and the panel is built on AUCTION_HOUSE_SHOW
+-- only (the QM-024 lesson, one frame over). Auctionator does not replace the
+-- frame on this client; the panel anchors to Blizzard's, never to a subframe.
+
+local _, ns = ...
+
+local Panel = {}
+ns.AuctionPanel = Panel
+
+local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
+local DOT = "\194\183"             -- U+00B7 middle dot, written as an escape
+
+-- Colour tokens: the live skin, with a literal set only as a fallback if
+-- UI/Skin.lua were ever absent.
+local C = {
+    bg        = { 0.131, 0.137, 0.146, 0.94 },
+    panel     = { 0.150, 0.156, 0.165, 0.98 },
+    footer    = { 0.113, 0.118, 0.125, 1.00 },
+    text      = { 0.974, 0.974, 0.974, 1.00 },
+    textDim   = { 0.793, 0.801, 0.813, 1.00 },
+    textMuted = { 0.635, 0.646, 0.663, 1.00 },
+    border    = { 1.000, 1.000, 1.000, 0.10 },
+    hover     = { 1.000, 1.000, 1.000, 0.07 },
+}
+if ns.Skin and type(ns.Skin.T) == "table" then
+    for k, v in pairs(ns.Skin.T) do C[k] = v end
+end
+
+-- The verdicts a chip may write, and the colour each chip wears (the same hexes
+-- UI/Main.lua paints its chips with). A verdict that is not a key here is never
+-- handed to ns.ApplyVerdict by this file.
+local VERDICT_HEX = {
+    keep       = "ff4dd44d",
+    mail       = "ffffd200",
+    auction    = "ff6bd999",
+    disenchant = "ffa64dff",
+    vendor     = "ffa2a5a9",
+    look       = "ff7a7d82",
+}
+
+local PANEL_W = 300
+local ROW_H = 30               -- name line + the price line (same as /fac)
+local ROW_GAP = 2
+local HEAD_H = 30
+local FOOT_H = 22
+local LIST_MAX = 380           -- the list scrolls past this height
+local PAD = 10                 -- inset of the list from the panel edge (UI units)
+local EDGE = 1                 -- the scroll's own border inset inside the panel
+local GAP = 8                  -- between the AH window and this panel
+local BOTTOM_LIFT = 120        -- the park spot's height above the screen's bottom edge
+local CHIP_W, CHIP_H = 40, 16
+local QUEUE_DELAY = 0.25       -- BAG_UPDATE bursts collapse into one redraw
+local RETRY_TICKS = 60         -- ~1s of frames to wait for the AH's real rect
+local COUNT_HEX = "|cffa2a5a9" -- the dim tone /fac uses after a name
+
+-- A row's box is EDGE + PAD from the panel's border on both sides (QM-078): the
+-- content is inset by PAD inside the scroll, which sits EDGE inside the panel.
+local function ListW()
+    return PANEL_W - 2 * EDGE - 2 * PAD
+end
+
+local frame, scroll, content, titleFS, subFS, hintFS, emptyFS
+local pool = {}                -- row buttons, reused
+local panelH = 240
+local refreshQueued = false
+
+-- What the panel last drew and last did. Read-only, for /fac debug: a paste has
+-- to say what the panel thinks it is doing.
+local state = { rows = {}, shown = false, side = nil, anchored = nil, moved = false,
+    picked = 0, recat = 0, refused = 0, clicks = 0,
+    lastBlock = nil, lastPick = nil, lastRecat = nil }
+
+-- QM-061: every string states its size in PHYSICAL pixels (Skin.PX role), the
+-- template only picks the face.
+local function FS(parent, template, role)
+    local fs = ns.FontString(parent, nil, "OVERLAY", template)
+    if fs and ns.Skin and type(ns.Skin.TextPx) == "function" then
+        local PX = ns.Skin.PX or {}
+        ns.Skin.TextPx(fs, PX[role or "body"] or 8)
+    end
+    return fs
+end
+
+local function Solid(parent, layer, sublevel, col, alpha)
+    local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil, math.max(-8, math.min(7, sublevel or 0)))
+    t:SetTexture(WHITE8X8)
+    ns.PaintTex(t, col, alpha)
+    return t
+end
+
+local function InCombat()
+    local fn = rawget(_G, "InCombatLockdown")
+    if type(fn) ~= "function" then return false end
+    local ok, v = pcall(fn)
+    return ok and v and true or false
+end
+
+--- "aarrggbb" -> r, g, b in 0..1.
+local function HexRGB(hex)
+    local r, g, b = tostring(hex):match("^%x%x(%x%x)(%x%x)(%x%x)$")
+    return tonumber(r or "ff", 16) / 255, tonumber(g or "ff", 16) / 255, tonumber(b or "ff", 16) / 255
+end
+
+--- Blizzard's auction window, as a frame. A LAZY global: nil until the client has
+--- loaded the auction UI, so it is only ever read here, never at load time.
+local function AuctionFrame()
+    return rawget(_G, "AuctionHouseFrame")
+end
+
+--- Is the auction window on screen? (Read-only, for /fac debug.)
+local function AHOpen()
+    local f = AuctionFrame()
+    if type(f) ~= "table" or type(f.IsShown) ~= "function" then return false end
+    local ok, shown = pcall(f.IsShown, f)
+    return ok and shown == true
+end
+
+--- A frame's rectangle in UI units, or nil when the client cannot say yet.
+local function Rect(f)
+    if type(f) ~= "table" then return nil end
+    local l = type(f.GetLeft) == "function" and f:GetLeft() or nil
+    local b = type(f.GetBottom) == "function" and f:GetBottom() or nil
+    local w = type(f.GetWidth) == "function" and f:GetWidth() or nil
+    local h = type(f.GetHeight) == "function" and f:GetHeight() or nil
+    if type(l) ~= "number" or type(b) ~= "number"
+        or type(w) ~= "number" or type(h) ~= "number" then return nil end
+    -- A frame the client has not laid out yet answers 0x0, not nil: that is "no
+    -- geometry yet", exactly like nil (QM-024).
+    if w <= 0 or h <= 0 then return nil end
+    return { frame = f, left = l, bottom = b, width = w, height = h,
+        right = l + w, top = b + h }
+end
+
+local function Overlaps(a, b)
+    if not a or not b then return false end
+    return a.left < b.right and b.left < a.right
+        and a.bottom < b.top and b.bottom < a.top
+end
+
+--- The screen, in the same units the frames use (UIParent's own rectangle).
+local function ScreenRect()
+    return Rect(rawget(_G, "UIParent"))
+end
+
+--- Is a muted verdict hiding its rows? Mute is display state in /fac and it wins
+--- everywhere; an older Main without the reader simply mutes nothing here.
+local function Muted(verdict)
+    local Main = ns.Main
+    if type(Main) ~= "table" or type(Main.IsMuted) ~= "function" then return false end
+    local ok, v = pcall(Main.IsMuted, verdict)
+    return ok and v == true
+end
+
+-- ------------------------------------------------------------------ the list
+
+--- The auction pile: every row whose OWN verdict is `auction`, one group per
+--- itemID in first-seen BAG order. A group carries its first stack (the one a drag
+--- picks up), that stack's judged sentence (the price text, read as is) and the
+--- destination Judge.DeliveryTo routed it to, if any. A vendor / keep / quest /
+--- mail row is not here: the verdict decides, never this file.
+function Panel.Collect()
+    local out, byID = {}, {}
+    local Judge = ns.Judge
+    if type(Judge) ~= "table" or type(Judge.Verdicts) ~= "function" then return out end
+    if Muted("auction") then return out end
+    local ok, judged = pcall(Judge.Verdicts, Judge)
+    if not ok or type(judged) ~= "table" then return out end
+    for _, r in ipairs(judged) do
+        local e = type(r) == "table" and type(r.entry) == "table" and r.entry or nil
+        if e and r.verdict == "auction" and not r.questItem and e.itemID then
+            local group = byID[e.itemID]
+            local count = tonumber(e.count) or 1
+            if group then
+                group.stacks = group.stacks + 1
+                group.total = group.total + count
+            else
+                local to
+                if type(Judge.DeliveryTo) == "function" then
+                    local okTo, dest = pcall(Judge.DeliveryTo, r)
+                    if okTo and type(dest) == "string" and dest ~= "" then to = dest end
+                end
+                group = {
+                    itemID = e.itemID, entry = e, bag = e.bag, slot = e.slot,
+                    name = e.name or ("item " .. tostring(e.itemID)),
+                    reason = r.reason, to = to, stacks = 1, total = count,
+                }
+                byID[e.itemID] = group
+                out[#out + 1] = group
+            end
+        end
+    end
+    return out
+end
+
+-- ---------------------------------------------------------------- the drawing
+
+local function Build()
+    if frame then return frame end
+    frame = CreateFrame("Frame", "FacteurAuctionPanel", UIParent)
+    frame:SetSize(PANEL_W, panelH)
+    frame:SetFrameStrata("DIALOG")
+    frame:SetToplevel(true)
+    frame:SetClampedToScreen(true)
+    frame:EnableMouse(true)
+    -- The player can park the panel; once dragged, Place() stops auto-anchoring.
+    frame:SetMovable(true)
+    frame:RegisterForDrag("LeftButton")
+    frame:SetScript("OnDragStart", function(this)
+        state.moved = true
+        this:StartMoving()
+    end)
+    frame:SetScript("OnDragStop", function(this)
+        this:StopMovingOrSizing()
+    end)
+
+    -- A dedicated header hit-area: dragging by the title band moves the panel.
+    local hdr = CreateFrame("Frame", nil, frame)
+    hdr:SetFrameLevel(frame:GetFrameLevel() + 10)
+    hdr:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+    hdr:SetPoint("TOPRIGHT", frame, "TOPRIGHT", 0, 0)
+    hdr:SetPoint("BOTTOMLEFT", frame, "TOPLEFT", 0, -HEAD_H)
+    hdr:EnableMouse(true)
+    hdr:RegisterForDrag("LeftButton")
+    hdr:SetScript("OnDragStart", function()
+        state.moved = true
+        frame:StartMoving()
+    end)
+    hdr:SetScript("OnDragStop", function()
+        frame:StopMovingOrSizing()
+    end)
+
+    if ns.Skin then
+        ns.Skin.Ground(frame, nil, C.bg)
+        ns.Skin.HeaderBar(frame, HEAD_H)
+        ns.Skin.AccentRule(frame, HEAD_H)
+        ns.Skin.FooterBar(frame, FOOT_H)
+    end
+
+    titleFS = FS(frame, "GameFontNormalSmall", "header")
+    titleFS:SetPoint("TOPLEFT", frame, "TOPLEFT", PAD, -10)
+    titleFS:SetWordWrap(false)
+    titleFS:SetNonSpaceWrap(false)
+    ns.PaintText(titleFS, C.text)
+
+    subFS = FS(frame, "GameFontNormalSmall", "meta")
+    subFS:SetPoint("RIGHT", frame, "RIGHT", -PAD, -10)
+    subFS:SetWordWrap(false)
+    subFS:SetNonSpaceWrap(false)
+    ns.PaintText(subFS, C.textMuted)
+
+    scroll = CreateFrame("ScrollFrame", "FacteurAuctionScroll", frame)
+    scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", EDGE, -(HEAD_H + EDGE))
+    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -EDGE, FOOT_H + EDGE)
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", function(self, delta)
+        local view = self:GetHeight() or 0
+        local range = (self:GetVerticalScrollRange() or 0)
+        local at = (self:GetVerticalScroll() or 0) - (delta or 0) * (ROW_H + ROW_GAP) * 2
+        if at < 0 then at = 0 end
+        if range > 0 and at > range then at = range end
+        if view <= 0 and range <= 0 then at = 0 end
+        self:SetVerticalScroll(at)
+    end)
+
+    content = CreateFrame("Frame", "FacteurAuctionContent", scroll)
+    content:SetPoint("TOPLEFT", scroll, "TOPLEFT", PAD, -PAD)
+    content:SetSize(ListW(), 1)
+    scroll:SetScrollChild(content)
+
+    emptyFS = FS(frame, "GameFontNormalSmall", "meta")
+    emptyFS:SetPoint("TOPLEFT", frame, "TOPLEFT", EDGE + PAD, -(HEAD_H + EDGE + PAD))
+    emptyFS:SetWidth(ListW())
+    emptyFS:SetJustifyH("LEFT")
+    emptyFS:SetWordWrap(true)
+    ns.PaintText(emptyFS, C.textMuted)
+    emptyFS:SetText("Nothing to put up. No stack in your bags is judged AH right now.")
+    emptyFS:Hide()
+
+    hintFS = FS(frame, "GameFontNormalSmall", "meta")
+    hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", EDGE + PAD, 7)
+    hintFS:SetWordWrap(false)
+    hintFS:SetNonSpaceWrap(false)
+    ns.PaintText(hintFS, C.textMuted)
+    hintFS:SetText("Drag to the sell box " .. DOT .. " right-click: not for the AH")
+
+    return frame
+end
+
+--- TAG in the verdict's colour on a faint wash of the same colour: the chip a row
+--- wears, repainted whenever the row is bound to an item.
+local function PaintChip(chip, verdict)
+    local hex = VERDICT_HEX[verdict] or VERDICT_HEX.look
+    local Main = ns.Main
+    local tag = (type(Main) == "table" and type(Main.VerdictTag) == "function"
+        and Main.VerdictTag(verdict)) or "AH"
+    chip.label:SetText(("|c%s%s|r"):format(hex, tag))
+    local r, g, b = HexRGB(hex)
+    ns.PaintTex(chip.bg, { r, g, b, 0.16 })
+end
+
+local function IsShift()
+    local fn = rawget(_G, "IsShiftKeyDown")
+    if type(fn) ~= "function" then return false end
+    local ok, v = pcall(fn)
+    return ok and v and true or false
+end
+
+--- One reusable row: 16px icon (quality border) | name xTOTAL | chip, and the
+--- judged price sentence underneath with the "-> toon" tag at its right end.
+--- Drag = pick the stack up. Right-click = not for the AH. Chip = next verdict.
+local function RowAt(i)
+    local row = pool[i]
+    if row then return row end
+    row = CreateFrame("Button", nil, content)
+    row:SetSize(ListW(), ROW_H)
+    -- The client only delivers an OnClick for a button registered here, and only
+    -- a registered drag button starts a drag: both lists are the feature.
+    row:RegisterForClicks("RightButtonUp")
+    row:RegisterForDrag("LeftButton")
+
+    local hl = row:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE8X8)
+    ns.PaintTex(hl, C.hover)
+    hl:SetAllPoints(row)
+
+    row.iconBorder = Solid(row, "BORDER", 0, { 1, 1, 1, 1 })
+    row.iconBorder:SetSize(18, 18)
+    row.iconBorder:SetPoint("LEFT", row, "LEFT", PAD - 2, 0)
+
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(16, 16)
+    row.icon:SetPoint("LEFT", row, "LEFT", PAD - 1, 0)
+    row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+
+    -- The chip walks the shipped chip order. It sits over the row, so it takes
+    -- the right-click too: one gesture, one meaning across the whole row.
+    local chip = CreateFrame("Button", nil, row)
+    chip:SetSize(CHIP_W, CHIP_H)
+    chip:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2, -3)
+    chip:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    chip.bg = Solid(chip, "BACKGROUND", -4, C.panel)
+    chip.bg:SetAllPoints(chip)
+    chip.label = FS(chip, "GameFontNormalSmall", "meta")
+    chip.label:SetPoint("CENTER", chip, "CENTER", 0, 0)
+    chip.label:SetJustifyH("CENTER")
+    chip.label:SetWordWrap(false)
+    chip:SetScript("OnClick", function(_, button)
+        if button == "RightButton" then
+            return Panel:KeepRow(row)
+        end
+        return Panel:CycleRow(row, IsShift())
+    end)
+    chip:SetScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Click: send it to the next category   Shift-click: the previous",
+            ns.Shade(C.textDim))
+        GameTooltip:AddLine("Vendor, look, keep or disenchant - it leaves this list at once",
+            ns.Shade(C.textMuted))
+        GameTooltip:Show()
+    end)
+    chip:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+    row.chip = chip
+
+    row.label = FS(row, "GameFontNormalSmall", "body")
+    row.label:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 8, -4)
+    row.label:SetPoint("RIGHT", chip, "LEFT", -6, 0)
+    row.label:SetJustifyH("LEFT")
+    row.label:SetWordWrap(false)
+    row.label:SetNonSpaceWrap(false)
+    ns.PaintText(row.label, C.text)
+
+    row.value = FS(row, "GameFontNormalSmall", "meta")
+    row.value:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -2, 3)
+    row.value:SetJustifyH("RIGHT")
+    row.value:SetWordWrap(false)
+    row.value:SetNonSpaceWrap(false)
+    ns.PaintText(row.value, C.textDim)
+
+    row.hint = FS(row, "GameFontNormalSmall", "meta")
+    row.hint:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -1)
+    row.hint:SetPoint("RIGHT", row.value, "LEFT", -6, 0)
+    row.hint:SetJustifyH("LEFT")
+    row.hint:SetWordWrap(false)
+    row.hint:SetNonSpaceWrap(false)
+    ns.PaintText(row.hint, C.textMuted)
+
+    row:SetScript("OnEnter", function(self)
+        local e = self.__entry
+        if not e or not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        if type(e.link) == "string" then
+            GameTooltip:SetHyperlink(e.link)
+        else
+            GameTooltip:AddLine(tostring(self.__name or "?"), 1, 1, 1)
+        end
+        local stacks = tonumber(self.__stacks) or 1
+        if stacks > 1 then
+            GameTooltip:AddLine(("%d stacks: the drag picks up the first one"):format(stacks),
+                ns.Shade(C.textMuted))
+        end
+        GameTooltip:AddLine("Drag: pick it up, then drop it in the sell box",
+            ns.Shade(C.textDim))
+        GameTooltip:AddLine("Right-click: not for the AH (keep it)", ns.Shade(C.textDim))
+        GameTooltip:AddLine("Disabled in combat", ns.Shade(C.textMuted))
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+    -- Diagnostic: fires before any game logic, so a dead click is visible in
+    -- /fac debug even if the action itself never runs.
+    row:SetScript("OnMouseDown", function()
+        state.clicks = state.clicks + 1
+    end)
+    row:SetScript("OnDragStart", function(self)
+        return Panel:DragRow(self)
+    end)
+    row:SetScript("OnClick", function(self, button)
+        if button == "RightButton" then
+            return Panel:KeepRow(self)
+        end
+    end)
+
+    pool[i] = row
+    return row
+end
+
+local function QualityColor(quality)
+    local q = tonumber(quality)
+    if q == 2 then return { 0.118, 1.000, 0.000 } end
+    if q == 3 then return { 0.000, 0.439, 0.867 } end
+    if q == 4 then return { 0.639, 0.208, 0.933 } end
+    if q == 5 then return { 1.000, 0.502, 0.000 } end
+    return nil
+end
+
+--- Where the panel goes, right now: RIGHT of the auction window when that fits on
+--- screen, else LEFT, else (the window is doublewide: neither side fits) parked
+--- above the screen's bottom edge. A side that does not fit is never used, so the
+--- panel is never anchored over the window's own controls. Idempotent and cheap.
+local function PlaceNow()
+    if not frame then return nil end
+
+    -- Once the player has dragged the panel somewhere, keep the parked spot.
+    if state.moved then
+        state.anchored = "player"
+        return state.side
+    end
+
+    frame:ClearAllPoints()
+    local ah = Rect(AuctionFrame())
+    local screen = ScreenRect()
+    if not ah or not screen then
+        -- No rectangle to read yet (the window is not laid out, or the lazy
+        -- global is still nil): park at the right edge; the retry re-asks.
+        frame:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -4, -140)
+        state.side = "RIGHT"
+        state.anchored = "screen"
+        return state.side
+    end
+
+    local function fits(side)
+        local left
+        if side == "RIGHT" then left = ah.right + GAP else left = ah.left - GAP - PANEL_W end
+        return left >= screen.left + 2 and left + PANEL_W <= screen.right - 2
+    end
+
+    local side = fits("RIGHT") and "RIGHT" or (fits("LEFT") and "LEFT" or "BOTTOM")
+    if side == "RIGHT" then
+        frame:SetPoint("TOPLEFT", ah.frame, "TOPRIGHT", GAP, 0)
+    elseif side == "LEFT" then
+        frame:SetPoint("TOPRIGHT", ah.frame, "TOPLEFT", -GAP, 0)
+    else
+        -- Centred, BOTTOM_LIFT above the screen's bottom edge. When a low window
+        -- would put that spot on top of its own controls, drop the panel to sit
+        -- flush under the window instead (never below the edge).
+        local lift = BOTTOM_LIFT
+        local mid = screen.left + screen.width / 2
+        local spot = { left = mid - PANEL_W / 2, right = mid + PANEL_W / 2,
+            bottom = screen.bottom + lift, top = screen.bottom + lift + panelH }
+        if Overlaps(spot, ah) then
+            local under = ah.bottom - GAP - panelH - screen.bottom
+            if under >= 2 then lift = under end
+        end
+        frame:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, lift)
+    end
+    frame:SetClampedToScreen(true)
+    state.side = side
+    state.anchored = (side == "BOTTOM") and "bottom" or "ah"
+    return side
+end
+
+-- The retry. AUCTION_HOUSE_SHOW can beat the client's layout of the window (and
+-- the lazy frame may not exist for a frame or two), so PlaceNow() parks the panel
+-- at the screen edge and this loop asks again on every frame -- stopping the
+-- moment it anchors, the moment the player drags it, or after RETRY_TICKS (~1s).
+-- Bounded on purpose: a client that never hands over a rectangle must settle.
+local retryTicks = nil         -- nil = no retry armed
+
+local function StopRetry()
+    retryTicks = nil
+    if frame and type(frame.SetScript) == "function" then frame:SetScript("OnUpdate", nil) end
+end
+
+local function RetryTick()
+    if not frame then return StopRetry() end
+    retryTicks = (retryTicks or 0) - 1
+    PlaceNow()
+    if state.anchored ~= "screen" or (retryTicks or 0) <= 0 then StopRetry() end
+end
+
+local function ArmRetry()
+    if retryTicks ~= nil or not frame then return end
+    retryTicks = RETRY_TICKS
+    frame:SetScript("OnUpdate", RetryTick)
+end
+
+--- Place the panel, and keep trying while it sits on the fallback spot.
+function Panel.Place()
+    local side = PlaceNow()
+    if state.anchored == "screen" and not state.moved then ArmRetry() end
+    return side
+end
+
+--- Re-scan, then draw. Display + drag + recategorize only: nothing here posts.
+function Panel.Draw()
+    Build()
+    local list = Panel.Collect()
+    local n = #list
+    state.rows = list
+
+    local shownCount = 0
+    for i = 1, n do
+        local d = list[i]
+        local row = RowAt(i)
+        row:Show()
+        -- The strict stub never re-shows a hidden parent's children; on the
+        -- client Show() does this for us. Same for a pooled row coming back.
+        row.icon:Show()
+        row.iconBorder:Show()
+        row.chip:Show()
+        row.label:Show()
+        row.value:Show()
+        row.hint:Show()
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(i - 1) * (ROW_H + ROW_GAP))
+        row.__itemID = d.itemID
+        row.__entry = d.entry
+        row.__name = d.name
+        row.__bag = d.bag
+        row.__slot = d.slot
+        row.__stacks = d.stacks
+        row.__to = d.to
+        row.__verdict = "auction"
+        local q = QualityColor(d.entry.quality)
+        row.iconBorder:SetVertexColor(q and q[1] or 1, q and q[2] or 1, q and q[3] or 1,
+            q and 1 or 0.18)
+        if type(d.entry.icon) == "string" and d.entry.icon ~= "" then
+            row.icon:SetTexture(d.entry.icon)
+        else
+            row.icon:SetTexture(tonumber(d.entry.icon) or 134400)
+        end
+        local count = (d.total > 1) and (" " .. COUNT_HEX .. "x" .. d.total .. "|r") or ""
+        row.label:SetText(d.name .. count)
+        row.value:SetText(d.to and ("-> " .. d.to) or "")
+        -- The judged sentence, as is: the same text the /fac window shows.
+        row.hint:SetText(tostring(d.reason or ""))
+        PaintChip(row.chip, "auction")
+        if ns.Skin then ns.Skin.RowStripe(row, i) end
+        shownCount = shownCount + 1
+    end
+    for i = n + 1, #pool do pool[i]:Hide() end
+
+    -- The window height carries the list's pads too (QM-078): the viewport is
+    -- panelH - HEAD_H - FOOT_H - 2 * EDGE and the content's own footprint is
+    -- PAD + blocks + PAD. LIST_MAX still caps the visible window.
+    local blocks = 0
+    if shownCount > 0 then
+        blocks = shownCount * ROW_H + (shownCount - 1) * ROW_GAP
+    end
+    local viewH = math.min(math.max(blocks, ROW_H), LIST_MAX)
+    content:SetHeight(math.max(blocks + PAD, 1))
+    panelH = HEAD_H + FOOT_H + 2 * EDGE + 2 * PAD + viewH
+    frame:SetHeight(panelH)
+
+    titleFS:SetText("AUCTION HOUSE")
+    subFS:SetText(("%d %s"):format(n, n == 1 and "item" or "items"))
+    emptyFS:SetShown(n == 0)
+    Panel.Place()
+    return n
+end
+Panel.Refresh = Panel.Draw
+
+--- BAG_UPDATE / a finished post fire in bursts; collapse them into one redraw.
+function Panel.QueueRefresh()
+    if refreshQueued or not frame or not frame:IsShown() then return end
+    refreshQueued = true
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(QUEUE_DELAY, function()
+            refreshQueued = false
+            if frame and frame:IsShown() then Panel.Draw() end
+        end)
+    else
+        refreshQueued = false
+        Panel.Draw()
+    end
+end
+
+-- -------------------------------------------------------------- the three verbs
+
+--- One refusal: remember why (for /fac debug), count it, say it in chat if asked.
+local function Refuse(why, say)
+    state.lastBlock = why
+    state.refused = state.refused + 1
+    if say then ns.Print(say) end
+    return false
+end
+
+--- The item id a row stands for (nil for anything that is not a bound row).
+local function RowItem(row)
+    return type(row) == "table" and rawget(row, "__itemID") or nil
+end
+
+local function RowName(row, itemID)
+    local name = rawget(row, "__name")
+    if type(name) ~= "string" or name == "" then name = "item " .. tostring(itemID) end
+    return name
+end
+
+--- Drag start: pick the row's own stack up onto the cursor. Never posts: the drop
+--- on Blizzard's sell frame is Blizzard's. Refused in combat. The slot is re-read
+--- first, so a stack that moved since the row was drawn is not picked up blind.
+--- Returns true when the stack went to the cursor.
+function Panel:DragRow(row)
+    local itemID = RowItem(row)
+    local bag = type(row) == "table" and rawget(row, "__bag") or nil
+    local slot = type(row) == "table" and rawget(row, "__slot") or nil
+    if not itemID or bag == nil or slot == nil then
+        return Refuse("row lost its stack")
+    end
+    if InCombat() then
+        return Refuse("in combat", "Not while in combat.")
+    end
+    local info = ns.Call({ "C_Container.GetContainerItemInfo" }, bag, slot)
+    if type(info) ~= "table" or info.itemID ~= itemID then
+        Refuse("stack moved (itemID=" .. tostring(itemID) .. ")", "That stack moved. The list is redrawn.")
+        Panel.Draw()
+        return false
+    end
+    local ok, err = ns.PCall({ "C_Container.PickupContainerItem" }, bag, slot)
+    if not ok then
+        return Refuse("pickup failed: " .. tostring(err))
+    end
+    state.picked = state.picked + 1
+    state.lastPick = { itemID = itemID, name = RowName(row, itemID), bag = bag, slot = slot }
+    state.lastBlock = nil          -- this attempt worked: no stale block to report
+    return true
+end
+
+--- Write one verdict for a row's item and redraw. ns.ApplyVerdict loops
+--- Judge:SetOverride, refreshes /fac (Main.Refresh returns early with the window
+--- closed, so the panel's own Draw is what repaints THIS list) and chats one line.
+local function Recategorize(row, itemID, verdict, to)
+    local name = RowName(row, itemID)
+    local n = ns.ApplyVerdict({ itemID }, verdict, to, name)
+    if (tonumber(n) or 0) < 1 then
+        return Refuse(verdict .. " refused")
+    end
+    state.recat = state.recat + 1
+    state.lastRecat = { itemID = itemID, name = name, verdict = verdict, to = to }
+    state.lastBlock = nil
+    row.__verdict = verdict
+    Panel.Draw()
+    return true
+end
+
+--- Right-click: "this is not for the AH". The player's own `keep` override (the
+--- vendor panel's verb); the row has to leave the panel NOW. Refused in combat.
+function Panel:KeepRow(row)
+    local itemID = RowItem(row)
+    if not itemID then return Refuse("row lost its item id") end
+    if InCombat() then return Refuse("in combat", "Not while in combat.") end
+    if type(ns.ApplyVerdict) ~= "function" then return Refuse("no ApplyVerdict") end
+    return Recategorize(row, itemID, "keep", nil)
+end
+
+--- The chip: walk the shipped chip order (Main.NextVerdict) one step from the
+--- verdict this row stands under; shift walks backwards. Only a known verdict is
+--- ever written. Refused in combat.
+function Panel:CycleRow(row, backwards)
+    local itemID = RowItem(row)
+    if not itemID then return Refuse("row lost its item id") end
+    if InCombat() then return Refuse("in combat", "Not while in combat.") end
+    local Main = ns.Main
+    if type(ns.ApplyVerdict) ~= "function" or type(Main) ~= "table"
+        or type(Main.NextVerdict) ~= "function" then
+        return Refuse("no chip cycle")
+    end
+    local current = rawget(row, "__verdict") or "auction"
+    local ok, verdict, to = pcall(Main.NextVerdict, rawget(row, "__entry"), current,
+        backwards and true or false)
+    if not ok or verdict == nil then return Refuse("no next verdict") end
+    if not VERDICT_HEX[verdict] then
+        return Refuse("unknown verdict " .. tostring(verdict))
+    end
+    return Recategorize(row, itemID, verdict, to)
+end
+
+-- ------------------------------------------------------------------ the panel
+
+--- AUCTION_HOUSE_SHOW: build (lazily, only now), fill with the AH pile and show.
+--- The panel is plain display + drag, so it opens in combat too.
+function Panel:Open()
+    Build()
+    Panel.Draw()
+    frame:Show()
+    state.shown = true
+    -- The client lays the auction window out on the frame AFTER this event, so
+    -- ask again once it has run one (the OnUpdate retry covers a slower client).
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(0, function()
+            if frame and frame:IsShown() then Panel.Place() end
+        end)
+    end
+    return true
+end
+
+--- AUCTION_HOUSE_CLOSED: put it away. The frame is kept for the next visit.
+function Panel:Close()
+    state.shown = false
+    if frame and frame:IsShown() then frame:Hide() end
+    StopRetry()            -- a hidden panel gets no OnUpdate; drop the loop anyway
+    return true
+end
+
+--- Read-only, for /fac debug.
+function Panel.Info()
+    return {
+        shown = (frame and frame:IsShown()) and true or false,
+        built = frame ~= nil,
+        side = state.side,
+        anchored = state.anchored,
+        rows = #state.rows,
+        list = state.rows,
+        picked = state.picked,
+        recat = state.recat,
+        refused = state.refused,
+        lastPick = state.lastPick,
+        lastRecat = state.lastRecat,
+        lastBlock = state.lastBlock,
+        moved = state.moved and true or false,
+        clicks = state.clicks,
+        retryTicks = retryTicks,
+        ahOpen = AHOpen(),
+    }
+end
+
+Panel.IsShown = function() return (frame and frame:IsShown()) and true or false end
+
+-- The panel follows the auction window. AUCTION_HOUSE_SHOW / _CLOSED are the pair
+-- on this client; a finished post and a bag change keep the list live while it is
+-- up; UI_SCALE_CHANGED re-places it; ITEM_DATA_LOAD_RESULT is the cold item cache
+-- filling (the QM-024 lesson: the first open can otherwise draw zero rows).
+-- Nothing at all is created at login beyond this event frame.
+local boot = CreateFrame("Frame")
+pcall(boot.RegisterEvent, boot, "AUCTION_HOUSE_SHOW")
+pcall(boot.RegisterEvent, boot, "AUCTION_HOUSE_CLOSED")
+pcall(boot.RegisterEvent, boot, "AUCTION_HOUSE_AUCTION_CREATED")
+pcall(boot.RegisterEvent, boot, "BAG_UPDATE")
+pcall(boot.RegisterEvent, boot, "UI_SCALE_CHANGED")
+pcall(boot.RegisterEvent, boot, "ITEM_DATA_LOAD_RESULT")
+boot:SetScript("OnEvent", function(_, event, itemID, success)
+    if event == "AUCTION_HOUSE_SHOW" then
+        Panel:Open()
+        return
+    end
+    if event == "AUCTION_HOUSE_CLOSED" then
+        Panel:Close()
+        return
+    end
+    if event == "UI_SCALE_CHANGED" then
+        if frame and frame:IsShown() then Panel.Place() end
+        return
+    end
+    if event == "ITEM_DATA_LOAD_RESULT" and success == false then return end
+    Panel.QueueRefresh()
+end)

@@ -492,7 +492,11 @@ local function run(files)
         plantSyndicator(function() return record("Coppergate") end)
         buildMailWorld({ [1] = { id = 2589, count = 6 } }, {})
         local ns = loadFresh(files)
-        ns.Alts:Set("bank", "Coppergate")
+        -- QM-096: NOT Coppergate -- the toon this block does its arithmetic on
+        -- has to stay a roster member, and a bank alt is never reported short.
+        -- The exclusion is proved at the end of this block.
+        ns.Alts:Set("bank", "Vaultbank")
+        ns.db.known = { Coppergate = true }        -- the arithmetic fixture's name source
         -- QM-023: cloth has no automatic bank-alt route any more (materials are
         -- sold), so the mail row this scenario hints is the PLAYER's own call.
         ns.Judge:SetOverride(2589, "mail", "Coppergate")
@@ -510,6 +514,13 @@ local function run(files)
         check("[7] a 6-stack mailed to it is hinted: 12 held is exactly 2x the 6 sent",
             rows[1] and has(rows[1].stockHint, "has 12 [already stocked]"),
             rows[1] and tostring(rows[1].stockHint))
+        -- QM-096: the bank alt has no record at all (short 20 on paper) and is
+        -- still not on the roster -- the sink is never told it needs stock.
+        local seenBank = false
+        for _, e in ipairs(type(list) == "table" and list or {}) do
+            if e.name == "Vaultbank" then seenBank = true end
+        end
+        check("[7] ...and the bank alt is not reported short", not seenBank)
     end
 
     out(("\n%d passed, %d failed"):format(passes, failures))

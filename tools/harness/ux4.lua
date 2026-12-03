@@ -538,10 +538,16 @@ local function run(files)
         ns.Judge:SetMinimum(2318, 20)
         ns.Main.Refresh()
         local r = rowFor("Light Leather")
-        check("[7] a long hint is clipped to 46 characters and an ellipsis",
-            #r.__hint == 46 - 1 + 3 and r.__hint:sub(-3) == "..."
-            and r.__hint:sub(1, 20) == ("everyone needs 20 " .. DOT .. " short: Brinwen, Demetrius, Nocturne +1"):sub(1, 20),
-            tostring(r.__hint) .. " (" .. #r.__hint .. ")")
+        -- QM-095: the clip is the row's name column (UI/Main.lua LABEL_W = 289 UI
+        -- units), MEASURED -- not a character count, and not a tail that the old
+        -- 46-char budget cut before the row could. At this suite's uiScale 1.0 the
+        -- four-toon sentence fits the column whole. QM-096 owns the names in it.
+        local hw = r.hint:GetStringWidth()
+        check("[7] a long hint is fitted to the row's name column, not to a character count",
+            hw > 0 and hw <= 289 and has(r.__hint, "everyone needs 20")
+            and has(r.__hint, DOT .. " short: ") and not has(r.__hint, "...")
+            and #r.__hint > 48,
+            hw .. " in 289 (" .. #r.__hint .. " chars): " .. tostring(r.__hint))
     end
 
     do
@@ -550,10 +556,13 @@ local function run(files)
         -- the cut, so read the unclipped line Main.FloorHint builds.
         local ns = openWindow(files, BAGS, { roles = ROLES, synd = {
             rows = { person("Amelia", 5), person("Coppergate", 50) },
-            chars = { "Amelia-Test", "Brinwen-Test", "Coppergate-Test", "Demetrius-Test", "Nocturne-Test" } } })
+            chars = { "Amelia-Test", "Brinwen-Test", "Coppergate-Test", "Demetrius-Test",
+                "Nocturne-Test", "Thessaly-Test" } } })
         ns.Judge:SetMinimum(2318, 20)
+        -- QM-096: the harness's player is Nocturne, and the roster no longer
+        -- names the toon you are on -- so the fifth short name is Thessaly now.
         check("[7] four short: the unclipped hint names three and counts the fourth",
-            ns.Main.FloorHint(2318) == "everyone needs 20 " .. DOT .. " short: Brinwen, Demetrius, Nocturne +1",
+            ns.Main.FloorHint(2318) == "everyone needs 20 " .. DOT .. " short: Brinwen, Demetrius, Thessaly +1",
             tostring(ns.Main.FloorHint(2318)))
         local ns3 = openWindow(files, BAGS, { roles = ROLES, synd = {
             rows = { person("Amelia", 5), person("Coppergate", 50) },
@@ -562,6 +571,29 @@ local function run(files)
         check("[7] exactly three short: all three named, no '+N' tail",
             ns3.Main.FloorHint(2318) == "everyone needs 20 " .. DOT .. " short: Brinwen, Demetrius, Amelia",
             tostring(ns3.Main.FloorHint(2318)))
+    end
+
+    do
+        -- QM-096: the player's report -- "'Everyone needs' should not include the
+        -- Bank Alt." He is the SINK for unclaimed surplus (Judge routes it
+        -- there), never a character who needs stock. Same fixture as the tooltip
+        -- and /fac debug blocks: bank alt Amelia Bankerson holds 0, Brinwen 15
+        -- (short 5), Nocturne exactly the floor of 20.
+        local ns = openWindow(files, BAGS, { roles = { bank = "Amelia Bankerson" }, synd = {
+            rows = { person("Amelia Bankerson", 0), person("Brinwen", 15), person("Nocturne", 20) },
+            chars = { "Amelia Bankerson-Test", "Brinwen-Test", "Nocturne-Test" } } })
+        ns.Judge:SetMinimum(2318, 20)
+        ns.Main.Refresh()
+        local r = rowFor("Light Leather")
+        check("[7] QM-096: the row hint names the short toon, not the bank alt",
+            r.__hint == "everyone needs 20 " .. DOT .. " short: Brinwen", tostring(r.__hint))
+        check("[7] QM-096: ...the bank alt's name is nowhere in it",
+            not has(r.__hint, "Amelia"), tostring(r.__hint))
+        check("[7] QM-096: ...and the drawn widget carries the same line",
+            r.hint:GetText() == "everyone needs 20 " .. DOT .. " short: Brinwen",
+            tostring(r.hint:GetText()))
+        check("[7] QM-096: ...a toon at exactly the floor is still absent",
+            not has(r.__hint, "Nocturne"), tostring(r.__hint))
     end
 
     do

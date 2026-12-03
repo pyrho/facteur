@@ -618,9 +618,14 @@ local function run(files)
         ns.Alts:Set("bank", BANK)
         ns.Judge:SetMinimum(KIT, 20)
         local roster = ns.Synd.Short(KIT, 20)
-        check("[10] positive control: the bank alt IS the biggest shortfall on the roster",
-            roster and roster[1] and roster[1].name == BANK and roster[1].short == 20,
-            roster and roster[1] and tostring(roster[1].name))
+        -- QM-096: the bank alt holds 0 here, so on paper he is the BIGGEST
+        -- shortfall -- and he is still not a recipient. Short drops him; the
+        -- bank is the sink for whatever nobody claims.
+        check("[10] positive control: the bank alt holds 0 yet is not on the roster",
+            roster and #roster == 1 and roster[1].name == NOCTURNE and roster[1].short == 14,
+            roster and #roster)
+        check("[10] ...the roster did see his record (held 0), it is the policy that skips him",
+            ns.Synd.Held(BANK, KIT) == 0, tostring(ns.Synd.Held(BANK, KIT)))
         local rows = kitRows(ns.Judge:Verdicts())
         local noc = byTo(rows, "Nocturne")
         check("[10] the 10 surplus go to Nocturne (short 14), not to the bank first",
@@ -668,6 +673,79 @@ local function run(files)
         check("[11] the Fill pile counts STACKS: Nocturne's two parts are two attachments",
             btn and btn.__to == NOCTURNE and btn.__count == 2,
             btn and (tostring(btn.__to) .. "/" .. tostring(btn.__count)))
+    end
+
+    -- ================================================================== 12
+    -- QM-096: the player's report -- "'Everyone needs' should not include the
+    -- Bank Alt." He is the SINK for unclaimed surplus, never somebody who needs
+    -- stock; the toon you are on keeps its floor locally and is no recipient
+    -- either. One fixture, three surfaces (row hint, /fac debug, allocation).
+    reset()
+    do
+        local chat = {}
+        local w = userWorld({ me = DEMETRIUS,
+            slots = { [1] = { id = KIT, count = 30 } },
+            held = { [BANK] = { bags = 0 }, [BRINWEN] = { bags = 15 },
+                [NOCTURNE] = { bags = 20 }, [DEMETRIUS] = { bags = 0 } } })
+        buildWorld(w, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", BANK)
+        ns.Judge:SetMinimum(KIT, 20)
+
+        local roster = ns.Synd.Short(KIT, 20)
+        check("[12] QM-096: the roster is the short toon alone",
+            roster and #roster == 1 and roster[1].name == BRINWEN and roster[1].short == 5,
+            roster and #roster)
+        local function listed(name)
+            for _, e in ipairs(roster or {}) do
+                if e.name == name then return true end
+            end
+            return false
+        end
+        check("[12] ...the bank alt holds 0 and is still not listed", not listed(BANK))
+        check("[12] ...the toon you are on is not listed either", not listed(DEMETRIUS))
+        check("[12] ...and a toon holding exactly the floor stays absent", not listed(NOCTURNE))
+
+        check("[12] the row hint cannot disagree with the roster",
+            ns.Main.FloorHint(KIT) == "everyone needs 20 " .. DOT .. " short: Brinwen",
+            tostring(ns.Main.FloorHint(KIT)))
+        local dump = ns.Debug.Build()
+        local minLine = dump:match("minimums   : ([^\n]*)") or "?"
+        check("[12] /fac debug's minimums line names the same single toon",
+            has(minLine, "Basic Campfire Kit x20: short Brinwen Stonecursed +5"), minLine)
+        check("[12] ...with neither the bank alt nor you in it",
+            not has(minLine, "Amelia") and not has(minLine, "Demetrius"), minLine)
+
+        -- Acceptance 2: the allocation is what it was at HEAD -- the short toon
+        -- still gets her units and the unclaimed surplus still lands on the bank
+        -- alt, who is the sink and never a recipient.
+        local rows = kitRows(ns.Judge:Verdicts())
+        local brin, bank, noc = byTo(rows, "Brinwen"), byTo(rows, "Amelia"), byTo(rows, "Nocturne")
+        check("[12] the short toon still receives her units", brin and brin.sendCount == 5,
+            brin and tostring(brin.sendCount))
+        check("[12] the unclaimed surplus still lands on the bank alt (the SINK)",
+            bank and bank.sendCount == 5
+            and bank.floorHint == "everyone has 20 - surplus to the bank",
+            bank and (tostring(bank.sendCount) .. "/" .. tostring(bank.floorHint)))
+        check("[12] nobody mails the surplus as a second short recipient", noc == nil)
+        check("[12] nothing is addressed to the toon you are on", byTo(rows, "Demetrius") == nil)
+        check("[12] all 30 units are accounted for", accounted(rows) == 30, accounted(rows))
+
+        -- Acceptance 4: the exclusion is conditional. With no bank alt set the
+        -- same fixture names Amelia again (and still not you).
+        ns.Alts:Set("bank", nil)
+        local raw = ns.Synd.Short(KIT, 20)
+        check("[12] no bank alt: the same fixture names Amelia again",
+            raw and #raw == 2 and raw[1].name == BANK and raw[1].short == 20
+            and raw[2].name == BRINWEN and raw[2].short == 5,
+            raw and #raw)
+        local stillMine = false
+        for _, e in ipairs(raw or {}) do if e.name == DEMETRIUS then stillMine = true end end
+        check("[12] ...and the toon you are on is still skipped", not stillMine)
+        check("[12] ...the hint names two short toons",
+            ns.Main.FloorHint(KIT) == "everyone needs 20 " .. DOT .. " short: Amelia, Brinwen",
+            tostring(ns.Main.FloorHint(KIT)))
+        ns.Alts:Set("bank", BANK)
     end
 
     out(("\n%d passed, %d failed"):format(passes, failures))

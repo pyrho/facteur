@@ -498,7 +498,11 @@ local function run(files)
         plantSyndicator(function() return spread({ person("Coppergate", 3, 0, 0) }) end)
         local ns = loadFresh(files)
         ns.Alts:Set("bank", "Coppergate")          -- ns.db.roles
-        ns.db.known = { Brinwen = true }           -- ns.db.known
+        -- QM-096: Coppergate is in db.known TOO, so the exclusion is observable
+        -- in both directions -- once the bank role is set he disappears from the
+        -- short list, and Short applies that policy to the raw roster (KnownNames
+        -- still carries the role name; Short is its only consumer).
+        ns.db.known = { Brinwen = true, Coppergate = true }   -- ns.db.known
         -- QM-046: a leftover db.gold key is NOT a name source any more (the
         -- gold ledger is gone). It is kept here on purpose, to prove it is
         -- ignored rather than resurrected.
@@ -506,11 +510,22 @@ local function run(files)
         local list, why = ns.Synd.Short(2589, 5)
         check("[9] the fallback list still answers", type(list) == "table" and why == nil,
             tostring(why))
-        check("[9] known + roles answer, and the stale gold key does not", #list == 2, #list)
+        check("[9] known answers and the bank alt is skipped", #list == 1, #list)
+        check("[9] ...so the only short name is the non-bank one",
+            list[1] and list[1].name == "Brinwen" and list[1].short == 5,
+            list[1] and ("%s/%s"):format(tostring(list[1].name), tostring(list[1].short)))
+        -- The exclusion is the bank ROLE and it is conditional: clear the role
+        -- and the same fixture names Coppergate again, ordering intact.
+        ns.Alts:Set("bank", nil)
+        local raw = ns.Synd.Short(2589, 5)
+        check("[9] with no bank alt the same fixture names him again", #raw == 2, #raw)
         check("[9] ordering: the one at zero by name, then the one holding 3",
-            list[1] and list[1].name == "Brinwen" and list[2] and list[2].name == "Coppergate"
-            and list[2].short == 2,
-            list[2] and ("%s/%s"):format(tostring(list[2].name), tostring(list[2].short)))
+            raw[1] and raw[1].name == "Brinwen" and raw[2] and raw[2].name == "Coppergate"
+            and raw[2].short == 2,
+            raw[2] and ("%s/%s"):format(tostring(raw[2].name), tostring(raw[2].short)))
+        check("[9] ...and the stale gold key still does not",
+            countOf(raw, function(e) return e.name == "Demetrius" end) == 0)
+        ns.Alts:Set("bank", "Coppergate")
     end
 
     -- ================================================================== 10
