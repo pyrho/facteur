@@ -25,6 +25,17 @@ PM at close (gate re-run, not the worker's report).
 |---|---|---|---|---|
 | — | *empty — QM-089 (PROJ switch) was the last card, shipped in 0.27.3* | — | — | t_586901a3 |
 
+## Backlog (spec'd, not dispatched)
+
+| Lane | Card | Tier | Owner | DB task |
+|---|---|---|---|---|
+| Backlog | QM-090 **gate**: `countall.sh` answers `TOTAL ok=0 fail=0` and exit 0 when `NODE_PATH` is gone — a zero-check run must be RED | easy | — | not created — awaiting PM go |
+
+Baseline taken at the 2026-12-03 session start: **47 suites, TOTAL ok=4803 fail=0**, 2m39s
+(`tools/harness/countall.sh` against `src/Facteur`). The first attempt printed every suite as
+`ok=0 fail=0` and still exited 0 — the `luacheck` `node_modules` had been pruned out of scratch.
+That hole is QM-090; the evidence is in `notes/QM-090-gate-zero.md`.
+
 ## Shipped — the 0.26.x / 0.27.x ladder
 
 | Version | Date | What it is |
