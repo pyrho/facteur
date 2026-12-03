@@ -4,7 +4,6 @@
 -- anchors: Logic/Judge.lua: Judge
 -- anchors: Logic/Syndicator.lua: Syndicator
 -- anchors: UI/Main.lua: Main
--- anchors: UI/Settings.lua: FLOOR_ROWS
 
 Each mutant is ONE literal replacement in a copy of src; the replacement must
 occur exactly once, else the run is INVALID.
@@ -57,8 +56,10 @@ M = [
   "        if not floors then return end\n        caps = nil\n", "        return\n", ["qm020b"]),
  ("C4", "FloorHint names 4 characters, not 3", "UI/Main.lua",
   "for i = 1, math.min(#list, 3) do\n            local who", "for i = 1, math.min(#list, 4) do\n            local who", ["ux4"]),
- ("C6", "settings '+N more' needs rows + 1", "UI/Settings.lua",
-  "if #list > FLOOR_ROWS then", "if #list > FLOOR_ROWS + 1 then", ["ux4"]),
+ # C6 "settings '+N more' needs rows + 1" -- RETIRED BY QM-109: the "+N more"
+ # sentence and the `if #list > FLOOR_ROWS then` line it patched are deleted (the
+ # list scrolls now). Its replacement is mutate-qm109.py M3, which restores the
+ # sentence and must be caught by ux4's "no text says 'see the next'" check.
  ("C7", "floor prompt no longer counts as typing (Ctrl+A)", "UI/Main.lua",
   "            or (Main.minPrompt and Main.minPrompt:IsShown())\n", "\n", ["ux4"]),
 ]

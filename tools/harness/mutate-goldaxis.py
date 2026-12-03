@@ -64,8 +64,8 @@ MUTANTS = [
             '        local tex = Solid(S.plot, "ARTWORK", 1, C.text, nil, "FacteurGoldAxisMark" .. i)'),
     ]),
     ("E-new-texture-per-redraw", "goldaxis.lua", [
-        (U, "            local tex = pool[shown]\n            tex:ClearAllPoints()",
-            "            local tex = Solid(S.plot, \"BACKGROUND\", 0, C.text)\n            tex:ClearAllPoints()"),
+        (U, "        local tex = pool[shown]\n        tex:ClearAllPoints()",
+            "        local tex = Solid(S.plot, \"BACKGROUND\", 0, C.text)\n        tex:ClearAllPoints()"),
     ]),
     ("F-ten-g-on-a-900g-span", "goldaxis.lua", [
         (U, "    if baseCount > AXIS_MAX_MARKS then", "    if false then"),
@@ -80,7 +80,7 @@ MUTANTS = [
         (U, "    elseif span < 3 * GOLD_STEP then", "    elseif false then"),
     ]),
     ("I-prints-the-ends-text", "goldaxis.lua", [
-        (U, "        if text ~= endFloor and text ~= endCeil and shown < #pool and shown < #labels then",
+        (U, "        if text ~= endFloor and text ~= endCeil and #keep < #pool and #keep < #labels then",
             "        if shown < #pool and shown < #labels then"),
     ]),
 ]

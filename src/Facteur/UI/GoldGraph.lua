@@ -119,6 +119,12 @@ local CHIP_W, CHIP_H, CHIP_GAP = 38, 18, 4
 local TARGET_W = 52
 local AXIS_GAP = 10                  -- QM-040: between the axis pair and the range chips
 local PLOT_L, PLOT_R = 70, 12        -- room for the min / max labels on the left
+-- QM-110: the air between a y-axis label's RIGHT edge and the plot's LEFT edge.
+-- Every gutter label (the marks, the max, the min) anchors to the plot with this
+-- ONE number; the room left of it (PLOT_L - AXIS_GUTTER) is the widest box any of
+-- them may wear (GoldGraph.AxisBoxWidth). DrawTarget's -6 is the plot's RIGHT
+-- edge, a different gutter, and keeps its own literal.
+local AXIS_GUTTER = 6
 local PLOT_TOP = 62                  -- from the window top
 -- QM-076: the foot band is MEASURED, never typed. `FOOT_H = 24` was a literal
 -- that was never derived from the three strings the band holds -- the sample
@@ -246,6 +252,8 @@ GoldGraph.PROJ_ARROW = PROJ_ARROW
 GoldGraph.W = W
 GoldGraph.H = H
 GoldGraph.PLOT_W = PLOT_W
+GoldGraph.PLOT_L = PLOT_L
+GoldGraph.AXIS_GUTTER = AXIS_GUTTER
 GoldGraph.PLOT_TOP = PLOT_TOP
 GoldGraph.PLOT_BOTTOM = PLOT_BOTTOM
 GoldGraph.DET_H = DET_H
@@ -950,6 +958,22 @@ function GoldGraph.AxisLabel(value)
         return ns.Gold.Coin(value, true)
     end
     return ns.Gold.Coin(value)
+end
+
+--- QM-110: the ONE box width every y-axis gutter label wears -- the widest label
+--- the axis is about to draw, clamped to the room left of the plot (the page's
+--- left inset minus the gutter, so the box can never leave the page). `widths`
+--- are INK widths in UI units, measured by DrawAxis on the labels' own face this
+--- draw: the same text is 1/scale wider in UI units at a small uiScale, so the
+--- answer is recomputed every draw and never cached. Pure: no frame, no state.
+function GoldGraph.AxisBoxWidth(widths)
+    local widest = 1
+    for i = 1, #widths do
+        local w = tonumber(widths[i])
+        if w and w > widest then widest = w end
+    end
+    local room = PLOT_L - AXIS_GUTTER          -- 64
+    return math.min(widest, room)
 end
 
 --- QM-074: the two end labels, in ONE place: the axis strings (S.maxFS /
@@ -2034,6 +2058,17 @@ local function DrawTarget(model)
 end
 GoldGraph.DrawTarget = DrawTarget
 
+--- QM-110: the ink width of one gutter label, in UI units, measured on the hidden
+--- probe string BuildPage made on the labels' own face (GameFontNormalSmall,
+--- "meta"). 0 with no probe (a page that has not been built), which
+--- AxisBoxWidth floors at 1.
+local function AxisInk(text)
+    local probe = S.axisProbe
+    if type(probe) ~= "table" then return 0 end
+    probe:SetText(text)
+    return tonumber(probe:GetStringWidth()) or 0
+end
+
 --- QM-074: the graded y-axis. One 1-DEVICE-px hairline per round 10g value (or the
 --- step the span chose: GoldGraph.AxisMarks) across the plot, with its number in
 --- the left gutter. The pool was built in BuildPage -- 8 textures + 8 strings --
@@ -2069,7 +2104,13 @@ local function DrawAxis(model)
     local endCeil = GoldGraph.CeilingLabel(model.ceiling)
     local n = math.min(marks.count, type(pool) == "table" and #pool or 0,
         type(labels) == "table" and #labels or 0)
-    local shown = 0
+    -- QM-110, pass 1: pick the marks that earn a label and MEASURE every label
+    -- the gutter is about to hold -- those marks AND the two end labels -- on
+    -- the probe (the labels' own face). The widths are UI units at THIS draw's
+    -- scale, so nothing here is cached: a UI_SCALE_CHANGED repaint lands here
+    -- again and measures the same text wider.
+    local keep = {}
+    local widths = { AxisInk(endFloor), AxisInk(endCeil) }
     for i = 1, n do
         local v = marks.values[i]
         local text = GoldGraph.AxisLabel(v)
@@ -2079,28 +2120,45 @@ local function DrawAxis(model)
         -- axis labels have always truncated to the gold), and a 22g mark would
         -- say "22g" 17 px lower. The end keeps the number; the mark's hairline
         -- that close to the top edge was not worth reading anyway.
-        if text ~= endFloor and text ~= endCeil and shown < #pool and shown < #labels then
-            shown = shown + 1
-            -- QM-073's unit rule: the y was computed in DEVICE rows, so it
-            -- converts back exactly once -- the hairline is 1 device px, never
-            -- "1 UI unit" (which is 1.5625 at the player's 0.64 and draws as
-            -- 1 px / 2 px rows).
-            local y = marks.ys[i] * L.devUi
-            local tex = pool[shown]
-            tex:ClearAllPoints()
-            tex:SetPoint("BOTTOMLEFT", S.plot, "BOTTOMLEFT", 0, y)
-            tex:SetSize(L.plotDev * L.devUi, L.devUi)
-            ns.PaintTex(tex, C.text, alpha)
-            tex:Show()
-            local fs = labels[shown]
-            fs:SetText(text)
-            fs:ClearAllPoints()
-            -- RIGHT anchors the box's vertical MIDDLE on the hairline (a BOTTOM
-            -- anchor would put the number half a line above it); -6 is the same
-            -- gutter the max / min labels sit in.
-            fs:SetPoint("RIGHT", S.plot, "LEFT", -6, y)
-            fs:Show()
+        if text ~= endFloor and text ~= endCeil and #keep < #pool and #keep < #labels then
+            keep[#keep + 1] = { i = i, text = text }
+            widths[#widths + 1] = AxisInk(text)
         end
+    end
+    if S.axisProbe then S.axisProbe:SetText("") end
+    local boxW = GoldGraph.AxisBoxWidth(widths)
+    -- A zero measurement (a client that answers 0 for a hidden string, or a page
+    -- built without the probe) must never become a 1-unit box: the room is the
+    -- safe answer, because the box only ever CLIPS and a wide right-justified box
+    -- paints nothing. Measured ink is what the suite pins; this is the fallback.
+    if boxW <= 1 then boxW = PLOT_L - AXIS_GUTTER end
+    -- the max / min labels wear the SAME box as the marks: one width, one rule.
+    S.maxFS:SetWidth(boxW)
+    S.minFS:SetWidth(boxW)
+    -- pass 2: place them.
+    local shown = 0
+    for _, m in ipairs(keep) do
+        shown = shown + 1
+        -- QM-073's unit rule: the y was computed in DEVICE rows, so it
+        -- converts back exactly once -- the hairline is 1 device px, never
+        -- "1 UI unit" (which is 1.5625 at the player's 0.64 and draws as
+        -- 1 px / 2 px rows).
+        local y = marks.ys[m.i] * L.devUi
+        local tex = pool[shown]
+        tex:ClearAllPoints()
+        tex:SetPoint("BOTTOMLEFT", S.plot, "BOTTOMLEFT", 0, y)
+        tex:SetSize(L.plotDev * L.devUi, L.devUi)
+        ns.PaintTex(tex, C.text, alpha)
+        tex:Show()
+        local fs = labels[shown]
+        fs:SetText(m.text)
+        fs:SetWidth(boxW)
+        fs:ClearAllPoints()
+        -- RIGHT anchors the box's vertical MIDDLE on the hairline (a BOTTOM
+        -- anchor would put the number half a line above it); AXIS_GUTTER is
+        -- the same gutter the max / min labels sit in.
+        fs:SetPoint("RIGHT", S.plot, "LEFT", -AXIS_GUTTER, y)
+        fs:Show()
     end
     S.axisShown = shown
 end
@@ -2354,10 +2412,16 @@ local function Paint(model)
     end
     S.emptyFS:Hide()
     S.maxFS:SetText(GoldGraph.CeilingLabel(model.ceiling))
+    -- QM-110: state the ends' visibility with the number: the page's Hide/Show
+    -- cycle (Tabs hides every page at install) leaves a child's own shown flag as
+    -- the stub and the client both read it, so a label that carries a number is
+    -- shown here, never left to the parent's inheritance.
+    S.maxFS:Show()
     -- QM-040: the bottom label names the axis BASE, so the reader never has to
     -- guess which mode is on: a plain 0 on the zero-based axis, otherwise the
     -- padded floor (2% under the series minimum) in gold.
     S.minFS:SetText(GoldGraph.FloorLabel(model.floor))
+    S.minFS:Show()
 
     -- QM-043: the one white step the no-sample tick wears. "section" is the
     -- skin's dimmest text step (.41) and it still reads on the plot ground;
@@ -2963,12 +3027,25 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     base:SetPoint("BOTTOMRIGHT", S.plot, "BOTTOMRIGHT", 0, -1)
     base:SetHeight(1)
 
-    S.maxFS = FS(f, "GameFontNormalSmall", "meta")
-    S.maxFS:SetPoint("TOPRIGHT", S.plot, "TOPLEFT", -6, 0)
+    -- QM-110: the gutter labels are children of the PAGE and live LEFT of the
+    -- plot, so the plot can never clip them. Second line of defence behind
+    -- AxisBoxWidth (the first): the page clips its children to its own rect, so
+    -- a label that ever did leave the page is cut at the page's edge instead of
+    -- floating over the game's main UI. Guarded: the offline stub has no such
+    -- method; the client's Frame does (wow_api_diff, flavor forever).
+    if type(f.SetClipsChildren) == "function" then f:SetClipsChildren(true) end
+
+    -- QM-110: the hidden probe DrawAxis measures every gutter label on (same
+    -- face and "meta" size as the labels, so a scale change re-sizes it with them).
+    S.axisProbe = FS(f, "GameFontNormalSmall", "meta", "FacteurGoldAxisProbe")
+    S.axisProbe:Hide()
+
+    S.maxFS = FS(f, "GameFontNormalSmall", "meta", "FacteurGoldMaxLabel")
+    S.maxFS:SetPoint("TOPRIGHT", S.plot, "TOPLEFT", -AXIS_GUTTER, 0)
     S.maxFS:SetJustifyH("RIGHT")
     Tint(S.maxFS, C.textDim)
-    S.minFS = FS(f, "GameFontNormalSmall", "meta")
-    S.minFS:SetPoint("BOTTOMRIGHT", S.plot, "BOTTOMLEFT", -6, 0)
+    S.minFS = FS(f, "GameFontNormalSmall", "meta", "FacteurGoldMinLabel")
+    S.minFS:SetPoint("BOTTOMRIGHT", S.plot, "BOTTOMLEFT", -AXIS_GUTTER, 0)
     S.minFS:SetJustifyH("RIGHT")
     Tint(S.minFS, C.textDim)
 
@@ -2989,7 +3066,7 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
         tex:Hide()
         S.axisTex[i] = tex
         local fs = FS(f, "GameFontNormalSmall", "meta", "FacteurGoldAxisLabel" .. i)
-        fs:SetWidth(60)
+        -- QM-110: no literal width here; DrawAxis sets the measured one per draw.
         fs:SetJustifyH("RIGHT")
         fs:SetJustifyV("MIDDLE")
         Box(fs, "meta")

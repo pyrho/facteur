@@ -184,6 +184,12 @@ local function wrapWidget(w)
     end
     w.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
     w.SetPoint = function(s, ...) rawset(s, "__pt", { ... }) end
+    -- QM-110: Frame:SetClipsChildren is real on the client but not in the strict
+    -- stub's method list, so this suite records it (the page guards the call).
+    w.SetClipsChildren = function(s, on)
+        rawset(s, "__clips", on and true or false)
+        rawset(s, "__clipCalls", (tonumber(rawget(s, "__clipCalls")) or 0) + 1)
+    end
     return w
 end
 
@@ -1942,6 +1948,228 @@ do
             :format(scale, margin)),
             note ~= nil and shown(note) and nw > 0 and margin >= 0,
             ("note=%s width=%.1f margin=%.1f"):format(tostring(note ~= nil), nw, margin))
+    end
+end
+
+-- ============= [31] QM-110: the y-axis gutter labels never leave the page, at any scale
+-- The labels are page children living LEFT of the plot (right edge = plot left
+-- minus AXIS_GUTTER); they used to wear a literal 60-wide box, which is 4 units
+-- from the page's left edge and clamps nothing. Now ONE width -- the widest ink
+-- of what the axis is showing, clamped to the room left of the plot -- is worn by
+-- every mark label AND both end labels, recomputed on every draw.
+do
+    local history = { { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }
+    -- a short bottom end ("9g") under a wide top end ("1,2xxg") and wide marks:
+    -- the min label's own ink is far narrower than the box it has to wear.
+    local wide = { { -48 * HOUR, G10 }, { -24 * HOUR, 5000000 }, { 0, 12000000 } }
+    -- "1,020,000g" is ten characters: at uiScale 0.5 the face is 14 UI units, so
+    -- the ink is ~77 wide, past the 64-unit room -- the CLAMP is what holds it.
+    -- (10g .. 1,000,000g: the marks walk up to ~200,000g steps, 4-5 of them.)
+    local huge = { { -48 * HOUR, G10 }, { -24 * HOUR, 5000000000 }, { 0, 10000000000 } }
+
+    local function build(scale, ext, hist, target)
+        local ns = world(files, nil, { scale = scale })
+        ns.db.goldHistory = rows(hist, 1)
+        ns.db.goldTarget = target
+        ns.GoldGraph.SetExtendAxis(ext)
+        ns.Tabs.Show("gold")
+        return ns, _G.FacteurGoldGraph
+    end
+
+    --- Every SHOWN gutter label on the page, found by the names QM-110 gave them:
+    --- the axis pool, the top end, the bottom end.
+    local function gutterLabels(win)
+        local list = {}
+        for _, t in ipairs(texts(win)) do
+            local name = rawget(t.fs, "__name")
+            if type(name) == "string" and shown(t.fs) and type(t.text) == "string" and t.text ~= ""
+                and (name:match("^FacteurGoldAxisLabel%d+$") or name == "FacteurGoldMaxLabel"
+                    or name == "FacteurGoldMinLabel") then
+                list[#list + 1] = { name = name, fs = t.fs, text = t.text,
+                    ink = tonumber(t.fs:GetStringWidth()) or 0 }
+            end
+        end
+        return list
+    end
+
+    --- A label's box from the anchor AS WRITTEN (point, relative point, offset)
+    --- and its explicit width; no explicit width = the auto box = its own ink.
+    local function boxOf(fs)
+        local pt = rawget(fs, "__pt")
+        if type(pt) ~= "table" then return nil end
+        local plot = pt[2]
+        local ppt = type(plot) == "table" and rawget(plot, "__pt") or nil
+        local psz = type(plot) == "table" and rawget(plot, "__size") or nil
+        if type(ppt) ~= "table" or type(psz) ~= "table" then return nil end
+        local base = tostring(pt[3]):find("RIGHT", 1, true) and (ppt[4] + psz[1]) or ppt[4]
+        local x = base + (tonumber(pt[4]) or 0)
+        local w = rawget(fs, "__w")
+        local ww = tonumber(w) or tonumber(fs:GetStringWidth()) or 0
+        local l, r
+        if tostring(pt[1]):find("RIGHT", 1, true) then r = x; l = x - ww else l = x; r = x + ww end
+        return { l = l, r = r, w = w, ww = ww, point = tostring(pt[1]), rel = tostring(pt[3]),
+            plotLeft = ppt[4] }
+    end
+
+    --- The three gutter rules on one built page; `tag` names the case.
+    local function gutterChecks(tag, GG, win, expectClamp, minLabels)
+        local labels = gutterLabels(win)
+        local inks = {}
+        for _, l in ipairs(labels) do inks[#inks + 1] = l.ink end
+        local want = GG.AxisBoxWidth(inks)
+        local room = GG.PLOT_L - GG.AXIS_GUTTER
+        local marks = 0
+        for _, l in ipairs(labels) do if l.name:find("AxisLabel", 1, true) then marks = marks + 1 end end
+        local badEdge, badWidth, badInk = {}, {}, {}
+        local seen = {}
+        for _, l in ipairs(labels) do
+            local b = boxOf(l.fs)
+            if not b then
+                badEdge[#badEdge + 1] = l.name .. " no box"
+            else
+                seen[#seen + 1] = ("%s '%s' %.2f..%.2f w=%s ink=%.2f"):format(l.name, l.text, b.l, b.r,
+                    tostring(b.w), l.ink)
+                if not near(b.r, b.plotLeft - GG.AXIS_GUTTER, 1e-6) or b.l < -1e-9 then
+                    badEdge[#badEdge + 1] = ("%s '%s' %s/%s right %.2f (want %.2f) left %.2f (page 0)")
+                        :format(l.name, l.text, b.point, b.rel, b.r, b.plotLeft - GG.AXIS_GUTTER, b.l)
+                end
+                if type(b.w) ~= "number" or not near(b.w, want, 1e-6) then
+                    badWidth[#badWidth + 1] = ("%s '%s' width %s (want measured %.2f)")
+                        :format(l.name, l.text, tostring(b.w), want)
+                end
+                local holds = type(b.w) == "number" and b.w >= l.ink - 1e-6
+                if expectClamp then holds = type(b.w) == "number" and near(b.w, room, 1e-6) end
+                if not holds then
+                    badInk[#badInk + 1] = ("%s '%s' width %s vs ink %.2f"):format(l.name, l.text,
+                        tostring(b.w), l.ink)
+                end
+            end
+        end
+        local widest = 1
+        for _, l in ipairs(labels) do if l.ink > widest then widest = l.ink end end
+        out(("%s gutter: %d labels (%d marks), widest ink %.2f -> box %.2f (room %d)")
+            :format(tag, #labels, marks, widest, want, room))
+        for _, s in ipairs(seen) do out("    " .. s) end
+        local enough = #labels >= (minLabels or 3) and (marks >= 1 or (minLabels or 3) <= 2)
+        check(tag .. ": every gutter label ends at plotLeft - AXIS_GUTTER and starts on the page",
+            enough and #badEdge == 0, enough and table.concat(badEdge, " | ") or ("only " .. #labels .. " labels"))
+        check(tag .. ": every gutter label wears the ONE measured width (AxisBoxWidth of the shown ink)",
+            enough and #badWidth == 0, enough and table.concat(badWidth, " | ") or ("only " .. #labels .. " labels"))
+        check(tag .. (expectClamp and ": the box is clamped to the room (64) and still on the page"
+                or ": every gutter label's box holds its own string (width >= ink)"),
+            enough and #badInk == 0, enough and table.concat(badInk, " | ") or ("only " .. #labels .. " labels"))
+        return labels, want
+    end
+
+    -- the pure clamp, and the room being the page's own left inset (one derivation)
+    local ns0 = world(files)
+    local GG0 = ns0.GoldGraph
+    check("[31] AxisBoxWidth: clamps to 64, floors an empty axis at 1, keeps a short ink as measured",
+        GG0.AxisBoxWidth({ 200 }) == 64 and GG0.AxisBoxWidth({}) == 1
+        and GG0.AxisBoxWidth({ 15.4 }) == 15.4 and GG0.AxisBoxWidth({ 3, 22, 9 }) == 22
+        and GG0.AxisBoxWidth({ "x", 12 }) == 12,
+        tostring(GG0.AxisBoxWidth({ 200 })) .. "/" .. tostring(GG0.AxisBoxWidth({}))
+            .. "/" .. tostring(GG0.AxisBoxWidth({ 15.4 })))
+    check("[31] the clamp's room is the page's left inset minus the gutter: 64 == PLOT_L - 6",
+        GG0.PLOT_L == 70 and GG0.AXIS_GUTTER == 6 and GG0.PLOT_L - GG0.AXIS_GUTTER == 64
+        and GG0.AxisBoxWidth({ 1000 }) == GG0.PLOT_L - GG0.AXIS_GUTTER,
+        tostring(GG0.PLOT_L) .. "/" .. tostring(GG0.AXIS_GUTTER))
+
+    -- the four cases: uiScale 1.0 / 0.7, AXIS off / on
+    local pins = {}
+    for _, scale in ipairs({ 1.0, 0.7 }) do
+        for _, ext in ipairs({ false, true }) do
+            local ns, win = build(scale, ext, history, G20)
+            local GG = ns.GoldGraph
+            local tag = ("[31] @%s ext=%s"):format(tostring(scale), ext and "on" or "off")
+            local labels = gutterChecks(tag, GG, win, false)
+            local info = GG.Info()
+            local plotFS
+            for _, l in ipairs(labels) do
+                local pt = rawget(l.fs, "__pt")
+                if pt and not plotFS then plotFS = pt[2] end
+            end
+            local ppt = plotFS and rawget(plotFS, "__pt")
+            local psz = plotFS and rawget(plotFS, "__size")
+            -- nothing else moves: the plot box and the bar row are exactly what
+            -- QM-108's blocks pin ([20] 49 bars / 10 px off; [22] 2 px on at 1.0).
+            pins[#pins + 1] = ("%s: bars=%d pitch=%s"):format(tag, info.bars, tostring(info.projSlot))
+            check(tag .. ": nothing else moved -- plot left 70 / width 536, 49 bars",
+                ppt ~= nil and psz ~= nil and ppt[4] == 70 and psz[1] == 536
+                and GG.PLOT_L == 70 and GG.PLOT_W == 536 and info.bars == 49,
+                ("plot x=%s w=%s bars=%s"):format(tostring(ppt and ppt[4]), tostring(psz and psz[1]),
+                    tostring(info.bars)))
+            if scale == 1.0 then
+                -- 536 device px: 49 buckets -> a 10 px pitch; 49 + the 7-day floor
+                -- (168) = 217 buckets -> 2 px (QM-108's [20] / [22] / [30]).
+                check(tag .. ": ...and the bar pitch is the one [20]/[22] read (10 off, 2 on)",
+                    info.projSlot == (ext and 2 or 10), tostring(info.projSlot))
+            end
+
+            -- the top-row note (width-derived by QM-108): its right-justified box
+            -- still starts on the page at this scale. A fresh world with a target
+            -- the scale leaves behind (90g > 2 x the 12g max) so the note shows.
+            build(scale, ext, history, 900000)
+            local pwin = _G.FacteurGoldGraph
+            local chip = chipFor(pwin, "AXIS")
+            local crect = chip and rectOf(chip)
+            local note = findText(pwin, "off chart")
+            -- QM-110: the note's BOX is deliberately as wide as the room left of
+            -- the switch cluster (QM-108) and it is right-justified, so what
+            -- must start on the page is its INK, not the invisible box.
+            local nink = note and (tonumber(note:GetStringWidth()) or nil) or nil
+            local nl = (crect and nink) and (crect.l - 8 - nink) or -1
+            check(tag .. ": the off-chart note's right-justified ink still starts on the page (left >= 0)",
+                note ~= nil and shown(note) and nl >= 0,
+                ("ink left=%.1f ink=%s box=%s"):format(nl, tostring(nink), tostring(note and rawget(note, "__w"))))
+        end
+    end
+    for _, p in ipairs(pins) do out("[31] pin " .. p) end
+
+    -- a short bottom end under wide marks: the min label's own ink is narrower
+    -- than the shared box, so only the measured, explicit width passes.
+    for _, scale in ipairs({ 1.0, 0.7 }) do
+        local ns, win = build(scale, false, wide, nil)
+        local labels, want = gutterChecks(("[31] @%s wide"):format(tostring(scale)), ns.GoldGraph, win, false)
+        local minInk, maxInk
+        for _, l in ipairs(labels) do
+            if l.name == "FacteurGoldMinLabel" then minInk = l.ink end
+            if l.name == "FacteurGoldMaxLabel" then maxInk = l.ink end
+        end
+        check(("[31] @%s wide: the bottom end is narrower than the box it wears"):format(tostring(scale)),
+            minInk ~= nil and maxInk ~= nil and minInk < want - 1e-6 and maxInk <= want + 1e-6,
+            ("min ink %s, max ink %s, box %s"):format(tostring(minInk), tostring(maxInk), tostring(want)))
+    end
+
+    -- the clamp at work: ten characters at uiScale 0.5 are wider than the room
+    do
+        local ns, win = build(0.5, false, huge, nil)
+        local labels, want = gutterChecks("[31] @0.5 huge", ns.GoldGraph, win, true, 2)
+        local widest = 0
+        for _, l in ipairs(labels) do widest = math.max(widest, l.ink) end
+        check("[31] @0.5 huge: the widest ink really exceeds the room, so the clamp is what held it",
+            widest > 64 and want == 64, ("widest ink %.2f, box %s"):format(widest, tostring(want)))
+    end
+
+    -- the repaint: UI_SCALE_CHANGED lands in DrawAxis again and re-measures. A
+    -- width cached from the first draw keeps the 1.0 number and clips at 0.7.
+    do
+        local ns, win = build(1.0, false, history, G20)
+        local GG = ns.GoldGraph
+        local before = gutterLabels(win)
+        local inkBefore = {}
+        for _, l in ipairs(before) do inkBefore[#inkBefore + 1] = l.ink end
+        local wBefore = GG.AxisBoxWidth(inkBefore)
+        override("C_CVar", { GetCVar = function(name)
+            if name == "uiScale" then return "0.7" end
+            return nil
+        end })
+        local watch = _G.FacteurGoldFootWatch
+        local ok, err = pcall(watch.__scripts.OnEvent, watch, "UI_SCALE_CHANGED")
+        local labels, want = gutterChecks("[31] 1.0 -> 0.7 repaint", GG, win, false)
+        check("[31] 1.0 -> 0.7 repaint: the box grew with the ink (1/0.7 wider), it is not the cached 1.0 one",
+            ok and want > wBefore + 1e-6 and #labels >= 3,
+            tostring(err) .. " box " .. tostring(wBefore) .. " -> " .. tostring(want))
     end
 end
 
