@@ -62,6 +62,16 @@ That hole is QM-090; the evidence is in `notes/QM-090-gate-zero.md`.
 
 ## Shipped — the 0.26.x / 0.27.x ladder
 
+**0.28.1** — the floor-and-truth batch: QM-097 an under-supplied floor water-fills (30 units over 3 toons
+is 10/10/10), QM-098 low-stock notice (`LOW STOCK · 1 item · 30 short`, unknown never reads as fine),
+QM-100 a sent-item ledger so a toon keeps what the bank alt mailed it, QM-101 a keep override reports the
+blocker instead of a phantom shortfall, QM-102 one bind word per item (BoP vs Soulbound from bindType),
+QM-103 Fill never attaches a soulbound item (refused at four layers), QM-106 the blocked hint stops
+composing its own bind word, QM-107 prices a suffixed green by its LINK (Auctionator's `gr:<id>:<suffix>`
+key, not the plain id). QM-105 repaired the mutation sweep (QM_SRC/QM_HARNESS, re-aimed anchors).
+Tagged export: **5358/0** on 48 suites, sweep **67 scripts, 404 caught, 0 survived, 0 invalid**; install
+re-gated with the tag's harness: **5358/0**. Tag `v0.28.1`, pushed.
+
 **0.28.0** — QM-094 AH helper panel (`UI/Auction.lua`, 817 lines: drag to pick up, right-click keeps,
 chip cycles, zero `PostItem`/`Click(`), QM-095 the row reason measured and ellipsized (plus the hover
 wash moved off `HIGHLIGHT`), QM-096 the floor roster drops you and the bank alt (sink untouched),
