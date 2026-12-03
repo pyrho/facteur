@@ -62,6 +62,13 @@ That hole is QM-090; the evidence is in `notes/QM-090-gate-zero.md`.
 
 ## Shipped — the 0.26.x / 0.27.x ladder
 
+**0.28.0** — QM-094 AH helper panel (`UI/Auction.lua`, 817 lines: drag to pick up, right-click keeps,
+chip cycles, zero `PostItem`/`Click(`), QM-095 the row reason measured and ellipsized (plus the hover
+wash moved off `HIGHLIGHT`), QM-096 the floor roster drops you and the bank alt (sink untouched),
+QM-099 one projection geometry + a 7-day floor on the axis. Frozen-export gate **5103 / 0** on 48
+suites; install re-gated with the **tagged** harness (the live one had been re-pinned by QM-097 and
+read one false red). Tag `v0.28.0`, pushed.
+
 **0.27.4** — QM-091: section membership is the row's ACTION. The AH pile files under
 `Mail to <bank alt>` on a regular toon while `row.verdict` stays `auction`; the Auction house header
 stays for the bank alt. Tree and install both 0.27.4, **4813 checks / 0 FAIL on both**, tag `v0.27.4`.
