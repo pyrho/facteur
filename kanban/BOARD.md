@@ -45,6 +45,7 @@ PM at close (gate re-run, not the worker's report).
 | Todo | QM-097 (bug): an under-supplied floor water-fills — 30 units over 3 toons is 10/10/10, not 20/10/0 | hard | deepseek-v4.1 | t_386f47a4 | QM-096 |
 | Todo | QM-098 (feat): low-stock notice for floored items — window line, settings shortfall column, debug | hard | deepseek-v4.1 | t_5450e69d | QM-097 |
 | Todo | QM-100 (feat): never send back — a sent-item ledger so Y keeps what the bank alt mailed it | hard | deepseek-v4.1 | t_5be96e28 | QM-098 |
+| Todo | QM-101 (bug): the floor names a shortfall a keep override blocks — report the blocker | hard | deepseek-v4.1 | t_4f5982f2 | QM-100 |
 | Todo | QM-099 (bug): the projection line ends at the crossing, not the axis edge; the chart always shows ≥7 days ahead | hard | deepseek-v4.1 | t_5186b05a | QM-092 |
 
 Release plan: **QM-091 → 0.27.4** (section grouping alone), **QM-092 + QM-093 → 0.28.0** (one new
