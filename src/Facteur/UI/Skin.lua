@@ -328,6 +328,14 @@ function Skin.Accent()
     return FB.accent[1], FB.accent[2], FB.accent[3]
 end
 
+--- QM-119: the same reader under the name a caller that must not touch the
+--- token tables asks for -- the header mark paints its plate from the LIVE
+--- accent on every theme change, and /fac debug/suites stub this one. Kept as
+--- a thin alias of Skin.Accent so the two can never disagree.
+function Skin.GetAccentColor()
+    return Skin.Accent()
+end
+
 --- r, g, b, a of the panel surface, and whether it is EllesmereUI's.
 local function ReadPanel()
     local s = Facade()
@@ -345,6 +353,30 @@ end
 function Skin.Panel()
     local r, g, b, a = ReadPanel()
     return r, g, b, a
+end
+
+-- QM-119: which ink a plate of a given colour wears. WCAG 2.1 relative
+-- luminance (sRGB linearised, then 0.2126 R + 0.7152 G + 0.0722 B) and the two
+-- contrast ratios against white and black:
+--     white: (1.00 + 0.05) / (L + 0.05)      black: (L + 0.05) / (0.00 + 0.05)
+-- The two meet where (L + 0.05)^2 = 0.0525, i.e. L = 0.1791: below it white is
+-- the better ink, above it black. An EXACT tie goes to black (the ratios are
+-- equal there, and a mid-grey plate reads darker than it measures). Pure: the
+-- answer depends on the colour and nothing else -- no cached per-character
+-- state, no "if it is the teal preset" table.
+local function Lin(c)
+    c = tonumber(c) or 0
+    if c <= 0.04045 then return c / 12.92 end
+    return ((c + 0.055) / 1.055) ^ 2.4
+end
+
+--- "white" or "black", plus both contrast ratios (tests and /fac debug).
+function Skin.InkOn(r, g, b)
+    local L = 0.2126 * Lin(r) + 0.7152 * Lin(g) + 0.0722 * Lin(b)
+    local onWhite = 1.05 / (L + 0.05)
+    local onBlack = (L + 0.05) / 0.05
+    if onWhite > onBlack then return "white", onWhite, onBlack end
+    return "black", onWhite, onBlack
 end
 
 -- EllesmereUI publishes two of the text alphas as constants

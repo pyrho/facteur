@@ -1068,13 +1068,17 @@ local function HeaderMark()
         return { "mark: " .. (ok and "window not built yet - open /fac, then /fac debug" or "unreadable") },
             "not built"
     end
-    local line = ("mark %.1fx%.1f UI at (%.1f, %.1f) -> %s device px, %s/%d, level %d (frame %d), host mouse=%s, shown=%s"):format(
+    -- QM-119: the last two facts the line answers -- the ink the contrast rule
+    -- chose ("white"/"black") and whether the shipped italic face was read
+    -- ("EBGaramond") or the serif fallback took over ("fallback").
+    local line = ("mark %.1fx%.1f UI at (%.1f, %.1f) -> %s device px, %s/%d, level %d (frame %d), host mouse=%s, shown=%s, ink=%s font=%s"):format(
         tonumber(info.w) or 0, tonumber(info.h) or 0,
         tonumber(info.left) or 0, tonumber(info.top) or 0,
         DevicePx(info.device),
         tostring(info.layer or "?"), Floor(info.sublevel),
         Floor(info.hostLevel), Floor(info.frameLevel),
-        info.mouse and "on" or "off", info.shown and "true" or "false")
+        info.mouse and "on" or "off", info.shown and "true" or "false",
+        tostring(info.ink or "?"), tostring(info.font or "?"))
     return { line }, line
 end
 

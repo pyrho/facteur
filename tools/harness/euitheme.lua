@@ -321,11 +321,16 @@ local function fontStrings()
     return list
 end
 
+-- QM-119: the header mark's F is BRAND ART (the shipped EB Garamond Bold
+-- Italic), so it is never one of the strings the theme re-fonts -- excluded by
+-- name here, rather than loosening the audit for everything else.
 local function fontAudit(expected)
     local all, wrong = fontStrings(), 0
     for _, fs in ipairs(all) do
-        local path = fs:GetFont()
-        if path ~= expected then wrong = wrong + 1 end
+        if rawget(fs, "__name") ~= "FacteurHeaderInk" then
+            local path = fs:GetFont()
+            if path ~= expected then wrong = wrong + 1 end
+        end
     end
     return #all, wrong
 end
@@ -725,6 +730,11 @@ local function run(files)
                     -- accent, because row 1 is the same "biggest purse" band.
                     elseif rawget(f, "__name") == "FacteurGoldDetail" then
                         owner = "gold ramp swatch"
+                    -- QM-119: the header mark is a DRAWN logo now -- a plate
+                    -- painted from the live accent with an italic F on it, which
+                    -- is the point of the card, not a stray.
+                    elseif rawget(k, "__name") == "FacteurHeaderMark" then
+                        owner = "header mark plate"
                     -- QM-072: the projection line's accent dots and arrowhead are a
                     -- FORECAST, not a selection. The pool is named at creation, so
                     -- the audit can name the job instead of calling every 1px mark
@@ -755,18 +765,17 @@ local function run(files)
         end
         check("[2] the Item tooltip switch's on-square is the accent (an on-state)",
             swBox ~= nil and swFill ~= nil, swBox and fmt(swFill and rawget(swFill, "__vc")))
-        -- QM-064: the title-band mark is the addon's BADGE now (yellow plate,
-        -- dark F, its own palette). It is brand art, not an accent-painted
-        -- widget: a theme change must NOT recolour it, or the logo becomes a
-        -- blue rectangle. The audit above therefore never sees it as accent.
+        -- QM-119: the title-band mark is a DRAWN logo now -- a plate painted
+        -- from the LIVE accent (the F's ink flips by contrast, pinned in
+        -- qm119). It is an accent job, not brand art with its own palette.
         local hdrMark
         for _, f in ipairs(frames) do
             for _, k in ipairs(kids(f)) do
                 if rawget(k, "__name") == "FacteurHeaderMark" then hdrMark = k end
             end
         end
-        check("[2] the header badge keeps its OWN palette (white identity tint, never the accent)",
-            hdrMark ~= nil and sameRGB(rawget(hdrMark, "__vc"), { 1, 1, 1 }),
+        check("[2] the header mark's plate wears the live accent (a drawn logo)",
+            hdrMark ~= nil and sameRGB(rawget(hdrMark, "__vc"), { 1, 0, 0 }),
             hdrMark and fmt(rawget(hdrMark, "__vc")) or "no FacteurHeaderMark")
     end
 
@@ -822,17 +831,16 @@ local function run(files)
         local hc3 = heads3[1] and rawget(heads3[1].label, "__tc")
         check("[3] the section header followed the accent change (it is a bound token)",
             hc3 ~= nil and sameRGB(hc3, { 0, 1, 0 }), fmt(hc3))
-        -- QM-064: the header badge is brand art -- it must NOT follow the accent
-        -- (it did, while it was the tinted line glyph; the badge's yellow plate
-        -- is the identity now, and a theme must not turn it green).
+        -- QM-119: the header mark is a drawn logo -- its plate follows the
+        -- accent on purpose now (it used to be the badge art, which did not).
         local hdr3
         for _, f in ipairs(frames) do
             for _, k in ipairs(kids(f)) do
                 if rawget(k, "__name") == "FacteurHeaderMark" then hdr3 = k end
             end
         end
-        check("[3] the header badge did NOT follow the accent change (its own palette, not a token)",
-            hdr3 ~= nil and sameRGB(rawget(hdr3, "__vc"), { 1, 1, 1 }),
+        check("[3] the header mark's plate followed the accent change (it is accent-painted)",
+            hdr3 ~= nil and sameRGB(rawget(hdr3, "__vc"), { 0, 1, 0 }),
             hdr3 and fmt(rawget(hdr3, "__vc")) or "no FacteurHeaderMark")
         local ground = texturesIn(win, { 0.2, 0.3, 0.4, 0.8 }, true)
         check("[3] the window ground followed the panel change",

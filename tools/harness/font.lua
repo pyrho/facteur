@@ -237,17 +237,23 @@ local function audit(expected, list)
     local wrongPath, wrongSize, unreadable = 0, 0, 0
     local sizes = {}
     for _, fs in ipairs(all) do
-        local path, size = fs:GetFont()
-        if type(path) ~= "string" then
-            unreadable = unreadable + 1
-        elseif path ~= expected then
-            wrongPath = wrongPath + 1
+        -- QM-119: the header mark's F is BRAND ART -- the shipped EB Garamond
+        -- Bold Italic, at its own physical size. It is deliberately outside the
+        -- theme face (a logo that followed the player's UI font would not be the
+        -- logo), so it is not part of this audit.
+        if rawget(fs, "__name") ~= "FacteurHeaderInk" then
+            local path, size = fs:GetFont()
+            if type(path) ~= "string" then
+                unreadable = unreadable + 1
+            elseif path ~= expected then
+                wrongPath = wrongPath + 1
+            end
+            local want = wantSize(fs)
+            if isActionLabel(fs) then want = ACTION_SIZE end
+            if size ~= want then wrongSize = wrongSize + 1 end
+            local n = tonumber(size) or 0
+            sizes[n] = (sizes[n] or 0) + 1
         end
-        local want = wantSize(fs)
-        if isActionLabel(fs) then want = ACTION_SIZE end
-        if size ~= want then wrongSize = wrongSize + 1 end
-        local n = tonumber(size) or 0
-        sizes[n] = (sizes[n] or 0) + 1
     end
     local spread = {}
     for n, count in pairs(sizes) do spread[#spread + 1] = n .. "x" .. count end
@@ -383,7 +389,12 @@ local function run(files)
                     -- the factory itself is the one allowed raw creation
                     local isFactory = f.name == "Core/Core.lua"
                         and line:find("local fs = parent:CreateFontString%(", 1) ~= nil
-                    if not isFactory then
+                    -- QM-119: the header mark's F is BRAND ART and keeps the
+                    -- shipped EB Garamond face, so it cannot go through
+                    -- ns.FontString -- whose whole job is to apply the THEME
+                    -- face. One named exception, not a loosened rule.
+                    local isBrand = line:find('CreateFontString("FacteurHeaderInk"', 1, true) ~= nil
+                    if not isFactory and not isBrand then
                         strays[#strays + 1] = f.name .. ": " .. line:match("^%s*(.-)%s*$")
                     end
                 end

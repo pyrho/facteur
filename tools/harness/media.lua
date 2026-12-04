@@ -73,6 +73,9 @@ local function has(text, needle)
 end
 
 local MARK = "Interface\\AddOns\\Facteur\\Media\\FacteurIcon32"
+-- QM-119: the WINDOW mark is a solid plate tinted with the live accent (the
+-- badge art stays the toc icon and the minimap button's face).
+local SOLID = "Interface\\Buttons\\WHITE8X8"
 -- QM-064: the window header's badge is the same art (Media/FacteurIcon32), drawn
 -- at >= 16 PHYSICAL pixels -- the old 16-unit white line glyph was ~10 device px
 -- at uiScale 0.64 and the player could not see it.
@@ -660,10 +663,12 @@ local function run(files)
         -- a RUN error on the first rawget.
         local m = mark or {}
         local tfs = title or {}
-        -- QM-064: the BADGE, not the tinted line glyph -- a 10 px accent squiggle
-        -- on a dark bar carries no identity, a 16 px yellow plate does.
-        check("[6] it asks for the addon's own BADGE (Media/FacteurIcon32, no extension)",
-            mark ~= nil and rawget(m, "__tex") == MARK, tostring(rawget(m, "__tex")))
+        -- QM-119: the window mark is DRAWN now -- a solid plate tinted with the
+        -- LIVE accent plus an italic F (EB Garamond Bold Italic) on top. The
+        -- badge art (Media/FacteurIcon32) is still the toc icon and the minimap
+        -- button; the in-window mark is not that file any more.
+        check("[6] it asks for a solid plate (WHITE8X8), not the badge art",
+            mark ~= nil and rawget(m, "__tex") == SOLID, tostring(rawget(m, "__tex")))
         check("[6] ...and no SetTexCoord crop (the rim is part of the art)",
             mark ~= nil and rawget(m, "__tc") == nil)
         check("[6] it sits on OVERLAY, sublevel 7, of its own host frame (QM-075)",
@@ -694,9 +699,9 @@ local function run(files)
             and math.abs(((mr.top + mr.bottom) / 2) - ((band.top + band.bottom) / 2)) < 1e-6,
             band.top and ("mark centre %.2f, band centre %.2f"):format(
                 (mr.top + mr.bottom) / 2, (band.top + band.bottom) / 2) or "no band recorded")
-        -- QM-064: the badge keeps its own palette. White is the identity tint --
-        -- the plate is already yellow + a dark F, so the vertex colour must NOT
-        -- be the accent (a theme change would paint the logo flat blue).
+        -- QM-119: the plate is painted from the LIVE accent token, so a theme
+        -- change recolours it in place (the F's ink flips with it -- that rule
+        -- is qm119's).
         local T = ns.Skin.T
         local vc = rawget(m, "__vc")
         local function same3(a, b, tol)
@@ -706,13 +711,10 @@ local function run(files)
             end
             return true
         end
-        check("[6] its vertex colour is WHITE (brand art, not an accent-painted glyph)",
-            vc ~= nil and same3(vc, { 1, 1, 1 }),
+        check("[6] its vertex colour IS the live accent token (the plate is accent-painted)",
+            vc ~= nil and same3(vc, T.accent),
             vc and table.concat({ vc[1], vc[2], vc[3] }, ",") or "nil")
-        check("[6] ...and it is NOT the live accent token (that was QM-059's line glyph)",
-            vc ~= nil and not same3(vc, T.accent),
-            vc and table.concat({ vc[1], vc[2], vc[3] }, ",") or "nil")
-        -- (c) a live accent change leaves the badge alone
+        -- (c) a live accent change repaints the plate
         local GREEN = { 0.10, 0.90, 0.40 }
         ns.Eui.S = {
             GetAccentColor = function() return GREEN[1], GREEN[2], GREEN[3] end,
@@ -720,8 +722,8 @@ local function run(files)
         }
         local okR, errR = pcall(ns.Skin.RefreshTheme, ns.Skin)
         local after = rawget(m, "__vc")
-        check("[6] a live accent change does NOT recolour the badge (it keeps its own palette)",
-            okR and after ~= nil and same3(after, { 1, 1, 1 }) and not same3(after, GREEN),
+        check("[6] a live accent change REPAINTS the plate (it is the accent now)",
+            okR and after ~= nil and same3(after, GREEN),
             errR or (after and table.concat({ after[1], after[2], after[3] }, ",")))
         -- (d) no overlap: the title starts to the right of the mark
         local tp = (rawget(tfs, "__pts") or {})[1]
