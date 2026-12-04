@@ -1013,6 +1013,106 @@ local function run(files)
             ns.Judge.DeliveryTo({ verdict = "mail", to = "Brigid", entry = linen(5) }) == "Brigid")
     end
 
+    -- [28] QM-117: FILL MAIL with nothing mailable. The item targets come from
+    -- DeliveryTo rows only, so an empty bag used to hit "Nothing to mail right
+    -- now." before the QM-019b gold path could run. (Numbering: [24] is taken by
+    -- the unbound-override acceptance above; the card's spec called this block
+    -- [24], the file had already reached [27].)
+    --
+    -- One fixture builder: empty bags, an optional bank alt, keep and purse.
+    local function goldOnlyWorld(bank, keep, purse, asBank)
+        world()
+        local w = mailPage()
+        local ns = loadFresh(files)
+        me = asBank and bank or "Nocturne"
+        ns.db.roles = bank and { bank = bank } or {}
+        ns.db.goldKeep = keep
+        ns.db.goldKeepToon = nil
+        if purse ~= nil then override("GetMoney", function() return purse end) end
+        local rows = rowsFor(ns, {})          -- the bags hold nothing mailable
+        return ns, w, rows
+    end
+
+    -- (a) 300g carried, 50g kept -> 250g rides a mail to the bank alt.
+    do
+        local ns, w, rows = goldOnlyWorld("Amelia", 500000, 3000000, false)
+        check("[28] empty bags: the verdict list is empty", #rows == 0, #rows)
+        ns.Main.FillMail()
+        local name = _G.SendMailNameEditBox:GetText()
+        check("[28] empty bags + bank alt + surplus: the mail is addressed to the bank alt",
+            name == "Amelia", "got " .. tostring(name) .. ", want Amelia")
+        check("[28] ...and the surplus is on it: 250g",
+            w.pressSend().money == 2500000, "got " .. tostring(w.pressSend().money) .. ", want 2500000")
+        check("[28] ...with no item attached", #w.letter == 0, #w.letter)
+        check("[28] ...chat says the gold rides alone",
+            chatHas("rides alone - no items, one Send covers the gold."),
+            table.concat(chat, " | "))
+        check("[28] ...and the attempt records a gold-only mail",
+            ns.Mail.lastFill ~= nil and ns.Mail.lastFill.result == "gold-only mail (0 items)",
+            ns.Mail.lastFill and tostring(ns.Mail.lastFill.result))
+        out("      [28a] chat: " .. table.concat(chat, " | "))
+    end
+
+    -- (b) under the keep: the exact sentence, never the generic line.
+    do
+        local ns, w = goldOnlyWorld("Amelia", 500000, 100000, false)   -- 10g carried, keep 50g
+        ns.Main.FillMail()
+        check("[28] under the keep: nothing is filled and nothing is mailed",
+            _G.SendMailNameEditBox:GetText() == "" and #w.letter == 0 and ns.Mail.lastFill == nil,
+            tostring(_G.SendMailNameEditBox:GetText()) .. " / " .. tostring(ns.Mail.lastFill))
+        check("[28] ...chat carries the keep sentence verbatim",
+            chatHas("no surplus - you carry 10g, the keep is 50g - lower the keep to ride gold"),
+            table.concat(chat, " | "))
+        check("[28] ...never the generic line", not chatHas("Nothing to mail right now."),
+            table.concat(chat, " | "))
+        out("      [28b] chat: " .. table.concat(chat, " | "))
+    end
+
+    -- (c) no bank alt: the surplus is named, and the setting that fixes it.
+    do
+        local ns, w = goldOnlyWorld(nil, 500000, 3000000, false)
+        ns.Main.FillMail()
+        check("[28] no bank alt: nothing is filled",
+            _G.SendMailNameEditBox:GetText() == "" and #w.letter == 0 and ns.Mail.lastFill == nil)
+        check("[28] ...chat points at the setting that fixes it",
+            chatHas("surplus 250g on you - set a bank alt in /fs to send it"),
+            table.concat(chat, " | "))
+        out("      [28c] chat: " .. table.concat(chat, " | "))
+    end
+
+    -- (d) on the bank alt itself (gold rule on): the friendly line, no mail.
+    do
+        local ns, w = goldOnlyWorld("Amelia", 500000, 3000000, true)
+        ns.Main.FillMail()
+        check("[28] on the bank alt: nothing is filled and nothing is mailed",
+            _G.SendMailNameEditBox:GetText() == "" and #w.letter == 0 and ns.Mail.lastFill == nil)
+        check("[28] ...chat is the bank line with the stash",
+            chatHas("you are the bank - the stash stays here (300g)"), table.concat(chat, " | "))
+        out("      [28d] chat: " .. table.concat(chat, " | "))
+    end
+
+    -- (e) the rule is off (no keep): the generic line, exactly once.
+    do
+        local ns, w = goldOnlyWorld("Amelia", nil, 3000000, false)
+        ns.Main.FillMail()
+        local said = 0
+        for _, line in ipairs(chat) do
+            if has(line, "Nothing to mail right now.") then said = said + 1 end
+        end
+        check("[28] feature off: the generic line exactly once", said == 1, said)
+        check("[28] ...and nothing is filled",
+            _G.SendMailNameEditBox:GetText() == "" and #w.letter == 0 and ns.Mail.lastFill == nil)
+    end
+
+    -- (f) the bank alt with the rule off is not nagged either: the generic line.
+    do
+        local ns, w = goldOnlyWorld("Amelia", 0, 3000000, true)
+        ns.Main.FillMail()
+        check("[28] the bank alt with no keep set reads the generic line",
+            chatHas("Nothing to mail right now.") and not chatHas("you are the bank"),
+            table.concat(chat, " | "))
+    end
+
     _G.print = realPrint
     reset()
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

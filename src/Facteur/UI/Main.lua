@@ -2942,14 +2942,6 @@ function Main.FillMail()
     -- QM-034: the same filter the window draws with, so /fac mail can never send
     -- a quest item the list does not show.
     rows = ShownRows(rows)
-    local to = MailTargets(rows)[1]
-    if not to or to == "?" then ns.Print("Nothing to mail right now.") return end
-    local pile = {}
-    for _, row in ipairs(rows) do
-        -- QM-029: the bank-alt rule's auction rows are on this Fill too.
-        if DeliveryTo(row) == to then pile[#pile + 1] = row end
-    end
-    local _, items = Judge:FirstDeliveryFrom(pile)
     -- QM-019b: gold rides even when the item pile is EMPTY. In that case the
     -- recipient is the BANK ALT (the only toon the gold rule ever pays); the
     -- surplus is resolved for a gold-only mail instead of the old early
@@ -2963,24 +2955,48 @@ function Main.FillMail()
         end
         return nil, nil
     end
+    -- QM-117: resolve the ITEM target first, but an empty pile no longer ends
+    -- the Fill. MailTargets() lists item rows only, so "nothing worth mailing"
+    -- used to return below BEFORE the bank alt was ever consulted and the
+    -- player's surplus never rode -- the report "gold balancing when there are
+    -- no items to send does not work". With no item target, the gold rule's
+    -- only recipient (the bank alt) is asked instead.
+    local to = MailTargets(rows)[1]
+    if to == "?" then to = nil end          -- a mail row with no usable name
+    local items
+    if to then
+        local pile = {}
+        for _, row in ipairs(rows) do
+            -- QM-029: the bank-alt rule's auction rows are on this Fill too.
+            if DeliveryTo(row) == to then pile[#pile + 1] = row end
+        end
+        local _, got = Judge:FirstDeliveryFrom(pile)
+        items = got
+        if items then
+            money, moneyHint = MoneyFor(to)
+        end
+    end
     if not items then
+        -- No mailable item pile. The gold rule is OFF when no keep-amount is set
+        -- (Gold.FillMailMoney's own first gate), so an unconfigured player keeps
+        -- the old generic line instead of being nagged about a rule they never
+        -- turned on -- including the bank alt with no keep set.
+        local keepOn = ns.Gold and ns.Gold.Keep and (tonumber(ns.Gold.Keep()) or 0) > 0
+        if not keepOn then
+            ns.Print("Nothing to mail right now.")
+            return
+        end
         local bank = (ns.Alts and ns.Alts.Bank) and ns.Alts:Bank() or nil
-        if not bank or bank == "" then
-            ns.Print("Nothing to mail right now.")
-            return
-        end
+        if bank == "" then bank = nil end
         money, moneyHint = MoneyFor(bank)
-        if moneyHint and not money then
-            ns.Print(moneyHint)
-            return
-        end
         if not money then
-            ns.Print("Nothing to mail right now.")
+            -- QM-117: every refusal names the gate that fired -- no surplus (with
+            -- both numbers), no bank alt, or "you ARE the bank alt" -- instead of
+            -- the generic line that read in game as "the button does nothing".
+            ns.Print(moneyHint or "Nothing to mail right now.")
             return
         end
-        to, items = bank, {}
-    else
-        money, moneyHint = MoneyFor(to)
+        to, items = bank, {}                -- QM-010's gold-only mail
     end
     local filled, why = Mail:Fill({ to = to, items = items, money = money })
     if not filled then
