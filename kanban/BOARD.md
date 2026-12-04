@@ -62,6 +62,14 @@ That hole is QM-090; the evidence is in `notes/QM-090-gate-zero.md`.
 
 ## Shipped — the 0.26.x / 0.27.x ladder
 
+**0.28.2** — the chart-and-settings batch: QM-108 the projection-wide x-axis is a per-character switch (off by
+default, only an explicit true extends it), QM-109 the Settings "Everyone needs" list is a 5-row scrollable
+window with a counted header instead of three rows and "clear one to see the next", QM-110 every y-axis label
+wears one measured box clamped to the gutter (was a hardcoded 60) with the page clipping its children,
+QM-111 PROJ+AXIS fold into one `ETA` chip with a one-time migration and the target rule moved to 6/4 dashes.
+Tagged export: **5467/0** on 48 suites, sweep **71 scripts, 420 caught, 0 survived, 0 invalid**; install
+re-gated with the tag's harness. Tag `v0.28.2`, pushed.
+
 **0.28.1** — the floor-and-truth batch: QM-097 an under-supplied floor water-fills (30 units over 3 toons
 is 10/10/10), QM-098 low-stock notice (`LOW STOCK · 1 item · 30 short`, unknown never reads as fine),
 QM-100 a sent-item ledger so a toon keeps what the bank alt mailed it, QM-101 a keep override reports the
