@@ -649,9 +649,14 @@ local function run(files)
         check("[4] the title band carries the live account total (1,734g 56s)",
             findText(win(), "1,734g 56s") ~= nil, tostring(cur))
 
-        local _, foot7 = findText(win(), " samples")
-        check("[4] footer: min / max / avg / count for 7d",
-            foot7 == "min 1,000g 56s · max 1,290g 56s · avg 1,145g 56s · 30 samples", tostring(foot7))
+        -- QM-114 re-pin: the footer is three numbers and a fixed gap -- no
+        -- bullets, no trailing "30 samples" (the summary over the rows counts them).
+        local _, foot7 = findText(win(), "min ")
+        check("[4] footer: min / max / avg for 7d, four spaces apart, no bullets and no count (QM-114)",
+            foot7 == "min 1,000g 56s    max 1,290g 56s    avg 1,145g 56s", tostring(foot7))
+        local _, sum7 = findText(win(), "· 30 samples")
+        check("[4] ...the sample count lives in the summary line (QM-114)",
+            sum7 ~= nil and has(sum7, "· 30 samples"), tostring(sum7))
 
         -- tooltip: the newest bar
         local hit = bars[30].hit
@@ -675,7 +680,8 @@ local function run(files)
             chipFor(win(), "7d") and chip30 and chipFor(win(), "all") and true or false)
         press(chip30)
         local bars30 = drawnBars()
-        local _, foot30 = findText(win(), " samples")
+        local _, foot30 = findText(win(), "min ")
+        local _, sum30 = findText(win(), "· 31 samples")
         -- QM-065: a bucket per CLOCK HOUR now, so the 30d window is a grid of
         -- 481 hours (the 20-day-old row to now) and the 20-day absence is drawn
         -- as carried hours instead of collapsing into one bar step. 89 slots is
@@ -683,14 +689,14 @@ local function run(files)
         check("[4] clicking 30d redraws (the 20-day-old row joins: 31 samples, 450 of 481 hours carried, 89 slots)",
             ns.GoldGraph.Info().draws == drawsBefore + 1 and #bars30 == ns.GoldGraph.MAX_BARS
             and ns.GoldGraph.Info().points == 481 and ns.GoldGraph.Info().carried == 450
-            and has(foot30, "min 900g 56s") and has(foot30, "· 31 samples"),
-            tostring(foot30) .. "/" .. #bars30 .. " carried " .. tostring(ns.GoldGraph.Info().carried)
+            and has(foot30, "min 900g 56s") and has(sum30, "· 31 samples"),
+            tostring(foot30) .. "/" .. tostring(sum30) .. "/" .. #bars30 .. " carried " .. tostring(ns.GoldGraph.Info().carried)
             .. " of " .. tostring(ns.GoldGraph.Info().points))
         press(chipFor(win(), "7d"))
         check("[4] clicking 7d again goes back to 30 bars", #drawnBars() == 30, #drawnBars())
         seedUi(ns, now, true)
         press(chipFor(win(), "all"))
-        local _, footAll = findText(win(), " samples")
+        local _, footAll = findText(win(), "· 32 samples")
         check("[4] 'all' takes the 40-day-old row too (32 samples, 929 of 961 hours carried)",
             has(footAll, "· 32 samples") and ns.GoldGraph.Info().points == 961
             and ns.GoldGraph.Info().carried == 929 and #drawnBars() == ns.GoldGraph.MAX_BARS,
@@ -1066,37 +1072,69 @@ local function run(files)
         -- QM-067 re-pin: the age column is BACK, because a purse now carries the
         -- epoch it was read at. `live` for the toon you are on, `as of 3d ago`
         -- for everyone else's last reading.
+        -- QM-114 re-pin: the age is a BARE token -- `live` for you, `3d` for the
+        -- other three -- and the words moved to the row's tooltip.
         local liveRows, staleRows = 0, 0
         for _, t in ipairs(detTexts()) do
             if t.text == "live" then liveRows = liveRows + 1 end
-            if t.text:match("^as of 3d ago$") then staleRows = staleRows + 1 end
+            if t.text == "3d" then staleRows = staleRows + 1 end
         end
-        check("[9] provenance: 'live' for you, 'as of 3d ago' for the other three",
+        check("[9] provenance: 'live' for you, a bare '3d' for the other three (QM-114)",
             liveRows == 1 and staleRows == 3, liveRows .. "/" .. staleRows)
-        check("[9] ...and the stale readings say how old they are, never that they are live",
-            detHas("as of 3d ago") and not detHas("ago ago") and not detHas("unknown age"))
-        check("[9] the summary line names the account total, the samples, the window and the source",
-            detHas("account 1,000g · 3 samples · 7d · your own readings"), (function()
+        check("[9] ...and no visible detail string says 'as of', 'ago' or 'unknown age'",
+            not detHas("as of ") and not detHas(" ago") and not detHas("unknown age"))
+        check("[9] the summary line is numbers only: total, characters, samples (QM-114)",
+            detHas("1,000g · 4 characters · 3 samples")
+            and not detHas("account ") and not detHas("your own readings") and not detHas("7d"),
+            (function()
                 local all = {}
                 for _, t in ipairs(detTexts()) do all[#all + 1] = t.text end
                 return table.concat(all, " | ")
             end)())
-        -- QM-076: the footnote is the foot band's top row now -- read it off the
-        -- page, not off the details frame it used to live in.
-        local noteFS, noteText = findText(_G.FacteurGoldGraph, "figures read from your own purses")
-        -- QM-043 re-pin: the footnote now carries the gap clause too, so the
-        -- exact string is FULL_NOTE (the base sentence + the one clause).
-        -- QM-050 re-pin: the base sentence speaks of characters only.
-        check("[9] ...the footnote names your own purses and characters, and the gap mark (QM-043)",
-            noteFS ~= nil and noteText == GG.FULL_NOTE
-            and noteText:find(GG.GAP_NOTE, 1, true) ~= nil
-            and noteText:find("one row per character", 1, true) ~= nil
-            and not noteText:lower():find(BAND:lower(), 1, true), tostring(noteText))
-        local noteCol = noteFS and rawget(noteFS, "__tc")
-        -- QM-076 re-pin: the band wears ONE ink, chosen by the contrast number
-        -- (the .41 step the note used to wear answers 3.9:1 on this ground and is
-        -- no longer allowed). See the goldfoot suite for the ratio itself.
-        check("[9] ...in the foot band's own ink, the step the contrast number picks (QM-076)",
+        -- QM-114: the sentences the page lost are in the tooltips. Hover every
+        -- hit frame under the details block and read what the tooltip was told.
+        local tipStart = #tipLines
+        local hovered = 0
+        for _, kid in ipairs(rawget(det, "__children") or {}) do
+            local sc = rawget(kid, "__scripts")
+            if type(sc) == "table" and type(sc.OnEnter) == "function" and rawget(kid, "__tip") then
+                sc.OnEnter(kid)
+                hovered = hovered + 1
+            end
+        end
+        local tipSeen = {}
+        for i = tipStart + 1, #tipLines do tipSeen[#tipSeen + 1] = tipLines[i] end
+        local liveTips, staleTips, noteTips = 0, 0, 0
+        for _, line in ipairs(tipSeen) do
+            if line:match("^%S+ — purse .+, read live$") then liveTips = liveTips + 1 end
+            if line:match("^%S+ — purse .+, read 3d ago$") then staleTips = staleTips + 1 end
+            if line == "Figures read from your own purses; one row per character, summed." then
+                noteTips = noteTips + 1
+            end
+        end
+        check("[9] the rows' tooltips carry the sentence: 1 'read live', 3 'read 3d ago' (QM-114)",
+            hovered == 5 and liveTips == 1 and staleTips == 3, ("%d frames; %s"):format(hovered,
+                table.concat(tipSeen, " | ")))
+        check("[9] ...and the summary's tooltip is the provenance sentence, verbatim (QM-114)",
+            noteTips == 1 and GG.NOTE == "Figures read from your own purses; one row per character, summed.",
+            tostring(GG.NOTE))
+        -- the old prose is gone from EVERY string on the page
+        local banned = {}
+        for _, t in ipairs(texts(_G.FacteurGoldGraph)) do
+            local s = type(t.text) == "string" and t.text or ""
+            if s:find("your own readings", 1, true) or s:lower():find("figures read", 1, true)
+                or s:find("as of ", 1, true) or s:find(" ago", 1, true)
+                or s:find("a dash marks", 1, true) then
+                banned[#banned + 1] = s
+            end
+        end
+        check("[9] no FontString on the page carries the old prose (QM-114)", #banned == 0,
+            table.concat(banned, " | "))
+        -- QM-076 re-pin / QM-114: the foot band wears ONE ink, chosen by the
+        -- contrast number; the stats string stands for the band here.
+        local statsFS = findText(_G.FacteurGoldGraph, "min ")
+        local noteCol = statsFS and rawget(statsFS, "__tc")
+        check("[9] ...the foot band's own ink, the step the contrast number picks (QM-076)",
             noteCol ~= nil and type(GG.FOOT_INK) == "table"
             and math.abs(noteCol[4] - GG.FOOT_INK[4]) < 1e-9
             and GG.FOOT_RATIO >= GG.FOOT_CONTRAST_MIN, noteCol and noteCol[4])
@@ -1532,17 +1570,22 @@ local function run(files)
         -- QM-076: the footnote is the FOOT BAND's top row now (its old 13-unit
         -- row inside the details block could not hold an 8 px box), so it is read
         -- off the page, not off the details frame.
+        -- QM-114 re-pin: the legend is the clause `dash = no sample`, the foot
+        -- band's own string, and it exists because this draw has a dash.
         local noteFS, noteText = findText(page, "no sample")
-        check("[13] the footnote names the gap mark", noteFS ~= nil and noteText == GG.FULL_NOTE,
+        check("[13] the legend names the gap mark: 'dash = no sample' (QM-114)",
+            noteFS ~= nil and noteText == GG.GAP_NOTE and GG.GAP_NOTE == "dash = no sample",
             tostring(noteText))
+        check("[13] ...and the old sentence is gone from the page",
+            findText(page, "a dash marks") == nil and findText(page, "figures read") == nil)
         local ntc = noteFS and rawget(noteFS, "__tc")
         local ink = GG.FOOT_INK
-        check("[13] ...in the foot band's own ink (QM-076: the step the contrast number picks), block-sized and wrapped inside the page",
+        check("[13] ...in the foot band's own ink (QM-076: the step the contrast number picks), block-sized and set to its own width",
             ntc ~= nil and type(ink) == "table"
             and math.abs((ntc[1] or -1) - (ink[1] or 0)) < 1e-9
             and math.abs((ntc[4] or -1) - (ink[4] or 1)) < 1e-9
             and (tonumber(rawget(noteFS, "__h")) or 0) >= (tonumber(noteFS:GetStringHeight()) or 0)
-            and rawget(noteFS, "__w") == GG.W - 2 * 10,
+            and (tonumber(rawget(noteFS, "__w")) or 1e9) <= GG.W - 2 * 10,
             tostring(noteFS and rawget(noteFS, "__h")) .. " in " .. tostring(noteFS and rawget(noteFS, "__w")))
         -- QM-076: the band is measured, so the old literals are gone on purpose:
         -- the plot sits on the band's RESERVE, the details on the same block, and
@@ -1569,6 +1612,10 @@ local function run(files)
             end
         end
         check("[13] a history with no hole draws no tick (positive control)", #clean == 30 and noTicks, #clean)
+        -- QM-114: no dash on the plot, no legend -- not hidden by a width, absent
+        local legendFS = findText(page, "no sample")
+        check("[13] ...and with no tick the legend is absent too (no dash, no legend, no empty gap)",
+            legendFS == nil, legendFS and legendFS:GetText())
     end
 
     -- ============ [14] QM-044: purse order, the contrast ramp, the tip chips
@@ -1966,9 +2013,9 @@ local function run(files)
         local liveRows, staleRows = 0, 0
         for _, t in ipairs(detShown()) do
             if t == "live" then liveRows = liveRows + 1 end
-            if t:match("^as of %d+h ago$") then staleRows = staleRows + 1 end
+            if t:match("^%d+h$") then staleRows = staleRows + 1 end    -- QM-114: a bare age
         end
-        check("[15] detail rows: name · gold · share, provenance live/age",
+        check("[15] detail rows: name · gold · share, provenance live / a bare age (QM-114)",
             detHas("Amelia") and detHas(ns.Gold.Coin(4000000)) and detHas("Brinwen")
             and liveRows == 1 and staleRows == 2, liveRows .. "/" .. staleRows)
         -- QM-050: the chart and the details are characters only, and their

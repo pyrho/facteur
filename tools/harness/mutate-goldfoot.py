@@ -15,8 +15,13 @@ different acceptance:
        -> must FAIL: [3] computes the ratio from the two colours.
   D  the projection sharing the stats' row even when the widths collide
        -> must FAIL: [4]'s stacked fixture (and [1]'s non-overlap rule).
-  E  the note anchored BELOW the frame's bottom edge (the reported clipping)
+  E  the stats' row sitting ON the frame's bottom edge (the reported clipping)
        -> must FAIL: [1]'s ">= 1 device px of clearance at the bottom".
+  H  (QM-114) the dash legend printed with no dash on the plot
+       -> must FAIL: [1]'s "no dash, no legend" and [8]'s legend-absent check.
+  I  (QM-114) a name string 200+ UI wide in a 180-unit column
+       -> must FAIL: [8]'s "every row's four columns fit their widths".
+  (A/D/E were re-aimed by QM-114: the footnote row is gone, the band is one line.)
   F  UI_SCALE_CHANGED not re-planning the band (the band stays at the old scale)
        -> must FAIL: [5] fires the real event and wants a new height.
 
@@ -42,7 +47,7 @@ U = "UI/GoldGraph.lua"
 MUTANTS = [
     # (a) the literal the card deletes
     ("A-foot-h-literal-24", "goldfoot.lua", [
-        (U, "    local footH = noteY + noteBox + FOOT_PAD",
+        (U, "    local footH = FOOT_PAD + rowA + FOOT_PAD",
             "    local footH = 24"),
     ]),
     # (b) the size the player could not read
@@ -58,13 +63,25 @@ MUTANTS = [
     ]),
     # (d) sharing the row when the widths collide
     ("D-row-shared-anyway", "goldfoot.lua", [
-        (U, "    local stacked = (statsW + projW + FOOT_SEP) > budget",
+        (U, "    local stacked = projSet > 0 and need > budget",
             "    local stacked = false"),
     ]),
-    # (e) the note crossing the frame's bottom edge (the reported bug)
-    ("E-note-below-the-edge", "goldfoot.lua", [
-        (U, "        noteY = projY + projBox + FOOT_GAP",
-            "        noteY = projY - noteBox"),
+    # (e) the stats' row sitting ON the frame's bottom edge (the reported bug:
+    #     QM-114 re-aimed this from the deleted note row)
+    ("E-stats-on-the-edge", "goldfoot.lua", [
+        (U, "    local statsY, projY = FOOT_PAD, FOOT_PAD",
+            "    local statsY, projY = 0, FOOT_PAD"),
+    ]),
+    # (h) QM-114: the legend is decided by the data -- take GAP_NOTE out of its
+    #     condition and it prints on a plot with no dash on it
+    ("H-legend-without-a-dash", "goldfoot.lua", [
+        (U, "    if dashes > 0 then\n        S.legend:SetText(GoldGraph.GAP_NOTE)",
+            "    if true then\n        S.legend:SetText(GoldGraph.GAP_NOTE)"),
+    ]),
+    # (i) QM-114: a name that outgrows its 180-unit column (a 200-UI string)
+    ("I-name-overflows-its-column", "goldfoot.lua", [
+        (U, "            r.name:SetText(row.name)\n",
+            "            r.name:SetText(row.name .. (\"Q\"):rep(30))\n"),
     ]),
     # (f) a scale change that does not re-plan the band: the plan runs at build
     #     only, so FOOT_H keeps the old scale's rows for ever

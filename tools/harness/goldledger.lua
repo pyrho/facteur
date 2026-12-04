@@ -394,10 +394,16 @@ local function run(files)
         ns.Gold.PurseRead(T0)
         ns.Tabs.Show("gold")
         local det = detTexts()
-        check("[5] a 3-day-old reading says 'as of 3d ago'",
-            hasAny(det, "as of 3d ago"), table.concat(det, " | "))
+        -- QM-114 re-pin: the age column is a BARE token (`3d`); "as of ... ago"
+        -- lives only in the row's tooltip.
+        local exact3d = false
+        for _, t in ipairs(det) do if t == "3d" then exact3d = true end end
+        check("[5] a 3-day-old reading says a bare '3d' (no 'as of', no 'ago')",
+            exact3d and not hasAny(det, "as of ") and not hasAny(det, " ago"), table.concat(det, " | "))
         check("[5] ...and the character being played says 'live' (no age at all)",
-            hasAny(det, "live") and not hasAny(det, "as of 0s ago"))
+            hasAny(det, "live") and not (function()
+                for _, t in ipairs(det) do if t == "0s" then return true end end
+            end)())
         check("[5] the age formatter: 3d / 5h / 12m / 40s",
             ns.Gold.Age(3 * DAY) == "3d" and ns.Gold.Age(5 * HOUR) == "5h"
             and ns.Gold.Age(12 * MIN) == "12m" and ns.Gold.Age(40) == "40s",

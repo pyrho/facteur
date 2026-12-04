@@ -258,33 +258,38 @@ local function findText(root, needle)
     return hit, hitText
 end
 
-local function yOf(fs) return tonumber((rawget(fs, "__pt") or {})[5]) or 0 end
-local function hOf(fs) return tonumber(rawget(fs, "__h")) or 0 end
-local function wOf(fs) return tonumber(rawget(fs, "__w")) or 0 end
+local function yOf(fs) return type(fs) == "table" and tonumber((rawget(fs, "__pt") or {})[5]) or 0 end
+local function hOf(fs) return type(fs) == "table" and tonumber(rawget(fs, "__h")) or 0 end
+local function wOf(fs) return type(fs) == "table" and tonumber(rawget(fs, "__w")) or 0 end
 
---- The three band strings, read off the page by what they SAY.
+--- The band's strings, read off the page by what they SAY. QM-114: the first
+--- is the dash LEGEND, which exists only when the draw put a dash on the plot
+--- (nil otherwise -- absent, not hidden by a width); then the stats; then the
+--- projection sentence.
 local function band()
     local p = page()
-    local note = findText(p, "figures read from your own purses")
+    local legend = findText(p, "no sample")
     local stats = findText(p, "min ")
     if not stats then stats = findText(p, "sample") end
     local proj = findText(p, "to ")
-    return note, stats, proj
+    return legend, stats, proj
 end
 
---- The sum the card states, re-derived from the strings' own rects:
----   pad + note block + gap + max(stats, projection) + pad
---- ...plus the projection's box and one gap when it owns a row of its own.
---- `rows` reports which case the page is in, from the y positions themselves.
-local function sumOf(GG, note, stats, proj)
+--- The sum the card states, re-derived from the strings' own rects. QM-114:
+---   pad + ONE row (max of stats, legend, projection) + pad
+--- ...or pad + the stats' row + gap + the projection's box + pad when the
+--- projection owns a row of its own. `stacked` is read from the y positions.
+local function sumOf(GG, legend, stats, proj)
     local pad, gap = GG.FOOT_PAD, GG.FOOT_GAP
-    local noteH, statsH, projH = hOf(note), hOf(stats), hOf(proj)
+    local legendH, statsH, projH = hOf(legend), hOf(stats), hOf(proj)
     local stacked = projH > 0 and math.abs(yOf(proj) - yOf(stats)) > 1e-6
-    local rowA = statsH
+    local rowOne = statsH
+    if legendH > rowOne then rowOne = legendH end
+    local rowA = rowOne
     if projH > rowA then rowA = projH end
-    local want = pad + noteH + gap + rowA + pad
-    if stacked then want = want + projH + gap end
-    return want, stacked, { noteH = noteH, statsH = statsH, projH = projH, pad = pad, gap = gap }
+    local want = pad + rowA + pad
+    if stacked then want = pad + rowOne + gap + projH + pad end
+    return want, stacked, { legendH = legendH, statsH = statsH, projH = projH, pad = pad, gap = gap, rowOne = rowOne }
 end
 
 --- The stub's own text metric (harness.lua's InkWidth): #text * (size * 0.55).
@@ -343,9 +348,9 @@ do
             ns.Tabs.Show("gold")
             local GG = ns.GoldGraph
             local p = page()
-            local note, stats, proj = band()
-            check(("[1 @%s] the band's three strings are on the page"):format(tostring(scale)),
-                note ~= nil and stats ~= nil and proj ~= nil,
+            local note, stats, proj = band()          -- note = the legend (QM-114)
+            check(("[1 @%s] the band's stats and projection are on the page, and with no dash there is no legend"):format(tostring(scale)),
+                note == nil and stats ~= nil and proj ~= nil,
                 tostring(note) .. "/" .. tostring(stats) .. "/" .. tostring(proj))
             local want, stacked = sumOf(GG, note, stats, proj)
             local px = 1 / scale                       -- one DEVICE pixel, in UI units
@@ -361,27 +366,23 @@ do
                 if y + h > GG.H + 1e-9 then bad[#bad + 1] = ("%s top %s>%s"):format(tag, y + h, GG.H) end
                 if y + h > GG.FOOT_H + 1e-9 then bad[#bad + 1] = ("%s top %s>band %s"):format(tag, y + h, GG.FOOT_H) end
             end
-            clearance("note", note)
+            if note ~= nil then clearance("legend", note) end
             clearance("stats", stats)
             clearance("proj", proj)
             check(("[1 @%s] every foot string's rect, outline included, sits inside the page with >= 1 device px under it"):format(tostring(scale)),
                 #bad == 0, table.concat(bad, " "))
-            -- the rows are contiguous, bottom-up: pad, row A, gap, [row B, gap], note
-            local rowA = hOf(stats)
-            if hOf(proj) > rowA then rowA = hOf(proj) end
+            -- the rows are contiguous, bottom-up: pad, the stats' row, gap, the
+            -- projection's row (only when stacked), pad
             local rowsOK
             if stacked then
                 rowsOK = near(yOf(stats), GG.FOOT_PAD)
                     and near(yOf(proj), GG.FOOT_PAD + hOf(stats) + GG.FOOT_GAP)
-                    and near(yOf(note), yOf(proj) + hOf(proj) + GG.FOOT_GAP)
             else
                 rowsOK = near(yOf(stats), GG.FOOT_PAD) and near(yOf(proj), yOf(stats))
-                    and near(yOf(note), GG.FOOT_PAD + rowA + GG.FOOT_GAP)
             end
             check(("[1 @%s] the rows stack bottom-up with one gap between them (%s)"):format(
                 tostring(scale), stacked and "stacked" or "shared row"),
-                rowsOK, ("stats@%s proj@%s note@%s"):format(
-                    tostring(yOf(stats)), tostring(yOf(proj)), tostring(yOf(note))))
+                rowsOK, ("stats@%s proj@%s"):format(tostring(yOf(stats)), tostring(yOf(proj))))
         end
 
         -- ======================== [2] the box, the size, and the outline's 2 px
@@ -393,7 +394,7 @@ do
             local p = page()
             local note, stats, proj = band()
             local worse = {}
-            for _, row in ipairs({ { "note", note }, { "stats", stats }, { "proj", proj } }) do
+            for _, row in ipairs({ { "stats", stats }, { "proj", proj } }) do
                 local tag, fs = row[1], row[2]
                 if type(fs) ~= "table" then
                     worse[#worse + 1] = tag .. "=nil"
@@ -422,14 +423,9 @@ do
             local want = sumOf(GG, note, stats, proj)
             check(("[2 @%s] every foot string states 8 physical px, boxes >= 8+2 device px, and FOOT_H covers the sum"):format(tostring(scale)),
                 #worse == 0 and GG.FOOT_H >= want - 1e-6, table.concat(worse, " "))
-            -- the note WRAPS: its block is more than one line wherever the page is
-            -- narrower than its sentence (that is why a 13-unit row clipped it)
-            local lines = wrapCount(note, GG.W - 2 * 10)
-            local line = math.ceil(GG.FOOT_PX / scale - 1e-9)
-            check(("[2 @%s] the gap note's block is as many lines as its sentence needs (%d)"):format(
-                tostring(scale), lines),
-                lines >= 1 and hOf(note) >= line * lines - 1e-6,
-                ("box %s for %s line(s) of %s"):format(tostring(hOf(note)), tostring(lines), tostring(line)))
+            -- QM-114: the stats are a number run, never a wrapped sentence
+            local lines = wrapCount(stats, GG.W - 2 * 10)
+            check(("[2 @%s] the stats string is ONE line (%d)"):format(tostring(scale), lines), lines == 1)
         end
 
         -- ================================ [3] contrast, as a NUMBER (A3)
@@ -465,14 +461,14 @@ do
             -- one ink for the whole band
             local note, stats, proj = band()
             local same = true
-            for _, fs in ipairs({ note, stats, proj }) do
+            for _, fs in ipairs({ stats, proj }) do
                 local tc = type(fs) == "table" and rawget(fs, "__tc") or nil
                 if type(tc) ~= "table" or math.abs((tc[1] or -1) - (ink[1] or 0)) > 1e-9
                     or math.abs((tc[4] or -1) - (ink[4] or 1)) > 1e-9 then
                     same = false
                 end
             end
-            check("[3] ...and all three rows wear that one ink (QM-070: one rule per band)", same)
+            check("[3] ...and the band's strings wear that one ink (QM-070: one rule per band)", same)
             -- the fallback path: on a WHITE ground no muted step passes, so the
             -- rule steps up to full-strength text rather than picking a dim one
             local _, _, whiteStep = GG.FootInk({ 1, 1, 1, 1 })
@@ -529,7 +525,7 @@ do
             local p = page()
             local note, stats, proj = band()
             local before = GG.FOOT_H
-            local beforeNoteY, beforeNoteH = yOf(note), hOf(note)
+            local beforeNoteH = hOf(stats)           -- QM-114: the stats stand for the band
             local beforeReserve = GG.FOOT_RESERVE
             local beforePlot = GG.PLOT_H
             local beforeDet = yOf(detail())
@@ -541,13 +537,12 @@ do
             check("[5] ...FOOT_H is re-measured for the new scale (a different sum)",
                 near(GG.FOOT_H, want) and GG.FOOT_H ~= before and GG.FOOT_H ~= 24,
                 ("FOOT_H %s -> %s (sum %s)"):format(tostring(before), tostring(GG.FOOT_H), tostring(want)))
-            check("[5] ...both rows are re-laid: the note's box and y follow the new scale",
-                not near(hOf(note), beforeNoteH) and not near(yOf(note), beforeNoteY),
-                ("note h %s -> %s, y %s -> %s"):format(tostring(beforeNoteH), tostring(hOf(note)),
-                    tostring(beforeNoteY), tostring(yOf(note))))
+            check("[5] ...the band is re-laid: the stats' box follows the new scale",
+                not near(hOf(stats), beforeNoteH),
+                ("stats h %s -> %s"):format(tostring(beforeNoteH), tostring(hOf(stats))))
             local px = 1 / 1.0
             local worst = {}
-            for _, row in ipairs({ { "note", note }, { "stats", stats }, { "proj", proj } }) do
+            for _, row in ipairs({ { "stats", stats }, { "proj", proj } }) do
                 local fs = row[2]
                 if yOf(fs) < px - 1e-9 then worst[#worst + 1] = row[1] .. " low" end
                 if yOf(fs) + hOf(fs) > GG.FOOT_H + 1e-9 then worst[#worst + 1] = row[1] .. " tall" end
@@ -698,6 +693,198 @@ do
                 and quotedReason:find("-> bank alt", 1, true) ~= nil,
                 tostring(quoted) .. "/" .. tostring(quotedReason))
             _G.CraftersJournalDB = nil
+        end
+
+        -- ===== [8] QM-114: the bottom half shows NUMBERS; the sentences are tooltips
+        -- 0.28.2's PLOT_H (QM-113's ledger: 240 at 0.64, 244 at 0.7 -- the band's
+        -- reserve carried a wrapped two-line footnote then). Re-measured below.
+        local OLD_PLOT_H = { [0.64] = 240, [0.7] = 244 }
+        local function strip(s) return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
+        -- measured on the string's OWN face (the escapes are not drawn, so they
+        -- are not measured), then the text is put back
+        local function inkOfText(fs, text)
+            local keep = fs:GetText()
+            fs:SetText(strip(text))
+            local w = tonumber(fs:GetStringWidth()) or 0
+            fs:SetText(keep)
+            return w
+        end
+        local function rectOf(fs, pageW)
+            local pt = rawget(fs, "__pt") or {}
+            local w = tonumber(rawget(fs, "__w")) or 0
+            local x = tonumber(pt[4]) or 0
+            if pt[1] == "BOTTOMRIGHT" then x = pageW + x - w end
+            return { x = x, y = tonumber(pt[5]) or 0, w = w, h = tonumber(rawget(fs, "__h")) or 14 }
+        end
+        local function overlap(a, b)
+            return a.x < b.x + b.w - 1e-6 and b.x < a.x + a.w - 1e-6
+                and a.y < b.y + b.h - 1e-6 and b.y < a.y + a.h - 1e-6
+        end
+        for _, scale in ipairs({ 0.64, 0.7 }) do
+            local tag = ("[8 @%s]"):format(tostring(scale))
+            local ns = world(files, scale)
+            ns.db.purses = {
+                ["Amelia-Forever"] = { name = "Amelia", copper = 12345600, at = T0 - 14 * HOUR, src = "live" },
+                ["Nocturne-Forever"] = { name = "Nocturne", copper = 52500, at = T0 - 2 * DAY, src = "live" },
+            }
+            -- the toon you are on is `live` only when Gold.PurseRead took its reading
+            -- THIS session (Snapshot compares purseInfo): seeding a purse is not a read
+            ns.Gold.PurseRead(T0)
+            seed(ns, 1000000, 1200000, 3000000)
+            ns.Tabs.Show("gold")
+            local GG = ns.GoldGraph
+            local COL = GG.DET_COLS
+            -- the longest strings: a 1,234g 56s purse plus a +1g 88s credit
+            local model = GG.Model("7d", T0)
+            for _, r in ipairs(model.snapshot.rows) do
+                if r.name == "Amelia" then r.credit = 18800 end
+            end
+            GG.DrawDetails(model)
+            local det = detail()
+            local cells, tips = {}, {}
+            for _, kid in ipairs(rawget(det, "__children") or {}) do
+                if rawget(kid, "__kind") == "FontString" and rawget(kid, "__shown") ~= false then
+                    local t = kid:GetText()
+                    if type(t) == "string" and t ~= "" then
+                        local pt = rawget(kid, "__pt") or {}
+                        cells[#cells + 1] = { fs = kid, text = t, x = tonumber(pt[4]) or -1, y = tonumber(pt[5]) or -1 }
+                    end
+                end
+                if type(rawget(kid, "__tip")) == "string" then tips[#tips + 1] = { frame = kid, tip = rawget(kid, "__tip") } end
+            end
+            local colOf = { [COL.name.x] = "name", [COL.gold.x] = "gold", [COL.share.x] = "share", [COL.age.x] = "age" }
+            local rowCells, summary = {}, nil
+            for _, c in ipairs(cells) do
+                if c.y >= 15 and colOf[c.x] then
+                    c.col = colOf[c.x]; rowCells[#rowCells + 1] = c
+                elseif c.y < 15 then summary = c end
+            end
+            -- (1) every row's four columns fit their widths, measured on their own face
+            local function fitBad(list)
+                local bad = {}
+                for _, c in ipairs(list) do
+                    local ink = inkOfText(c.fs, c.text)
+                    if ink > COL[c.col].w + 1e-6 then
+                        bad[#bad + 1] = ("%s '%s' ink %.1f > %d"):format(c.col, strip(c.text), ink, COL[c.col].w)
+                    end
+                end
+                return bad
+            end
+            local bad = fitBad(rowCells)
+            check(tag .. " every row's four columns fit their widths (ink <= column), 3 rows x 4",
+                #bad == 0 and #rowCells == 12, ("%d cells :: %s"):format(#rowCells, table.concat(bad, " | ")))
+            local grid = COL.name.w == 180 and COL.gold.w == 140 and COL.share.w == 80 and COL.age.w == 60
+            for _, c in ipairs(rowCells) do
+                local want = c.col == "name" and "LEFT" or "RIGHT"
+                if rawget(c.fs, "__justifyH") ~= want or tonumber(rawget(c.fs, "__w")) ~= COL[c.col].w then grid = false end
+            end
+            check(tag .. " the grid is 180 / 140 / 80 / 60, right-aligned but the name", grid)
+            -- control: a 200-UI name string must be FLAGGED by the same rule
+            local nameCell
+            for _, c in ipairs(rowCells) do if c.col == "name" then nameCell = c break end end
+            local long, guard = "Q", 0
+            while inkOfText(nameCell.fs, long) < 200 and guard < 300 do long = long .. "Q"; guard = guard + 1 end
+            local flagged = fitBad({ { fs = nameCell.fs, text = long, col = "name" } })
+            check(tag .. " control: a 200-UI name string is flagged by the column rule (the check can fail)",
+                #flagged == 1 and inkOfText(nameCell.fs, long) >= 200, table.concat(flagged, ""))
+            -- (2) the gold column: the purse, then the credit as an accent suffix
+            local byText = {}
+            for _, c in ipairs(rowCells) do byText[strip(c.text)] = c end
+            local amelia = byText["1,234g 56s +1g 88s"]
+            check(tag .. " Amelia's gold is the purse + ' +1g 88s' as a tinted suffix, never the word mail",
+                amelia ~= nil and amelia.text:match("^1,234g 56s |c%x%x%x%x%x%x%x%x%+1g 88s|r$") ~= nil
+                and not strip(amelia.text):find("mail", 1, true), amelia and amelia.text or "missing")
+            check(tag .. " the ages are bare tokens: live / 14h / 2d",
+                byText["live"] and byText["14h"] and byText["2d"] and true or false)
+            -- (3) the summary line and the tooltips
+            local total = ns.Gold.Coin(12345600 + 18800 + 100000 + 52500)
+            check(tag .. " the summary is numbers only: total · 3 characters · N samples",
+                summary ~= nil and summary.text:match("^" .. total:gsub("%p", "%%%0") .. " · 3 characters · %d+ samples$") ~= nil,
+                summary and summary.text or "missing")
+            local want = {
+                ["Amelia — purse " .. ns.Gold.Coin(12345600) .. ", plus " .. ns.Gold.Coin(18800) .. " in the mail, read 14h ago"] = true,
+                ["Nocturne — purse " .. ns.Gold.Coin(52500) .. ", read 2d ago"] = true,
+                ["Brinwen — purse " .. ns.Gold.Coin(100000) .. ", read live"] = true,
+                ["Figures read from your own purses; one row per character, summed."] = true,
+            }
+            local got = {}
+            for _, t in ipairs(tips) do got[t.tip] = t end
+            local missing = {}
+            for sentence in pairs(want) do if not got[sentence] then missing[#missing + 1] = sentence end end
+            check(tag .. " the sentences the page lost are the rows' and the summary's tooltips, verbatim",
+                #missing == 0 and #tips == 4, ("%d tips; missing: %s"):format(#tips, table.concat(missing, " | ")))
+            local lines = {}
+            rawset(_G.GameTooltip, "SetOwner", function() end)
+            rawset(_G.GameTooltip, "AddLine", function(_, text) lines[#lines + 1] = text end)
+            rawset(_G.GameTooltip, "Show", function() end)
+            local firstTip = tips[1]
+            local sc = firstTip and rawget(firstTip.frame, "__scripts") or {}
+            if type(sc.OnEnter) == "function" then sc.OnEnter(firstTip.frame) end
+            check(tag .. " hovering a hit frame tells the GameTooltip that sentence",
+                firstTip ~= nil and lines[1] == firstTip.tip, tostring(lines[1]))
+            -- (4) the band is ONE line (a short projection; the real one stacks by rule)
+            local _, stats, proj = band()
+            proj:SetText("to 50g: target reached")
+            local plan = GG.Relayout(false)
+            check(tag .. " the band is ONE line: not stacked, FOOT_H = pad + one line + pad",
+                plan.stacked == false and near(GG.FOOT_H, 2 * GG.FOOT_PAD + hOf(stats))
+                and near(plan.footH, 2 * plan.pad + plan.rowA),
+                ("stacked=%s FOOT_H=%s pad=%s line=%s"):format(tostring(plan.stacked), tostring(GG.FOOT_H),
+                    tostring(GG.FOOT_PAD), tostring(hOf(stats))))
+            -- (5) the plot took the height back and the page did not grow
+            local old = OLD_PLOT_H[scale]
+            out(("[8] %s PLOT_H %s (0.28.2) -> %s ; FOOT_RESERVE %s, FOOT_H %s"):format(tag, tostring(old),
+                tostring(GG.PLOT_H), tostring(GG.FOOT_RESERVE), tostring(GG.FOOT_H)))
+            local sz = rawget(page(), "__size") or {}
+            check(tag .. " PLOT_H grew, and the page's total height is unchanged",
+                GG.PLOT_H > old and GG.PLOT_TOP + GG.PLOT_H + GG.PLOT_BOTTOM == GG.H
+                and GG.H == 497 and GG.W == 618 and sz[1] == 618 and sz[2] == 497,
+                ("%s -> %s, page %sx%s"):format(tostring(old), tostring(GG.PLOT_H), tostring(sz[1]), tostring(sz[2])))
+            -- (6) no two widgets overlap: the cells within the details block...
+            local pairsBad = {}
+            for i = 1, #rowCells do
+                for j = i + 1, #rowCells do
+                    local a = { x = rowCells[i].x, y = rowCells[i].y, w = COL[rowCells[i].col].w, h = 14 }
+                    local b = { x = rowCells[j].x, y = rowCells[j].y, w = COL[rowCells[j].col].w, h = 14 }
+                    if overlap(a, b) then pairsBad[#pairsBad + 1] = rowCells[i].col .. "/" .. rowCells[j].col end
+                end
+            end
+            check(tag .. " no two row cells' rects overlap", #pairsBad == 0, table.concat(pairsBad, " "))
+            -- (7) the dash legend: absent without a dash, present with one, and only then
+            check(tag .. " with no dash on the plot there is no legend", findText(page(), "no sample") == nil)
+            local realBucket = ns.Gold.Bucket
+            ns.Gold.Bucket = function(rows, n)
+                local o = realBucket(rows, n)
+                if o[2] then o[2] = { gap = true } end
+                return o
+            end
+            GG.Draw()
+            local legend, stats2, proj2 = band()
+            check(tag .. " with a dash on the plot the legend is the clause 'dash = no sample'",
+                legend ~= nil and legend:GetText() == "dash = no sample" and GG.GAP_NOTE == "dash = no sample",
+                legend and legend:GetText() or "absent")
+            local foot = {}
+            for _, fs in ipairs({ stats2, legend, proj2 }) do
+                if type(fs) == "table" then foot[#foot + 1] = rectOf(fs, GG.W) end
+            end
+            local footBad = {}
+            for i = 1, #foot do
+                for j = i + 1, #foot do if overlap(foot[i], foot[j]) then footBad[#footBad + 1] = i .. "/" .. j end end
+            end
+            check(tag .. " ...and the stats, the legend and the sentence never overlap",
+                #foot == 3 and #footBad == 0, ("%d rects, overlaps %s"):format(#foot, table.concat(footBad, " ")))
+            local banned = {}
+            walkAll(page(), function(k)
+                local s = rawget(k, "__kind") == "FontString" and rawget(k, "__text") or nil
+                if type(s) == "string" and (s:find("your own readings", 1, true) or s:lower():find("figures read", 1, true)
+                    or s:find("as of ", 1, true) or s:find(" ago", 1, true) or s:find("a dash marks", 1, true)) then
+                    banned[#banned + 1] = s
+                end
+            end)
+            check(tag .. " no visible string on the page carries the old prose", #banned == 0, table.concat(banned, " | "))
+            ns.Gold.Bucket = realBucket
+            GG.Draw()
+            check(tag .. " ...and the legend is gone again once the dash is", findText(page(), "no sample") == nil)
         end
 
         out(("\n%d passed, %d failure(s)"):format(passes, failures))

@@ -20,8 +20,8 @@
 -- ledger (ns.Gold.Snapshot reads it on each draw and refreshes the character
 -- you are on from GetMoney()); no other addon is consulted for gold, so a row
 -- can only ever show a reading Facteur actually took. A purse that is not the
--- toon you are on says its age (`as of 2d ago`) instead of pretending to be
--- live. QM-050: the characters ARE the account -- no account-bank row, no
+-- toon you are on says its age (a bare `2d`; the row's tooltip words it "read
+-- 2d ago") instead of pretending to be live. QM-050: the characters ARE the account -- no account-bank row, no
 -- account-bank figure, because Forever has none.
 --
 -- Same shape as UI/Vendor.lua and UI/DebugMenu.lua: its own event frame and NO
@@ -125,18 +125,22 @@ local PLOT_L, PLOT_R = 70, 12        -- room for the min / max labels on the lef
 local AXIS_GUTTER = 6
 local PLOT_TOP = 62                  -- from the window top
 -- QM-076: the foot band is MEASURED, never typed. `FOOT_H = 24` was a literal
--- that was never derived from the three strings the band holds -- the sample
--- stats, the projection sentence and the gap note -- so at the player's uiScale
--- 0.64 an 8 physical px OUTLINED line is 16.125 UI units and three rows do not
--- fit 24: the lowest descenders were cut by the window's bottom edge, which is
--- the report. The band is now pad + note block + gap + the stats / projection
--- rows + pad, built by GoldGraph.FootPlan from the strings' own boxes
+-- that was never derived from the strings the band holds, so at the player's
+-- uiScale 0.64 an 8 physical px OUTLINED line is 16.125 UI units and the rows
+-- did not fit 24: the lowest descenders were cut by the window's bottom edge.
+-- QM-114: the band is ONE line now -- the sample stats (`min  max  avg`, three
+-- numbers), the dash legend (`dash = no sample`, only when the draw put a dash
+-- on the plot) and the projection sentence, all on a single row -- and the two
+-- sentences of prose that made it a wall moved into tooltips. The band is
+-- pad + that row + pad (the projection takes a row of its own only when the
+-- three do not fit), built by GoldGraph.FootPlan from the strings' own boxes
 -- (Skin.TextBox owns the outline charge -- this file never re-states it) and
 -- re-built on UI_SCALE_CHANGED by GoldGraph.Relayout. FOOT_PAD / FOOT_GAP /
 -- FOOT_SEP are UI units; FOOT_PX is PHYSICAL pixels (the page's body size).
 local FOOT_PX = 8                     -- body: the foot is read at 8, not meta-7
 local FOOT_PAD, FOOT_GAP = 4, 4       -- air under/over the band, and between rows
 local FOOT_SEP = 16                   -- the min air between two strings on one row
+local LEGEND_GAP = 2 * FOOT_SEP          -- QM-114: stats -> the dash legend (a clause apart)
 local FOOT_DET_AIR = 6                -- band top -> the details block
 local FOOT_PLOT_AIR = 8               -- details block -> the plot
 -- The band's height and the block the plot/det are anchored on. Relayout owns
@@ -149,9 +153,19 @@ local FOOT_H, FOOT_RESERVE = 24, 24
 -- than a shorter one. QM-076: the footnote moved DOWN into the foot band (its
 -- 13-unit row could not hold a body-8 box either -- the same clip, one row up),
 -- so the block is rows + summary + air and the note rides with the band.
+-- QM-114: the rows are numbers only. One grid at every scale, in UI units, laid
+-- from the plot's right edge back: name (left) 180, gold + mail credit 140,
+-- share 80, age 60 (all right-aligned but the name), 6 units of air between.
 local DET_ROW_H, DET_MAX = 14, 6
 local DET_SUM_H = 13
-local DET_H = DET_MAX * DET_ROW_H + DET_SUM_H + 4      -- 101 (114 with the note row)
+local DET_H = DET_MAX * DET_ROW_H + DET_SUM_H + 4      -- 101
+local DET_COLS = {
+    swatch = { x = PAD },
+    name   = { x = PAD + 14, w = 180 },
+    gold   = { x = W - PLOT_R - 60 - 6 - 80 - 6 - 140, w = 140 },
+    share  = { x = W - PLOT_R - 60 - 6 - 80, w = 80 },
+    age    = { x = W - PLOT_R - 60, w = 60 },
+}
 local PLOT_W = W - PLOT_L - PLOT_R   -- 536
 -- QM-076: the plot's bottom comes off the band's RESERVE -- its worst case, the
 -- stats and the projection each on their own row -- and never off its ACTUAL
@@ -267,6 +281,7 @@ GoldGraph.AXIS_GUTTER = AXIS_GUTTER
 GoldGraph.PLOT_TOP = PLOT_TOP
 GoldGraph.PLOT_BOTTOM = PLOT_BOTTOM
 GoldGraph.DET_H = DET_H
+GoldGraph.DET_COLS = DET_COLS
 GoldGraph.MIN_BAR_H = MIN_BAR_H
 GoldGraph.SLOT_MIN, GoldGraph.SLOT_MAX = SLOT_MIN, SLOT_MAX
 -- QM-073: the row's unit story is part of the contract the suites pin: the pitch
@@ -602,14 +617,18 @@ function GoldGraph.TipText(bar)
     return line, more
 end
 
---- The footer: "min X · max Y · avg Z · N samples".
+--- The footer: "min X    max Y    avg Z" -- three numbers and a fixed gap (four
+--- spaces) between them. QM-114: no bullets and no trailing "N samples" (the
+--- summary line over the rows already counts them). One sample has no min / max
+--- / avg worth printing, so the band says the count and nothing else.
+GoldGraph.FOOT_STAT_GAP = "    "
 function GoldGraph.FooterText(stats)
     stats = stats or {}
     local n = tonumber(stats.count) or 0
-    local tail = ("%d sample%s"):format(n, n == 1 and "" or "s")
-    if n < 2 then return tail end    -- one sample has no min/max/avg worth printing
-    return ("min %s · max %s · avg %s · %s"):format(
-        ns.Gold.Coin(stats.min), ns.Gold.Coin(stats.max), ns.Gold.Coin(stats.avg), tail)
+    if n < 2 then return ("%d sample%s"):format(n, n == 1 and "" or "s") end
+    local gap = GoldGraph.FOOT_STAT_GAP
+    return ("min %s%smax %s%savg %s"):format(
+        ns.Gold.Coin(stats.min), gap, ns.Gold.Coin(stats.max), gap, ns.Gold.Coin(stats.avg))
 end
 
 -- --------------------------------------- QM-063: the projection line, in words
@@ -1396,8 +1415,8 @@ end
 --- The details section's rows: one per character in the purse ledger, richest
 --- first, with the share of the account and where that number came from:
 --- `live` for the character you are on (its purse was just read with
---- GetMoney()), `as of <age> ago` for every other reading (QM-067 -- a purse is
---- a reading, and the row says when it was taken). QM-050: nothing but
+--- GetMoney()), the bare age (`14h`) for every other reading (QM-067 -- a purse
+--- is a reading, and the row says when it was taken). QM-050: nothing but
 --- characters -- the account total is exactly the sum of these rows.
 --- QM-066: a row that owns an optimistic credit counts the credit as part of
 --- its number (`copper` stays the purse that was actually read; `credit` is the
@@ -1439,18 +1458,57 @@ function GoldGraph.DetailRows(model)
     return list, total
 end
 
---- The details summary line: "account 1,734g 56s · 30 samples · 7d · your own
---- readings". QM-067: the provenance is Facteur's own purse ledger, and it says
---- so -- the reader never has to guess whose numbers these are.
+--- The details summary line: "52g 9s · 3 characters · 50 samples". QM-114:
+--- numbers only -- the range is the highlighted chip and needs no word here, and
+--- the provenance (QM-067: Facteur's own purse ledger) moved into this line's
+--- tooltip (GoldGraph.NOTE) where a curious reader still finds it.
 --- QM-066: `total` is already the account total (the rows carry their own
---- credits), so nothing is added here and no "incl." suffix is needed -- the
---- credited row says so in its own provenance column.
+--- credits), so nothing is added here and no "incl." suffix is needed.
 function GoldGraph.SummaryText(model, total)
     model = model or {}
     local n = tonumber(type(model.stats) == "table" and model.stats.count) or 0
     local money = ns.Gold.Coin(tonumber(total) or 0)
-    return ("account %s · %d sample%s · %s · your own readings"):format(
-        money, n, n == 1 and "" or "s", tostring(model.range or "all"))
+    local chars = #(GoldGraph.DetailRows(model))
+    return ("%s · %d character%s · %d sample%s"):format(
+        money, chars, chars == 1 and "" or "s", n, n == 1 and "" or "s")
+end
+
+--- QM-114: the gold column's text -- the purse that was READ, then (only when
+--- the account believes mail arrived that the purse has not shown yet) the
+--- credit as a SUFFIX in the accent, one space away: `46g 42s +1g 88s`. It is
+--- never a column of its own and never the word "mail" (the row's tooltip says
+--- it). The colour is an inline escape on the one string, so the column stays
+--- one right-aligned number.
+function GoldGraph.GoldText(row)
+    row = type(row) == "table" and row or {}
+    local text = ns.Gold.Coin(tonumber(row.copper) or 0)
+    local credit = math.max(0, math.floor(tonumber(row.credit) or 0))
+    if credit > 0 then
+        local a = LiveAccent()
+        local function hex(v)
+            v = math.floor((tonumber(v) or 0) * 255 + 0.5)
+            return math.max(0, math.min(255, v))
+        end
+        text = text .. (" |cff%02x%02x%02x+%s|r"):format(
+            hex(a[1]), hex(a[2]), hex(a[3]), ns.Gold.Coin(credit))
+    end
+    return text
+end
+
+--- QM-114: the sentence the row's columns lost, for its tooltip:
+--- "Amelia — purse 46g 42s, plus 1g 88s in the mail, read 14h ago" (and
+--- "read live" for the character you are on).
+function GoldGraph.RowTip(row, now)
+    row = type(row) == "table" and row or {}
+    local text = ("%s — purse %s"):format(tostring(row.name or "?"), ns.Gold.Coin(tonumber(row.copper) or 0))
+    local credit = math.max(0, math.floor(tonumber(row.credit) or 0))
+    if credit > 0 then
+        text = text .. (", plus %s in the mail"):format(ns.Gold.Coin(credit))
+    end
+    if row.live then return text .. ", read live" end
+    local at = tonumber(row.at)
+    if not at then return text .. ", read at an unknown time" end
+    return text .. (", read %s ago"):format(GoldGraph.AgeText(at, now))
 end
 
 --- QM-067: how old one purse reading is, in the shortest honest form: "3d",
@@ -1471,30 +1529,33 @@ function GoldGraph.Age(seconds)
     return ("%dd"):format(math.floor(seconds / 86400))
 end
 
---- QM-067: "as of 3d ago" for a purse that is not the character you are on.
---- The toon being played never asks for this (its purse was read on the draw,
---- so it is `live`), and a reading with no timestamp says so rather than
+--- QM-067: how old a purse that is not the character you are on is. QM-114:
+--- the BARE token the age column prints -- "14h", "12m", "2d" -- with no "as of"
+--- and no "ago" (the column is the age; the row's tooltip words it). The toon
+--- being played never asks for this (its purse was read on the draw, so the
+--- row prints `live`), and a reading with no timestamp prints "?" rather than
 --- guessing an age.
 function GoldGraph.AgeText(at, now)
-    if type(ns.Gold) == "table" and type(ns.Gold.AgeText) == "function" then
-        return ns.Gold.AgeText(at, now)
-    end
     at = tonumber(at)
-    if not at then return "age unknown" end
+    if not at then return "?" end
     now = tonumber(now) or ((type(time) == "function") and time() or 0)
-    local age = GoldGraph.Age(now - at)
-    return "as of " .. tostring(age or "?") .. " ago"
+    return tostring(GoldGraph.Age(now - at) or "?")
 end
 
--- QM-067: the footnote says what is now true. Every number is a purse reading
--- Facteur took itself; the age column on each row says when. QM-050: the
--- account is the characters, so the footnote names characters and nothing else.
-GoldGraph.NOTE = "figures read from your own purses; one row per character, summed."
--- QM-043: the legend has to say what the baseline tick means, or the reader
--- reads a gap as broken spacing all over again. One short clause, same .41
--- step, same 13px note row -- the footnote never grows.
-GoldGraph.GAP_NOTE = "· a dash marks a period with no sample."
-GoldGraph.FULL_NOTE = GoldGraph.NOTE .. " " .. GoldGraph.GAP_NOTE
+-- QM-067 / QM-114: the provenance the summary line used to print, now the
+-- summary's TOOLTIP, verbatim. Every number is a purse reading Facteur took
+-- itself; the age on each row says when. QM-050: the account is the characters.
+GoldGraph.NOTE = "Figures read from your own purses; one row per character, summed."
+-- QM-043 / QM-114: the legend has to say what the baseline tick means, or the
+-- reader reads a gap as broken spacing all over again. One short muted clause
+-- in the foot band, and it exists ONLY while the draw has put at least one dash
+-- on the plot (Paint decides; no dashes, no legend, no empty gap).
+GoldGraph.GAP_NOTE = "dash = no sample"
+-- The page's footnote sentence is NOTE now (it moved into the summary's tooltip),
+-- so `FULL_NOTE` -- the name goldgraph [15] pins ("the footnote speaks about
+-- characters, not an account bank") -- is that same sentence. The legend is a
+-- separate string (GAP_NOTE) and is no longer concatenated into it.
+GoldGraph.FULL_NOTE = GoldGraph.NOTE
 GoldGraph.WINDOW_TITLE = "by character"
 GoldGraph.DET_MAX = DET_MAX
 -- QM-067: an empty ledger is not an error and not a missing addon -- it is the
@@ -1739,6 +1800,20 @@ local function TipHide()
     for _, tex in pairs(pool) do tex:Hide() end
 end
 
+--- QM-114: the one-sentence tooltip the details block's hit frames wear (a row's
+--- "Amelia — purse ..." line, the summary's provenance line). The frame carries
+--- its sentence as `__tip` (DrawDetails writes it on every draw); no sentence,
+--- no tooltip. A GoldGraph field, not a chunk local: this file is close to the
+--- chunk's local ceiling.
+function GoldGraph.TextTip(self)
+    local text = type(self) == "table" and self.__tip or nil
+    if type(text) ~= "string" or text == "" then return end
+    TipHide()
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine(text, 1, 1, 1, true)
+    GameTooltip:Show()
+end
+
 --- QM-044: the colour chip beside tooltip line `i`. A real texture on the
 --- GameTooltip frame -- the tooltip hides its children with itself, so a chip
 --- cannot outlive the tip -- anchored LEFT of that line's own FontString, so a
@@ -1895,7 +1970,8 @@ local function SegAt(b, k)
 end
 
 --- QM-039: the details section -- one row per character (swatch · name · gold ·
---- share of the account · provenance), then the summary line and the footnote.
+--- share of the account · age), then the summary line. QM-114: numbers only; the
+--- sentences are tooltips (GoldGraph.TextTip on each row's and the summary's hit frame).
 --- Reads the SAME model the bars do, so the swatch and the band are one colour.
 --- QM-067: with no readings at all (an empty purse ledger) the section draws NO
 --- numbers at all -- the page's own message is the whole state.
@@ -1904,19 +1980,24 @@ local function DrawDetails(model)
     if not det then return end
     if model.off then
         S.detSummary:Hide()
-        S.detNote:Hide()
+        S.detSummaryHit.__tip = nil
+        S.detSummaryHit:Hide()
         for i = 1, DET_MAX do
             local r = S.detRows[i]
             if not r then break end
             r.swatch:Hide()
             r.name:Hide() ; r.gold:Hide() ; r.share:Hide() ; r.seen:Hide()
+            r.hit.__tip = nil
+            r.hit:Hide()
         end
         return
     end
     local rows, total = GoldGraph.DetailRows(model)
     S.detSummary:SetText(GoldGraph.SummaryText(model, total))
     S.detSummary:Show()
-    S.detNote:Show()
+    -- QM-114: the provenance sentence lives in the summary's tooltip.
+    S.detSummaryHit.__tip = GoldGraph.NOTE
+    S.detSummaryHit:Show()
     local shown, overflow = #rows, 0
     if shown > DET_MAX then
         -- the last row becomes "+N more toon(s)": the section never grows
@@ -1934,7 +2015,11 @@ local function DrawDetails(model)
             r.swatch:Show()
             r.name:SetText(row.name)
             r.name:Show()
-            r.gold:SetText(ns.Gold.Coin(row.value or row.copper))
+            -- QM-114: the purse that was read, plus the mail the account
+            -- believes arrived but the purse has not shown yet as an accent
+            -- SUFFIX (`46g 42s +1g 88s`) -- the same number the row summed
+            -- into the account total, never a column of its own.
+            r.gold:SetText(GoldGraph.GoldText(row))
             r.gold:Show()
             r.share:SetText(("%.1f%%"):format(row.share))
             r.share:Show()
@@ -1942,20 +2027,19 @@ local function DrawDetails(model)
             -- read on THIS draw. Everyone else shows the age of their last
             -- reading: a purse is a reading, and QM-046's "never an age" rule
             -- existed only because the source had no timestamp to show.
-            -- QM-066: a row that owns an optimistic credit says so here, in the
-            -- same 150px column -- the row's number includes mail that has been
-            -- credited but not read back.
+            -- QM-114: a BARE token (`14h`); `live` stays a word because a blank
+            -- there reads as a missing value.
             local from
             if row.live then
                 from = "live"
             else
                 from = GoldGraph.AgeText(row.at, model.now)
             end
-            if (tonumber(row.credit) or 0) > 0 then
-                from = from .. " +" .. ns.Gold.Coin(row.credit) .. " mail"
-            end
             r.seen:SetText(from)
             r.seen:Show()
+            -- ...and the sentence the columns lost rides on the row's tooltip.
+            r.hit.__tip = GoldGraph.RowTip(row, model.now)
+            r.hit:Show()
         elseif overflow > 0 and i == shown + 1 then
             r.swatch:Hide()
             r.name:SetText(("+%d more toon%s"):format(overflow, overflow == 1 and "" or "s"))
@@ -1963,9 +2047,13 @@ local function DrawDetails(model)
             r.gold:SetText("") ; r.gold:Show()
             r.share:SetText("") ; r.share:Show()
             r.seen:SetText("") ; r.seen:Show()
+            r.hit.__tip = nil
+            r.hit:Hide()
         else
             r.swatch:Hide()
             r.name:Hide() ; r.gold:Hide() ; r.share:Hide() ; r.seen:Hide()
+            r.hit.__tip = nil
+            r.hit:Hide()
         end
     end
 end
@@ -2290,10 +2378,28 @@ local function Paint(model)
     -- keeps out.
     S.current:SetText(model.off and "-" or ns.Gold.Coin(model.total or 0))
     S.footer:SetText(model.off and GoldGraph.NO_SOURCE_FOOTER or GoldGraph.FooterText(model.stats))
-    -- QM-076: both band sentences are written now, so the plan is measured
-    -- against what they SAY: a projection long enough to collide with the stats
-    -- takes a row of its own, and the note above them moves up with it. The plot
-    -- does not (it is anchored on the band's reserve) -- acceptance 6.
+    -- QM-114: the dash legend exists ONLY when this draw puts at least one dash
+    -- (a bucket with no sample) on the plot. An empty / no-source model returns
+    -- below before any bar is drawn, so it has none by construction. The legend
+    -- is decided HERE, before the plan, so the band measures what it will show.
+    local dashes = 0
+    if not model.off and not model.empty then
+        for i = 1, n do
+            if not GoldGraph.HasSample(bars[i]) then dashes = dashes + 1 end
+        end
+    end
+    S.gapCount = dashes          -- NOT S.dashes: that is the target rule's texture pool
+    if dashes > 0 then
+        S.legend:SetText(GoldGraph.GAP_NOTE)
+        S.legend:Show()
+    else
+        S.legend:SetText("")
+        S.legend:Hide()
+    end
+    -- QM-076: every band string is written now, so the plan is measured against
+    -- what they SAY: a projection long enough to collide with the stats (and the
+    -- legend) takes a row of its own. The plot does not move (it is anchored on
+    -- the band's reserve) -- acceptance 6.
     GoldGraph.Relayout(false)
 
     for _, key in ipairs(ns.Gold.RANGE_ORDER) do
@@ -2692,21 +2798,23 @@ local function FootScale()
     return GoldGraph.UIScale()
 end
 
---- QM-076: the band's plan, in UI units, from the three strings' own measured
---- boxes and widths:
+--- QM-076: the band's plan, in UI units, from the strings' own measured boxes
+--- and widths. QM-114: ONE line --
 ---
----   note block (its own row, top)          <- it WRAPS: count the lines
----   stats (row 1, left)  | projection      <- one row when they fit, else two
----   FOOT_PAD under the lowest row
+---   stats (left)   legend (after a clause-wide gap)        projection (right)
+---   FOOT_PAD under it
 ---
---- The projection shares the stats' row only when `statsW + projW + FOOT_SEP` fits
---- the band's row budget (the plot's width: the foot is the chart's footnote, so
---- it is never wider than the thing it annotates). When it does not, it takes a
---- row of its own and FOOT_H grows by its box plus the gap -- never an overlap,
---- never a truncated sentence. `reserve` is the same sum with BOTH rows always:
---- that is what the plot and the details block are anchored on, so a sentence
---- that grows a word cannot move the chart (acceptance 6).
-function GoldGraph.FootPlan(noteFS, statsFS, projFS, rowW, scale)
+--- The legend (`dash = no sample`) is in the plan only while it is shown. The
+--- projection shares the row only when `statsW + [LEGEND_GAP + legendW] + FOOT_SEP
+--- + projW` fits the band's row budget (the plot's width: the foot is the chart's
+--- footnote, so it is never wider than the thing it annotates). When it does not
+--- it takes a row of its own and FOOT_H grows by its box plus the gap -- never an
+--- overlap, never a wrapped sentence. `reserve` is the same sum with BOTH rows
+--- always: that is what the plot and the details block are anchored on, so a
+--- sentence that grows a word (or the legend appearing) cannot move the chart
+--- (acceptance 6).
+--- The first argument is the LEGEND string (it was the footnote until QM-114).
+function GoldGraph.FootPlan(legendFS, statsFS, projFS, rowW, scale)
     scale = tonumber(scale) or 1
     if scale ~= scale or scale <= 0 then scale = 1 end
     local budget = tonumber(rowW) or PLOT_W
@@ -2738,20 +2846,35 @@ function GoldGraph.FootPlan(noteFS, statsFS, projFS, rowW, scale)
         local lines = WrapLines(probe, textOf(fs), wrapW)
         return box + (lines - 1) * FootLine(scale)
     end
-    local noteBox, statsBox, projBox = blockOf(noteFS), blockOf(statsFS), blockOf(projFS)
+    local legendShown = visible(legendFS) and textOf(legendFS) ~= ""
+    local legendBox, statsBox, projBox = blockOf(legendFS), blockOf(statsFS), blockOf(projFS)
     local statsW = widthOf(statsFS)
+    local legendW = legendShown and widthOf(legendFS) or 0
     local projW = visible(projFS) and widthOf(projFS) or 0
-    local stacked = (statsW + projW + FOOT_SEP) > budget
-    local rowA = statsBox
+    -- the widths the strings are SET to (ink + 2 units of slack, never past the
+    -- page): the rects the suites read, so two strings' rects never overlap.
+    local function setW(w) return math.min(wrapW, math.ceil(w) + 2) end
+    local statsSet = statsW > 0 and setW(statsW) or 0
+    local legendSet = legendW > 0 and setW(legendW) or 0
+    local projSet = projW > 0 and setW(projW) or 0
+    local need = statsSet
+    if legendSet > 0 then need = need + LEGEND_GAP + legendSet end
+    if projSet > 0 then need = need + FOOT_SEP + projSet end
+    local stacked = projSet > 0 and need > budget
+    -- row 1 holds the stats and (when shown) the legend: the legend is the same
+    -- box as the stats, so it never makes the row taller than the stats alone.
+    local rowOne = statsBox
+    if legendShown and legendBox > rowOne then rowOne = legendBox end
+    local rowA = rowOne
     if projBox > rowA then rowA = projBox end
     local statsY, projY = FOOT_PAD, FOOT_PAD
-    local noteY = FOOT_PAD + rowA + FOOT_GAP
+    local footH = FOOT_PAD + rowA + FOOT_PAD
     if stacked then
-        projY = FOOT_PAD + statsBox + FOOT_GAP
-        noteY = projY + projBox + FOOT_GAP
+        projY = FOOT_PAD + rowOne + FOOT_GAP
+        footH = projY + projBox + FOOT_PAD
     end
-    local footH = noteY + noteBox + FOOT_PAD
-    local reserve = FOOT_PAD + statsBox + FOOT_GAP + projBox + FOOT_GAP + noteBox + FOOT_PAD
+    local legendX = PAD + statsSet + LEGEND_GAP       -- from the page's left edge
+    local reserve = FOOT_PAD + statsBox + FOOT_GAP + projBox + FOOT_PAD
     -- never overlap beats never move: a block that outgrows the reserve (a
     -- sentence wider than the whole page, wrapped to a third line) pushes the
     -- details block up instead of printing over it. Only that can do it.
@@ -2763,11 +2886,13 @@ function GoldGraph.FootPlan(noteFS, statsFS, projFS, rowW, scale)
         pcall(probe.SetText, probe, "")
     end
     return {
-        noteBox = noteBox, statsBox = statsBox, projBox = projBox, rowA = rowA,
-        statsY = statsY, projY = projY, noteY = noteY,
-        footH = footH, reserve = reserve, stacked = stacked,
-        statsW = statsW, projW = projW, rowW = budget, wrapW = wrapW, scale = scale,
-        pad = FOOT_PAD, gap = FOOT_GAP, sep = FOOT_SEP,
+        legendBox = legendBox, statsBox = statsBox, projBox = projBox, rowA = rowA,
+        statsY = statsY, legendY = statsY, projY = projY, legendX = legendX,
+        footH = footH, reserve = reserve, stacked = stacked, legendShown = legendShown,
+        statsW = statsW, legendW = legendW, projW = projW,
+        statsSet = statsSet, legendSet = legendSet, projSet = projSet,
+        rowW = budget, wrapW = wrapW, scale = scale,
+        pad = FOOT_PAD, gap = FOOT_GAP, sep = FOOT_SEP, legendGap = LEGEND_GAP,
     }
 end
 
@@ -2784,28 +2909,29 @@ function GoldGraph.Relayout(restate)
         if type(skin.Scale) == "function" then pcall(skin.Scale, true) end
         if type(skin.RefreshSizes) == "function" then pcall(skin.RefreshSizes) end
     end
-    local plan = GoldGraph.FootPlan(S.detNote, S.footer, S.projFS, PLOT_W, FootScale())
+    local plan = GoldGraph.FootPlan(S.legend, S.footer, S.projFS, PLOT_W, FootScale())
     FOOT_H, FOOT_RESERVE = plan.footH, plan.reserve
     local ink, ratio, step = GoldGraph.FootInk(C.bg)
     GoldGraph.FOOT_INK, GoldGraph.FOOT_RATIO, GoldGraph.FOOT_INK_STEP = ink, ratio, step
     GoldGraph.FOOT_GROUND = C.bg
-    -- one ink for the band (QM-070's rule): the note, the stats and the sentence
-    -- are the same kind of footnote and have to read as one block.
+    -- one ink for the band (QM-070's rule): the stats, the legend and the
+    -- sentence are the same kind of footnote and have to read as one block.
+    -- QM-114: each string is SET to its own measured width (a string as wide as
+    -- the page would overlap its neighbours' rects on one row): the stats from the
+    -- left edge, the legend one clause (LEGEND_GAP) after them, the projection
+    -- against the right edge.
     local rows = {
-        { S.detNote, plan.noteY, plan.noteBox },
-        { S.footer, plan.statsY, plan.statsBox },
-        { S.projFS, plan.projY, plan.projBox, true },
+        { S.footer, plan.statsY, plan.statsBox, plan.statsSet, "BOTTOMLEFT", PAD },
+        { S.legend, plan.legendY, plan.legendBox, plan.legendSet, "BOTTOMLEFT", plan.legendX },
+        { S.projFS, plan.projY, plan.projBox, plan.projSet, "BOTTOMRIGHT", -PAD },
     }
     for i = 1, #rows do
         local fs = rows[i][1]
         if type(fs) == "table" then
             fs:SetHeight(rows[i][3])
+            if rows[i][4] > 0 then fs:SetWidth(rows[i][4]) end
             fs:ClearAllPoints()
-            if rows[i][4] then
-                fs:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -PAD, rows[i][2])
-            else
-                fs:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", PAD, rows[i][2])
-            end
+            fs:SetPoint(rows[i][5], f, rows[i][5], rows[i][6], rows[i][2])
             Tint(fs, ink)
         end
     end
@@ -3078,14 +3204,15 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     S.emptyFS:SetWordWrap(true)
     Tint(S.emptyFS, C.textMuted)
 
-    -- QM-076: the foot band. Three strings, ONE face, ONE flag, ONE ink (see
-    -- FootString / GoldGraph.FootInk), measured and placed by Relayout():
-    --   row 1 (bottom)  the sample stats, left                 <- S.footer
-    --   row 1 or 2      the projection sentence, right         <- S.projFS
-    --   top             the gap note (the detail column's footnote, moved here
-    --                   because its old 13-unit row could not hold an 8 px box)
-    -- S.footer is created FIRST on purpose: the first "N samples" string a reader
-    -- (or a suite) walks into stays the sample stats.
+    -- QM-076/QM-114: the foot band. Three strings, ONE face, ONE flag, ONE ink
+    -- (see FootString / GoldGraph.FootInk), measured and placed by Relayout() on
+    -- ONE line:
+    --   left            the sample stats (min / max / avg)      <- S.footer
+    --   after the stats the dash legend, only with a dash       <- S.legend
+    --   right           the projection sentence                 <- S.projFS
+    -- (the projection takes a second row only when the three do not fit).
+    -- S.footer is created FIRST on purpose: the first stats string a reader (or
+    -- a suite) walks into stays the sample stats.
     S.footer = FootString(f)
     S.footer:SetJustifyH("LEFT")
     S.footer:SetText("")            -- nothing to say until the first draw
@@ -3098,11 +3225,12 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     S.projFS:SetJustifyH("RIGHT")
     S.projFS:Hide()
 
-    -- QM-039: the gap note -- the detail column's footnote, now the band's top
-    -- row (QM-076). QM-043: the gap clause rides here.
-    S.detNote = FootString(f)
-    S.detNote:SetJustifyH("LEFT")
-    S.detNote:SetText(GoldGraph.FULL_NOTE)
+    -- QM-043/QM-114: the dash legend. Hidden and empty until a draw puts a dash
+    -- on the plot (Paint owns that decision).
+    S.legend = FootString(f)
+    S.legend:SetJustifyH("LEFT")
+    S.legend:SetText("")
+    S.legend:Hide()
 
     -- QM-039: the details section, between the plot and the footer band.
     -- swatch · name · gold · share of the account · last seen, one row per
@@ -3123,33 +3251,49 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     S.detSummary:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD, 2)
     S.detSummary:SetJustifyH("LEFT")
     Tint(S.detSummary, C.textDim)
+    -- QM-114: the summary's hover target (its tooltip is the provenance
+    -- sentence). A frame, not a FontString: a string has no mouse.
+    S.detSummaryHit = CreateFrame("Frame", nil, det)
+    S.detSummaryHit:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD, 2)
+    S.detSummaryHit:SetSize(300, DET_SUM_H)
+    S.detSummaryHit:EnableMouse(true)
+    S.detSummaryHit:SetScript("OnEnter", GoldGraph.TextTip)
+    S.detSummaryHit:SetScript("OnLeave", function() GameTooltip:Hide() end)
     S.detRows = {}
     for i = 1, DET_MAX do
         local y = 2 + DET_SUM_H + (DET_MAX - i) * DET_ROW_H
         local row = {}
         row.swatch = Solid(det, "ARTWORK", 1, C.text)
         row.swatch:SetSize(8, 8)
-        row.swatch:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD, y + 2)
+        row.swatch:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", DET_COLS.swatch.x, y + 2)
         row.name = FS(det, "GameFontNormalSmall", "body")
-        row.name:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD + 14, y)
-        row.name:SetWidth(180)
+        row.name:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", DET_COLS.name.x, y)
+        row.name:SetWidth(DET_COLS.name.w)
         row.name:SetJustifyH("LEFT")
         Tint(row.name, C.text)
         row.gold = FS(det, "GameFontNormalSmall", "body")
-        row.gold:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", 220, y)
-        row.gold:SetWidth(140)
+        row.gold:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", DET_COLS.gold.x, y)
+        row.gold:SetWidth(DET_COLS.gold.w)
         row.gold:SetJustifyH("RIGHT")
         Tint(row.gold, C.textDim)
         row.share = FS(det, "GameFontNormalSmall", "meta")
-        row.share:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", 366, y)
-        row.share:SetWidth(80)
+        row.share:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", DET_COLS.share.x, y)
+        row.share:SetWidth(DET_COLS.share.w)
         row.share:SetJustifyH("RIGHT")
         Tint(row.share, C.textMuted)
         row.seen = FS(det, "GameFontNormalSmall", "meta")
-        row.seen:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", 452, y)
-        row.seen:SetWidth(150)
-        row.seen:SetJustifyH("LEFT")
+        row.seen:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", DET_COLS.age.x, y)
+        row.seen:SetWidth(DET_COLS.age.w)
+        row.seen:SetJustifyH("RIGHT")
         Tint(row.seen, C.textMuted)
+        -- QM-114: the row's hover target, the whole row's width; its tooltip is
+        -- the sentence the columns lost (written by DrawDetails as `__tip`).
+        row.hit = CreateFrame("Frame", nil, det)
+        row.hit:SetPoint("BOTTOMLEFT", det, "BOTTOMLEFT", PAD, y)
+        row.hit:SetSize(W - 2 * PAD, DET_ROW_H)
+        row.hit:EnableMouse(true)
+        row.hit:SetScript("OnEnter", GoldGraph.TextTip)
+        row.hit:SetScript("OnLeave", function() GameTooltip:Hide() end)
         S.detRows[i] = row
     end
 

@@ -497,16 +497,33 @@ local function run(files)
         clock = T0 + HOUR + 60
         ns.Settings:Open()
         ns.Tabs.Select("gold")
-        -- QM-067: the account line names where the numbers come from now.
-        local _, accountLine = findText(_G.FacteurGoldDetail, "account ")
-        check("[3] the account line is the account total, with no 'incl.' suffix",
-            accountLine == "account 21g 77s · 2 samples · 7d · your own readings",
+        -- QM-114 re-pin: the account line is numbers only (total · characters ·
+        -- samples); the provenance sentence moved into its tooltip.
+        local _, accountLine = findText(_G.FacteurGoldDetail, "· 2 samples")
+        check("[3] the account line is the account total, with no 'incl.' suffix and no prose",
+            accountLine == ("21g 77s · %d characters · 2 samples"):format(#rows),
             tostring(accountLine))
         local _, band = textIs(win(), "21g 77s")
         check("[3] ...and the title band agrees with it", band == "21g 77s", tostring(band))
-        local _, provenance = findText(_G.FacteurGoldDetail, "mail")
-        check("[3] ...and Amelia's row says where the extra came from",
-            provenance ~= nil and has(provenance, "+14g 50s mail"), tostring(provenance))
+        -- QM-114 re-pin: the credit is a SUFFIX on Amelia's gold number -- the
+        -- purse that was read, one space, then `+14g 50s` -- never a column of its
+        -- own and never the word "mail" (the tooltip says that).
+        local _, provenance = findText(_G.FacteurGoldDetail, "+14g 50s")
+        check("[3] ...and Amelia's row carries the credit as a suffix on her gold: '38s 1c +14g 50s'",
+            provenance ~= nil
+            and provenance:match("^38s 1c |c%x%x%x%x%x%x%x%x%+14g 50s|r$") ~= nil
+            and not has(provenance, "mail"), tostring(provenance))
+        check("[3] ...and no string on the details block says 'mail'",
+            findText(_G.FacteurGoldDetail, "mail") == nil)
+        local ameliaTip
+        for _, kid in ipairs(rawget(_G.FacteurGoldDetail, "__children") or {}) do
+            local tip = rawget(kid, "__tip")
+            if type(tip) == "string" and tip:find("^Amelia") then ameliaTip = tip end
+        end
+        check("[3] ...and her row's tooltip carries the sentence: purse, the mail, the age",
+            ameliaTip ~= nil
+            and ameliaTip:match("^Amelia — purse 38s 1c, plus 14g 50s in the mail, read %S+ ago$") ~= nil,
+            tostring(ameliaTip))
 
         -- the race this card exists for: PLAYER_MONEY samples the purse BEFORE the
         -- send event is seen, so the row is written with the drop and no credit.
@@ -694,7 +711,8 @@ local function run(files)
         check("[7] the carried hours are still carried, not marked on the bar",
             carried >= 1, carried)
         check("[7] nothing in the page mentions transit or a cap",
-            GG.FULL_NOTE ~= nil and not has(GG.FULL_NOTE, "transit")
+            GG.NOTE ~= nil and GG.GAP_NOTE ~= nil
+            and not has(GG.NOTE, "transit") and not has(GG.GAP_NOTE, "transit")
             and not has(tostring((_G.FacteurGoldDetail or {}).__last or ""), "transit"))
     end
 

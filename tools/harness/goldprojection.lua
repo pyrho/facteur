@@ -1683,9 +1683,20 @@ do
         and not near(line.x1, GG.PLOT_W - 10, 1e-9),
         line and (tostring(line.x0) .. " -> " .. tostring(line.x1))
             .. " edge=" .. tostring(line and line.edge))
-    check("[28] ...ending on the target's own y (251.375), unclipped",
-        line ~= nil and near(line.y1, 251.375, 1e-6) and line.clipped == false,
-        line and tostring(line.y1))
+    -- QM-114 re-pin: 251.375 was this fixture's target y at the OLD plot height
+    -- (target at 0.9375 of the span: 2 + 0.9375 * (PLOT_H - 2)). The plot now
+    -- gives the foot band's footnote row back, so the number moves with PLOT_H --
+    -- the RULE did not: the segment ends on the very y the target rule is drawn at
+    -- (GoldGraph.TargetY, the one resolver DrawTarget uses) and on the hand
+    -- formula, both read at the live PLOT_H.
+    local targetY = GG.TargetY(140000, floor, ceiling, GG.PLOT_H, GG.MIN_BAR_H, false)
+    local handTargetY = GG.MIN_BAR_H + (140000 - floor) / (ceiling - floor) * (GG.PLOT_H - GG.MIN_BAR_H)
+    check("[28] ...ending on the target's own y (the target rule's y at the live PLOT_H), unclipped",
+        line ~= nil and tonumber(targetY) ~= nil and near(line.y1, targetY, 1e-6)
+        and near(line.y1, handTargetY, 1e-6)
+        and near(line.y1, 2 + 0.9375 * (GG.PLOT_H - 2), 1e-6) and line.clipped == false,
+        line and ("y1 " .. tostring(line.y1) .. " target " .. tostring(targetY)
+            .. " hand " .. tostring(handTargetY) .. " PLOT_H " .. tostring(GG.PLOT_H)))
     check("[28] ...with the FIT's slope, 1 device px of tolerance over the whole segment",
         line ~= nil and wantSlope > 0 and (function()
             local got = (line.y1 - line.y0) / (line.x1 - line.x0)
