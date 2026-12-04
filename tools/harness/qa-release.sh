@@ -71,6 +71,11 @@ fi
 say ""
 
 # --- 2. the gate ------------------------------------------------------------
+# QM-118 lesson: a sweep reads QM_SRC/QM_HARNESS, so a release check must point
+# them at the tree it is checking -- otherwise the gate reads one tree and the
+# sweep another, and the verdict is about neither.
+export QM_SRC="$SRC"
+export QM_HARNESS="$(cygpath -m "$HERE")"
 say "## gate (every suite, whole tree)"
 if ! bash tools/harness/countall.sh "$SRC" "$PREFIX.gate.txt" > "$PREFIX.gate.log" 2>&1; then
     GATE_RC=$?
