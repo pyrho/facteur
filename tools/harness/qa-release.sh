@@ -1,0 +1,119 @@
+#!/bin/bash
+# qa-release.sh -- the release gate. One command, one verdict, no prose.
+#
+#   bash tools/harness/qa-release.sh [--src DIR] [--out PREFIX] [--no-sweep]
+#
+# Runs, in order, and records every number:
+#   1. tools/harness/ensure-tooling.sh --check   (deps outside the repo; exit 2 = missing)
+#   2. tools/harness/countall.sh                 (every suite, whole tree)
+#   3. tools/harness/compile51.sh                (real Lua 5.1 compiler)
+#   4. tools/harness/toccheck.sh                 (toc <-> disk <-> version pair)
+#   5. tools/harness/mutations.sh                (every mutant must be caught)
+#
+# Writes <PREFIX>.md with the numbers and ONE last line: `VERDICT: GO` or
+# `VERDICT: NO-GO <reason>`. Exits 0 only on GO. The point is that no agent --
+# and no human -- gets to call a release on vibes: a green verdict is a file with
+# every number in it, and anything missing is a NO-GO, never a maybe.
+set -u
+
+SRC=""
+PREFIX=""
+SWEEP=1
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --src) SRC="${2:?--src needs a dir}"; shift 2 ;;
+        --out) PREFIX="${2:?--out needs a prefix}"; shift 2 ;;
+        --no-sweep) SWEEP=0; shift ;;
+        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        *) echo "FAIL unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+cd "$REPO" || exit 2
+[ -n "$SRC" ] || SRC="$(cygpath -m "$REPO/src/Facteur")"
+mkdir -p scratch
+[ -n "$PREFIX" ] || PREFIX="scratch/qa-$(date +%H%M%S)"
+REPORT="$PREFIX.md"
+: > "$REPORT"
+
+say() { printf '%s\n' "$*" | tee -a "$REPORT"; }
+verdict() { say ""; say "$*"; exit 0; }
+nogo() { say ""; say "VERDICT: NO-GO $*"; echo "NO-GO $*" >&2; exit 1; }
+
+HEAD_SHORT="$(git rev-parse --short HEAD)"
+say "# QA release check"
+say ""
+say "- head: $HEAD_SHORT $(git log -1 --format=%s | cut -c1-70)"
+say "- src:  $SRC"
+say "- when: $(date '+%Y-%m-%d %H:%M:%S')"
+say ""
+
+# --- 0. one writer ----------------------------------------------------------
+DIRTY="$(git status --porcelain | grep -v -E '^\?\? (scratch/|notes/thinking/)' || true)"
+if [ -n "$DIRTY" ]; then
+    say "## working tree"
+    say '```'
+    say "$DIRTY"
+    say '```'
+    nogo "the tree is dirty -- a gate on uncommitted work is not a release check"
+fi
+
+# --- 1. tooling -------------------------------------------------------------
+say "## tooling"
+if bash tools/harness/ensure-tooling.sh --check > "$PREFIX.tooling.txt" 2>&1; then
+    say "- ensure-tooling: ok"
+else
+    sed 's/^/    /' "$PREFIX.tooling.txt" | tee -a "$REPORT"
+    nogo "the gate's own dependencies are missing (ensure-tooling.sh --check)"
+fi
+say ""
+
+# --- 2. the gate ------------------------------------------------------------
+say "## gate (every suite, whole tree)"
+if ! bash tools/harness/countall.sh "$SRC" "$PREFIX.gate.txt" > "$PREFIX.gate.log" 2>&1; then
+    GATE_RC=$?
+else
+    GATE_RC=0
+fi
+TOTAL="$(grep '^TOTAL' "$PREFIX.gate.txt" 2>/dev/null | tail -1)"
+say "- $TOTAL"
+say ""
+say "| suite | result |"
+say "|---|---|"
+grep -E 'fail=[1-9]|err=' "$PREFIX.gate.txt" 2>/dev/null | sed 's/^/| /' | sed 's/$/ |/' >> "$REPORT"
+[ -s "$PREFIX.gate.txt" ] || nogo "countall produced no gate file"
+echo "$TOTAL" | grep -q 'fail=0' || {
+    grep -hE '^(FAIL|LOAD error|RUN error)' "$PREFIX.gate.txt".* 2>/dev/null | head -10 | sed 's/^/    /' | tee -a "$REPORT"
+    nogo "gate says $TOTAL"
+}
+
+# --- 3. compile -------------------------------------------------------------
+say "## compile (Lua 5.1)"
+COMPILE="$(bash tools/harness/compile51.sh "$SRC" 2>&1 | tail -1)"
+say "- $COMPILE"
+echo "$COMPILE" | grep -qE 'FAIL=0' || nogo "compile: $COMPILE"
+echo "$COMPILE" | grep -qE 'ok=0 ' && nogo "compile printed ok=0 -- the compiler did not run"
+
+# --- 4. toc -----------------------------------------------------------------
+say "## toc"
+TOC="$(bash tools/harness/toccheck.sh "$SRC" 2>&1 | tail -1)"
+say "- $TOC"
+echo "$TOC" | grep -q '^OK' || nogo "toccheck: $TOC"
+
+# --- 5. mutation sweep ------------------------------------------------------
+say "## mutation sweep"
+if [ "$SWEEP" -eq 0 ]; then
+    say "- SKIPPED (--no-sweep): a release needs it, so this is a NO-GO for a tag"
+    nogo "sweep skipped on purpose"
+fi
+SW="$(bash tools/harness/mutations.sh 2>&1 | tail -1)"
+say "- $SW"
+echo "$SW" | grep -qE 'survived=0' || nogo "sweep: $SW"
+echo "$SW" | grep -qE 'invalid=0'  || nogo "sweep: $SW"
+
+# --- verdict ----------------------------------------------------------------
+say ""
+say "Every number above came from this tree at $HEAD_SHORT."
+verdict "VERDICT: GO"

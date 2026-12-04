@@ -59,7 +59,7 @@ about from the code, and anything the PM must verify itself."
 echo "== card $CARD ($chars chars) -> sonnet-5.5, max \$$BUDGET"
 start=$(date +%s)
 "$CLAUDE" -p "$(cat "$BODY")" \
-    --model sonnet \
+    --model claude-sonnet-5-5 \
     --effort high \
     --max-budget-usd "$BUDGET" \
     --allowedTools "Read,Write,Edit,Glob,Grep" \
@@ -72,11 +72,23 @@ echo "== exit $rc after ${elapsed}s; json at $OUT"
 python3 - "$OUT" <<'PY' 2>/dev/null || tail -5 "$OUT.err"
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
+models = list((d.get("modelUsage") or {}).keys())
 print(f"   subtype={d.get('subtype')} is_error={d.get('is_error')} turns={d.get('num_turns')} "
       f"cost=${d.get('total_cost_usd', 0):.4f} dur={d.get('duration_ms', 0)/1000:.0f}s")
+print("   model:", ", ".join(models) or "(not reported)")
 r = (d.get("result") or "")
 print("   result:", r[:600].replace("\n", "\n   "))
+# The CLI's default is claude-opus-5-5, so an omitted/mis-typed --model bills the expensive
+# route silently. Never trust the flag: read back the model the session actually used.
+if models and not any(m.startswith("claude-sonnet") for m in models):
+    print("!! WRONG MODEL: this session did not run on sonnet --", ", ".join(models), file=sys.stderr)
+    sys.exit(9)
 PY
+PYRC=$?
+if [ "$PYRC" -eq 9 ]; then
+    echo "!! the session ran on the WRONG MODEL -- its edits are still on disk, review them before trusting" >&2
+    exit 9
+fi
 
 echo "== what changed"
 git status --porcelain | sed 's/^/   /'
