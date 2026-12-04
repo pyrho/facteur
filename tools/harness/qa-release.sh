@@ -113,10 +113,16 @@ if [ "$SWEEP" -eq 0 ]; then
     say "- SKIPPED (--no-sweep): a release needs it, so this is a NO-GO for a tag"
     nogo "sweep skipped on purpose"
 fi
-SW="$(bash tools/harness/mutations.sh 2>&1 | tail -1)"
+SW_LOG="$OUT/qa.mut.log"
+bash tools/harness/mutations.sh > "$SW_LOG" 2>&1
+SW="$(tail -1 "$SW_LOG")"
 say "- $SW"
 echo "$SW" | grep -qE 'survived=0' || nogo "sweep: $SW"
-echo "$SW" | grep -qE 'invalid=0'  || nogo "sweep: $SW"
+echo "$SW" | grep -qE 'invalid=0'  || {
+    { echo; echo "### the mutants that could not be applied or run"; \
+      grep -E "INVALID MUTANT|APPLY FAILED|INVALID  \(" "$SW_LOG" | sed 's/^ */  /'; } >> "$OUT/qa.md"
+    nogo "sweep: $SW"
+}
 
 # --- verdict ----------------------------------------------------------------
 say ""

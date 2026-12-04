@@ -56,7 +56,7 @@ MARK_CREATE = ('    local mark = markHost:CreateTexture("FacteurHeaderMark", "OV
 LEVEL = "    markHost:SetFrameLevel(frameLevel + MARK_HOST_LEVEL)"
 MOUSE = "    markHost:EnableMouse(false)"
 NEW_LINE = ('    local line = ("mark %.1fx%.1f UI at (%.1f, %.1f) -> %s device px, '
-            '%s/%d, level %d (frame %d), host mouse=%s, shown=%s"):format(')
+            '%s/%d, level %d (frame %d), host mouse=%s, shown=%s, ink=%s font=%s"):format(')
 OLD_LINE = '    local line = ("mark %.1fx%.1f UI at (%.1f, %.1f) -> %s device px"):format('
 
 # tag, suite, [(file, exact old text, new text)], the FAIL fragment it must print
