@@ -521,8 +521,11 @@ local function run(files)
         check("[2] ...and paints it: wash + four border edges", painted(rows[2]) and not painted(rows[1])
             and not painted(rows[3]), paintedSet(ns))
         local sb = rows[2].selBg.__vc
-        check("[2] the wash is a light overlay, not a solid fill", sb and sb[1] == 1 and sb[4] > 0 and sb[4] <= 0.2,
-            sb and tostring(sb[4]))
+        -- QM-115: a selected row is a BLACK overlay at .25 (darker than its stripe),
+        -- no longer a white wash.
+        check("[2] the wash is a dark overlay (black @.25), not a solid fill and not a white wash",
+            sb and sb[1] == 0 and sb[2] == 0 and sb[3] == 0 and math.abs(sb[4] - 0.25) < 1e-6,
+            sb and table.concat({ sb[1], sb[2], sb[3], sb[4] }, ","))
         local e1 = rows[2].selBorder[1]
         local e3 = rows[2].selBorder[3]
         -- QM-013: the accent is a skin token now (UI/Skin.lua); read it rather

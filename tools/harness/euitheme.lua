@@ -12,9 +12,9 @@
 -- QM's own palette (blue accent, near-black ground, no font).
 --
 --   [1] fake EUI before the window: tokens, tab bar, ground, Fill, fonts, ramps
---   [2] the accent rule (QM-036, decision B): the section header label IS the
---       accent; rows, counts and secondary text are NOT; tab / Fill / on-chip
---       are; an audit of every accent-coloured texture finds no stray owner
+--   [2] the accent rule (QM-115: the section header is the white .41 text step,
+--       NOT the accent); rows, counts and secondary text are NOT; tab / Fill /
+--       on-chip are; an audit of every accent-coloured texture finds no stray owner
 --   [3] OnLooksChanged repaints a window that is ALREADY BUILT: same frames,
 --       one refresh per change, accent / panel / font all follow
 --   [4] a reader that THROWS falls back, prints nothing, breaks nothing
@@ -24,9 +24,12 @@
 --       -- QM's own buttons draw flat WHITE8X8 art, UIPanelButtonTemplate
 --       buttons lose the rounded template art to EUI's flat Button skin -- and
 --       the static scan finds no UIPanelButtonTemplate site left unskinned.
+--   [8] QM-115: the warm panel, the DERIVED surface ladder (checked at a warm
+--       AND a cool panel, and live), the .05 frame, black stripes / selection,
+--       and no cold-panel or white-stripe literal left in the owned UI files.
 
--- Accent jobs (QM-036 decision B): section headers + selection + on-states +
--- the primary action. Body text (row labels, reasons, hints, counts) is never
+-- Accent jobs: selection + on-states + the primary action. A section header is
+-- NOT one (QM-115). Body text (row labels, reasons, hints, counts) is never
 -- the accent -- block [2] pins both directions.
 --
 -- The strict stub records no colour: every texture / fontstring this suite
@@ -388,11 +391,23 @@ local function hex(s)
     return { tonumber(h:sub(1, 2), 16) / 255, tonumber(h:sub(3, 4), 16) / 255,
         tonumber(h:sub(5, 6), 16) / 255, a }
 end
+-- QM-115 moved the grounds (bg / panel / panelAlt / footer) onto the warm panel
+-- and selBg onto black .25, so those five are no longer 0.24.0's; the nine below
+-- still are, byte for byte.
 local V024_KEPT = {
-    bg = "#0a0b0ef0", panel = "#0d0f13", panelAlt = "#12151a", footer = "#07080a",
-    divider = "#ffffff14", rowLine = "#ffffff0d", hover = "#ffffff12", selBg = "#ffffff17",
+    divider = "#ffffff14", rowLine = "#ffffff0d", hover = "#ffffff12",
     catch = "#ffffff14", badge = "#ffffff10", thumb = "#ffffff38", thumbHi = "#ffffff59",
     accent = "#58a6ffe6", accentPress = "#58a6ff2e",
+}
+-- QM-115: the spec's numbers, stated here BY VALUE (never read from the file
+-- under test): the warm panel, the ladder's offsets and alphas, the cool panel
+-- the derivation is also called with.
+local WARM = { 0.069, 0.058, 0.047 }
+local COOL = { 0.055, 0.060, 0.070 }
+local LADDER = {
+    control  = { 0.020, 0.022, 0.025, 0.60 },
+    dropdown = { 0.034, 0.036, 0.038, 0.90 },
+    checkbox = { 0.043, 0.045, 0.047, 1.00 },
 }
 local V024_MOVED = {   -- the spec's ramps: old value -> the new rule
     text = "#f4f5f7", textDim = "#c2c5cc", textMuted = "#91959e", border = "#ffffff2e",
@@ -572,14 +587,16 @@ local function run(files)
         local h = heads[1]
         local hc = h and rawget(h.label, "__tc")
         check("[2] a section header exists (control)", h ~= nil and okW, #heads)
-        -- QM-036 (decision B): the accent's jobs are section headers, selection,
-        -- on-states and the primary action. The header label wears it; BODY text
-        -- never does, so the rule is pinned in both directions below.
-        check("[2] the section header label IS the accent (decision B -- accent job 1)",
-            hc ~= nil and sameRGB(hc, T.accent), fmt(hc) .. " vs accent " .. fmt(T.accent))
-        check("[2] ...and NOT the white .41 section token (the plain A variant is gone)",
-            not (hc ~= nil and sameRGB(hc, { 1, 1, 1 }) and math.abs((hc[4] or 0) - 0.41) < 1e-6),
+        -- QM-115: a header is not one of the accent's three jobs (live value
+        -- chips, the active view switch, the chart's bars). It paints the .41
+        -- step of the text ramp; BODY text never wears the accent either, so the
+        -- rule is pinned in both directions below.
+        check("[2] [header] the section header label is the white .41 textSection step",
+            hc ~= nil and sameRGB(hc, { 1, 1, 1 }) and math.abs((hc[4] or 0) - 0.41) < 1e-6
+            and sameRGB(hc, T.textSection) and math.abs((hc[4] or 0) - T.textSection[4]) < 1e-6,
             fmt(hc))
+        check("[2] [header] ...and it is NOT the accent (the fourth job is gone)",
+            hc ~= nil and not sameRGB(hc, T.accent), fmt(hc) .. " vs accent " .. fmt(T.accent))
         -- the inverse of the rule: the accent never bleeds into body text
         local bodyRows = shownRows()
         local br = bodyRows[1]
@@ -824,13 +841,13 @@ local function run(files)
             twice == 0 and painted >= 20, ("%d painted twice, %d painted"):format(twice, painted))
         check("[3] the active tab's bar is now green, no reload",
             sameRGB(rawget(tab.rule, "__vc"), { 0, 1, 0 }), fmt(rawget(tab.rule, "__vc")))
-        -- QM-036: the header label is painted from the accent TOKEN (C.accent ===
-        -- Skin.T.accent), so a live accent change must repaint it too -- not just
-        -- the tab, the chips and the Fill outline.
+        -- QM-115: the header label is painted from the textSection token, so a
+        -- live accent change leaves it alone (it used to follow the accent).
         local heads3 = shownHeaders()
         local hc3 = heads3[1] and rawget(heads3[1].label, "__tc")
-        check("[3] the section header followed the accent change (it is a bound token)",
-            hc3 ~= nil and sameRGB(hc3, { 0, 1, 0 }), fmt(hc3))
+        check("[3] [header] the section header did NOT follow the accent change (it is textSection)",
+            hc3 ~= nil and not sameRGB(hc3, { 0, 1, 0 }) and sameRGB(hc3, { 1, 1, 1 })
+            and math.abs((hc3[4] or 0) - 0.41) < 1e-6, fmt(hc3))
         -- QM-119: the header mark is a drawn logo -- its plate follows the
         -- accent on purpose now (it used to be the badge art, which did not).
         local hdr3
@@ -894,8 +911,8 @@ local function run(files)
             sameRGB({ ns.Skin.Accent() }, hex("#58a6ff")), fmt({ ns.Skin.Accent() }))
         check("[4] the already-built tab bar repainted on the fallback",
             sameRGB(rawget(tab.rule, "__vc"), hex("#58a6ff")), fmt(rawget(tab.rule, "__vc")))
-        check("[4] the panel fell back to the 0.24.0 window ground",
-            same(ns.Skin.T.bg, hex("#0a0b0ef0")), fmt(ns.Skin.T.bg))
+        check("[4] the panel fell back to the warm window ground (QM-115)",
+            same(ns.Skin.T.bg, { WARM[1], WARM[2], WARM[3], 0.94 }), fmt(ns.Skin.T.bg))
         check("[4] the font fell back (EUI has no GetFontPath/EXPRESSWAY here) -> nil",
             ns.Skin.FontPath() == nil, tostring(ns.Skin.FontPath()))
         check("[4] the failure is counted, not shown (stats, no chat line)",
@@ -913,7 +930,7 @@ local function run(files)
             local r, g, b = ns.Skin.Accent()
             return type(r) == "number" and type(g) == "number" and type(b) == "number"
                 and sameRGB({ r, g, b }, hex("#58a6ff"))
-                and same(ns.Skin.T.bg, hex("#0a0b0ef0"))
+                and same(ns.Skin.T.bg, { WARM[1], WARM[2], WARM[3], 0.94 })
                 and ns.Skin.FontPath() == nil
         end)
         check("[4] wrong-typed values (strings, booleans, numbers as a font) fall back too",
@@ -938,8 +955,8 @@ local function run(files)
             n = n + 1
             if not same(T[name], hex(h), 0.004) then mismatched[#mismatched + 1] = name .. "=" .. fmt(T[name]) end
         end
-        check("[5] the 14 tokens 0.24.0 had and the spec leaves alone are byte-identical (by name)",
-            n == 14 and #mismatched == 0, table.concat(mismatched, " "))
+        check("[5] the 9 tokens 0.24.0 had and the spec leaves alone are byte-identical (by name)",
+            n == 9 and #mismatched == 0, table.concat(mismatched, " "))
         check("[5] the fallback table IS what the tokens hold (Skin.FALLBACK.colors)",
             (function()
                 for name, h in pairs(ns.Skin.FALLBACK.colors) do
@@ -948,7 +965,8 @@ local function run(files)
                 return true
             end)())
         check("[5] Accent() / Panel() / FontPath() answer the fallbacks",
-            sameRGB({ ns.Skin.Accent() }, hex("#58a6ff")) and same({ ns.Skin.Panel() }, hex("#0a0b0ef0"))
+            sameRGB({ ns.Skin.Accent() }, hex("#58a6ff"))
+            and same({ ns.Skin.Panel() }, { WARM[1], WARM[2], WARM[3], 0.94 })
             and ns.Skin.FontPath() == nil)
         check("[5] text ramp: primary 1.00 / dim .53 / section .41, all white",
             T.text[4] == 1 and math.abs(T.textDim[4] - 0.53) < 1e-6 and math.abs(T.textMuted[4] - 0.53) < 1e-6
@@ -1116,6 +1134,153 @@ local function run(files)
             sites >= 12 and #unskinned == 0,
             ("%d sites%s"):format(sites,
                 #unskinned > 0 and (", unskinned: " .. table.concat(unskinned, " ")) or ""))
+    end
+
+    -- ============ [8] QM-115: warm panel, a DERIVED ladder, hairline, black stripes
+    do
+        local function ladderIs(c, p, rung)
+            local L = LADDER[rung]
+            return type(c) == "table"
+                and math.abs(c[1] - p[1] - L[1]) < 1e-6 and math.abs(c[2] - p[2] - L[2]) < 1e-6
+                and math.abs(c[3] - p[3] - L[3]) < 1e-6 and math.abs((c[4] or -1) - L[4]) < 1e-6
+        end
+        local function got(c, p)
+            if type(c) ~= "table" then return tostring(c) end
+            return ("got panel + %.3f/%.3f/%.3f @%.2f"):format(c[1] - p[1], c[2] - p[2], c[3] - p[3], c[4] or -1)
+        end
+
+        -- (a) no EUI: the surfaces stand on the warm fallback panel
+        local W = world(files, false)
+        local ns = W.ns
+        local S, T = ns.Skin, ns.Skin.T
+        check("[panel] the fallback panel ground is the warm .069/.058/.047",
+            same(T.bg, { WARM[1], WARM[2], WARM[3], 0.94 }, 1e-6), fmt(T.bg))
+        check("[ladder] the control surface is panel + .020/.022/.025 @.60",
+            ladderIs(T.panelAlt, WARM, "control"), got(T.panelAlt, WARM))
+        check("[ladder] the dropdown surface is panel + .034/.036/.038 @.90",
+            ladderIs(S.Rung("dropdown"), WARM, "dropdown"), got(S.Rung("dropdown"), WARM))
+        check("[ladder] the checkbox surface is panel + .043/.045/.047",
+            ladderIs(S.Rung("checkbox"), WARM, "checkbox"), got(S.Rung("checkbox"), WARM))
+        check("[ladder] Skin.Rung(\"control\") IS the panelAlt token", S.Rung("control") == T.panelAlt)
+        check("[ladder] the rungs are not new tokens (the set stays 23)", S.tokenCount == 23, S.tokenCount)
+
+        -- (b) the derivation at TWO panels: the offsets must be identical. A
+        -- hardcoded triple passes the warm one and fails the cool one.
+        for _, rung in ipairs({ "control", "dropdown", "checkbox" }) do
+            local okAll = true
+            local why = {}
+            for _, p in ipairs({ WARM, COOL }) do
+                local r, g, b, a = S.Ladder(p[1], p[2], p[3], rung)
+                local c = { r, g, b, a }
+                if not ladderIs(c, p, rung) then
+                    okAll = false
+                    why[#why + 1] = ("panel %.3f/%.3f/%.3f %s"):format(p[1], p[2], p[3], got(c, p))
+                end
+            end
+            check("[ladder] Skin.Ladder(" .. rung .. ") adds the same offset at a warm and a cool panel",
+                okAll, table.concat(why, " | "))
+        end
+
+        -- (c) frame, stripes, hover, selection
+        check("[frame] the frame border is white @.05",
+            same(T.border, { 1, 1, 1, 0.05 }, 1e-6), fmt(T.border))
+        check("[frame] control borders stay white @.30",
+            same(T.borderControl, { 1, 1, 1, 0.30 }, 1e-6), fmt(T.borderControl))
+        check("[stripe] odd rows are black @.10 and even rows black @.20",
+            same(T.stripeOdd, { 0, 0, 0, 0.10 }, 1e-6) and same(T.stripeEven, { 0, 0, 0, 0.20 }, 1e-6),
+            fmt(T.stripeOdd) .. " / " .. fmt(T.stripeEven))
+        check("[hover] the hover wash is white @.07", same(T.hover, { 1, 1, 1, 0.07 }, 0.004), fmt(T.hover))
+        check("[sel] a selected row is black @.25 (darker than its stripe, not a white wash)",
+            same(T.selBg, { 0, 0, 0, 0.25 }, 1e-6) and T.selBg[4] > T.stripeEven[4], fmt(T.selBg))
+
+        -- (d) the built window: the row's selection wash and a switch's box
+        local okW, errW = openWindow(W)
+        check("[ladder] the window builds on the warm panel (control)", okW and _G.FacteurFrame ~= nil, errW)
+        local row = shownRows()[1]
+        local sbg = row and row.selBg and rawget(row.selBg, "__vc")
+        check("[sel] the row's selection wash is painted black @.25",
+            sbg ~= nil and same(sbg, { 0, 0, 0, 0.25 }, 1e-6), fmt(sbg))
+        local box = _G.FacteurTooltipToggleBox
+        local boxBg
+        for _, k in ipairs(box and kids(box) or {}) do
+            local v = rawget(k, "__vc")
+            if v and ladderIs(v, WARM, "checkbox") then boxBg = k end
+        end
+        check("[ladder] the Item tooltip switch's box stands on the checkbox rung",
+            box ~= nil and boxBg ~= nil, box and "no checkbox-rung texture in the box" or "no switch box")
+
+        -- (e) live panel, warm then cool: the tokens and the built widgets follow
+        local L = world(files, true)
+        login(L)
+        local okL = openWindow(L)
+        check("[ladder] the window builds under a live panel (control)", okL == true)
+        for _, p in ipairs({ WARM, COOL }) do
+            L.look.panel = { p[1], p[2], p[3], 0.9 }
+            pcall(L.cbs[1])
+            local LT, LS = L.ns.Skin.T, L.ns.Skin
+            local tag = ("%.3f/%.3f/%.3f"):format(p[1], p[2], p[3])
+            check("[ladder] a live panel " .. tag .. ": control / dropdown / checkbox all derive from it",
+                ladderIs(LT.panelAlt, p, "control") and ladderIs(LS.Rung("dropdown"), p, "dropdown")
+                and ladderIs(LS.Rung("checkbox"), p, "checkbox"),
+                got(LT.panelAlt, p) .. " | " .. got(LS.Rung("dropdown"), p) .. " | " .. got(LS.Rung("checkbox"), p))
+            local lbox = _G.FacteurTooltipToggleBox
+            local seen
+            for _, k in ipairs(lbox and kids(lbox) or {}) do
+                local v = rawget(k, "__vc")
+                if v and ladderIs(v, p, "checkbox") then seen = k end
+            end
+            check("[ladder] a live panel change repaints the checkbox box (" .. tag .. ")",
+                lbox ~= nil and seen ~= nil, lbox and "box kept its old colour" or "no switch box")
+        end
+
+        -- (f) no literals left: the old cold panel bytes, and white stripe/selection
+        local OWNED = { "UI/Skin.lua", "UI/GoldGraph.lua", "UI/Settings.lua", "UI/Vendor.lua",
+            "UI/Auction.lua", "UI/Orders.lua" }
+        local COLD = {   -- the cold-blue and neutral-grey grounds QM-115 retired
+            "0%.131,%s*0%.137", "0%.150,%s*0%.156", "0%.113,%s*0%.118", "0%.182,%s*0%.190",
+            "0%.039,%s*0%.043", "0%.051,%s*0%.059", "0%.071,%s*0%.082", "0%.027,%s*0%.031",
+            "#0a0b0e", "#0d0f13", "#12151a", "#07080a",
+        }
+        local coldHits, whiteHits, owned = {}, {}, 0
+        for _, f in ipairs(files) do
+            local mine = false
+            for _, name in ipairs(OWNED) do
+                if f.name:find(name, 1, true) then mine = true end
+            end
+            if mine then
+                owned = owned + 1
+                local n = 0
+                for line in (f.code .. "\n"):gmatch("([^\n]*)\n") do
+                    n = n + 1
+                    local code = line:gsub("%-%-.*$", "")
+                    for _, pat in ipairs(COLD) do
+                        if code:find(pat) then coldHits[#coldHits + 1] = f.name .. ":" .. n .. " " .. pat end
+                    end
+                    if (code:find("stripe") or code:find("selBg"))
+                        and (code:find("ffffff") or code:find("1%.000,%s*1%.000,%s*1%.000")) then
+                        whiteHits[#whiteHits + 1] = f.name .. ":" .. n
+                    end
+                end
+            end
+        end
+        check("[literals] the owned UI files were all scanned (control)", owned == #OWNED, owned)
+        check("[literals] no old cold panel bytes left in the owned UI files",
+            #coldHits == 0, table.concat(coldHits, " | "))
+        check("[literals] no white (ffffff) stripe or selection literal in the owned UI files",
+            #whiteHits == 0, table.concat(whiteHits, " | "))
+
+        -- (g) the contrast report: the ramp's two dim steps over the warm panel. A
+        -- number, not a verdict -- goldcontrast's thresholds are not moved for it.
+        local function lin(c) if c <= 0.04045 then return c / 12.92 end return ((c + 0.055) / 1.055) ^ 2.4 end
+        local function lum(r, g, b) return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b) end
+        local Lg = lum(WARM[1], WARM[2], WARM[3])
+        for _, a in ipairs({ 0.53, 0.41 }) do
+            local r = WARM[1] + (1 - WARM[1]) * a
+            local g = WARM[2] + (1 - WARM[2]) * a
+            local b = WARM[3] + (1 - WARM[3]) * a
+            out(("INFO  white @%.2f over the warm panel: contrast %.2f:1"):format(a,
+                (lum(r, g, b) + 0.05) / (Lg + 0.05)))
+        end
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

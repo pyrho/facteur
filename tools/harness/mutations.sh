@@ -131,6 +131,7 @@ SCRIPTS=(
     mutate-qm111.py
     mutate-qm116.py
     mutate-qm119.py
+    mutate-qm115.py
     mutate-mailmoney.py
 )
 

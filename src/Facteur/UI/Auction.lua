@@ -40,13 +40,13 @@ local DOT = "\194\183"             -- U+00B7 middle dot, written as an escape
 -- Colour tokens: the live skin, with a literal set only as a fallback if
 -- UI/Skin.lua were ever absent.
 local C = {
-    bg        = { 0.131, 0.137, 0.146, 0.94 },
-    panel     = { 0.150, 0.156, 0.165, 0.98 },
-    footer    = { 0.113, 0.118, 0.125, 1.00 },
+    bg        = { 0.069, 0.058, 0.047, 0.94 },   -- QM-115: the warm ground
+    panel     = { 0.097, 0.086, 0.076, 1.00 },
+    footer    = { 0.048, 0.041, 0.033, 1.00 },
     text      = { 0.974, 0.974, 0.974, 1.00 },
     textDim   = { 0.793, 0.801, 0.813, 1.00 },
     textMuted = { 0.635, 0.646, 0.663, 1.00 },
-    border    = { 1.000, 1.000, 1.000, 0.10 },
+    border    = { 1.000, 1.000, 1.000, 0.05 },
     hover     = { 1.000, 1.000, 1.000, 0.07 },
 }
 if ns.Skin and type(ns.Skin.T) == "table" then

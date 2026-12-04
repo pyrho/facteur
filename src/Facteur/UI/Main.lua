@@ -689,11 +689,12 @@ local function HeaderAt(i)
         h.label:SetPoint("LEFT", h.chip, "RIGHT", 12, 0)
         h.label:SetJustifyH("LEFT")
         h.label:SetWordWrap(false)
-        -- QM-036: the player picked B -- the section header carries the accent.
-        -- Accent jobs are section headers + selection + on-states + the primary
-        -- action, never body text (rows stay white, counts stay dim). The chip,
-        -- the count, the caret, the underline and the click/drop handlers do not move.
-        ns.PaintText(h.label, C.accent)
+        -- QM-115: the section header is back on the text ramp (textSection, the
+        -- white .41 step). QM-036 had given it the accent; that was the accent's
+        -- extra job and it is gone -- the accent is live value chips, the active
+        -- view switch and the chart's bars, never a header. The chip, the count,
+        -- the caret, the underline and the click/drop handlers do not move.
+        ns.PaintText(h.label, C.textSection)
         Shadow(h.label)
 
         h.count = Main.Px(ns.FontString(h, nil, "OVERLAY", "GameFontNormalSmall"), "meta")

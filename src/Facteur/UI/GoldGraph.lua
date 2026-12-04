@@ -94,14 +94,16 @@ local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
 -- Colour tokens: the live skin, with a literal set as the fallback so a missing
 -- token never aborts Build (0.19.5 lost a whole window to one nil colour).
 local C = {
-    bg          = { 0.039, 0.043, 0.055, 0.94 },
-    panel       = { 0.051, 0.059, 0.075, 1.00 },
-    panelAlt    = { 0.071, 0.082, 0.102, 1.00 },
-    footer      = { 0.027, 0.031, 0.039, 1.00 },
+    -- QM-115: the warm ground and what derives from it (Skin.Ladder), only for a
+    -- Skin-less load -- the copy loop below replaces every one of them.
+    bg          = { 0.069, 0.058, 0.047, 0.94 },
+    panel       = { 0.097, 0.086, 0.076, 1.00 },
+    panelAlt    = { 0.089, 0.080, 0.072, 0.60 },
+    footer      = { 0.048, 0.041, 0.033, 1.00 },
     text        = { 0.957, 0.961, 0.969, 1.00 },
     textDim     = { 0.761, 0.773, 0.800, 1.00 },
     textMuted   = { 0.569, 0.584, 0.620, 1.00 },
-    border      = { 1.000, 1.000, 1.000, 0.18 },
+    border      = { 1.000, 1.000, 1.000, 0.05 },
     borderControl = { 1.000, 1.000, 1.000, 0.30 },   -- QM-040: an idle view chip
     divider     = { 1.000, 1.000, 1.000, 0.08 },
     accent      = { 0.345, 0.651, 1.000, 0.90 },

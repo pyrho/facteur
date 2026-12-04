@@ -289,8 +289,13 @@ local function run(files)
     local T = S.T
     check("[1] the accent is the skin's blue (#58a6ff)", T.accent[3] > 0.95 and T.accent[1] < 0.4,
         table.concat({ T.accent[1], T.accent[2], T.accent[3] }, ","))
+    -- QM-115 re-pin: the ground moved from the cold 0.055 to the warm
+    -- 0.069/0.058/0.047 (v0.29.0's whole point), so the old <0.06 R/G ceiling
+    -- measured the OLD palette, not "near-black". The INTENT is unchanged and
+    -- still bites: a mid-grey ground (0.15) fails this, as the scratch proof on
+    -- this card's gate recorded.
     check("[1] the ground is near-black glass, not mid grey",
-        T.bg[1] < 0.06 and T.bg[2] < 0.06 and T.bg[3] < 0.08 and T.bg[4] > 0.85,
+        T.bg[1] < 0.10 and T.bg[2] < 0.10 and T.bg[3] < 0.10 and T.bg[4] > 0.85,
         table.concat({ T.bg[1], T.bg[2], T.bg[3], T.bg[4] }, ","))
     check("[1] the body text is white, dim/muted are white at >= 0.5 alpha (QM-035 ramp)",
         T.text[1] > 0.9 and T.text[4] > 0.99 and T.textDim[1] > 0.9 and T.textDim[4] >= 0.5 and T.textMuted[4] >= 0.5)

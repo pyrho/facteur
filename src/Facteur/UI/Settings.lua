@@ -226,7 +226,7 @@ local function ShowList(box, role, label, rowY)
             row.text = t
             local hl = row:CreateTexture(nil, "HIGHLIGHT")
             hl:SetAllPoints(row)
-            local hv = (ns.Skin and ns.Skin.T and ns.Skin.T.hover) or { 1, 1, 1, 0.12 }
+            local hv = (ns.Skin and ns.Skin.T and ns.Skin.T.hover) or { 1, 1, 1, 0.07 }
             hl:SetColorTexture(hv[1], hv[2], hv[3], hv[4])
             row:SetScript("OnMouseDown", function(self) Accept(self.__name) end)
             listRows[i] = row
@@ -927,7 +927,8 @@ Settings.PaintExtendSwitch = PaintExtendSwitch
 
 function BuildExtendSwitch(top)
     local skinT = ns.Skin and ns.Skin.T
-    local ground = (skinT and skinT.panelAlt) or { 0.182, 0.190, 0.202, 1.00 }
+    -- QM-115: the checkbox rung of the surface ladder (Skin.Ladder), not a literal
+    local ground = (ns.Skin and ns.Skin.Rung and ns.Skin.Rung("checkbox")) or { 1, 1, 1, 0.06 }
     local accent = (skinT and skinT.accent) or { 0.310, 0.545, 0.741, 0.90 }
     local border = (skinT and skinT.borderControl) or { 1.000, 1.000, 1.000, 0.30 }
     local hover = (skinT and skinT.hover) or { 1.000, 1.000, 1.000, 0.07 }
@@ -1018,7 +1019,8 @@ Settings.PaintTooltipSwitch = PaintTooltipSwitch
 
 local function BuildTooltipSwitch(top)
     local skinT = ns.Skin and ns.Skin.T
-    local ground = (skinT and skinT.panelAlt) or { 0.182, 0.190, 0.202, 1.00 }
+    -- QM-115: the checkbox rung of the surface ladder (Skin.Ladder), not a literal
+    local ground = (ns.Skin and ns.Skin.Rung and ns.Skin.Rung("checkbox")) or { 1, 1, 1, 0.06 }
     local accent = (skinT and skinT.accent) or { 0.310, 0.545, 0.741, 0.90 }
     local border = (skinT and skinT.borderControl) or { 1.000, 1.000, 1.000, 0.30 }
     local hover = (skinT and skinT.hover) or { 1.000, 1.000, 1.000, 0.07 }
@@ -1093,7 +1095,8 @@ Settings.PaintOrdersSwitch = PaintOrdersSwitch
 
 local function BuildOrdersSwitch(top)
     local skinT = ns.Skin and ns.Skin.T
-    local ground = (skinT and skinT.panelAlt) or { 0.182, 0.190, 0.202, 1.00 }
+    -- QM-115: the checkbox rung of the surface ladder (Skin.Ladder), not a literal
+    local ground = (ns.Skin and ns.Skin.Rung and ns.Skin.Rung("checkbox")) or { 1, 1, 1, 0.06 }
     local accent = (skinT and skinT.accent) or { 0.310, 0.545, 0.741, 0.90 }
     local border = (skinT and skinT.borderControl) or { 1.000, 1.000, 1.000, 0.30 }
     local hover = (skinT and skinT.hover) or { 1.000, 1.000, 1.000, 0.07 }
@@ -1222,7 +1225,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     local skinT = ns.Skin and ns.Skin.T
     local ground = frame:CreateTexture(nil, "BACKGROUND", nil, -7)
     ground:SetTexture(WHITE8X8)
-    local gc = (skinT and skinT.bg) or { 0.039, 0.043, 0.055, 1 }
+    local gc = (skinT and skinT.bg) or { 0.069, 0.058, 0.047, 1 }   -- QM-115: the warm ground
     ns.PaintTex(ground, gc, 1)
     ground:SetAllPoints(frame)
     if ns.Skin and ns.Skin.FooterBar then
@@ -1349,7 +1352,7 @@ function Settings.BuildPage(parent, _, _, pageLevel)
                 chip.text = text
                 local highlight = chip:CreateTexture(nil, "HIGHLIGHT")
                 highlight:SetAllPoints(chip)
-                local hv = (ns.Skin and ns.Skin.T and ns.Skin.T.hover) or { 1, 1, 1, 0.08 }
+                local hv = (ns.Skin and ns.Skin.T and ns.Skin.T.hover) or { 1, 1, 1, 0.07 }
                 highlight:SetColorTexture(hv[1], hv[2], hv[3], hv[4])
                 chip:SetScript("OnClick", function(self)
                     if self.__name then AssignToChip(self.__name) end

@@ -60,22 +60,29 @@ local function hex(s)
 end
 
 -- THE fallback table: every colour and every ramp number this file draws with
--- when EllesmereUI (or one of its readers) is not there. The grounds and the
--- accent are the 0.24.0 look; the ramps are EllesmereUI's own STYLE numbers
--- (EllesmereUI.lua:165-232, client-extracted), the same white-plus-alpha
--- language its windows speak. No other colour literal lives in this file.
+-- when EllesmereUI (or one of its readers) is not there. The accent is the
+-- 0.24.0 look; the ground is QM-115's warm neutral; the ramps are
+-- EllesmereUI's own STYLE numbers (EllesmereUI.lua:165-232, client-extracted),
+-- the same white-plus-alpha language its windows speak. No other colour literal
+-- lives in this file.
 local FALLBACK = {
+    -- QM-115: the ONE ground. Every other surface (title band, footer, and the
+    -- control / dropdown / checkbox rungs of `ladder`) derives from the panel
+    -- colour -- this one, or EllesmereUI's -- so there is no per-surface literal.
+    ground      = { 0.069, 0.058, 0.047, 0.94 },
+    -- QM-115: the rungs above the panel. Each ADDS its r,g,b to the panel (it is
+    -- an offset, not a colour, so it holds on a warm panel and a cool one) and
+    -- carries the alpha that surface is painted at. Skin.Ladder is the only reader.
+    ladder      = {
+        control  = { 0.020, 0.022, 0.025, 0.60 },   -- chips, buttons, input boxes
+        dropdown = { 0.034, 0.036, 0.038, 0.90 },   -- menus and lists that open
+        checkbox = { 0.043, 0.045, 0.047, 1.00 },   -- the switch squares
+    },
     colors = {
-        -- grounds: near-black glass (0.24.0)
-        bg          = "#0a0b0ef0",   -- window ground at 0.94
-        panel       = "#0d0f13",     -- title band, bulk bar
-        panelAlt    = "#12151a",     -- chips, buttons, input boxes
-        footer      = "#07080a",     -- footer band
         -- white washes (0.24.0)
         divider     = "#ffffff14",   -- rules between bands
         rowLine     = "#ffffff0d",
-        hover       = "#ffffff12",   -- row / button hover wash
-        selBg       = "#ffffff17",   -- selected row wash
+        hover       = "#ffffff12",   -- row / button hover wash (white .07)
         catch       = "#ffffff14",   -- catch-light on the top edge of a band
         badge       = "#ffffff10",   -- count pill behind a section count
         thumb       = "#ffffff38",
@@ -88,10 +95,11 @@ local FALLBACK = {
     textAlpha   = { primary = 1.0, dim = 0.53, section = 0.41 },
     -- borders = white + alpha (BORDER_A, BTN_BRD_A)
     borderAlpha = { frame = 0.05, control = 0.30 },
-    -- alternating rows = a black overlay at two strengths
-    stripeAlpha = { odd = 0.10, even = 0.20 },
-    -- the other surfaces under a live panel colour: + lerps toward white, - darkens
-    surface     = { panel = 0.03, panelAlt = 0.06, footer = -0.30 },
+    -- alternating rows = a black overlay at two strengths; a SELECTED row is a
+    -- black overlay too (QM-115: darker than its stripe, never a white wash)
+    stripeAlpha = { odd = 0.10, even = 0.20, sel = 0.25 },
+    -- the bands that are not a ladder rung: + lerps toward white, - darkens
+    surface     = { panel = 0.03, footer = -0.30 },
     -- one-off alphas the drawing helpers below use
     alpha       = { versionChip = 0.9, glyph = 0.95 },
 }
@@ -115,9 +123,20 @@ for _, name in ipairs(NAMES) do
     tokenOf[T[name]] = name
 end
 
+-- QM-115: the ladder rungs a widget can paint from. "control" IS T.panelAlt (the
+-- token every chip and button already wears); "dropdown" and "checkbox" are
+-- tables of their own, rewritten in place by Skin.Derive and remembered by
+-- Skin.Tint like a token -- but NOT members of NAMES, so the token set (and
+-- Skin.tokenCount) stays the 23 the suites pin.
+local R = { control = T.panelAlt, dropdown = { 1, 1, 1, 1 }, checkbox = { 1, 1, 1, 1 } }
+tokenOf[R.dropdown] = "dropdown"
+tokenOf[R.checkbox] = "checkbox"
+
 -- the fallback colours, parsed once
 local FB = {}
 for name, h in pairs(FALLBACK.colors) do FB[name] = hex(h) end
+-- the window ground is a number triple, not a hex (a hex byte would round it)
+FB.bg = { FALLBACK.ground[1], FALLBACK.ground[2], FALLBACK.ground[3], FALLBACK.ground[4] }
 
 Skin.T = T
 Skin.name = "Hairline"
@@ -396,7 +415,7 @@ end
 
 -- ------------------------------------------------------- deriving the tokens
 local function Put(name, r, g, b, a)
-    local t = T[name]
+    local t = T[name] or R[name]
     t[1], t[2], t[3], t[4] = r, g, b, a
 end
 
@@ -405,24 +424,48 @@ local function PutFallback(name)
     Put(name, c[1], c[2], c[3], c[4])
 end
 
+--- QM-115: THE surface derivation. One rung of the ladder above a panel colour:
+--- the panel's r, g, b plus the rung's offset (clamped to 1), and the alpha that
+--- surface is painted at. `rung` is "control", "dropdown" or "checkbox"
+--- (FALLBACK.ladder). The offset is added to WHATEVER panel it is handed -- the
+--- warm fallback, EllesmereUI's, a cool one -- so no widget carries a literal of
+--- its own. An unknown rung or a non-number panel answers the control rung over
+--- the fallback ground, never nil (a nil colour aborts a whole Build).
+--- Signature: Skin.Ladder(panelR, panelG, panelB, rung) -> r, g, b, a
+function Skin.Ladder(r, g, b, rung)
+    local step = FALLBACK.ladder[rung] or FALLBACK.ladder.control
+    r = IsNum(r) and r or FB.bg[1]
+    g = IsNum(g) and g or FB.bg[2]
+    b = IsNum(b) and b or FB.bg[3]
+    return math.min(1, r + step[1]), math.min(1, g + step[2]),
+        math.min(1, b + step[3]), step[4]
+end
+
+--- QM-115: the LIVE table of one ladder rung ("control" = Skin.T.panelAlt,
+--- "dropdown", "checkbox"), for a widget that paints from a rung through
+--- ns.PaintTex / Skin.Tint so a theme change repaints it. nil for an unknown rung.
+function Skin.Rung(rung)
+    return R[rung]
+end
+
 --- Re-read every reader and rewrite Skin.T in place. Idempotent; called at
 --- load (fallbacks) and by RefreshTheme (live values).
 function Skin.Derive()
-    -- grounds: one live panel colour, the other surfaces stepped off it
-    local pr, pg, pb, pa, live = ReadPanel()
-    if live then
-        Put("bg", pr, pg, pb, pa)
-        for name, step in pairs(FALLBACK.surface) do
-            if step >= 0 then
-                Put(name, pr + (1 - pr) * step, pg + (1 - pg) * step, pb + (1 - pb) * step, 1)
-            else
-                local k = 1 + step
-                Put(name, pr * k, pg * k, pb * k, 1)
-            end
+    -- grounds: one panel colour (EllesmereUI's, else the warm fallback), the
+    -- other surfaces derived off it -- the bands by a lerp, the rungs by Ladder
+    local pr, pg, pb, pa = ReadPanel()
+    Put("bg", pr, pg, pb, pa)
+    for name, step in pairs(FALLBACK.surface) do
+        if step >= 0 then
+            Put(name, pr + (1 - pr) * step, pg + (1 - pg) * step, pb + (1 - pb) * step, 1)
+        else
+            local k = 1 + step
+            Put(name, pr * k, pg * k, pb * k, 1)
         end
-    else
-        PutFallback("bg"); PutFallback("panel"); PutFallback("panelAlt"); PutFallback("footer")
     end
+    Put("panelAlt", Skin.Ladder(pr, pg, pb, "control"))
+    Put("dropdown", Skin.Ladder(pr, pg, pb, "dropdown"))
+    Put("checkbox", Skin.Ladder(pr, pg, pb, "checkbox"))
 
     -- accent: the live hue, the 0.24.0 alphas
     local ar, ag, ab = Skin.Accent()
@@ -445,9 +488,11 @@ function Skin.Derive()
     Put("borderControl", 1, 1, 1, FALLBACK.borderAlpha.control)
     Put("stripeOdd", 0, 0, 0, FALLBACK.stripeAlpha.odd)
     Put("stripeEven", 0, 0, 0, FALLBACK.stripeAlpha.even)
+    -- QM-115: a selected row is black at .25 -- darker than its stripe
+    Put("selBg", 0, 0, 0, FALLBACK.stripeAlpha.sel)
 
     -- the white washes never change
-    for _, name in ipairs({ "divider", "rowLine", "hover", "selBg", "catch",
+    for _, name in ipairs({ "divider", "rowLine", "hover", "catch",
         "badge", "thumb", "thumbHi" }) do
         PutFallback(name)
     end
@@ -660,11 +705,11 @@ function Skin.RefreshTheme()
     pcall(function()
         Skin.Derive()
         for tex, rec in pairs(boundTex) do
-            local t = T[rec[1]]
+            local t = T[rec[1]] or R[rec[1]]
             if t then pcall(tex.SetVertexColor, tex, t[1], t[2], t[3], rec[2] or t[4]) end
         end
         for fs, rec in pairs(boundText) do
-            local t = T[rec[1]]
+            local t = T[rec[1]] or R[rec[1]]
             if t then pcall(fs.SetTextColor, fs, t[1], t[2], t[3], rec[2] or t[4]) end
         end
         Skin.RefreshFonts()
