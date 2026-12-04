@@ -264,13 +264,55 @@ local function Chip(parent, label, width, offset, handler)
     return b
 end
 
+--- QM-116: ONE field builder. The popup's four fields and every crafts box are
+--- EditBoxes the player is meant to click into, so each one carries what the
+--- working filter box (`UI/Main.lua:3377-3416`) carries: a font object (a bare
+--- EditBox draws no text and no caret), the body size in PHYSICAL pixels, text
+--- insets, a ground to aim at and a control border. An optional placeholder is
+--- a child hint that shows while the field is empty and unfocused, exactly the
+--- filter row's "filter by name" pattern. One composition point, so a restyle
+--- is one edit (QM-116; UI/Skin.lua stays QM-115's card).
+local function Field(parent, w, h, placeholder)
+    local box = CreateFrame("EditBox", nil, parent)
+    box:SetSize(w or 120, h or 20)
+    box:SetAutoFocus(false)
+    box:SetMaxLetters(120)
+    box:SetFontObject(_G.GameFontHighlightSmall or "GameFontHighlightSmall")
+    Px(box, "body")
+    box:SetTextInsets(6, 6, 0, 0)
+    ns.PaintText(box, Ink("text"))
+    local ground = Solid(box, "BACKGROUND", -4, C.footer or C.panelAlt or C.panel, 1)
+    ground:SetAllPoints(box)
+    if type(ns.Skin) == "table" and type(ns.Skin.Border) == "function" then
+        ns.Skin.Border(box, C.borderControl or C.border, 1)
+    end
+    box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    if type(placeholder) == "string" and placeholder ~= "" then
+        local hint = FS(box, "GameFontNormalSmall", "meta", placeholder)
+        if hint then
+            hint:SetPoint("LEFT", box, "LEFT", 6, 0)
+            hint:SetWidth(box:GetWidth() and (box:GetWidth() - 12) or (w or 120))
+            ns.PaintText(hint, Ink("textMuted"))
+            box.placeholder = hint
+            local function SyncHint()
+                local empty = (box:GetText() or "") == ""
+                if empty and not box:HasFocus() then hint:Show() else hint:Hide() end
+            end
+            box.SyncHint = SyncHint
+            box:SetScript("OnTextChanged", SyncHint)
+            box:SetScript("OnEditFocusGained", SyncHint)
+            box:SetScript("OnEditFocusLost", SyncHint)
+            SyncHint()
+        end
+    end
+    return box
+end
+
 --- A crafts box: "4" = 4 crafts, "4 items" = the target quantity of the
 --- crafted item (the yield does the division).
 local function CraftsBox(parent, offset)
-    local box = CreateFrame("EditBox", nil, parent)
-    box:SetSize(52, 18)
+    local box = Field(parent, 52, 18)
     box:SetPoint("TOPRIGHT", parent, "TOPRIGHT", offset, -3)
-    box:SetAutoFocus(false)
     box:SetMaxLetters(12)
     box:SetText("")
     return box
@@ -725,6 +767,16 @@ function UI.AddOpen()
     if not S.add then return false end
     if S.add:IsShown() then return true end
     S.add:Show()
+    -- QM-116: a hidden popup takes its children's shown flags with it, so the
+    -- placeholders are re-synced on open -- an empty field must say what it
+    -- wants the moment the box appears.
+    local boxes = S.add.boxes
+    if type(boxes) == "table" then
+        for _, key in ipairs({ "toon", "item", "qty", "cap" }) do
+            local box = boxes[key]
+            if box and type(box.SyncHint) == "function" then box.SyncHint() end
+        end
+    end
     return true
 end
 
@@ -857,21 +909,32 @@ function UI.BuildAdd(page)
 
     local fields = {
         { key = "toon", label = "TOON", y = -8, w = 210 },
-        { key = "item", label = "ITEM LINK / ID", y = -42, w = 210 },
+        { key = "item", label = "ITEM LINK / ID", y = -42, w = 210,
+          hint = "paste an item link, or type the item id" },
         { key = "qty", label = "QTY", y = -76, w = 90 },
-        { key = "cap", label = "CAP (s/unit, blank = none)", y = -76, w = 130, x = 130 },
+        { key = "cap", label = "CAP (s/unit, blank = none)", y = -76, w = 130, x = 130,
+          hint = "blank = no cap" },
     }
     pop.boxes = {}
     for _, f in ipairs(fields) do
         local lab = FS(pop, "GameFontNormalSmall", "meta", f.label)
         lab:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, f.y)
         ns.PaintText(lab, Ink("textMuted"))
-        local box = CreateFrame("EditBox", nil, pop)
-        box:SetSize(f.w, 20)
+        -- QM-116: a REAL field (face, insets, ground, border) -- not a bare
+        -- EditBox, which drew no text, no caret and nothing to click.
+        local box = Field(pop, f.w, 20, f.hint)
         box:SetPoint("TOPLEFT", pop, "TOPLEFT", (f.x or 10), f.y - 13)
-        box:SetAutoFocus(false)
-        box:SetMaxLetters(120)
         box:SetText("")
+        -- QM-116: Enter submits from any field (a pasted link plus Enter is the
+        -- natural gesture); Escape closes the POPUP, never the window.
+        box:SetScript("OnEnterPressed", function(self)
+            self:ClearFocus()
+            UI.AddSubmit()
+        end)
+        box:SetScript("OnEscapePressed", function(self)
+            self:ClearFocus()
+            UI.AddClose()
+        end)
         pop.boxes[f.key] = box
     end
     S.add = pop

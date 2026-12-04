@@ -36,6 +36,10 @@
 --  [13]  physical-pixel text at 0.5/0.64/0.75/1.0 and the QM-078 padding rule
 --        (the inset is the POSITION: both row edges land PAD inside the page).
 --  [14]  the UI path: + ORDER box -> ADD, BUY stages (one chat line, no buy).
+--  [16]  QM-116: every EditBox on the page is DRESSED (face, ground, insets,
+--        ink) and the player's path is driven -- click, TYPE via Insert, Enter
+--        submits; Escape closes the popup only; Enter on an empty item field
+--        answers once.
 --
 -- Mutants this suite is written to kill (tools/harness/mutate-orders.py):
 --   A  `have` counted twice (bags + credit as one number)
@@ -846,7 +850,184 @@ local function run(files)
             next(clean.Orders.Info().degraded or {}) == nil)
     end
 
-    print(("\norders: %d passed, %d failed"):format(passes, failures))
+    -- ================================= [16] QM-116: the fields the player types into
+    do
+        -- An EditBox with no face draws no text and no caret, and with no
+        -- ground there is nothing to aim at: the "+ ORDER" popup read as an
+        -- empty panel. So every field on the page is walked, not just the four
+        -- the card names -- the crafts boxes a player types a count into are
+        -- built by the same one builder.
+        local function groundOf(box)
+            for _, kid in ipairs(kids(box)) do
+                if rawget(kid, "__kind") == "Texture"
+                    and rawget(kid, "__layer") == "BACKGROUND" then return kid end
+            end
+            return nil
+        end
+        local function insetsOf(box)
+            local ins = rawget(box, "__insets")
+            if type(ins) ~= "table" then return nil end
+            if (ins[1] or 0) <= 0 or (ins[2] or 0) <= 0 then return nil end
+            return ins
+        end
+        local function dressed(box)
+            return rawget(box, "__fontObject") and groundOf(box) and insetsOf(box)
+                and (type(rawget(box, "__col")) == "table")
+        end
+        local function fireEv(w, ev)
+            local cb = rawget(w, "__scripts") and rawget(w, "__scripts")[ev]
+            if type(cb) ~= "function" then return false end
+            return pcall(cb, w)
+        end
+        local function said(txt)
+            local n = 0
+            for _, line in ipairs(chat) do
+                if has(line, txt) then n = n + 1 end
+            end
+            return n
+        end
+
+        local ns = world(files, { flag = true })
+        ns.Main:Toggle()
+        ns.Tabs.Select("orders")
+        local page = ns.OrdersUI.Frame()
+        local pop = _G.FacteurOrderAdd
+        local openBtn = findButton(page, function(w)
+            local t = w.label and w.label.GetText and w.label:GetText()
+            return t == "+ ORDER"
+        end)
+        click(openBtn)
+        check("[16] the popup is open for the field checks",
+            pop ~= nil and pop:IsShown() == true)
+
+        local boxes = {}
+        walk(page, function(w)
+            if rawget(w, "__kind") == "EditBox" then boxes[#boxes + 1] = w end
+        end)
+        local popSet, fontlessPopup = {}, {}
+        for _, key in ipairs({ "toon", "item", "qty", "cap" }) do
+            local box = pop.boxes[key]
+            popSet[box] = true
+            if not dressed(box) then fontlessPopup[#fontlessPopup + 1] = key end
+        end
+        local crafts, fontlessCrafts = 0, 0
+        for _, box in ipairs(boxes) do
+            if not popSet[box] then
+                crafts = crafts + 1
+                if not dressed(box) then fontlessCrafts = fontlessCrafts + 1 end
+            end
+        end
+        local bad = #fontlessPopup + fontlessCrafts
+        local detail
+        if bad > 0 then
+            detail = ("%d fontless: %s; %d fontless: crafts boxes")
+                :format(#fontlessPopup, table.concat(fontlessPopup, " "), fontlessCrafts)
+        else
+            detail = ("%d boxes, 0 fontless"):format(#boxes)
+        end
+        -- the count rides in the NAME: this suite prints a detail only on FAIL,
+        -- and "14 boxes, 0 fontless" is the number the card wants to read back.
+        check(("[16] every Order EditBox has a face and a ground (%d boxes, %d fontless)")
+            :format(#boxes, bad), bad == 0, detail)
+        check("[16] ...and the crafts boxes are the only other EditBoxes on the page",
+            crafts > 0 and #boxes == crafts + 4, ("%d boxes, %d crafts"):format(#boxes, crafts))
+
+        -- ONE composition point: the popup fields and the crafts boxes wear the
+        -- same font object and the same insets, so a restyle is one edit.
+        local refFO = rawget(pop.boxes.item, "__fontObject")
+        local refIns = rawget(pop.boxes.item, "__insets")
+        local mixed = 0
+        for _, box in ipairs(boxes) do
+            local ins = rawget(box, "__insets")
+            if rawget(box, "__fontObject") ~= refFO or type(ins) ~= "table"
+                or ins[1] ~= (refIns and refIns[1]) or ins[2] ~= (refIns and refIns[2]) then
+                mixed = mixed + 1
+            end
+        end
+        check("[16] popup fields and crafts boxes come from ONE builder (same face, same insets)",
+            mixed == 0, ("%d of %d differ"):format(mixed, #boxes))
+
+        -- placeholders: an empty field still says what it wants
+        local item, capBox = pop.boxes.item, pop.boxes.cap
+        local function phDetail(box)
+            local ph = rawget(box, "placeholder")
+            if type(ph) ~= "table" then return "no placeholder" end
+            return ("shown=%s text=%s"):format(tostring(ph:IsShown()), tostring(ph:GetText()))
+        end
+        check("[16] the empty item field shows its placeholder",
+            type(item.placeholder) == "table" and item.placeholder:IsShown() == true
+                and has(item.placeholder:GetText(), "item link"), phDetail(item))
+        check("[16] ...and so does the empty cap field",
+            type(capBox.placeholder) == "table" and capBox.placeholder:IsShown() == true
+                and has(capBox.placeholder:GetText(), "no cap"), phDetail(capBox))
+
+        -- THE PLAYER'S PATH: click the item field (an EditBox focuses itself on a
+        -- click), TYPE through the box's own path (Insert -- no SetText anywhere
+        -- in this case), press Enter.
+        item:SetFocus()
+        check("[16] clicking the item field focuses it", item:HasFocus() == true)
+        -- the client fires this itself on focus; the stub leaves script events to
+        -- the suite (see harness.lua), so drive it the way the player would.
+        fireEv(item, "OnEditFocusGained")
+        check("[16] ...which hides the placeholder",
+            type(item.placeholder) == "table" and item.placeholder:IsShown() == false)
+        item:Insert("|cff9d9d9d|Hitem:2515::::::::::|h[Sharp Arrow]|h|r")
+        check("[16] the typed link lands in the field", has(item:GetText(), "item:2515"),
+            tostring(item:GetText()))
+        local function typeInto(box, text)
+            box:SetFocus()
+            box:Insert(text)
+            return (box:GetText() or "") == text
+        end
+        check("[16] the toon, qty and cap fields take typed text too",
+            typeInto(pop.boxes.toon, "Nocturne") and typeInto(pop.boxes.qty, "120")
+                and typeInto(capBox, "9s"))
+        check("[16] ...and each one drops its placeholder once it holds text",
+            type(capBox.placeholder) == "table" and capBox.placeholder:IsShown() == false)
+
+        local unwired = {}
+        for _, key in ipairs({ "toon", "item", "qty", "cap" }) do
+            local cb = rawget(pop.boxes[key], "__scripts").OnEnterPressed
+            if type(cb) ~= "function" then unwired[#unwired + 1] = key end
+        end
+        check("[16] Enter is wired on every popup field", #unwired == 0,
+            table.concat(unwired, " "))
+
+        fireEv(item, "OnEnterPressed")
+        ns.OrdersUI.Draw()
+        local r = firstRow(ns)
+        check("[16] Enter submitted the typed order", r and r.requested == 120,
+            r and tostring(r.requested))
+        check("[16] ...with the cap typed as '9s'", r and r.maxUnit == 900,
+            r and tostring(r.maxUnit))
+        check("[16] ...and the popup closed", ns.OrdersUI.Info().add == false)
+
+        -- Escape in a field closes the POPUP only
+        click(openBtn)
+        check("[16] the popup reopens", pop:IsShown() == true)
+        fireEv(pop.boxes.qty, "OnEscapePressed")
+        check("[16] Escape closes the popup, not the window",
+            pop:IsShown() == false and win() ~= nil and win():IsShown() == true,
+            tostring(pop:IsShown()) .. "/" .. tostring(win() and win():IsShown()))
+
+        -- Enter on an EMPTY item field answers once and keeps the popup open
+        local ns2 = world(files, { flag = true })
+        ns2.Main:Toggle()
+        ns2.Tabs.Select("orders")
+        local page2 = ns2.OrdersUI.Frame()
+        local pop2 = _G.FacteurOrderAdd
+        click(findButton(page2, function(w)
+            local t = w.label and w.label.GetText and w.label:GetText()
+            return t == "+ ORDER"
+        end))
+        fireEv(pop2.boxes.item, "OnEnterPressed")
+        check("[16] Enter on an empty item field says what to do, once",
+            said("paste an item link or type the item id") == 1,
+            table.concat(chat, " / "))
+        check("[16] ...and leaves the popup open", pop2:IsShown() == true)
+    end
+
+    print((("\norders: %d passed, %d failed"):format(passes, failures)))
     if failures > 0 then error("orders suite: " .. failures .. " failure(s)") end
 end
 

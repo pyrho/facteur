@@ -50,6 +50,10 @@ M("SetPoint", "SetAllPoints", "ClearAllPoints", "SetSize", "SetWidth", "SetHeigh
     -- `local fontFile, fontHeight, fontFlags = currentChatFrame:GetFont()`);
     -- the stub records the face so a re-font can be observed.
     "SetMultiLine", "SetFontObject", "SetRotation", "GetWidth", "SetFont", "GetFont",
+    -- QM-116: EditBox:Insert(text) is SimpleEditBoxAPI on 16001 (wow_api_search
+    -- flavor forever) -- the client's own typing entry point, so the suite can
+    -- drive click -> type -> Enter instead of calling SetText.
+    "Insert",
     -- QM-037: FontString:SetSpacing(spacing) is real on 16001 -- SimpleFontStringAPI
     -- (wow_api_search flavor forever); the unit is PIXELS. It is the Fill CTA's
     -- letterspacing, and it is recorded so a suite can assert the value.
@@ -231,8 +235,65 @@ local function NewWidget(kind, name, parent)
         if key == "SetJustifyV" then return function(s, v) rawset(s, "__justifyV", v) end end
         if key == "SetJustifyH" then return function(s, v) rawset(s, "__justifyH", v) end end
         if key == "CreateTexture" then
-            return function(s, n, layer, tmpl) return NewWidget("Texture", n, s) end
+            return function(s, n, layer, tmpl, sub)
+                local t = NewWidget("Texture", n, s)
+                -- QM-116: the draw layer is what tells a GROUND from a border
+                -- hairline; the suites that already instrument CreateFrame
+                -- themselves record it, the base stub did not.
+                rawset(t, "__layer", layer)
+                rawset(t, "__sub", sub)
+                return t
+            end
         end
+        -- QM-116: an EditBox is a font instance with its own ground and insets.
+        -- A field built without a face renders no text and no caret, and with
+        -- no ground there is nothing to aim at -- the "+ ORDER" popup's report.
+        -- The stub RECORDS what the field was given; it changes no answer.
+        if key == "SetFontObject" then
+            return function(s, fo)
+                rawset(s, "__fontObject", fo)
+                -- the client applies the object's face to the box, so GetFont
+                -- answers it and Skin.TextPx can size the box on a real face
+                local t = FONT_TEMPLATES[tostring(fo)]
+                if t and rawget(s, "__font") == nil then rawset(s, "__font", { t[1], t[2], t[3] }) end
+            end
+        end
+        if key == "SetTextInsets" then
+            return function(s, l, r, t, b)
+                rawset(s, "__insets", { tonumber(l) or 0, tonumber(r) or 0,
+                    tonumber(t) or 0, tonumber(b) or 0 })
+            end
+        end
+        if key == "SetTextColor" then
+            return function(s, r, g, b, a)
+                rawset(s, "__col", { tonumber(r) or 1, tonumber(g) or 1, tonumber(b) or 1,
+                    tonumber(a) or 1 })
+            end
+        end
+        -- QM-116: the player's path is click -> type -> Enter. Insert(text) is
+        -- the client's own typing entry point (SimpleEditBoxAPI, flavor
+        -- forever) and fires OnTextChanged exactly as a keypress does.
+        if key == "Insert" then
+            return function(s, text)
+                rawset(s, "__text", tostring(rawget(s, "__text") or "") .. tostring(text or ""))
+                local cb = rawget(s, "__scripts").OnTextChanged
+                if cb then pcall(cb, s) end
+            end
+        end
+        -- QM-116: focus is a STATE the suite can read, and nothing more. The
+        -- client does fire OnEditFocusGained / OnEditFocusLost, but this stub
+        -- has a single global timer queue: a handler queued by a focus loss
+        -- lands in the middle of another feature's C_Timer chain (QM-116 measured
+        -- it: Settings' 0.15s list-hide timer broke the mail fill in 6 checks).
+        -- So the script events stay the SUITE's to fire, the way every other
+        -- suite already drives them (`fire(box, "OnEditFocusGained")`).
+        if key == "SetFocus" then
+            return function(s) rawset(s, "__focus", true) end
+        end
+        if key == "ClearFocus" then
+            return function(s) rawset(s, "__focus", false) end
+        end
+        if key == "HasFocus" then return function(s) return rawget(s, "__focus") == true end end
         return function() return nil end
     end
     return setmetatable(w, mt)
