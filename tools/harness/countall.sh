@@ -1,7 +1,9 @@
 #!/bin/bash
 set -u
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
-export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
+NM="C:/Users/black/.local/facteur-tooling/node_modules"
+[ -d "$NM/fengari" ] || NM="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
+export NODE_PATH="$NM"
 H="$(cd "$(dirname "$0")" && pwd)"
 R="${1:-C:/Users/black/wow-addons/quartermaster/src/Facteur}"
 OUT="${2:-/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/gate.txt}"

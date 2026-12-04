@@ -4,7 +4,8 @@
 # spaces ("Program Files (x86)") are not word-split.
 set -u
 DIR="${1:-C:/Users/black/wow-addons/quartermaster/src/Facteur}"
-LUPA="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/lupa51"
+LUPA="C:/Users/black/.local/facteur-tooling/lupa51"
+[ -d "$LUPA/lupa" ] || LUPA="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/lupa51"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 files=()
 while IFS= read -r f; do files+=("$(cygpath -m "$f")"); done < <(find "$(cygpath -u "$DIR")" -name '*.lua' | sort)
