@@ -440,7 +440,13 @@ function Mail:Fill(delivery)
     -- at a mailbox, recipient = the bank alt). Mail never decides the amount and
     -- never presses Send; it writes the money once per fill, after the items.
     local moneyApplied = false
-    local function ApplyMoney()
+    -- QM-118: the success sentence names ITEMS and gold ("one Send covers items
+    -- and gold"), so it may only print when a pile is riding too. A gold-only
+    -- fill prints its own "rides alone" sentence below, and printing both made
+    -- one press read as two mails with the first line a lie. The REFUSAL stays
+    -- outside that flag: a gold-only mail whose money did not stick must still
+    -- say so.
+    local function ApplyMoney(withItems)
         local copper = math.floor(tonumber(delivery.money) or 0)
         if copper <= 0 or moneyApplied then return end
         moneyApplied = true
@@ -448,8 +454,10 @@ function Mail:Fill(delivery)
         local okMoney, whyMoney = Mail:MoneyOnMail(copper, rec)
         if okMoney then
             attempt.money = copper
-            ns.Print(("%s rides the same mail - one Send covers items and gold."):format(
-                ns.Prices.Money(copper)))
+            if withItems then
+                ns.Print((("%s rides the same mail - one Send covers items and gold."):format(
+                    ns.Prices.Money(copper))))
+            end
         else
             attempt.moneyWhy = tostring(whyMoney)
             ns.Print("the items are on the mail, but the money did not stick: " .. tostring(whyMoney))
@@ -460,8 +468,9 @@ function Mail:Fill(delivery)
         attempt.wanted, attempt.fit = 0, 0
         -- A gold-only mail is a real outcome (QM-010): no items, but the
         -- surplus still rides. ApplyMoney runs where the item branch used to
-        -- cut it off entirely.
-        ApplyMoney()
+        -- cut it off entirely. QM-118: withItems=false -- this mail carries no
+        -- items, and the "rides alone" line below is the one true sentence.
+        ApplyMoney(false)
         if attempt.money then
             attempt.result = "gold-only mail (0 items)"
             SampleGold()
@@ -487,7 +496,9 @@ function Mail:Fill(delivery)
         attempt.slotsFilledAfter = alreadyAttached
         ns.Print(("Send Mail already holds %d/%d attachment(s) - press Send, then /fac mail again.")
             :format(alreadyAttached, Mail.ATTACHMENTS))
-        ApplyMoney()
+        -- QM-118: the items are ALREADY on this mail (that is why no new stack
+        -- fits), so "one Send covers items and gold" is true here.
+        ApplyMoney(alreadyAttached > 0)
         return true
     end
 
@@ -528,7 +539,7 @@ function Mail:Fill(delivery)
                     :format(wanted - #items))
             end
         end
-        ApplyMoney()
+        ApplyMoney(#items > 0)
         if attached > 0 then SampleGold() end
     end
 

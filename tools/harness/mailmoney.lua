@@ -1020,9 +1020,11 @@ local function run(files)
     -- [24], the file had already reached [27].)
     --
     -- One fixture builder: empty bags, an optional bank alt, keep and purse.
-    local function goldOnlyWorld(bank, keep, purse, asBank)
+    -- `pageOpts` is handed to mailPage() so a scenario can take the money field
+    -- away (QM-118: a refused gold-only mail must still say so).
+    local function goldOnlyWorld(bank, keep, purse, asBank, pageOpts)
         world()
-        local w = mailPage()
+        local w = mailPage(pageOpts)
         local ns = loadFresh(files)
         me = asBank and bank or "Nocturne"
         ns.db.roles = bank and { bank = bank } or {}
@@ -1050,6 +1052,20 @@ local function run(files)
         check("[28] ...and the attempt records a gold-only mail",
             ns.Mail.lastFill ~= nil and ns.Mail.lastFill.result == "gold-only mail (0 items)",
             ns.Mail.lastFill and tostring(ns.Mail.lastFill.result))
+        -- QM-118: ONE press, ONE sentence about the money. `ApplyMoney` used to
+        -- print "rides the same mail - one Send covers items and gold" over a
+        -- mail with no items on it, and the gold-only branch then printed the
+        -- true line -- two lines, the first one a lie.
+        local rideLines, sameMail, aloneGold = 0, 0, 0
+        for _, line in ipairs(chat) do
+            if has(line, " rides ") then rideLines = rideLines + 1 end
+            if has(line, "rides the same mail") then sameMail = sameMail + 1 end
+            if has(line, "rides alone") then aloneGold = aloneGold + 1 end
+        end
+        check("[28] a gold-only mail says ONE thing", rideLines == 1, ("%d lines"):format(rideLines))
+        check("[28] ...and it is the gold's own sentence, never the items'",
+            sameMail == 0 and aloneGold == 1,
+            ("same=%d alone=%d"):format(sameMail, aloneGold))
         out("      [28a] chat: " .. table.concat(chat, " | "))
     end
 
@@ -1111,6 +1127,53 @@ local function run(files)
         check("[28] the bank alt with no keep set reads the generic line",
             chatHas("Nothing to mail right now.") and not chatHas("you are the bank"),
             table.concat(chat, " | "))
+    end
+
+    -- (g) QM-118: the OTHER side of the same sentence -- an item mail that also
+    -- carries gold must keep its one "rides the same mail" line, and must never
+    -- claim "rides alone". (The [1]/[12] blocks keep passing; no block drove a
+    -- Fill with both items and money before this one.)
+    do
+        local w = bindWorld()
+        local ns = loadFresh(files)
+        me = "Nocturne"
+        local ok = ns.Mail:Fill({ to = "Brigid", items = { linen(5) }, money = 4200 })
+        w.pump()
+        local sameMail, aloneGold = 0, 0
+        for _, line in ipairs(chat) do
+            if has(line, "rides the same mail") then sameMail = sameMail + 1 end
+            if has(line, "rides alone") then aloneGold = aloneGold + 1 end
+        end
+        check("[28] an item mail with gold: the stack is attached",
+            ok == true and #w.letter == 1, tostring(ok) .. " / " .. #w.letter)
+        check("[28] ...and the gold is on the same page: 42s",
+            w.pressSend().money == 4200, w.pressSend().money)
+        check("[28] ...chat says 'rides the same mail' exactly once, never 'rides alone'",
+            sameMail == 1 and aloneGold == 0,
+            ("same=%d alone=%d"):format(sameMail, aloneGold))
+        out("      [28g] chat: " .. table.concat(chat, " | "))
+    end
+
+    -- (h) QM-118: gold-only with the money REFUSED. The failure line is not the
+    -- success line: it must still print, exactly once, and the "rides the same
+    -- mail" sentence must not appear at all. No money field on the page.
+    do
+        local ns, w = goldOnlyWorld("Amelia", 500000, 3000000, false,
+            { noFrame = true, noSetter = true })
+        ns.Main.FillMail()
+        local said, sameMail = 0, false
+        for _, line in ipairs(chat) do
+            if has(line, "the money did not stick") then said = said + 1 end
+            if has(line, "rides the same mail") then sameMail = true end
+        end
+        check("[28] money refused on a gold-only mail: the failure still says so, once",
+            said == 1 and not sameMail, ("said=%d same=%s"):format(said, tostring(sameMail)))
+        check("[28] ...and no gold is recorded as riding",
+            ns.Mail.lastFill ~= nil and ns.Mail.lastFill.money == nil
+            and ns.Mail.lastFill.result == "nothing to mail",
+            ns.Mail.lastFill and (tostring(ns.Mail.lastFill.result)
+                .. " money=" .. tostring(ns.Mail.lastFill.money)))
+        out("      [28h] chat: " .. table.concat(chat, " | "))
     end
 
     _G.print = realPrint
