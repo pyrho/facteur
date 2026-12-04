@@ -2477,14 +2477,16 @@ local function run(files)
             #shownDashes(win()) == GG.TARGET_DASH_COUNT and shownLabel(win()) ~= nil, #shownDashes(win()))
     end
 
-    -- ==================== [20] QM-057: the TARGET switch (include the target
-    -- in the scale, and say when the line is off chart)
-    -- The player's live numbers: samples 18g 62s .. 21g 69s, target 90g. With
-    -- the switch OFF the target is more than twice the data max, so the scale
-    -- leaves it out (bars readable), the line is pinned to the top edge and the
-    -- HEADER says "target 90g - off chart". With it ON the ceiling carries the
-    -- target -- max(hi, target) * (1 + AXIS_PAD) -- and the line is drawn at its
-    -- true height. No target: the switch is not on screen at all.
+    -- ==================== [20] QM-057/QM-112: the target rule, with no switch
+    -- (include the target in the scale, and say when the line is off chart)
+    -- The player's live numbers: samples 18g 62s .. 21g 69s, target 90g -- more
+    -- than twice the data max, so with the ETA trend OFF the scale leaves it out
+    -- (bars readable), the line is pinned to the top edge and the HEADER says
+    -- "target 90g - off chart". With ETA ON and a ready fit the ceiling carries
+    -- the target and the line is drawn at its true height. No target: no view
+    -- chip at all. QM-112 deleted the old TARGET chip, its accessors and its
+    -- saved key: the page builds no chip that reads TARGET and an old save
+    -- carrying `showTargetScale = true` draws exactly the no-key chart.
     do
         local ns = world(files)
         local GG = ns.GoldGraph
@@ -2546,6 +2548,11 @@ local function run(files)
             end
             return rows
         end
+        --- QM-112: the ONE switch, ON for the toon being played
+        local function etaOn(w)
+            w.db.goldGraph = w.db.goldGraph or {}
+            w.db.goldGraph.eta = { [w.GoldGraph.EtaKey() or "?"] = true }
+        end
         local function page()
             ns.Tabs.Select("items")
             ns.Tabs.Select("gold")
@@ -2555,86 +2562,152 @@ local function run(files)
         local function barY(v, floor, ceiling)
             return 2 + (v - floor) / (ceiling - floor) * (GG.PLOT_H - 2)
         end
+        --- QM-112: EVERY chip the page built, by its label -- a chip is a Button
+        --- with its own FontString, and the page's direct children are the row.
+        local function chips(f)
+            local list = {}
+            for _, kid in ipairs(rawget(f or {}, "__children") or {}) do
+                if rawget(kid, "__kind") == "Button" and kid.label then
+                    list[#list + 1] = { chip = kid, label = kid.label:GetText() }
+                end
+            end
+            return list
+        end
+        local function hasChip(f, label)
+            for _, c in ipairs(chips(f)) do
+                if c.label == label then return c.chip end
+            end
+        end
+        --- QM-112: the rect a widget's OWN anchors state -- the TOPRIGHT offset
+        --- plus the size it reports. Nothing is re-derived from a constant.
+        local function rectOf(w)
+            local pt = rawget(w or {}, "__pt") or {}
+            local sz = rawget(w or {}, "__size") or {}
+            if type(pt) ~= "table" or type(sz) ~= "table" then return nil end
+            if pt[1] ~= "TOPRIGHT" or type(pt[4]) ~= "number" then return nil end
+            local right = GG.W + pt[4]
+            return { left = right - (sz[1] or 0), right = right, w = sz[1], h = sz[2] }
+        end
+        --- QM-112: one page at one ui scale, same fixture, read back from the
+        --- widgets THAT page built.
+        local function pageAt(scale, target)
+            local w2 = world(files)
+            override("C_CVar", { GetCVar = function(name)
+                if name == "uiScale" then return tostring(scale) end
+                return nil
+            end })
+            if type(w2.Skin) == "table" and type(w2.Skin.Scale) == "function" then
+                w2.Skin.Scale(true)
+            end
+            w2.db.goldHistory = series(MINV, MAXV, 10)
+            w2.db.goldTarget = target
+            w2.Settings:Open()
+            w2.Tabs.Select("gold")
+            return w2, win()
+        end
+        --- one drawn chart's target facts, for the dead-key comparison
+        local function targetState(w)
+            local m = w.GoldGraph.Model("7d", now)
+            local d = shownDashes(win())
+            return { ceiling = m.ceiling, targetY = m.targetY,
+                dashY = d[1] and d[1].__pt[5], pinned = m.targetPinned,
+                note = headerNote(win()) ~= nil, model = m, db = w.db.goldGraph }
+        end
 
-        -- ---- the header control exists, in the axis switch's language
+        -- ---- the control is GONE: the page builds no chip that reads TARGET
         ns.db.goldHistory = series(MINV, MAXV, 10)
         ns.db.goldTarget = GOAL                       -- 90g, no goldGraph key yet
         ns.Settings:Open()
         ns.Tabs.Select("gold")
         local page0 = win()
-        local targetChip = chipFor(page0, "TARGET")
-        check("[20] the GOLD page builds a TARGET switch in the header", targetChip ~= nil
-            and rawget(targetChip, "__kind") == "Button" and targetChip.label:GetText() == "TARGET",
-            tostring(targetChip and targetChip.label and targetChip.label:GetText()))
-        check("[20] ...wide enough for the word (52px), sat left of the axis pair on the same row", (function()
-            if type(targetChip) ~= "table" then return false end
-            local sz, pt = rawget(targetChip, "__size") or {}, rawget(targetChip, "__pt") or {}
-            local minChip = chipFor(page0, "MIN")
-            local minPt = minChip and rawget(minChip, "__pt") or {}
-            -- TARGET's right edge is 618 - 230 = 388; MIN's left edge 392 -> a 4px gap
-            return sz[1] == GG.TARGET_W and sz[2] == 18 and pt[1] == "TOPRIGHT" and pt[4] == -230
-                and pt[5] == -(30 + 6) and minPt[4] == -188
-                and (GG.W - 230) + GG.CHIP_GAP == GG.W - 188 - GG.CHIP_W
-        end)(), tostring(targetChip and targetChip.__pt and targetChip.__pt[4]))
-        -- one control, one border: four 1px edges in the same control step MIN | 0
-        -- wears, no template art of its own (Skin.Border builds exactly that).
-        local function borderEdges(chip)
-            local n = 0
-            for _, kid in ipairs(rawget(chip or {}, "__children") or {}) do
-                local vc = rawget(kid, "__vc") or {}
-                if rawget(kid, "__kind") == "Texture"
-                    and math.abs((vc[4] or -1) - ns.Skin.T.borderControl[4]) < 1e-9 then
-                    n = n + 1
-                end
+        local mainPage = page0                        -- the global each new world rebinds
+        local labelList = {}
+        for _, c in ipairs(chips(page0)) do labelList[#labelList + 1] = c.label end
+        check("[20] the GOLD page builds NO chip labelled TARGET (the switch is gone)", (function()
+            for _, c in ipairs(chips(page0)) do
+                if c.label == "TARGET" then return false end
             end
-            return n
-        end
-        check("[20] ...wearing the same square control border as MIN | 0 (4 hairlines, control step)",
-            borderEdges(targetChip) == 4 and borderEdges(chipFor(page0, "MIN")) == 4,
-            tostring(borderEdges(targetChip)) .. "/" .. tostring(borderEdges(chipFor(page0, "MIN"))))
-        check("[20] ...with the word intact inside the chip (a measured label, not a clipped one)",
-            targetChip.label:GetStringWidth() <= GG.TARGET_W - 8,
-            tostring(targetChip.label:GetStringWidth()) .. " in " .. tostring(GG.TARGET_W))
-        check("[20] ...and the off-chart note's box clears the 'account total' caption to its left", (function()
-            local capFS = findText(page0, "account total")
-            local noteFS = headerNote(page0)
-            local etaChip = chipFor(page0, "ETA")
-            if not capFS or not noteFS or not etaChip then return false end
-            local pt = rawget(noteFS, "__pt") or {}
-            local cpt = rawget(etaChip, "__pt") or {}
-            -- QM-111: the note is anchored RIGHT to the cluster's leftmost chip
-            -- (ETA now, AXIS/PROJ before) and its box is right-justified, so what
-            -- has to clear the caption is the INK -- a wide empty box on the left
-            -- is not a collision, and the box width comes from the room left.
-            local right = GG.W + (tonumber(cpt[4]) or 0) - 8
-            local inkLeft = right - noteFS:GetStringWidth()
-            return pt[1] == "RIGHT" and pt[2] == etaChip and tonumber(pt[4]) == -8
-                and noteFS:GetWidth() > 0 and right <= GG.W
-                and inkLeft > 10 + capFS:GetStringWidth() + 4
-        end)(), "note/caption geometry")
-        check("[20] the default is OFF: no saved key means the data scale (today's behaviour)",
-            ns.db.goldGraph == nil and GG.ShowTarget() == false, tostring(ns.db.goldGraph))
+            return true
+        end)(), "chips: " .. table.concat(labelList, " "))
+        check("[20] ...and its accessors went with it (ShowTarget / SetShowTarget / TARGET_LABEL)",
+            GG.ShowTarget == nil and GG.SetShowTarget == nil and GG.TARGET_LABEL == nil,
+            tostring(GG.ShowTarget) .. "/" .. tostring(GG.SetShowTarget))
 
-        -- ---- A: OFF -- the data ceiling, the line pinned, the header says so
+        -- ---- QM-112: the view cluster is [ETA][MIN][0], measured off the rects
+        local clusterOK, clusterWhy = (function()
+            local er, mr, zr = rectOf(chipFor(page0, "ETA")), rectOf(chipFor(page0, "MIN")),
+                rectOf(chipFor(page0, "0"))
+            if not (er and mr and zr) then return false, "a chip reports no rect" end
+            local function gap(a, b) return b.left - a.right end
+            if math.abs(gap(er, mr) - GG.CHIP_GAP) > 1e-9 then
+                return false, ("ETA->MIN %s, want CHIP_GAP %s"):format(gap(er, mr), GG.CHIP_GAP)
+            end
+            if math.abs(gap(mr, zr) - GG.CHIP_GAP) > 1e-9 then
+                return false, ("MIN->0 %s, want CHIP_GAP %s"):format(gap(mr, zr), GG.CHIP_GAP)
+            end
+            if er.w ~= GG.CHIP_W or er.h ~= 18 then
+                return false, ("ETA size %sx%s"):format(tostring(er.w), tostring(er.h))
+            end
+            return true, ("ETA %d..%d  MIN %d..%d  0 %d..%d"):format(
+                er.left, er.right, mr.left, mr.right, zr.left, zr.right)
+        end)()
+        check("[20] the view cluster is [ETA][MIN][0]: one CHIP_GAP between neighbours",
+            clusterOK, clusterWhy)
+        out("      cluster rect: " .. tostring(clusterWhy))
+        check("[20] ...with ETA in the slot the deleted TARGET chip occupied (right edge 388)", (function()
+            local er, mr = rectOf(chipFor(page0, "ETA")), rectOf(chipFor(page0, "MIN"))
+            if not er or not mr then return false end
+            -- TARGET's TOPRIGHT was pinned at -230 from the page's right edge;
+            -- ETA now owns that edge, and MIN still starts one gap to its right.
+            return math.abs(er.right - (GG.W - 230)) < 1e-9
+                and math.abs(mr.left - (er.right + GG.CHIP_GAP)) < 1e-9
+        end)(), tostring((rectOf(chipFor(page0, "ETA")) or {}).right))
+
+        -- ---- the off-chart note, right of the cluster, one CHIP_GAP off ETA
         local off1 = GG.Model("7d", now)
+        local noteFS, noteText = headerNote(page0)
+        check("[20] off chart (90g is past 2x the data): the header note is drawn", noteFS ~= nil,
+            tostring(noteText))
+        check("[20] ...anchored RIGHT to the ETA chip's LEFT, one CHIP_GAP off", (function()
+            local pt = rawget(noteFS or {}, "__pt") or {}
+            return pt[1] == "RIGHT" and pt[2] == chipFor(page0, "ETA")
+                and tonumber(pt[4]) == -GG.CHIP_GAP
+        end)(), tostring((rawget(noteFS or {}, "__pt") or {})[4]))
+        check("[20] ...so its right edge meets the cluster's left edge minus that gap", (function()
+            local pt = rawget(noteFS or {}, "__pt") or {}
+            local er = rectOf(chipFor(page0, "ETA"))
+            if not er or not noteFS then return false end
+            local right = er.left + (tonumber(pt[4]) or 0)
+            return math.abs(right - (er.left - GG.CHIP_GAP)) < 1e-9
+        end)(), "note/cluster geometry")
+        check("[20] ...and its box (right-justified from that edge) still lands inside the page", (function()
+            local pt = rawget(noteFS or {}, "__pt") or {}
+            local er = rectOf(chipFor(page0, "ETA"))
+            if not er or not noteFS then return false end
+            local right = er.left + (tonumber(pt[4]) or 0)
+            local left = right - noteFS:GetWidth()
+            return left >= 10 - 1e-9 and right <= GG.W
+        end)(), "note box")
+
+        -- ---- A: target 90g, ETA off -- the data ceiling, the line pinned, the note
         check("[20] off: the ceiling is the DATA maximum + the 2% pad (221,238 = 22g 12s)",
             math.abs(off1.ceiling - MAXV * 1.02) < 1e-6
             and math.abs(off1.floor - MINV * 0.98) < 1e-6,
             tostring(off1.ceiling) .. "/" .. tostring(off1.floor))
-        check("[20] off: the model says the target is off chart and the switch is off",
+        check("[20] off: the model says the target is off chart, and has no switch fields",
             off1.target == GOAL and off1.targetPinned == true and off1.targetOffChart == true
-            and off1.showTarget == false,
-            tostring(off1.target) .. "/" .. tostring(off1.targetPinned) .. "/" .. tostring(off1.showTarget))
+            and off1.showTarget == nil and off1.targetSwitch == nil,
+            tostring(off1.target) .. "/" .. tostring(off1.targetPinned)
+                .. "/" .. tostring(off1.showTarget) .. "/" .. tostring(off1.targetSwitch))
         local trueYoff = barY(GOAL, off1.floor, off1.ceiling)
         local doff = shownDashes(page0)
         check("[20] off: the line is NOT at the target's true height (true y is above the plot, "
-            .. "every dash sits on the pinned top edge)", trueYoff > GG.PLOT_H and #doff == GG.TARGET_DASH_COUNT
-            and doff[1].__pt[5] == GG.PLOT_H - 1,
+            .. "every dash sits on the pinned top edge)", trueYoff > GG.PLOT_H
+            and #doff == GG.TARGET_DASH_COUNT and doff[1].__pt[5] == GG.PLOT_H - 1,
             tostring(trueYoff) .. "/" .. tostring(doff[1] and doff[1].__pt and doff[1].__pt[5]))
         local fsOff, textOff = plotLabel(page0)
-        check("[20] off: the in-plot label still says it is above the scale ('target 900g ↑' style)",
+        check("[20] off: the in-plot label still says it is above the scale ('target 90g ↑' style)",
             fsOff ~= nil and textOff == "target 90g ↑", tostring(textOff))
-        local noteFS, noteText = headerNote(page0)
         check("[20] off: the HEADER carries the explanation -- 'target 90g - off chart'",
             noteFS ~= nil and noteText == "target 90g - off chart", tostring(noteText))
         check("[20] off: ...in the muted text step, not the accent (it is a note, not a warning)",
@@ -2647,147 +2720,124 @@ local function run(files)
             return math.abs(offBars[10] - barY(MAXV, off1.floor, off1.ceiling)) < 1e-6
                 and offBars[10] > GG.PLOT_H * 0.85
         end)(), tostring(offBars[10]))
-        check("[20] off: the switch is on screen (there IS a target) and wears no accent box",
-            targetChip:IsShown() == true and chipOn(targetChip) == false,
-            tostring(targetChip:IsShown()) .. "/" .. tostring(chipOn(targetChip)))
+        check("[20] off: the ETA chip is on screen (there IS a target) and wears no accent box",
+            chipFor(page0, "ETA"):IsShown() == true and chipOn(chipFor(page0, "ETA")) == false,
+            tostring(chipFor(page0, "ETA"):IsShown()) .. "/" .. tostring(chipOn(chipFor(page0, "ETA"))))
+        check("[20] Info(): the target facts are target / offchart / note -- no switch fields",
+            (function()
+                local info = GG.Info()
+                return info.targetOffChart == true and info.target == GOAL
+                    and info.showTarget == nil and info.targetSwitch == nil
+            end)(), tostring(GG.Info().targetOffChart))
 
-        -- ---- B: ON -- the ceiling carries the target, the line at its true y
-        local clicked, err = press(targetChip)
-        local pageOn, on1 = page()
-        check("[20] clicking TARGET stores the choice in ns.db (no rebuild needed)",
-            clicked and ns.db.goldGraph ~= nil and ns.db.goldGraph.showTargetScale == true
-            and GG.ShowTarget() == true, tostring(err) .. "/" .. tostring(ns.db.goldGraph and ns.db.goldGraph.showTargetScale))
-        check("[20] on: the ceiling becomes max(hi, target) * (1 + AXIS_PAD) = 918,000 (91g 80s)",
-            math.abs(on1.ceiling - GOAL * 1.02) < 1e-6 and on1.floor == off1.floor,
-            tostring(on1.ceiling) .. "/" .. tostring(on1.floor))
-        check("[20] on: nothing is pinned any more -- the line is at its true height", (function()
-            local want = barY(GOAL, on1.floor, on1.ceiling)
-            return on1.targetPinned == false and on1.targetOffChart == false
-                and on1.showTarget == true and want < GG.PLOT_H
-                and math.abs(on1.targetY - want) < 1e-6
-        end)(), tostring(on1.targetY))
-        local dOn = shownDashes(pageOn)
-        check("[20] on: the dashed line is DRAWN at that y, full width (54 long dashes, 10px pitch)",
-            #dOn == GG.TARGET_DASH_COUNT and dOn[1].__pt[5] == on1.targetY
-            and dOn[#dOn].__pt[4] == (GG.TARGET_DASH_COUNT - 1) * GG.TARGET_DASH_PITCH,
-            tostring(#dOn) .. "/" .. tostring(dOn[1] and dOn[1].__pt and dOn[1].__pt[5]))
-        local fsOn, textOn = plotLabel(pageOn)
-        check("[20] on: the label is back to a plain amount (no '↑' -- it is not above the scale)",
-            fsOn ~= nil and textOn == "target 90g", tostring(textOn))
-        check("[20] on: the header note is gone", headerNote(pageOn) == nil)
-        check("[20] on: the switch wears the accent box", chipOn(targetChip) == true)
-        check("[20] on: the bars are short but PROPORTIONAL (never clamped, never a sliver of zero)",
-            math.abs(on1.heights[10] - barY(MAXV, on1.floor, on1.ceiling)) < 1e-6
-            and on1.heights[10] > GG.MIN_BAR_H and on1.heights[10] < offBars[10] / 2,
-            tostring(on1.heights[10]) .. " vs " .. tostring(offBars[10]))
-        check("[20] on: the switch stays toggleable -- a second click is off again", (function()
-            press(chipFor(win(), "TARGET"))
-            local ok = ns.db.goldGraph.showTargetScale == false and GG.ShowTarget() == false
-            press(chipFor(win(), "TARGET"))                     -- back on for the rest
-            return ok and GG.ShowTarget() == true
-        end)(), tostring(ns.db.goldGraph and ns.db.goldGraph.showTargetScale))
-
-        -- ---- C: a target INSIDE the data (20g) -- visible in both states
+        -- ---- B: a target INSIDE the data (20g), ETA off -- drawn at its true height
         ns.db.goldTarget = 200000
-        local pageC, c1 = page()
-        check("[20] in-scale target (20g, between 18g 62s and 21g 69s): the switch on is not pinned",
-            c1.targetPinned == false and c1.targetOffChart == false
-            and math.abs(c1.ceiling - MAXV * 1.02) < 1e-6,
-            tostring(c1.ceiling) .. "/" .. tostring(c1.targetPinned))
-        local dC = shownDashes(pageC)
-        check("[20] ...and the line shows in BOTH states, at the true y of each state's own pair",
-            #dC == GG.TARGET_DASH_COUNT and math.abs(dC[1].__pt[5] - barY(200000, c1.floor, c1.ceiling)) < 1e-6
-            and headerNote(pageC) == nil, tostring(dC[1] and dC[1].__pt and dC[1].__pt[5]))
-        press(chipFor(pageC, "TARGET"))                          -- switch off
-        local pageC2, c2 = page()
-        check("[20] ...with the switch on the target only put the 2% pad back; off is max(hi,target) = 216,900",
-            math.abs(c2.ceiling - MAXV) < 1e-6 and c2.target == 200000
-            and math.abs(c2.targetY - barY(200000, c2.floor, c2.ceiling)) < 1e-6,
-            tostring(c2.ceiling) .. "/" .. tostring(c2.targetY))
-        local fsC, textC = plotLabel(pageC2)
-        check("[20] ...and the line's VALUE never changes with the switch (label + model: 20g)",
-            c2.target == 200000 and textC == "target 20g" and headerNote(pageC2) == nil, tostring(textC))
+        local pageB, b1 = page()
+        check("[20] in-scale target (20g, between 18g 62s and 21g 69s): the ceiling is max(hi,target), "
+            .. "nothing is pinned",
+            b1.targetPinned == false and b1.targetOffChart == false
+            and math.abs(b1.ceiling - MAXV) < 1e-6,
+            tostring(b1.ceiling) .. "/" .. tostring(b1.targetPinned))
+        check("[20] ...the line sits at its true y (from the drawn pair), with no header note", (function()
+            local want = barY(200000, b1.floor, b1.ceiling)
+            local d = shownDashes(pageB)
+            return headerNote(pageB) == nil and math.abs(b1.targetY - want) < 1e-6
+                and #d == GG.TARGET_DASH_COUNT and math.abs(d[1].__pt[5] - want) < 1e-6
+        end)(), tostring(b1.targetY))
+        local fsB, textB = plotLabel(pageB)
+        check("[20] ...and the in-plot label is a plain amount (no '↑' -- it is not above the scale)",
+            textB == "target 20g", tostring(textB))
 
-        -- ---- D: a target BELOW the floor (5g) -- drawn on the sliver in both states
+        -- ---- C: a target BELOW the floor (5g) -- drawn on the sliver, no note
         ns.db.goldTarget = 50000
-        local pageD, d1 = page()
-        check("[20] target under the floor (5g): not pinned, no header note, drawn on the baseline sliver",
-            d1.targetPinned == false and headerNote(pageD) == nil and #shownDashes(pageD) == GG.TARGET_DASH_COUNT
-            and shownDashes(pageD)[1].__pt[5] == GG.MIN_BAR_H
-            and math.abs(d1.targetY - GG.MIN_BAR_H) < 1e-6, tostring(d1.targetY))
-        press(chipFor(pageD, "TARGET"))
-        local pageD2, d2 = page()
-        check("[20] ...and the same with the switch on (a target under the data is never 'off chart')",
-            d2.targetPinned == false and headerNote(pageD2) == nil
-            and math.abs(d2.ceiling - MAXV * 1.02) < 1e-6
-            and math.abs(d2.targetY - GG.MIN_BAR_H) < 1e-6, tostring(d2.ceiling))
+        local pageC, c1 = page()
+        check("[20] target under the floor (5g): not pinned, no note, drawn on the baseline sliver",
+            c1.targetPinned == false and headerNote(pageC) == nil
+            and #shownDashes(pageC) == GG.TARGET_DASH_COUNT
+            and shownDashes(pageC)[1].__pt[5] == GG.MIN_BAR_H
+            and math.abs(c1.targetY - GG.MIN_BAR_H) < 1e-6, tostring(c1.targetY))
 
-        -- ---- E: no target -- the switch is not on screen at all
+        -- ---- D: target 90g with ETA ON and a ready fit -- the ceiling carries it
+        ns.db.goldTarget = GOAL
+        etaOn(ns)
+        local pageD, d1 = page()
+        check("[20] ETA on + a ready fit: the switch is on for this tall page", d1.eta == true,
+            tostring(d1.eta))
+        check("[20] ...the line is drawn BELOW the top edge, nothing pinned, no note",
+            math.abs(d1.ceiling - GOAL * 1.02) < 1e-6
+            and d1.targetPinned == false and d1.targetOffChart == false
+            and d1.targetY < GG.PLOT_H - 1 and headerNote(pageD) == nil,
+            tostring(d1.ceiling) .. "/" .. tostring(d1.targetY))
+        local dOn = shownDashes(pageD)
+        check("[20] ...with all 54 long dashes at that y, full width", (function()
+            local want = barY(GOAL, d1.floor, d1.ceiling)
+            return #dOn == GG.TARGET_DASH_COUNT and math.abs(dOn[1].__pt[5] - want) < 1e-6
+                and dOn[#dOn].__pt[4] == (GG.TARGET_DASH_COUNT - 1) * GG.TARGET_DASH_PITCH
+        end)(), tostring(#dOn) .. "/" .. tostring(dOn[1] and dOn[1].__pt and dOn[1].__pt[5]))
+        check("[20] ...and the ETA chip wears the accent box (the trend is on)", chipOn(chipFor(pageD, "ETA")) == true)
+        ns.db.goldGraph.eta = nil                     -- back OFF for the rest
+
+        -- ---- E: the DEAD key. With ETA off, a save carrying the old key must
+        -- draw the IDENTICAL chart to a save with no key at all -- same ceiling,
+        -- same targetY, same dashed-line y. This is what stops the switch
+        -- walking back in through the saved file.
+        local bare = (function()
+            local w2 = world(files)
+            w2.db.goldHistory = series(MINV, MAXV, 10)
+            w2.db.goldTarget = GOAL
+            w2.Settings:Open()
+            w2.Tabs.Select("gold")
+            return targetState(w2)
+        end)()
+        local stale = (function()
+            local w2 = world(files)
+            w2.db.goldHistory = series(MINV, MAXV, 10)
+            w2.db.goldTarget = GOAL
+            w2.db.goldGraph = { showTargetScale = true }    -- the dead key, as an old save has it
+            w2.Settings:Open()
+            w2.Tabs.Select("gold")
+            return targetState(w2)
+        end)()
+        check("[20] the DEAD key: a saved showTargetScale=true draws EXACTLY the no-key chart",
+            math.abs(stale.ceiling - bare.ceiling) < 1e-9
+            and math.abs(stale.targetY - bare.targetY) < 1e-9
+            and stale.dashY == bare.dashY
+            and stale.pinned == bare.pinned and stale.note == bare.note
+            and math.abs(bare.ceiling - MAXV * 1.02) < 1e-6,
+            ("ceiling %s/%s targetY %s/%s dash %s/%s"):format(
+                tostring(stale.ceiling), tostring(bare.ceiling), tostring(stale.targetY),
+                tostring(bare.targetY), tostring(stale.dashY), tostring(bare.dashY)))
+        out(("      bare  ceiling %s targetY %s dash %s"):format(
+            tostring(bare.ceiling), tostring(bare.targetY), tostring(bare.dashY)))
+        out(("      stale ceiling %s targetY %s dash %s"):format(
+            tostring(stale.ceiling), tostring(stale.targetY), tostring(stale.dashY)))
+        check("[20] ...and the key is never written or deleted (it just sits there, unread)",
+            stale.db.showTargetScale == true and stale.model.showTarget == nil,
+            tostring(stale.db.showTargetScale))
+
+        -- ---- F: no target -- no view chip, no note
+        rawset(_G, "FacteurGoldGraph", mainPage)       -- E built two throwaway worlds
         ns.db.goldTarget = 0
+        ns.db.goldGraph = nil
         local pageE, e1 = page()
-        check("[20] no target: the TARGET switch is HIDDEN (never a switch that acts on nothing)",
-            chipFor(pageE, "TARGET"):IsShown() == false and GG.Info().targetSwitch == false,
-            tostring(chipFor(pageE, "TARGET"):IsShown()))
+        check("[20] no target: the ETA chip is HIDDEN (never a switch that acts on nothing)",
+            chipFor(pageE, "ETA"):IsShown() == false,
+            tostring(chipFor(pageE, "ETA"):IsShown()))
         check("[20] no target: no note, no line, and the ceiling is the no-target ceiling", (function()
             return headerNote(pageE) == nil and #shownDashes(pageE) == 0 and e1.target == nil
                 and math.abs(e1.ceiling - MAXV * 1.02) < 1e-6 and e1.targetY == nil
         end)(), tostring(e1.ceiling))
-        check("[20] no target: the switch is hidden even with the saved choice ON", (function()
-            ns.db.goldGraph.showTargetScale = true
+        check("[20] no target: hidden even with a stale TARGET key in the save", (function()
+            ns.db.goldGraph = { showTargetScale = true }
             local p, m = page()
-            local hidden = chipFor(p, "TARGET"):IsShown() == false
-            ns.db.goldGraph.showTargetScale = false                 -- leave it off
-            return hidden and math.abs(m.ceiling - MAXV * 1.02) < 1e-6 and m.showTarget == false
+            local hidden = chipFor(p, "ETA"):IsShown() == false
+            return hidden and math.abs(m.ceiling - MAXV * 1.02) < 1e-6
+                and m.targetOffChart == false
         end)(), "hidden with no target")
+        ns.db.goldGraph = nil
 
-        -- ---- F: the choice survives everything a player does
-        ns.db.goldTarget = GOAL
-        local pageF = page()
-        press(chipFor(pageF, "TARGET"))                            -- on
-        press(chipFor(pageF, "30d"))
-        local pageR = page()
-        press(chipFor(pageR, "all"))
-        local pageA = page()
-        press(chipFor(pageA, "7d"))
-        local _, afterRange = page()
-        check("[20] survives a range switch (30d -> all -> 7d): the switch keeps its value", (function()
-            local chip = chipFor(win(), "TARGET")
-            return GG.ShowTarget() == true and chipOn(chip) == true and afterRange.showTarget == true
-                and math.abs(afterRange.ceiling - GOAL * 1.02) < 1e-6
-        end)(), tostring(afterRange.ceiling))
-        check("[20] survives a THEME refresh (Skin.RefreshTheme -> one repaint, same state)", (function()
-            if type(ns.Skin) ~= "table" or type(ns.Skin.RefreshTheme) ~= "function" then return false end
-            local before = GG.Info().draws
-            pcall(ns.Skin.RefreshTheme)
-            local chip = chipFor(win(), "TARGET")
-            local m = GG.Model("7d", now)
-            return GG.Info().draws > before and chipOn(chip) == true
-                and math.abs(m.ceiling - GOAL * 1.02) < 1e-6 and headerNote(win()) == nil
-        end)(), "theme refresh")
-        check("[20] survives closing the window (tab away + back: no rebuild, still on)", (function()
-            local before = GG.Info().built
-            ns.Tabs.Select("items")
-            ns.Tabs.Select("gold")
-            local chip = chipFor(win(), "TARGET")
-            return GG.Info().built == before and chipOn(chip) == true
-                and GG.Model("7d", now).showTarget == true
-        end)(), "tab away")
-        check("[20] and survives a /reload: the saved db drives the first draw", (function()
-            local ns3 = world(files)
-            ns3.db.goldGraph = { axis = "min", showTargetScale = true }   -- FacteurDB after the reload
-            ns3.db.goldTarget = GOAL
-            ns3.db.goldHistory = series(MINV, MAXV, 10)
-            ns3.Settings:Open()
-            ns3.Tabs.Select("gold")
-            local m = ns3.GoldGraph.Model("7d", clock)
-            local chip = chipFor(win(), "TARGET")
-            return ns3.GoldGraph.ShowTarget() == true and chip ~= nil and chip:IsShown() == true
-                and chipOn(chip) == true and math.abs(m.ceiling - GOAL * 1.02) < 1e-6
-                and #shownDashes(win()) == GG.TARGET_DASH_COUNT and headerNote(win()) == nil
-        end)(), "reload")
-
-        -- ---- G: the pure text rules, both directions
-        check("[20] TargetNote: only a set, above-the-ceiling, switch-off target gets a note",
+        -- ---- G: the pure rules, both directions
+        check("[20] TargetNote: only a set, past-the-pin target gets a note",
             GG.TargetNote(GOAL, true) == "target 90g - off chart"
             and GG.TargetNote(GOAL, false) == nil
             and GG.TargetNote(0, true) == nil and GG.TargetNote(nil, true) == nil,
@@ -2795,19 +2845,53 @@ local function run(files)
         check("[20] TargetText: the arrow belongs to the pinned state only",
             GG.TargetText(GOAL, true) == "target 90g ↑" and GG.TargetText(GOAL, false) == "target 90g",
             tostring(GG.TargetText(GOAL, false)))
-        check("[20] Scale: the switch is the only thing that turns the target into the ceiling", (function()
-            local f, c0 = GG.Scale(MINV, MAXV, "min", GOAL)
-            local fS, c1 = GG.Scale(MINV, MAXV, "min", GOAL, true)
-            local fN, cN = GG.Scale(MINV, MAXV, "min", GOAL, false)
+        check("[20] Scale: the carry flag is the only thing that turns the target into the ceiling", (function()
+            local _, c0 = GG.Scale(MINV, MAXV, "min", GOAL)
+            local _, c1 = GG.Scale(MINV, MAXV, "min", GOAL, true)
+            local _, cN = GG.Scale(MINV, MAXV, "min", GOAL, false)
             return math.abs(c0 - MAXV * 1.02) < 1e-6 and math.abs(c1 - GOAL * 1.02) < 1e-6
-                and math.abs(cN - MAXV * 1.02) < 1e-6 and f == fS
+                and math.abs(cN - MAXV * 1.02) < 1e-6
         end)(), tostring(GG.Scale(MINV, MAXV, "min", GOAL, true)))
-        check("[20] Info(): the switch, its visibility and the note state are readable for /fac debug",
-            (function()
-                local info = GG.Info()
-                return info.showTarget == true and info.targetSwitch == true
-                    and info.targetOffChart == false and info.target == GOAL
-            end)(), tostring(GG.Info().showTarget))
+        check("[20] Heights: the trailing flag is passed straight to Scale (one scale, not two)", (function()
+            local bars = { { total = MINV }, { total = MAXV } }
+            local _, _, _, f0, c0 = GG.Heights(bars, 100, 2, "min", GOAL, false)
+            local _, _, _, f1, c1 = GG.Heights(bars, 100, 2, "min", GOAL, true)
+            return math.abs(f0 - f1) < 1e-9
+                and math.abs(c0 - MAXV * 1.02) < 1e-6 and math.abs(c1 - GOAL * 1.02) < 1e-6
+        end)(), "heights carry")
+
+        -- ---- H: the same page at uiScale 0.64 and 0.70 -- the rects the widgets
+        -- report, not a constant re-derived here. (Runs LAST and restores the
+        -- page the block above was drawing, because each world rebinds the
+        -- FacteurGoldGraph global.)
+        local mainPage = win()
+        local scaleOK, scaleWhy = (function()
+            local seen = {}
+            for _, scale in ipairs({ 0.64, 0.7 }) do
+                local _, w2 = pageAt(scale, GOAL)
+                local er, mr = rectOf(chipFor(w2, "ETA")), rectOf(chipFor(w2, "MIN"))
+                if not (er and mr) then return false, "scale " .. scale .. ": no ETA/MIN rect" end
+                if hasChip(w2, "TARGET") then return false, "scale " .. scale .. ": TARGET chip built" end
+                local gap = mr.left - er.right
+                if math.abs(gap - GG.CHIP_GAP) > 1e-9 then
+                    return false, ("scale %s: ETA->MIN %s"):format(scale, gap)
+                end
+                if math.abs(er.right - (GG.W - 230)) > 1e-9 then
+                    return false, ("scale %s: ETA right %s"):format(scale, er.right)
+                end
+                local er0 = rectOf(chipFor(mainPage, "ETA"))
+                if er0 and math.abs(er.right - er0.right) > 1e-9 then
+                    return false, ("scale %s: ETA right %s vs %s at 1.0"):format(scale, er.right, er0.right)
+                end
+                seen[#seen + 1] = ("uiScale %.2f: ETA %d..%d, MIN %d..%d")
+                    :format(scale, er.left, er.right, mr.left, mr.right)
+            end
+            return true, table.concat(seen, " | ")
+        end)()
+        rawset(_G, "FacteurGoldGraph", mainPage)       -- the 0.7 world made its own page
+        check("[20] the same cluster rect at uiScale 0.64 and 0.70 (a chip is UI-unit anchored)",
+            scaleOK, scaleWhy)
+        out("      " .. tostring(scaleWhy))
     end
 
     -- ============ [21] QM-058: the accent ramp -- one hue, five steps, live

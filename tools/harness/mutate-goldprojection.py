@@ -211,10 +211,11 @@ MUTANTS = [
             "    local clipped = false"),
     ]),
     # (f) the y-axis does not carry the target with ETA on, so the line has
-    #     nowhere to end ([24] on: the ceiling stops at the data).
+    #     nowhere to end ([24] on: the ceiling stops at the data). QM-112: the
+    #     carry is the ready fit's domain, not a saved switch.
     ("P19-scale-does-not-include-the-target", [
-        (U, "    local carryTarget = showScale or domain ~= nil",
-            "    local carryTarget = showScale"),
+        (U, "    local carryTarget = (domain ~= nil)",
+            "    local carryTarget = false"),
     ]),
     # (g) no cap: a 400-day ETA turns the 7d chart into a 9,649-bucket sliver.
     ("P20-cap-not-applied", [

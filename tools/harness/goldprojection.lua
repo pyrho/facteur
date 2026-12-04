@@ -29,7 +29,7 @@
 --       crossing -- capped at 4x the selected range -- the line ends on the
 --       target's own y with no arrowhead, a 1 device px "now" divider marks the
 --       boundary, only the real buckets are bars, and the y-axis carries the
---       target without the TARGET chip moving.
+--       target from the ready fit's domain (QM-112 -- there is no TARGET chip).
 --   [7] QM-099's two rules: the segment always ends where the fit crosses the
 --       target (one geometry; only the DRAW clips at the axis' end), and the
 --       axis always reserves 7 days past its newest bar, PROJ on or off. Blocks
@@ -776,9 +776,9 @@ end
 -- drawn series is 49 hourly buckets -- one hour a bar -- and QM-099's 7-day
 -- floor lays the row out over 49 + 168 = 217 buckets, so `slot` is
 -- floor(536/217) = 2 (a 1 px bar + the 1 px gap) and the line's ends are
--- arithmetic, not a screenshot. The TARGET switch is ON so the target's y is an
--- INTERIOR number; the 7-day domain carries the target too (QM-099), so both
--- scales are the same 98,000 / 123,420 pair.
+-- arithmetic, not a screenshot. QM-112: the ETA trend is ON, so the ready fit's
+-- domain carries the target and its y is an INTERIOR number; the 7-day floor
+-- and that carry give the same 98,000 / 123,420 pair.
 --
 --   217 slots of 2 span 433 device px (the trailing gap is not drawn), so
 --   startDev = floor((536 - 433) / 2) = 51 and bar i's centre is
@@ -788,7 +788,6 @@ do
     local ns = world(files)
     ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
     ns.db.goldTarget = 121000                  -- 1,000 copper short at 1g/day = 2.4h
-    ns.db.goldGraph = { showTargetScale = true }
     etaOn(ns)                                  -- QM-111: the crossed domain needs ETA
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
@@ -861,7 +860,6 @@ do
     local ns = world(files)
     ns.db.goldHistory = rows(history, 1)
     ns.db.goldTarget = G20                     -- 8 days at 1g/day
-    ns.db.goldGraph = { showTargetScale = true }
     etaOn(ns)                                  -- QM-111: the trend AND its room
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
@@ -902,7 +900,6 @@ do
     local nsB = world(files)
     nsB.db.goldHistory = rows(history, 1)
     nsB.db.goldTarget = nil
-    nsB.db.goldGraph = { showTargetScale = true }
     nsB.Tabs.Show("gold")
     local infoB = nsB.GoldGraph.Info()
     local first = _G.FacteurGoldBar1
@@ -1055,7 +1052,6 @@ do
     clock = T0 + 4 * HOUR                    -- four carried hours past the last reading
     ns.db.goldHistory = rows({ { -52 * HOUR, G10 }, { -28 * HOUR, G11 }, { -4 * HOUR, G12 } }, 1)
     ns.db.goldTarget = G20
-    ns.db.goldGraph = { showTargetScale = true }
     etaOn(ns)                                  -- QM-111: 57 + 168 buckets needs ETA
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
@@ -1233,7 +1229,7 @@ do
     local nsOld = world(files)
     nsOld.db.goldHistory = rows(history, 1)
     nsOld.db.goldTarget = 520000
-    nsOld.db.goldGraph = { axis = "zero", showTargetScale = true }
+    nsOld.db.goldGraph = { axis = "zero" }
     nsOld.Tabs.Show("gold")
     local oldInfo = nsOld.GoldGraph.Info()
     check("[20] an older save without the key is still OFF (no re-squash on upgrade)",
@@ -1311,7 +1307,7 @@ end
 --   bar 49's centre = 27 + 48*2 + 0.5 = 123.5,
 --   dx = (8d / 1h) * 2 = 384, x1 = 507.5, the axis ends at 27 + 241*2 = 509.
 --   ceiling = max(120000, 200000) * 1.02 = 204,000 (the target is carried by the
---   domain, not by the TARGET chip, which stays off).
+--   ready fit's domain -- QM-112, no chip involved).
 do
     local ns = world(files)
     ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
@@ -1477,13 +1473,14 @@ do
         end)(), shown(nowFS) and tostring((rawget(nowFS, "__pt") or {})[4]) or "hidden")
 end
 
--- ======================= [24] QM-089/099: the y-axis contains the target
+-- ======================= [24] QM-089/099/QM-112: the y-axis contains the target
 -- 10g / 11g / 12g over six hours rising 1g/3h, target 45g: nearly 4x the data
--- maximum, so QM-048's pin applies with the TARGET chip OFF: the ceiling stops
+-- maximum, so QM-048's 2x pin applies with the ETA trend OFF: the ceiling stops
 -- at the data and the line sits on the plot's top edge with the header note.
--- With PROJ ON the ceiling must carry the target for THIS draw -- without the
--- TARGET chip's stored state moving. QM-099 leaves this rule alone: the 7-day
--- floor widens X only ("one geometry" is about the crossing, not the scale).
+-- With ETA ON the ready fit's domain must carry the target for THIS draw, and
+-- QM-112 stores NO key for it (the old TARGET chip and its save are gone).
+-- QM-099 leaves this rule alone: the 7-day floor widens X only ("one geometry"
+-- is about the crossing, not the scale).
 --
 --   7 drawn buckets + 168 = 175 slots of 3 px: startDev = floor((536 - 524)/2)
 --   = 6; ceiling = 45g * 1.02 = 459,000, floor = 11g 40s * 0.98 = 111,720.
@@ -1501,7 +1498,7 @@ do
     end
     local nsOff, off = draw(nil)
     local nsOn, on = draw({ eta = true })
-    check("[24] off (no TARGET chip): the target is pinned to the plot's top and the ceiling is the data's",
+    check("[24] off (ETA off): the target is pinned to the plot's top and the ceiling is the data's",
         off.targetPinned == true and off.targetOffChart == true
         and near(off.ceiling, 120000 * 1.02, 1e-6) and near(off.floor, 114000 * 0.98, 1e-6)
         and near(off.targetY, nsOff.GoldGraph.PLOT_H, 1e-9),
@@ -1511,10 +1508,11 @@ do
         near(on.ceiling, target * 1.02, 1e-6) and near(on.floor, 114000 * 0.98, 1e-6)
         and on.targetPinned == false and on.targetOffChart == false,
         tostring(on.ceiling) .. "/" .. tostring(on.floor))
-    check("[24] on: the TARGET chip's stored state is untouched (it still reads off)",
-        nsOn.GoldGraph.ShowTarget() == false and on.showTarget == false
-        and (nsOn.db.goldGraph or {}).showTargetScale == nil,
-        tostring(on.showTarget))
+    check("[24] on: the carry stores NO key (there is no switch left to save)",
+        (nsOn.db.goldGraph or {}).showTargetScale == nil
+        and on.showTarget == nil and on.targetSwitch == nil
+        and nsOn.GoldGraph.ShowTarget == nil,
+        tostring((nsOn.db.goldGraph or {}).showTargetScale))
     check("[24] on: the 10g marks and their step recompute from the new ceiling (200g / 300g / 400g)",
         on.axisStep == nsOn.GoldGraph.GOLD_STEP and on.axisShown == 3
         and on.axisStep ~= off.axisStep,
@@ -1646,15 +1644,15 @@ do
         tostring(i3.domainBuckets) .. " now=" .. tostring(i3.nowShown))
 end
 
--- =========== [28] QM-099/QM-108: a 2-day ETA on a 7-day axis ends at the crossing
--- The plainest page there is with the projection-wide axis switched ON: AXIS on,
--- PROJ OFF, TARGET ON, target 14g (2 days at 1g/day from 12g). The floor alone
--- widens the axis to 217 buckets, and the segment must stop at the 2-day crossing
--- -- 48 bars * 2 px = 96 px right of x0 -- with the FIT's slope, not at the axis'
--- end (485) and not at QM-089's old PLOT_W - PAD (526).
+-- =========== [28] QM-099/QM-108/QM-112: a 2-day ETA on a 7-day axis ends at the crossing
+-- The plainest page there is with the trend switched ON: target 14g (2 days at
+-- 1g/day from 12g). The floor alone widens the axis to 217 buckets, the ready
+-- fit carries the ceiling (QM-112 -- no chip involved), and the segment must
+-- stop at the 2-day crossing -- 48 bars * 2 px = 96 px right of x0 -- with the
+-- FIT's slope, not at the axis' end (485) and not at QM-089's old PLOT_W - PAD.
 --
---   ceiling = 14g * 1.02 = 142,800 (the TARGET chip's explicit carry); floor
---   98,000; 266 px over 44,800 copper.
+--   ceiling = 14g * 1.02 = 142,800 (the ready fit's carry); floor 98,000;
+--   266 px over 44,800 copper.
 --   y0 (12g) = 2 + 22,000 * 266/44,800 = 132.625
 --   y1 (14g) = 2 + 42,000 * 266/44,800 = 251.375   -> rise 118.75 over 96 px
 --   the fit's rate: 10,000 c/day = 416.67 c/h * 266/44,800 per c = 2.474 c/bar
@@ -1663,7 +1661,6 @@ do
     local ns = world(files)
     ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
     ns.db.goldTarget = 140000                   -- 2 days at 1g/day
-    ns.db.goldGraph = { showTargetScale = true }
     etaOn(ns)                                   -- QM-111: ETA on; the 2-day fit is inside the floor
     ns.Tabs.Show("gold")                        -- the 7-day floor widens X
     local GG = ns.GoldGraph
@@ -1881,14 +1878,14 @@ do
     check("[30] the ETA chip's tooltip states both halves of the behaviour", said, "no tooltip line")
 
     -- acceptance 1/6: the chip row, measured at uiScale 1.0 and 0.7 -- exactly
-    -- ONE trend/axis control (ETA), no PROJ and no AXIS, and no overlap.
+    -- ONE trend/axis control (ETA), no PROJ, no AXIS and no TARGET, no overlap.
     for _, scale in ipairs({ 1.0, 0.7 }) do
         local w = world(files, nil, { scale = scale })
         w.db.goldHistory = rows(history, 1)
         w.db.goldTarget = G20
         w.Tabs.Show("gold")
         local win = _G.FacteurGoldGraph
-        local labels = { "ETA", "TARGET", "MIN", "0", "7d", "30d", "all" }
+        local labels = { "ETA", "MIN", "0", "7d", "30d", "all" }
         local rects, complete = {}, true
         for _, label in ipairs(labels) do
             local c = chipFor(win, label)
@@ -1904,7 +1901,7 @@ do
                 end
             end
         end
-        -- count the labelled chips on the page: the seven above, nothing else.
+        -- count the labelled chips on the page: the six above, nothing else.
         local chipCount = 0
         for _, kid in ipairs(rawget(win, "__children") or {}) do
             if rawget(kid, "__kind") == "Button" and kid.label
@@ -1912,21 +1909,22 @@ do
                 chipCount = chipCount + 1
             end
         end
-        check((("[30] @%s: ONE trend/axis chip (ETA) left of TARGET, no chip row overlaps")
+        check((("[30] @%s: ONE trend/axis chip (ETA) left of MIN, no chip row overlaps")
             :format(scale)),
             complete and #overlaps == 0 and chipCount == #labels
             and chipFor(win, "PROJ") == nil and chipFor(win, "AXIS") == nil
-            and near(rects["TARGET"].l - rects["ETA"].r, w.GoldGraph.CHIP_GAP, 1e-9)
+            and chipFor(win, "TARGET") == nil
+            and near(rects["MIN"].l - rects["ETA"].r, w.GoldGraph.CHIP_GAP, 1e-9)
             and rects["ETA"].l >= 0,
-            table.concat(overlaps, ",") .. ((" chips=%d ETA %.1f..%.1f TARGET %.1f..%.1f @%s")
+            table.concat(overlaps, ",") .. ((" chips=%d ETA %.1f..%.1f MIN %.1f..%.1f @%s")
                 :format(chipCount,
                         rects["ETA"] and rects["ETA"].l or -1,
                         rects["ETA"] and rects["ETA"].r or -1,
-                        rects["TARGET"] and rects["TARGET"].l or -1,
-                        rects["TARGET"] and rects["TARGET"].r or -1, scale)))
-        out(("[30] @%s chip row: ETA %.1f..%.1f TARGET %.1f..%.1f MIN %.1f..%.1f")
+                        rects["MIN"] and rects["MIN"].l or -1,
+                        rects["MIN"] and rects["MIN"].r or -1, scale)))
+        out(("[30] @%s chip row: ETA %.1f..%.1f MIN %.1f..%.1f 0 %.1f..%.1f")
             :format(scale, rects["ETA"].l, rects["ETA"].r,
-                rects["TARGET"].l, rects["TARGET"].r, rects["MIN"].l, rects["MIN"].r))
+                rects["MIN"].l, rects["MIN"].r, rects["0"].l, rects["0"].r))
 
         -- the "off chart" note is anchored to the cluster's LEFT edge (the ETA
         -- chip now), and its width comes from the room left of it; the longest
@@ -1940,7 +1938,7 @@ do
         local prect = pchip and rectOf(pchip)
         local note = findText(pwin, "off chart")
         local nw = note and tonumber(note:GetStringWidth()) or 0
-        local margin = prect and (prect.l - 8 - nw) or -1
+        local margin = prect and (prect.l - w.GoldGraph.CHIP_GAP - nw) or -1
         check((("[30] @%s: the 'off chart' note still fits left of the ETA chip (margin %.1f)")
             :format(scale, margin)),
             note ~= nil and shown(note) and nw > 0 and margin >= 0,

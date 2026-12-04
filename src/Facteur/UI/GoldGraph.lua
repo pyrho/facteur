@@ -37,17 +37,19 @@
 -- A flat series (min == max, or every purse zero) still gets a span: the
 -- scale pads the ceiling by a gold above its floor instead of dividing by 0.
 --
--- QM-057: the target gets a TARGET switch in the header, left of MIN | 0.
---   off (default) = today's rule: a target more than twice the data maximum is
---   not followed (the bars would be a sliver), the line is pinned to the plot's
---   top edge -- and now the header SAYS so: "target 90g - off chart". A line
---   that vanishes with no explanation is the bug this switch answers.
---   on = the ceiling carries the target (max(hi, target) * (1 + AXIS_PAD)) and
---   the dotted line sits at its true height. Bars get short; that is the
---   player's choice and it stays proportional.
---   No target set -> the switch is HIDDEN, because a switch that appears to act
---   and does nothing is worse than no switch. The choice lives in
---   ns.db.goldGraph.showTargetScale, per character, exactly like the axis.
+-- QM-057/QM-112: the target rule has NO switch -- the player's call ("this
+--   toggle is redundant with the ETA toggle now"). A target within twice the
+--   data maximum pulls the ceiling up to itself, so the dashed line is drawn at
+--   its true height. A target beyond that 2x pin is NOT followed (the bars would
+--   be a sliver): the data ceiling stays, the line sits on the plot's top edge,
+--   and the header SAYS so -- "target 90g - off chart". A line that vanishes
+--   with no explanation is the bug this note answers.
+--   QM-111's ETA switch is the ONE control that changes the scale: when the
+--   trend is on and a fit is ready, the ceiling carries the target so the line
+--   has somewhere to end (the same carry the old chip used to offer). QM-112
+--   deleted that chip and its accessors; `ns.db.goldGraph.showTargetScale` is
+--   no longer read anywhere -- an old save keeps the key and it cannot turn
+--   anything on.
 --
 -- QM-044: inside one bar the segments stack by PURSE -- the biggest on the
 -- baseline, the smallest on top -- and that order is per bar (two bars may
@@ -113,10 +115,6 @@ local W, H = 618, 497                 -- QM-032: the page under the title band +
 local HEAD_H = 30
 local PAD = 10
 local CHIP_W, CHIP_H, CHIP_GAP = 38, 18, 4
--- QM-057: the TARGET switch is wider than a range chip -- the word does not fit
--- 38px at GameFontNormalSmall, and a clipped label on a control is the QM-042
--- bug class again.
-local TARGET_W = 52
 local AXIS_GAP = 10                  -- QM-040: between the axis pair and the range chips
 local PLOT_L, PLOT_R = 70, 12        -- room for the min / max labels on the left
 -- QM-110: the air between a y-axis label's RIGHT edge and the plot's LEFT edge.
@@ -284,7 +282,6 @@ GoldGraph.AXIS_MAX_MARKS = AXIS_MAX_MARKS
 GoldGraph.AXIS_MIN_GAP = AXIS_MIN_GAP
 GoldGraph.AXIS_INK = AXIS_INK
 GoldGraph.CHIP_W, GoldGraph.CHIP_GAP = CHIP_W, CHIP_GAP
-GoldGraph.TARGET_W = TARGET_W
 GoldGraph.EMPTY_TEXT = "Not enough history yet - one sample every 15 minutes."
 GoldGraph.EMPTY_NOTE = "History starts now; nothing earlier can be backfilled."
 
@@ -309,14 +306,12 @@ GoldGraph.AXIS_ORDER = { "min", "zero" }
 GoldGraph.AXIS_LABEL = { min = "MIN", zero = "0" }
 GoldGraph.AXIS_PAD = 0.02      -- 2% of headroom above the max and under the min
 GoldGraph.FLAT_PAD = 10000     -- 1 gold of span when the whole series is zero
--- QM-057: the target switch's key (it is a view switch, not a range: its label
--- is a word, so it lives outside AXIS_LABEL and its own width applies).
-GoldGraph.TARGET_LABEL = "TARGET"
 -- QM-111: ONE switch for the trend and the axis. The player's call: on = draw
 -- the trend and widen the axis to the crossing, off = neither. The reason it is
 -- one decision: with the axis fixed, a trend trail clips at the plot's right
--- edge and its ETA cannot be read. It sits in the slot QM-089's PROJ chip
--- occupied (left of TARGET); three glyphs fit the standard 38 px chip.
+-- edge and its ETA cannot be read. QM-112 dropped the neighbouring TARGET chip
+-- (redundant with this one), so ETA owns the first free slot of the view
+-- cluster -- left of MIN | 0; three glyphs fit the standard 38 px chip.
 GoldGraph.ETA_LABEL = "ETA"
 local ETA_W = 38
 -- QM-089: how far the x-domain may grow when the switch is on: 4x the selected
@@ -342,14 +337,6 @@ function GoldGraph.Axis()
     return "min"
 end
 
---- QM-057: does the scale follow the target? Only an explicit `true` says yes;
---- no key, an older save or a typo is OFF, which is today's behaviour (bars
---- readable, target pinned, and the header says it is off chart).
-function GoldGraph.ShowTarget()
-    local cfg = type(ns.db) == "table" and ns.db.goldGraph or nil
-    return type(cfg) == "table" and cfg.showTargetScale == true or false
-end
-
 --- Store the chosen axis and redraw what is on screen. The page is not
 --- rebuilt, the range is not touched and a closed window draws nothing (one
 --- path: Tabs.Select draws on reveal, exactly like SetRange).
@@ -359,17 +346,6 @@ function GoldGraph.SetAxis(mode)
     local cfg = ns.db.goldGraph
     if type(cfg) ~= "table" then cfg = {}; ns.db.goldGraph = cfg end
     cfg.axis = mode
-    if S.frame and S.frame:IsShown() then GoldGraph.Draw() end
-    return true
-end
-
---- QM-057: store the TARGET switch and redraw in place -- same one path as
---- SetAxis: no rebuild, no range change, nothing drawn while the page is away.
-function GoldGraph.SetShowTarget(on)
-    if type(ns.db) ~= "table" then return false end
-    local cfg = ns.db.goldGraph
-    if type(cfg) ~= "table" then cfg = {}; ns.db.goldGraph = cfg end
-    cfg.showTargetScale = on and true or false
     if S.frame and S.frame:IsShown() then GoldGraph.Draw() end
     return true
 end
@@ -435,7 +411,7 @@ function GoldGraph.Eta()
 end
 
 --- Store the switch for the toon being played and redraw in place -- the same
---- one path SetAxis / SetShowTarget take (no rebuild, no range change, nothing
+--- one path SetAxis / SetEta take (no rebuild, no range change, nothing
 --- drawn while the page is away).
 function GoldGraph.SetEta(on)
     if type(ns.db) ~= "table" then return false end
@@ -466,11 +442,12 @@ end
 --- when the chart can show it, so the dotted reference line lands inside the
 --- plot. A target more than twice the data maximum is NOT followed (that would
 --- flatten the chart): the data ceiling stays and the line is pinned instead.
---- QM-057: `showTarget` (the TARGET switch) overrides that rule and always
---- carries the target: ceiling = max(hi, target) * (1 + AXIS_PAD), so the line
---- is drawn at its true height and the bars are short but proportional. The
---- reader chose it; nothing is clamped and nothing is dropped.
-function GoldGraph.Scale(lo, hi, mode, target, showTarget)
+--- QM-057/QM-112: `carryTarget` is the one flag that overrides that pin --
+--- ceiling = max(hi, target) * (1 + AXIS_PAD), the line at its true height and
+--- the bars short but proportional. QM-112's Model passes it when ETA is on and
+--- a fit is ready (the axis was widened to the crossing, so the target must be
+--- inside it); there is no chip and no saved key any more.
+function GoldGraph.Scale(lo, hi, mode, target, carryTarget)
     local axis = (mode == "zero") and "zero" or "min"
     lo, hi = tonumber(lo), tonumber(hi)
     if not lo or not hi then return 0, 0, axis end
@@ -479,7 +456,7 @@ function GoldGraph.Scale(lo, hi, mode, target, showTarget)
     local ceiling = hi * (1 + GoldGraph.AXIS_PAD)
     target = tonumber(target) or 0
     if target > 0 then
-        if showTarget then
+        if carryTarget then
             ceiling = math.max(hi, target) * (1 + GoldGraph.AXIS_PAD)
         elseif not GoldGraph.TargetPinned(target, hi) then
             ceiling = math.max(hi, target)
@@ -521,11 +498,11 @@ function GoldGraph.TargetText(target, pinned)
     return "target " .. ns.Gold.Coin(target) .. (pinned and " ↑" or "")
 end
 
---- QM-057: the header line that explains a target the scale left behind. It
---- exists in exactly one state -- a target is set, it is above the ceiling (so
---- the TARGET switch is off) -- and says where the line went instead of leaving
---- the reader to wonder. nil in every other state: no target, target in scale,
---- or the switch on.
+--- QM-057/QM-112: the header line that explains a target the scale left behind.
+--- It exists in exactly one state -- a target is set, it is past the 2x pin and
+--- no ready fit is carrying the ceiling -- and says where the line went instead
+--- of leaving the reader to wonder. nil in every other state: no target, target
+--- in scale, or the ETA trend carrying the target.
 function GoldGraph.TargetNote(target, pinned)
     target = tonumber(target) or 0
     if target <= 0 or not pinned then return nil end
@@ -569,7 +546,9 @@ end
 --- still gets). QM-040: one floor/ceiling pair drives every bar, so switching
 --- MIN <-> 0 changes the whole plot and nothing else.
 --- Returns heights, lo, hi, floor, ceiling, mode.
-function GoldGraph.Heights(bars, plotH, minH, mode, target, showTarget)
+--- QM-112: the trailing `carryTarget` is Scale's carry flag, passed straight
+--- through -- the Heights maths itself never reads the switch state.
+function GoldGraph.Heights(bars, plotH, minH, mode, target, carryTarget)
     local out = {}
     plotH = tonumber(plotH) or PLOT_H
     minH = tonumber(minH) or MIN_BAR_H
@@ -587,7 +566,7 @@ function GoldGraph.Heights(bars, plotH, minH, mode, target, showTarget)
         end
     end
     if not lo then return out, 0, 0, 0, 0, "min" end
-    local floor, ceiling, axis = GoldGraph.Scale(lo, hi, mode, target, showTarget)
+    local floor, ceiling, axis = GoldGraph.Scale(lo, hi, mode, target, carryTarget)
     for i, b in ipairs(bars) do
         if not GoldGraph.HasSample(b) then
             out[i] = 0                -- QM-043: no sample, no bar -- just the tick
@@ -1549,10 +1528,6 @@ function GoldGraph.Model(range, now)
     for _, p in ipairs(series) do if p.carried then carried = carried + 1 end end
     local bars = ns.Gold.Bucket(series, MAX_BARS)
     local axis = GoldGraph.Axis()
-    -- QM-057: the TARGET switch, read from the same per-character db every
-    -- draw (no cached copy), so a range click, a theme refresh or a reopen all
-    -- see the same choice.
-    local showScale = GoldGraph.ShowTarget()
     -- QM-048: the saved target (0 = off). It goes into the SAME Scale the bars
     -- use, so the line and the bars can never disagree about where a value is.
     local target = 0
@@ -1571,9 +1546,9 @@ function GoldGraph.Model(range, now)
         if okP and type(got) == "table" then proj = got end
     end
     -- QM-111: ONE switch. OFF is the fixed span the player picked -- no domain,
-    -- no trail, no sentence (the target rule keeps its own switch). ON *and* a
-    -- ready fit builds QM-099's 7-day floor and buys room for the fit's own
-    -- crossing, so the whole dashed line is drawn; every refusal state still
+    -- no trail, no sentence (the target rule keeps its own 2x pin and note). ON
+    -- *and* a ready fit builds QM-099's 7-day floor and buys room for the fit's
+    -- own crossing, so the whole dashed line is drawn; every refusal state still
     -- draws nothing and still says why, and an ETA past the cap keeps the capped
     -- axis and the clip + arrowhead.
     local eta = GoldGraph.Eta()
@@ -1594,19 +1569,18 @@ function GoldGraph.Model(range, now)
         local rsp = type(ns.Gold.RANGES) == "table" and ns.Gold.RANGES[range] or nil
         domain = GoldGraph.ProjectionDomain(#bars, perBar, proj.etaSeconds, rsp, true)
     end
-    -- QM-111: with the switch on and a line to draw, the ceiling must contain
-    -- the target or the line has nowhere to end -- the same rule the TARGET
-    -- switch applies, applied implicitly here WITHOUT touching that switch's
-    -- stored state (the chip keeps reading `showScale`, above). QM-048/QM-057
-    -- stay in force: a target within 2x already pulls the ceiling up to itself,
-    -- and one beyond 2x stays pinned with the header's "off chart" note unless
-    -- TARGET (or this switch) carries it.
-    local carryTarget = showScale or domain ~= nil
+    -- QM-111/QM-112: with ETA on and a line to draw, the ceiling must contain
+    -- the target or the line has nowhere to end. `carryTarget` is that ONE fact
+    -- and nothing else: a ready fit that extended the axis (`domain ~= nil`,
+    -- which already means ETA is on). With no fit, QM-048/QM-057 stay in force:
+    -- a target within 2x pulls the ceiling up to itself, and one beyond 2x stays
+    -- pinned with the header's "off chart" note.
+    local carryTarget = (domain ~= nil)
     local heights, lo, hi, floor, ceiling = GoldGraph.Heights(bars, PLOT_H, MIN_BAR_H, axis, target, carryTarget)
-    -- QM-057: the switch decides which rule runs. With it on, the ceiling
-    -- already carries the target, so nothing is pinned: the line is at its true
-    -- height. With it off, a target past 2x the data stays pinned AND the header
-    -- says "off chart" (TargetNote) -- the two answers to the same question.
+    -- QM-112: when the ceiling already carries the target (a ready fit widened
+    -- the axis), nothing is pinned and the line is at its true height. Otherwise
+    -- a target past 2x the data stays pinned AND the header says "off chart"
+    -- (TargetNote) -- the two answers to the same question.
     local pinned = false
     if target > 0 and not carryTarget then pinned = GoldGraph.TargetPinned(target, hi) end
     local targetY
@@ -1649,9 +1623,8 @@ function GoldGraph.Model(range, now)
         -- while the fit has no crossing to draw, so "expanded" is one fact the
         -- layout, the line and the divider all read (never three guesses).
         domain = domain,
-        -- QM-057: the switch in force and whether the line it explains is off
-        -- the chart (the header note's one condition).
-        showTarget = (showScale and target > 0) or false,
+        -- QM-112: whether the line is off the chart -- the header note's ONE
+        -- condition (a target past the 2x pin with no ready fit carrying it).
         targetOffChart = pinned,
         -- QM-111: the ONE trend/axis switch as this draw saw it (the chip's
         -- active box, the /fac debug line and "did the domain expand" all read
@@ -2336,22 +2309,15 @@ local function Paint(model)
             Tint(chip.label, mode == model.axis and C.text or C.textMuted)
         end
     end
-    -- QM-057: the TARGET switch. It is shown only when there is something to
-    -- scale TO and a chart to scale (a target and a drawn plot): with no target
-    -- it would be a switch that appears to act and does not, and over the empty
-    -- or no-source message it would act on nothing.
-    local targetChip = S.targetChip
+    -- QM-112: the ONE view switch (ETA) is shown only when there is something
+    -- to scale TO and a chart to scale (a target and a drawn plot): with no
+    -- target it would be a switch that appears to act and does not, and over the
+    -- empty or no-source message it would act on nothing. `chartable` gates the
+    -- off-chart note too, so both halves of the header agree on one condition.
     local chartable = (not model.off) and (not model.empty) and tonumber(model.target) ~= nil
-    if targetChip then
-        targetChip:SetShown(chartable and true or false)
-        if chartable then
-            Skin("ChipActive", targetChip, model.showTarget == true)
-            Tint(targetChip.label, model.showTarget and C.text or C.textMuted)
-        end
-    end
-    -- QM-111: and the ONE ETA switch, in the same language, on the same
-    -- condition (a target and a drawn chart): its accent box says the trend is
-    -- being drawn and the axis widened to its crossing.
+    -- QM-111: the ETA switch, in the same language as the range and axis chips:
+    -- its accent box says the trend is being drawn and the axis widened to its
+    -- crossing.
     local etaChip = S.etaChip
     if etaChip then
         etaChip:SetShown(chartable and true or false)
@@ -2548,8 +2514,9 @@ end
 --- One chip: a square button with its own label. `onClick` defaults to picking
 --- that range; `idleCol` is the outline it wears when it is not the one in
 --- force (QM-040: the axis chips use the control border, white .30, so they
---- read as a view switch next to the range chips). QM-057: `width` is only for
---- a label longer than a range key (the TARGET switch).
+--- read as a view switch next to the range chips). `width` is optional (nil =
+--- the standard range chip); QM-112 keeps it for a view switch whose word ever
+--- outgrows 38.
 local function MakeChip(parent, key, x, onClick, idleCol, width)
     local chip = CreateFrame("Button", nil, parent)
     chip:SetSize(width or CHIP_W, CHIP_H)
@@ -2940,22 +2907,14 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
             -(axBase + (#GoldGraph.AXIS_ORDER - j) * (CHIP_W + CHIP_GAP)),
             function() GoldGraph.SetAxis(mode) end, C.borderControl)
     end
-    -- QM-057: the TARGET switch, left of the axis pair -- one more view switch
-    -- in the same language (square, control border idle, accent box when on),
-    -- only wider because the word is longer. Hidden until a target is set: a
-    -- switch that cannot change anything must not look like it can.
-    local targetChip = MakeChip(f, GoldGraph.TARGET_LABEL,
-        -(axBase + #GoldGraph.AXIS_ORDER * (CHIP_W + CHIP_GAP)),
-        function() GoldGraph.SetShowTarget(not GoldGraph.ShowTarget()) end,
-        C.borderControl, TARGET_W)
-    S.targetChip = targetChip
-    targetChip:Hide()
-    -- QM-111: the ONE ETA switch sits one chip further out (left of TARGET), in
-    -- the same language and on the same visibility rule: it only means something
-    -- when there is a target and a chart. Off by default, so the axis does not
-    -- jump and no trend is drawn the first time the tab is opened. Its tooltip
-    -- states the whole behaviour -- the trend and the axis are one control.
-    local etaX = axBase + #GoldGraph.AXIS_ORDER * (CHIP_W + CHIP_GAP) + TARGET_W + CHIP_GAP
+    -- QM-111/QM-112: the ONE ETA switch owns the first free slot of the view
+    -- cluster -- left of MIN | 0, the slot the deleted TARGET chip used to
+    -- occupy -- in the same language and on the same visibility rule: it only
+    -- means something when there is a target and a chart. Off by default, so the
+    -- axis does not jump and no trend is drawn the first time the tab is opened.
+    -- Its tooltip states the whole behaviour -- the trend and the axis are one
+    -- control.
+    local etaX = axBase + #GoldGraph.AXIS_ORDER * (CHIP_W + CHIP_GAP)
     local etaChip = MakeChip(f, GoldGraph.ETA_LABEL, -etaX,
         function() GoldGraph.SetEta(not GoldGraph.Eta()) end,
         C.borderControl, ETA_W)
@@ -2972,15 +2931,18 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
     S.etaChip = etaChip
     etaChip:Hide()
     -- the note that explains an off-chart target, right-aligned against the
-    -- switch cluster so "[target 90g - off chart] [ETA][TARGET] [MIN][0]" reads
-    -- as one group. Explicit height + MIDDLE (a width with no height is the
-    -- QM-042 clip pattern); never wraps -- it is one short line.
+    -- switch cluster so "[target 90g - off chart]   [ETA][MIN][0]" reads as one
+    -- group. QM-112: the note only draws while `chartable`, which is exactly the
+    -- condition that shows the ETA chip -- so ETA IS the cluster's left edge in
+    -- every state that has a note, and the anchor needs no second case.
+    -- Explicit height + MIDDLE (a width with no height is the QM-042 clip
+    -- pattern); never wraps -- it is one short line.
     local targetNote = FS(f, "GameFontNormalSmall", "meta")
-    targetNote:SetPoint("RIGHT", etaChip, "LEFT", -8, 0)
+    targetNote:SetPoint("RIGHT", etaChip, "LEFT", -CHIP_GAP, 0)
     -- the width comes from the room LEFT of the cluster, not a literal: the note
     -- is right-justified, so its left edge lands on PAD and a control added or
     -- removed never starts it off the page.
-    targetNote:SetWidth(math.max(120, W - etaX - PAD - 8))
+    targetNote:SetWidth(math.max(120, W - etaX - ETA_W - PAD - CHIP_GAP))
     Box(targetNote, "meta")
     targetNote:SetJustifyH("RIGHT")
     targetNote:SetJustifyV("MIDDLE")
@@ -3315,11 +3277,9 @@ function GoldGraph.Info()
         axisStep = S.axisStep,
         axisMarks = S.axisTex and #S.axisTex or 0,
         axisShown = S.axisShown or 0,
-        -- QM-057: the TARGET switch as the last draw saw it -- the saved
-        -- choice, whether the control is on screen at all (no target = hidden),
-        -- and whether the header is carrying the "off chart" note.
-        showTarget = GoldGraph.ShowTarget(),
-        targetSwitch = S.targetChip ~= nil and S.targetChip:IsShown() or false,
+        -- QM-112: no switch and no saved key any more -- whether the header is
+        -- carrying the "off chart" note (a target past the 2x pin, no ready fit
+        -- carrying it) is the one target fact /fac debug needs.
         targetOffChart = S.model and S.model.targetOffChart or false,
         -- QM-066: the optimistic credit as the last draw saw it -- copper the
         -- account believes arrived in a mail, and the purses it sits on top of.

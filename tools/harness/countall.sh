@@ -2,7 +2,7 @@
 set -u
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
 export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
-H=/c/Users/black/wow-addons/quartermaster/tools/harness
+H="$(cd "$(dirname "$0")" && pwd)"
 R="${1:-C:/Users/black/wow-addons/quartermaster/src/Facteur}"
 OUT="${2:-/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/gate.txt}"
 : > "$OUT"
