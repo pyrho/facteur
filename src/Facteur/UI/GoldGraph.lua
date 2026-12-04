@@ -201,16 +201,24 @@ local AXIS_MIN_GAP = 14
 -- so a mark wears a THIRD of it -- 0.12 with the skin's own fallback steps, and it
 -- follows a live skin because TextAlpha is read per draw.
 local AXIS_INK = 0.30
--- QM-048: the gold-target reference line. One dash is 2px on, 3px off (a 5px
--- pitch), so the pool is one texture per pitch across the plot -- created once
--- in BuildPage and only shown/hidden after that. A redraw never creates one.
+-- QM-048/QM-111: the gold-target reference line. QM-111 turns its glyph into a
+-- line of LONG, muted dashes -- 6px on, 4px off (a 10px pitch) -- so a dash is
+-- clearly longer than the forecast's 1px dots (2-on/3-off) and the two marks
+-- cannot be read as one line. One texture per pitch across the plot, created
+-- once in BuildPage and only shown/hidden after that; a redraw never creates one.
+local TARGET_DASH_ON, TARGET_DASH_OFF = 6, 4
+local TARGET_DASH_PITCH = TARGET_DASH_ON + TARGET_DASH_OFF
+local TARGET_DASH_COUNT = math.ceil(PLOT_W / TARGET_DASH_PITCH)
+-- QM-072: the forecast line's dots, unchanged by QM-111 -- 1 device px, stepped
+-- on/off at the 2-on/3-off pitch the target rule used to wear. The trend owns
+-- the short glyph now; the reference rule owns the long one.
 local DASH_ON, DASH_OFF = 2, 3
 local DASH_PITCH = DASH_ON + DASH_OFF
-local DASH_COUNT = math.ceil(PLOT_W / DASH_PITCH)
 local TARGET_FLIP = 12               -- px: closer than this to an edge, the label flips
 -- QM-072: the projection line. It is drawn as 1 device px dots stepped along its
--- own length, on/off at the SAME pitch the target rule uses, so the accent
--- slanted line and the dim horizontal rule can never be read as one mark. One
+-- own length, on/off at a 2-on/3-off pitch; QM-111 gave the reference rule a
+-- LONGER glyph of its own, so the accent slanted line and the dim horizontal
+-- rule can never be read as one mark. One
 -- dot per on-step: the step count is the segment's Chebyshev length, which
 -- cannot exceed max(PLOT_W, PLOT_H - 1), so the pool is sized for that and built
 -- ONCE in BuildPage -- DrawProjection only moves, paints and shows them.
@@ -225,7 +233,11 @@ local PROJ_ARROW = { { 0, 0 }, { -2, 1 }, { -2, -1 }, { -4, 2 }, { -4, -2 } }
 
 GoldGraph.DASH_ON, GoldGraph.DASH_OFF = DASH_ON, DASH_OFF
 GoldGraph.DASH_PITCH = DASH_PITCH
-GoldGraph.DASH_COUNT = DASH_COUNT
+-- QM-111: the target rule's own long-dash geometry -- the suite measures a dash
+-- against these, never against the forecast's pitch.
+GoldGraph.TARGET_DASH_ON, GoldGraph.TARGET_DASH_OFF = TARGET_DASH_ON, TARGET_DASH_OFF
+GoldGraph.TARGET_DASH_PITCH = TARGET_DASH_PITCH
+GoldGraph.TARGET_DASH_COUNT = TARGET_DASH_COUNT
 GoldGraph.TARGET_FLIP = TARGET_FLIP
 
 GoldGraph.MAX_BARS = MAX_BARS
@@ -300,20 +312,13 @@ GoldGraph.FLAT_PAD = 10000     -- 1 gold of span when the whole series is zero
 -- QM-057: the target switch's key (it is a view switch, not a range: its label
 -- is a word, so it lives outside AXIS_LABEL and its own width applies).
 GoldGraph.TARGET_LABEL = "TARGET"
--- QM-089: the projection switch. Same view-switch language as TARGET, its own
--- width (four glyphs do not fit 38 units at GameFontNormalSmall -- QM-042's
--- clipped-label bug class).
-GoldGraph.PROJ_LABEL = "PROJ"
-local PROJ_W = 42
--- QM-108: the AXIS switch -- does the x-domain grow AT ALL? Same view-switch
--- language and the same four-glyph width; it sits immediately left of PROJ.
--- OFF is the fixed span the player asked to get back (QM-099's unconditional
--- 7-day floor squashed a 7d window to 14d); ON lets ProjectionDomain run, where
--- PROJ then buys room for the fit's own crossing.
--- NOTE the name: AXIS_LABEL above is the Y-axis mode table, so this own key is
--- AXIS_TOGGLE_LABEL (a clobber there reads as a nil chip key).
-GoldGraph.AXIS_TOGGLE_LABEL = "AXIS"
-local AXIS_TOGGLE_W = 42
+-- QM-111: ONE switch for the trend and the axis. The player's call: on = draw
+-- the trend and widen the axis to the crossing, off = neither. The reason it is
+-- one decision: with the axis fixed, a trend trail clips at the plot's right
+-- edge and its ETA cannot be read. It sits in the slot QM-089's PROJ chip
+-- occupied (left of TARGET); three glyphs fit the standard 38 px chip.
+GoldGraph.ETA_LABEL = "ETA"
+local ETA_W = 38
 -- QM-089: how far the x-domain may grow when the switch is on: 4x the selected
 -- range, and never past 366 days. Past either, the axis stops at the cap and the
 -- line falls back to QM-072's clip + arrowhead (and the sentence says so).
@@ -369,32 +374,12 @@ function GoldGraph.SetShowTarget(on)
     return true
 end
 
---- QM-089: does the x-axis grow to the projection's crossing? Same shape as
---- ShowTarget: only an explicit `true` says yes, so no key / an older save /
---- a typo is OFF -- today's page, where the axis belongs to the samples.
-function GoldGraph.ShowProjection()
-    local cfg = type(ns.db) == "table" and ns.db.goldGraph or nil
-    return type(cfg) == "table" and cfg.showProjection == true or false
-end
-
---- QM-089: store the PROJ switch and redraw in place (no rebuild, no range
---- change, nothing drawn while the page is away) -- the same one path SetAxis
---- and SetShowTarget take.
-function GoldGraph.SetShowProjection(on)
-    if type(ns.db) ~= "table" then return false end
-    local cfg = ns.db.goldGraph
-    if type(cfg) ~= "table" then cfg = {}; ns.db.goldGraph = cfg end
-    cfg.showProjection = on and true or false
-    if S.frame and S.frame:IsShown() then GoldGraph.Draw() end
-    return true
-end
-
--- ------------------------------------------------- QM-108: the AXIS switch
--- The player's report, verbatim: the projection-wide axis "squishes the graph a
--- lot ... make it a toggle". QM-099 had made the 7-day floor unconditional, so
--- a 7d window was drawn as 14d and 49 bars shared the plot with 168 empty ones.
--- This switch decides whether the x-domain grows AT ALL; showProjection (PROJ)
--- is untouched and still only buys room for the fit's own crossing inside it.
+-- ------------------------------------------------- QM-111: ONE ETA switch
+-- The player's decision, verbatim: "Merge into one ETA chip: on = draw the trend
+-- and widen the axis to the crossing, off = neither." The reason it is one
+-- decision: with the axis fixed, a trend trail clips at the plot's right edge,
+-- so its ETA cannot be read -- QM-089's PROJ chip and QM-108's AXIS chip were
+-- always toggled together.
 --
 -- STORED PER CHARACTER. `ns.db` is the account-wide FacteurDB, so a plain
 -- boolean here would be one answer for every toon -- unlike the gold graph's
@@ -402,11 +387,18 @@ end
 -- (first word, lowercased), the same key the purse ledger uses, so "Brinwen"
 -- and "Brinwen Stonecursed" are ONE character and a renamed-surname save keeps
 -- its choice.
+--
+-- MIGRATION, exactly once, on the first read for a toon with no boolean yet:
+--   eta = (extendAxis == true) or (showProjection == true)
+-- QM-108 shipped a per-character extendAxis BOOK and QM-089 a plain
+-- showProjection flag, so both shapes are read ONCE here and never again --
+-- after this card nothing else in the addon reads either old key. The old keys
+-- stay in the save (harmless; deleting them would be a second migration).
 
 --- The toon being played, as the purse ledger spells it. nil when the client
 --- has not answered a name yet (then the switch is simply OFF and writes
 --- nothing -- never a shared fallback key that would leak across toons).
-local function AxisKey()
+local function EtaKey()
     local gold = ns.Gold
     if type(gold) ~= "table" or type(gold.PurseKey) ~= "function" then return nil end
     local name = type(ns.PlayerName) == "function" and ns.PlayerName() or nil
@@ -415,32 +407,49 @@ local function AxisKey()
     if ok and type(key) == "string" and key ~= "" then return key end
     return nil
 end
-GoldGraph.AxisKey = AxisKey
+GoldGraph.EtaKey = EtaKey
 
---- Is the x-axis extended for the toon being played? Only an explicit `true`
---- under ITS key says yes: no key, an older save, a book from another toon or a
---- typo is OFF -- an existing save must never suddenly re-squash the chart.
-function GoldGraph.ExtendAxis()
+--- The old answer for this toon, read ONLY by the migration. A plain boolean
+--- `extendAxis` is what the card's text names; a book under the toon's key is
+--- what QM-108 actually shipped; showProjection was the plain QM-089 flag.
+local function LegacyEta(cfg, key)
+    if cfg.extendAxis == true or cfg.showProjection == true then return true end
+    local book = cfg.extendAxis
+    return type(book) == "table" and key ~= nil and book[key] == true
+end
+
+--- Is the trend/axis switch ON for the toon being played? Only an explicit
+--- `true` under ITS key says yes: no key, an older save, a book from another
+--- toon or a typo is OFF -- an existing save must never suddenly re-squash the
+--- chart, and a save with no goldGraph at all is never written by a read.
+function GoldGraph.Eta()
     local cfg = type(ns.db) == "table" and ns.db.goldGraph or nil
     if type(cfg) ~= "table" then return false end
-    local book = cfg.extendAxis
-    if type(book) ~= "table" then return false end
-    local key = AxisKey()
+    if type(cfg.eta) == "boolean" then return cfg.eta end   -- a hand-written save
+    local key = EtaKey()
     if not key then return false end
+    local book = cfg.eta
+    if type(book) ~= "table" then book = {}; cfg.eta = book end
+    if type(book[key]) ~= "boolean" then book[key] = LegacyEta(cfg, key) end
     return book[key] == true
 end
 
 --- Store the switch for the toon being played and redraw in place -- the same
---- one path SetAxis / SetShowTarget / SetShowProjection take (no rebuild, no
---- range change, nothing drawn while the page is away).
-function GoldGraph.SetExtendAxis(on)
+--- one path SetAxis / SetShowTarget take (no rebuild, no range change, nothing
+--- drawn while the page is away).
+function GoldGraph.SetEta(on)
     if type(ns.db) ~= "table" then return false end
-    local key = AxisKey()
+    local key = EtaKey()
     if not key then return false end
     local cfg = ns.db.goldGraph
     if type(cfg) ~= "table" then cfg = {}; ns.db.goldGraph = cfg end
-    local book = cfg.extendAxis
-    if type(book) ~= "table" then book = {}; cfg.extendAxis = book end
+    local book = cfg.eta
+    if type(book) ~= "table" then
+        -- a plain boolean save becomes the per-character book, keeping its answer
+        book = {}
+        if cfg.eta == true then book[key] = true end
+        cfg.eta = book
+    end
     book[key] = on and true or false
     if S.frame and S.frame:IsShown() then GoldGraph.Draw() end
     return true
@@ -636,23 +645,19 @@ local function SpanText(hours)
 end
 
 --- QM-089: how wide the plot's x-domain is.
---- QM-099: and it is built whenever a projection LINE will be drawn, not only
---- while the PROJ switch is on. The report's first half ("the projection line
---- looks weird") was a line that stopped on whichever edge the axis happened to
---- have; the second half is the rule below. `useEta` IS the switch: with it on
---- the domain also makes room for the fit's own crossing (`ceil(eta / perBar)`
---- bars) -- the only thing the chip still decides. The 7-day floor does not
---- depend on it.
+--- QM-111: and it is the ETA switch's own arithmetic -- built only while that
+--- switch is on with a ready fit, and then it makes room BOTH for QM-099's
+--- 7-day floor and for the fit's own crossing (`ceil(eta / perBar)` bars).
 ---   `history`     the drawn bar count (the axis' own window)
 ---   `perBar`      one bar's duration in seconds (`merged` rows * ROLLUP)
 ---   `eta`         the fit's seconds to the target
 ---   `spanSeconds` the selected range in seconds, nil for "all"
----   `useEta`      true while the PROJ switch is on
+---   `useEta`      true while the ETA switch is on
 ---
 --- Returns { history, extra, ahead, buckets, capped, want, capExtra, capSeconds,
 --- capText } or nil when there is no bar to expand.
 ---
---- * `extra` is the wider of the 7-day floor and (PROJ on) the ETA, in BARS:
+--- * `extra` is the wider of the 7-day floor and the ETA, in BARS:
 ---   ceil(span / perBar), not in hours. A 7d window is downsampled to 2-hour
 ---   bars, and an hour count there would reserve half the distance the line
 ---   actually runs.
@@ -1565,25 +1570,17 @@ function GoldGraph.Model(range, now)
         local okP, got = pcall(ns.Gold.Projection, range, now)
         if okP and type(got) == "table" then proj = got end
     end
-    -- QM-089: the PROJ switch. OFF is today's page (QM-072: the axis belongs to
-    -- the samples). ON *and* a ready fit grows the x-domain to where the fit
-    -- crosses the target, so the whole dashed line is drawn; every refusal state
-    -- still draws nothing and still says why, and an ETA past the cap keeps the
-    -- capped axis and the clip + arrowhead.
-    -- QM-099: the DOMAIN is built whenever a line will be drawn, switch or no
-    -- switch -- the 7-day floor is unconditional ("always show at least 7 days
-    -- ahead"), and the switch only buys room for an ETA past that floor. The
-    -- y-axis then has to carry the target on every page with a forecast: a line
-    -- that ends on the plot's top edge is the report this card is closing.
-    local showProj = GoldGraph.ShowProjection()
-    -- QM-108: and the AXIS switch, which decides whether the x-domain grows AT
-    -- ALL. OFF is the fixed span (the page the player asked to get back, with
-    -- the pre-QM-099 pitch); ON lets ProjectionDomain run -- its 7-day floor
-    -- unconditionally, and PROJ buys room past it for the fit's own crossing.
-    local extendAxis = GoldGraph.ExtendAxis()
+    -- QM-111: ONE switch. OFF is the fixed span the player picked -- no domain,
+    -- no trail, no sentence (the target rule keeps its own switch). ON *and* a
+    -- ready fit builds QM-099's 7-day floor and buys room for the fit's own
+    -- crossing, so the whole dashed line is drawn; every refusal state still
+    -- draws nothing and still says why, and an ETA past the cap keeps the capped
+    -- axis and the clip + arrowhead.
+    local eta = GoldGraph.Eta()
     local projReady = type(proj) == "table" and proj.state == "ready"
+    local useEta = eta and projReady and target > 0
     local domain
-    if extendAxis and projReady and target > 0 then
+    if useEta then
         local newest
         for i = #bars, 1, -1 do
             local bar = bars[i]
@@ -1595,18 +1592,16 @@ function GoldGraph.Model(range, now)
         local rollup = (type(ns.Gold) == "table" and tonumber(ns.Gold.ROLLUP)) or 3600
         local perBar = newest and ((tonumber(bars[newest].merged) or 1) * rollup) or rollup
         local rsp = type(ns.Gold.RANGES) == "table" and ns.Gold.RANGES[range] or nil
-        domain = GoldGraph.ProjectionDomain(#bars, perBar, proj.etaSeconds, rsp, showProj)
+        domain = GoldGraph.ProjectionDomain(#bars, perBar, proj.etaSeconds, rsp, true)
     end
-    -- QM-089: with the switch on and a line to draw, the ceiling must contain
+    -- QM-111: with the switch on and a line to draw, the ceiling must contain
     -- the target or the line has nowhere to end -- the same rule the TARGET
     -- switch applies, applied implicitly here WITHOUT touching that switch's
-    -- stored state (the chip keeps reading `showScale`, above).
-    -- QM-099: the 7-day floor does NOT widen the y-axis. QM-048/QM-057 stay in
-    -- force: a target within 2x already pulls the ceiling up to itself (Scale's
-    -- own rule, no pad), and one beyond 2x stays pinned with the header's
-    -- "off chart" note -- the reader who wants its true height turns TARGET or
-    -- PROJ on. The card's "one geometry" governs X, the axis this page owns.
-    local carryTarget = showScale or (showProj and domain ~= nil)
+    -- stored state (the chip keeps reading `showScale`, above). QM-048/QM-057
+    -- stay in force: a target within 2x already pulls the ceiling up to itself,
+    -- and one beyond 2x stays pinned with the header's "off chart" note unless
+    -- TARGET (or this switch) carries it.
+    local carryTarget = showScale or domain ~= nil
     local heights, lo, hi, floor, ceiling = GoldGraph.Heights(bars, PLOT_H, MIN_BAR_H, axis, target, carryTarget)
     -- QM-057: the switch decides which rule runs. With it on, the ceiling
     -- already carries the target, so nothing is pinned: the line is at its true
@@ -1658,12 +1653,10 @@ function GoldGraph.Model(range, now)
         -- the chart (the header note's one condition).
         showTarget = (showScale and target > 0) or false,
         targetOffChart = pinned,
-        -- QM-089: the PROJ switch as this draw saw it (the chip's active box and
-        -- the /fac debug line read THIS, never the db a second time).
-        showProjection = showProj,
-        -- QM-108: the AXIS switch as this draw saw it -- the chip's box, the
-        -- /fac debug line and "did the domain expand" all read this one fact.
-        extendAxis = extendAxis,
+        -- QM-111: the ONE trend/axis switch as this draw saw it (the chip's
+        -- active box, the /fac debug line and "did the domain expand" all read
+        -- this one fact).
+        eta = eta,
         empty = stats.count < 2,
         now = now, span = ns.Gold.RANGES[range], at = {},
         -- QM-066: `total` is the account as the player reads it (purses plus the
@@ -2005,12 +1998,13 @@ local function DrawDetails(model)
 end
 GoldGraph.DrawDetails = DrawDetails
 
---- QM-048: the target line. A 1px dotted rule across the plot at the target's
---- own y (the SAME floor/ceiling pair the bars were measured with), plus a
---- right-aligned label in the dim text step. The dashes are the pool BuildPage
---- made; a redraw only moves/shows/hides them -- it never creates a texture.
---- Nothing draws with no target, no history, or no source: the line is a
---- reference mark, never a claim of data.
+--- QM-048/QM-111: the target line. A 1px rule across the plot at the target's
+--- own y (the SAME floor/ceiling pair the bars were measured with), dashed LONG
+--- -- 6 px on, 4 px off -- so it reads as a reference rule and never as the
+--- forecast's short dotted trail. Right-aligned label in the dim text step. The
+--- dashes are the pool BuildPage made; a redraw only moves/shows/hides them --
+--- it never creates a texture. Nothing draws with no target, no history, or no
+--- source: the line is a reference mark, never a claim of data.
 local function DrawTarget(model)
     local pool = S.dashes
     if type(pool) == "table" then
@@ -2028,8 +2022,8 @@ local function DrawTarget(model)
     local alpha = TextAlpha("dim")
     local n = type(pool) == "table" and #pool or 0
     for i = 1, n do
-        local x = (i - 1) * DASH_PITCH
-        local w = DASH_ON
+        local x = (i - 1) * TARGET_DASH_PITCH
+        local w = TARGET_DASH_ON
         if x + w > PLOT_W then w = PLOT_W - x end
         local tex = pool[i]
         if w > 0 then
@@ -2187,8 +2181,11 @@ local function DrawProjection(model)
     if S.nowFS then S.nowFS:Hide() end
     S.nowShown, S.nowX = 0, nil
     S.projDotsShown, S.projArrowShown, S.projLine = 0, 0, nil
+    -- QM-111: OFF is neither -- no trail, no arrow, no sentence, no divider.
+    -- (The target rule is a different switch and draws on its own path.)
+    local showEta = type(model) == "table" and model.eta == true
     local line, dom
-    if type(model) == "table" and not model.off and not model.empty then
+    if showEta and not model.off and not model.empty then
         -- QM-073: the row Paint laid out THIS draw -- the same table the bars
         -- were drawn from, never a pitch re-derived here.
         dom = model.domain
@@ -2196,7 +2193,7 @@ local function DrawProjection(model)
     end
     local fs = S.projFS
     local text
-    if type(model) == "table" and not model.off then
+    if showEta and type(model) == "table" and not model.off then
         text = GoldGraph.ProjectionText(model.projection, model.target,
             line ~= nil and line.clipped or false,
             (type(dom) == "table" and dom.capped and dom.capText) or nil)
@@ -2352,25 +2349,15 @@ local function Paint(model)
             Tint(targetChip.label, model.showTarget and C.text or C.textMuted)
         end
     end
-    -- QM-089: and the PROJ switch, in the same language, on the same condition
-    -- (a target and a drawn chart): its accent box says the x-axis is currently
-    -- stretched to the crossing.
-    local projChip = S.projChip
-    if projChip then
-        projChip:SetShown(chartable and true or false)
+    -- QM-111: and the ONE ETA switch, in the same language, on the same
+    -- condition (a target and a drawn chart): its accent box says the trend is
+    -- being drawn and the axis widened to its crossing.
+    local etaChip = S.etaChip
+    if etaChip then
+        etaChip:SetShown(chartable and true or false)
         if chartable then
-            Skin("ChipActive", projChip, model.showProjection == true)
-            Tint(projChip.label, model.showProjection and C.text or C.textMuted)
-        end
-    end
-    -- QM-108: and the AXIS switch beside it, in the same language and on the
-    -- same condition: its accent box says the x-axis is allowed to grow at all.
-    local axisChip = S.axisChip
-    if axisChip then
-        axisChip:SetShown(chartable and true or false)
-        if chartable then
-            Skin("ChipActive", axisChip, model.extendAxis == true)
-            Tint(axisChip.label, model.extendAxis and C.text or C.textMuted)
+            Skin("ChipActive", etaChip, model.eta == true)
+            Tint(etaChip.label, model.eta and C.text or C.textMuted)
         end
     end
     -- QM-057: and the header says where a target the scale left behind went.
@@ -2963,49 +2950,37 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
         C.borderControl, TARGET_W)
     S.targetChip = targetChip
     targetChip:Hide()
-    -- QM-089: the PROJ switch sits one chip further out (left of TARGET), in the
-    -- same language and on the same visibility rule: it only means something
+    -- QM-111: the ONE ETA switch sits one chip further out (left of TARGET), in
+    -- the same language and on the same visibility rule: it only means something
     -- when there is a target and a chart. Off by default, so the axis does not
-    -- jump the first time the tab is opened.
-    local projChip = MakeChip(f, GoldGraph.PROJ_LABEL,
-        -(axBase + #GoldGraph.AXIS_ORDER * (CHIP_W + CHIP_GAP) + TARGET_W + CHIP_GAP),
-        function() GoldGraph.SetShowProjection(not GoldGraph.ShowProjection()) end,
-        C.borderControl, PROJ_W)
-    S.projChip = projChip
-    projChip:Hide()
-    -- QM-108: the AXIS switch, one chip further out (left of PROJ), in the same
-    -- language and on the same visibility rule. It is the master switch over the
-    -- x-domain: off keeps the range the reader picked. The sentence is the
-    -- setting's own, so the chip and the settings page never disagree.
-    local axisX = axBase + #GoldGraph.AXIS_ORDER * (CHIP_W + CHIP_GAP)
-        + TARGET_W + CHIP_GAP + PROJ_W + CHIP_GAP
-    local axisChip = MakeChip(f, GoldGraph.AXIS_TOGGLE_LABEL, -axisX,
-        function() GoldGraph.SetExtendAxis(not GoldGraph.ExtendAxis()) end,
-        C.borderControl, AXIS_TOGGLE_W)
-    axisChip:SetScript("OnEnter", function(self)
+    -- jump and no trend is drawn the first time the tab is opened. Its tooltip
+    -- states the whole behaviour -- the trend and the axis are one control.
+    local etaX = axBase + #GoldGraph.AXIS_ORDER * (CHIP_W + CHIP_GAP) + TARGET_W + CHIP_GAP
+    local etaChip = MakeChip(f, GoldGraph.ETA_LABEL, -etaX,
+        function() GoldGraph.SetEta(not GoldGraph.Eta()) end,
+        C.borderControl, ETA_W)
+    etaChip:SetScript("OnEnter", function(self)
         if not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine("extend the chart to the date the target is projected to be met",
+        GameTooltip:AddLine("draw the trend and extend the chart to the date the target is projected to be met",
             1, 1, 1, true)
         GameTooltip:Show()
     end)
-    axisChip:SetScript("OnLeave", function()
+    etaChip:SetScript("OnLeave", function()
         if GameTooltip then GameTooltip:Hide() end
     end)
-    S.axisChip = axisChip
-    axisChip:Hide()
+    S.etaChip = etaChip
+    etaChip:Hide()
     -- the note that explains an off-chart target, right-aligned against the
-    -- switch cluster so "[target 90g - off chart] [AXIS][PROJ][TARGET] [MIN][0]"
-    -- reads as one group (QM-108: AXIS is now the cluster's leftmost chip, so the
-    -- note anchors to IT -- anchoring to PROJ would draw over the new switch).
-    -- Explicit height + MIDDLE (a width with no height is the
+    -- switch cluster so "[target 90g - off chart] [ETA][TARGET] [MIN][0]" reads
+    -- as one group. Explicit height + MIDDLE (a width with no height is the
     -- QM-042 clip pattern); never wraps -- it is one short line.
     local targetNote = FS(f, "GameFontNormalSmall", "meta")
-    targetNote:SetPoint("RIGHT", axisChip, "LEFT", -8, 0)
-    -- QM-108: the width comes from the room LEFT of the cluster, not a literal:
-    -- the cluster gained a 42+4 px chip, and a fixed 240 would have started 4 px
-    -- off the page. The note is right-justified, so the left edge lands on PAD.
-    targetNote:SetWidth(math.max(120, W - axisX - PAD - 8))
+    targetNote:SetPoint("RIGHT", etaChip, "LEFT", -8, 0)
+    -- the width comes from the room LEFT of the cluster, not a literal: the note
+    -- is right-justified, so its left edge lands on PAD and a control added or
+    -- removed never starts it off the page.
+    targetNote:SetWidth(math.max(120, W - etaX - PAD - 8))
     Box(targetNote, "meta")
     targetNote:SetJustifyH("RIGHT")
     targetNote:SetJustifyV("MIDDLE")
@@ -3075,15 +3050,15 @@ function GoldGraph.BuildPage(parent, _, _, pageLevel)
         S.axisFS[i] = fs
     end
 
-    -- QM-048: the target line's dash pool, created ONCE here (one texture per
-    -- 5px pitch, PLOT_W/5 rounded up) and only ever shown/hidden/moved after
-    -- that -- a redraw, a range click or an axis switch cannot grow it. They are
+    -- QM-048/QM-111: the target line's dash pool, created ONCE here (one texture
+    -- per 10px pitch, PLOT_W/10 rounded up) and only ever shown/hidden/moved
+    -- after that -- a redraw, a range click or a switch cannot grow it. They are
     -- textures of S.plot, so the bars (child frames, higher level) and the axis
     -- labels (fontstrings of the page) all draw in front of the line.
     S.dashes = {}
-    for i = 1, DASH_COUNT do
+    for i = 1, TARGET_DASH_COUNT do
         local tex = Solid(S.plot, "ARTWORK", -1, C.textDim)
-        tex:SetSize(DASH_ON, 1)
+        tex:SetSize(TARGET_DASH_ON, 1)
         tex:Hide()
         S.dashes[i] = tex
     end
@@ -3321,16 +3296,12 @@ function GoldGraph.Info()
         projArrow = S.projArrow and #S.projArrow or 0,
         projArrowShown = S.projArrowShown or 0,
         projSlot = S.slot,
-        -- QM-089: the PROJ switch as the last draw saw it, the domain it asked
-        -- for (nil while off / not ready) and the divider that marks the
-        -- measured/predicted boundary. `domainBuckets` is the plot's x-domain
-        -- either way, so "the axis did not move" is one number to read.
-        showProjection = S.model and S.model.showProjection == true or GoldGraph.ShowProjection(),
-        projSwitch = S.projChip ~= nil and S.projChip:IsShown() or false,
-        -- QM-108: the AXIS switch as the last draw saw it -- the box, and the
-        -- extent the domain was given (0 extra = the fixed span).
-        extendAxis = S.model and S.model.extendAxis == true or GoldGraph.ExtendAxis(),
-        axisSwitch = S.axisChip ~= nil and S.axisChip:IsShown() or false,
+        -- QM-111: the ONE ETA switch as the last draw saw it -- the box, the
+        -- domain it asked for (nil while off / not ready) and the divider that
+        -- marks the measured/predicted boundary. `domainBuckets` is the plot's
+        -- x-domain either way, so "the axis did not move" is one number to read.
+        eta = S.model and S.model.eta == true or GoldGraph.Eta(),
+        etaSwitch = S.etaChip ~= nil and S.etaChip:IsShown() or false,
         domainBuckets = (S.model and S.model.domain and S.model.domain.buckets)
             or (S.model and #S.model.bars) or 0,
         projExtra = S.model and S.model.domain and S.model.domain.extra or 0,

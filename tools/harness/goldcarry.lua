@@ -665,6 +665,7 @@ do
     local GG = ns.GoldGraph
     ns.db.goldHistory = rows({ { -10 * DAY, G10 }, { -2 * DAY, G11 }, { 0, G12 } }, 1)
     ns.db.goldTarget = G20
+    ns.db.goldGraph = { eta = { [ns.GoldGraph.EtaKey() or "?"] = true } }  -- QM-111: the sentence needs ETA
     ns.Tabs.Show("gold")
     GG.SetRange("7d")
     local seven = GG.Info()

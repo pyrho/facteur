@@ -999,11 +999,11 @@ local function GoldGraphLine()
     -- QM-072: "where is my projection" answered from the dump -- the state the
     -- fit reached, how many readings it used, and how many drawn hours were
     -- carried inference (the graph's own line, not the page's formatter).
-    -- QM-108: `extend=on|off` is the AXIS switch, so a squashed or unsquashed
-    -- chart is one read away without a screenshot.
-    line = line .. (" | proj=%s/%d/(+%d) extend=%s"):format(T(win.projectionState or "-"),
+    -- QM-111: `eta=on|off` is the ONE trend/axis switch, so a trendless or
+    -- trend-drawing chart is one read away without a screenshot.
+    line = line .. (" | proj=%s/%d/(+%d) eta=%s"):format(T(win.projectionState or "-"),
         Floor(win.projectionSamples), Floor(win.projectionCarried),
-        win.extendAxis and "on" or "off")
+        win.eta and "on" or "off")
     if win.error then line = line .. " error=" .. T(win.error, 80) end
     return { line }, ("samples=%d oldest=%s ago"):format(n, n > 0 and ago(hist[1]) or "-")
 end

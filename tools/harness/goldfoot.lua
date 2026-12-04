@@ -229,6 +229,9 @@ local function seed(ns, lo, hi, target)
         { t = T0, total = hi, chars = 1 },
     }
     ns.db.goldTarget = target
+    -- QM-111: this suite is the BAND, and its third string IS the projection
+    -- sentence -- which draws only while the ETA switch is on.
+    ns.db.goldGraph = { eta = { [ns.GoldGraph.EtaKey() or "?"] = true } }
 end
 
 -- ------------------------------------------------------------ reading a page

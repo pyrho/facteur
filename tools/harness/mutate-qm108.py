@@ -1,32 +1,26 @@
 #!/usr/bin/env python3
-"""mutate-qm108.py -- prove the AXIS switch is a real switch, not a comment.
+"""mutate-qm108.py -- prove the ONE ETA switch is a real switch, not a comment.
 
-QM-108: the x-domain grows only when `ns.db.goldGraph.extendAxis` says so for the
-TOON being played, and `showProjection` (PROJ) only buys room inside it. The
-domain is built iff `extendAxis and projReady and target > 0`; off is the fixed
-span (the pre-QM-099 row). goldprojection.lua owns the behaviour and must print
-a real `FAIL  <check name>` line that names the check below.
+QM-111 folded QM-108's AXIS chip and QM-089's PROJ chip into one `ETA` switch:
+`GoldGraph.Eta()` reads a per-character boolean from `ns.db.goldGraph.eta`, and
+the model builds the widened domain iff `eta and projReady and target > 0`.
+The four mutants the QM-111 card asks for:
 
-  MA  the domain is built whether AXIS is on or off
+  MA  the domain is built with the switch OFF (forced true)
       -> the default page is squashed again (kills the default-off check)
-  MB  the domain is never built
-      -> AXIS on can no longer buy the crossing (kills the ON check)
-  MC  an absent book reads ON (an older save re-squashes the chart)
-      -> the default-off check fails exactly like a new save would
-  MD  useEta is wired to `true` instead of `showProj`
-      -> AXIS on + PROJ off buys the ETA's room too (kills the floor-only case)
-  ME  SetExtendAxis writes nothing
-      -> the AXIS chip moves the axis for one draw but forgets the choice
-  MF  AxisKey answers one constant toon
-      -> the second toon reads the first toon's choice (kills per-character)
+  MB  the domain is never built (forced false)
+      -> ETA on can no longer buy the crossing (kills the ON check)
+  MC  an absent per-toon answer defaults ON in the migration
+      -> an older save re-squashes the chart (kills the migration check)
+  MD  SetEta writes nothing
+      -> clicking the chip moves the chart for one draw but forgets the choice
 
 Run:  python tools/harness/mutate-qm108.py [tag ...]
 CAUGHT   = the run printed real `FAIL  ` lines naming EVERY expected check.
 SURVIVED = PASS lines and no FAIL naming one of them.
 INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
-           EXACTLY ONCE. An unappliable mutant is a RED (the sweep fails on
-           invalid > 0), never a skip.
--- anchors: UI/GoldGraph.lua: ProjectionDomain, ExtendAxis, SetExtendAxis, AxisKey
+           EXACTLY ONCE. An unappliable mutant is a RED, never a skip.
+-- anchors: UI/GoldGraph.lua: useEta, Eta, SetEta, ProjectionDomain
 """
 import os
 import shutil
@@ -43,38 +37,26 @@ NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/l
 GG = "UI/GoldGraph.lua"
 
 # The literals each mutant replaces (each must occur exactly once in its file).
-GATE = "if extendAxis and projReady and target > 0 then"
-CALL = "domain = GoldGraph.ProjectionDomain(#bars, perBar, proj.etaSeconds, rsp, showProj)"
-DEFAULT = ('    local book = cfg.extendAxis\n'
-           '    if type(book) ~= "table" then return false end')
+GATE = "    local useEta = eta and projReady and target > 0"
+BUILD = "    if useEta then"
+MIGRATE = "    if type(book[key]) ~= \"boolean\" then book[key] = LegacyEta(cfg, key) end"
 WRITE = "    book[key] = on and true or false"
-KEY = ('    if ok and type(key) == "string" and key ~= "" then return key end\n'
-       '    return nil')
 
-OFF_WINDOW = "[20] off: the axis is the history window itself"
-DEFAULT_OFF = "[20] AXIS and PROJ are off by default"
-OLD_SAVE = "[20] an older save without the key is still OFF"
+OFF_WINDOW = "[20] off: the axis is the selected window"
 ON_SPAN = "[30] on: span >= eta + the history's own bars"
-FLOOR_ONLY = "[30] axis=true proj=false: drawn inside the plot box"
-PERSIST = "[27] clicking AXIS stores the choice for THIS toon"
-PER_TOON = "[30] per character: Brinwen on, Amelia off"
+OLD_SAVE = "[20] an older save without the key is still OFF"
+PERSIST = "[27] clicking ETA stores the choice for THIS toon"
 
 # (tag, what, file, old, new, needles that must appear in FAIL lines)
 MUTANTS = [
-    ("MA", "the domain is built with AXIS off too", GG, GATE,
-     "if true and projReady and target > 0 then", (OFF_WINDOW,)),
-    ("MB", "the domain is never built, even with AXIS on", GG, GATE,
-     "if false and projReady and target > 0 then", (ON_SPAN,)),
-    ("MC", "an absent extendAxis book reads ON (an old save re-squashes)", GG, DEFAULT,
-     '    local book = cfg.extendAxis\n'
-     '    if type(book) ~= "table" then return true end', (OLD_SAVE,)),
-    ("MD", "useEta ignores PROJ and always asks for the crossing", GG, CALL,
-     "domain = GoldGraph.ProjectionDomain(#bars, perBar, proj.etaSeconds, rsp, true)",
-     (FLOOR_ONLY,)),
-    ("ME", "SetExtendAxis writes nothing (the chip forgets)", GG, WRITE,
+    ("MA", "the domain is built with the switch OFF too", GG, GATE,
+     "    local useEta = projReady and target > 0", (OFF_WINDOW,)),
+    ("MB", "the domain is never built, even with ETA on", GG, BUILD,
+     "    if false then", (ON_SPAN,)),
+    ("MC", "an absent per-toon answer defaults ON (an old save re-squashes)", GG, MIGRATE,
+     "    if type(book[key]) ~= \"boolean\" then book[key] = true end", (OLD_SAVE,)),
+    ("MD", "SetEta writes nothing (the chip forgets)", GG, WRITE,
      "    book[key] = nil", (PERSIST,)),
-    ("MF", "AxisKey answers one constant toon", GG, KEY,
-     '    return "brinwen"', (PER_TOON,)),
 ]
 
 

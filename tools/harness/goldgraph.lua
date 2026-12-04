@@ -2178,7 +2178,7 @@ local function run(files)
             for _, tex in ipairs(allTextures(f)) do
                 local sz = rawget(tex, "__size") or {}
                 local pt = rawget(tex, "__pt") or {}
-                if sz[2] == 1 and (sz[1] == 1 or sz[1] == 2) and pt[4] ~= nil
+                if sz[2] == 1 and sz[1] >= 1 and sz[1] <= GG.TARGET_DASH_ON and pt[4] ~= nil
                     and not tostring(rawget(tex, "__name") or ""):match("^FacteurGoldProj") then
                     list[#list + 1] = tex
                 end
@@ -2246,20 +2246,20 @@ local function run(files)
         check("[19] in scale: target 125000 / data 150k-190k -> floor 147,000, ceiling = max(hi,target) = 190,000",
             floor1 == 150000 * 0.98 and ceil1 == 190000, tostring(floor1) .. "/" .. tostring(ceil1))
         local d1 = shownDashes(page)
-        check("[19] ...the line is drawn: ceil(536/5) = 108 dashes (2px on, 3px off)",
-            #d1 == GG.DASH_COUNT and GG.DASH_COUNT == 108, #d1 .. "/" .. GG.DASH_COUNT)
+        check("[19] ...the line is drawn: ceil(536/10) = 54 long dashes (6px on, 4px off)",
+            #d1 == GG.TARGET_DASH_COUNT and GG.TARGET_DASH_COUNT == 54, #d1 .. "/" .. GG.TARGET_DASH_COUNT)
         local wantY1 = GG.TargetY(125000, floor1, ceil1, GG.PLOT_H, GG.MIN_BAR_H, false)
         check("[19] ...at the bar formula's y for that pair (below the floor -> clamped to the floor's sliver)",
             m1.targetY == 2 and wantY1 == 2 and 125000 < floor1, tostring(m1.targetY))
         local pitchOk, yOk, widthOk = true, true, true
         for i, tex in ipairs(d1) do
             local pt, sz = rawget(tex, "__pt") or {}, rawget(tex, "__size") or {}
-            local wantW = math.min(2, GG.PLOT_W - (i - 1) * GG.DASH_PITCH)
-            if pt[4] ~= (i - 1) * GG.DASH_PITCH then pitchOk = false end
+            local wantW = math.min(GG.TARGET_DASH_ON, GG.PLOT_W - (i - 1) * GG.TARGET_DASH_PITCH)
+            if pt[4] ~= (i - 1) * GG.TARGET_DASH_PITCH then pitchOk = false end
             if pt[5] ~= 2 then yOk = false end
             if sz[1] ~= wantW or sz[2] ~= 1 then widthOk = false end
         end
-        check("[19] ...every dash on that y, on a 5px pitch, 2px wide and 1px tall", pitchOk and yOk and widthOk,
+        check("[19] ...every dash on that y, on a 10px pitch, 6px wide and 1px tall", pitchOk and yOk and widthOk,
             tostring(d1[1] and d1[1].__pt and d1[1].__pt[4]) .. "/" .. tostring(d1[2] and d1[2].__pt and d1[2].__pt[4]))
         local vc1 = rawget(d1[1] or {}, "__vc") or {}
         check("[19] ...in the dim text step (.53), not a bar step and not .41",
@@ -2290,7 +2290,7 @@ local function run(files)
         local d2 = shownDashes(page)
         local fsB, textB = shownLabel(page)
         check("[19] ...the line moved to exactly that y and the label stays above it",
-            #d2 == 108 and d2[1].__pt[5] == wantY2
+            #d2 == GG.TARGET_DASH_COUNT and d2[1].__pt[5] == wantY2
             and textB ~= nil and textB:find("target 17g", 1, true) ~= nil,
             tostring(d2[1] and d2[1].__pt and d2[1].__pt[5]) .. "/" .. tostring(wantY2))
         check("[19] ...anchored BOTTOMRIGHT (above the line), never over the ceiling label",
@@ -2333,7 +2333,7 @@ local function run(files)
             fs4 ~= nil and text4 == "target 900g ↑", tostring(text4))
         local d4 = shownDashes(page)
         check("[19] ...the dashed rule itself stays inside the plot (its own top pixel row)",
-            #d4 == 108 and d4[1].__pt[5] == GG.PLOT_H - 1, tostring(d4[1] and d4[1].__pt and d4[1].__pt[5]))
+            #d4 == GG.TARGET_DASH_COUNT and d4[1].__pt[5] == GG.PLOT_H - 1, tostring(d4[1] and d4[1].__pt and d4[1].__pt[5]))
 
         -- ---- E: both axis modes position from their OWN floor/ceiling pair
         ns.db.goldTarget = 170000
@@ -2353,7 +2353,7 @@ local function run(files)
                 and math.abs(zeroM.heights[10] - barm) < 1e-6
         end)(), tostring(zeroM.targetY))
         local dz = shownDashes(page)
-        check("[19] ...and the drawn line follows the switch (zero mode's y)", #dz == 108
+        check("[19] ...and the drawn line follows the switch (zero mode's y)", #dz == GG.TARGET_DASH_COUNT
             and dz[1].__pt[5] == zeroM.targetY, tostring(dz[1] and dz[1].__pt and dz[1].__pt[5]))
         press(chipFor(page, "MIN"))
 
@@ -2367,8 +2367,8 @@ local function run(files)
         press(chipFor(page, "MIN"))
         press(chipFor(page, "7d"))
         ns.Tabs.Select("gold")                        -- and one more reveal
-        check("[19] the dash pool is created once: ceil(536/5) textures, unchanged by redraw/range/axis",
-            pool0 == 108 and GG.Info().dashes == 108, tostring(pool0) .. "/" .. tostring(GG.Info().dashes))
+        check("[19] the dash pool is created once: ceil(536/10) long dashes, unchanged by redraw/range/axis",
+            pool0 == GG.TARGET_DASH_COUNT and GG.Info().dashes == GG.TARGET_DASH_COUNT, tostring(pool0) .. "/" .. tostring(GG.Info().dashes))
         check("[19] ...and no texture was created after the page was built", #allTextures(page) == tex0,
             #allTextures(page) .. " vs " .. tex0)
 
@@ -2474,7 +2474,7 @@ local function run(files)
             tostring(_G.FacteurGoldTarget:GetText()) .. "/" .. tostring(ns3.Gold.Target()))
         ns3.Tabs.Select("gold")
         check("[19] ...and the chart comes up with the line already drawn",
-            #shownDashes(win()) == 108 and shownLabel(win()) ~= nil, #shownDashes(win()))
+            #shownDashes(win()) == GG.TARGET_DASH_COUNT and shownLabel(win()) ~= nil, #shownDashes(win()))
     end
 
     -- ==================== [20] QM-057: the TARGET switch (include the target
@@ -2506,7 +2506,7 @@ local function run(files)
             for _, tex in ipairs(allTextures(f)) do
                 local sz = rawget(tex, "__size") or {}
                 local pt = rawget(tex, "__pt") or {}
-                if sz[2] == 1 and (sz[1] == 1 or sz[1] == 2) and pt[4] ~= nil
+                if sz[2] == 1 and sz[1] >= 1 and sz[1] <= GG.TARGET_DASH_ON and pt[4] ~= nil
                     and not tostring(rawget(tex, "__name") or ""):match("^FacteurGoldProj")
                     and rawget(tex, "__shown") ~= false then
                     list[#list + 1] = tex
@@ -2598,17 +2598,17 @@ local function run(files)
         check("[20] ...and the off-chart note's box clears the 'account total' caption to its left", (function()
             local capFS = findText(page0, "account total")
             local noteFS = headerNote(page0)
-            local axisChip = chipFor(page0, "AXIS")
-            if not capFS or not noteFS or not axisChip then return false end
+            local etaChip = chipFor(page0, "ETA")
+            if not capFS or not noteFS or not etaChip then return false end
             local pt = rawget(noteFS, "__pt") or {}
-            local cpt = rawget(axisChip, "__pt") or {}
-            -- QM-108: the note is anchored RIGHT to the cluster's leftmost chip
-            -- (AXIS now, PROJ before) and its box is right-justified, so what has
-            -- to clear the caption is the INK -- a wide empty box on the left is
-            -- not a collision, and the box width now comes from the room left.
+            local cpt = rawget(etaChip, "__pt") or {}
+            -- QM-111: the note is anchored RIGHT to the cluster's leftmost chip
+            -- (ETA now, AXIS/PROJ before) and its box is right-justified, so what
+            -- has to clear the caption is the INK -- a wide empty box on the left
+            -- is not a collision, and the box width comes from the room left.
             local right = GG.W + (tonumber(cpt[4]) or 0) - 8
             local inkLeft = right - noteFS:GetStringWidth()
-            return pt[1] == "RIGHT" and pt[2] == axisChip and tonumber(pt[4]) == -8
+            return pt[1] == "RIGHT" and pt[2] == etaChip and tonumber(pt[4]) == -8
                 and noteFS:GetWidth() > 0 and right <= GG.W
                 and inkLeft > 10 + capFS:GetStringWidth() + 4
         end)(), "note/caption geometry")
@@ -2628,7 +2628,7 @@ local function run(files)
         local trueYoff = barY(GOAL, off1.floor, off1.ceiling)
         local doff = shownDashes(page0)
         check("[20] off: the line is NOT at the target's true height (true y is above the plot, "
-            .. "every dash sits on the pinned top edge)", trueYoff > GG.PLOT_H and #doff == 108
+            .. "every dash sits on the pinned top edge)", trueYoff > GG.PLOT_H and #doff == GG.TARGET_DASH_COUNT
             and doff[1].__pt[5] == GG.PLOT_H - 1,
             tostring(trueYoff) .. "/" .. tostring(doff[1] and doff[1].__pt and doff[1].__pt[5]))
         local fsOff, textOff = plotLabel(page0)
@@ -2667,9 +2667,9 @@ local function run(files)
                 and math.abs(on1.targetY - want) < 1e-6
         end)(), tostring(on1.targetY))
         local dOn = shownDashes(pageOn)
-        check("[20] on: the dashed line is DRAWN at that y, full width (108 dashes, 5px pitch)",
-            #dOn == GG.DASH_COUNT and dOn[1].__pt[5] == on1.targetY
-            and dOn[#dOn].__pt[4] == (GG.DASH_COUNT - 1) * GG.DASH_PITCH,
+        check("[20] on: the dashed line is DRAWN at that y, full width (54 long dashes, 10px pitch)",
+            #dOn == GG.TARGET_DASH_COUNT and dOn[1].__pt[5] == on1.targetY
+            and dOn[#dOn].__pt[4] == (GG.TARGET_DASH_COUNT - 1) * GG.TARGET_DASH_PITCH,
             tostring(#dOn) .. "/" .. tostring(dOn[1] and dOn[1].__pt and dOn[1].__pt[5]))
         local fsOn, textOn = plotLabel(pageOn)
         check("[20] on: the label is back to a plain amount (no '↑' -- it is not above the scale)",
@@ -2696,7 +2696,7 @@ local function run(files)
             tostring(c1.ceiling) .. "/" .. tostring(c1.targetPinned))
         local dC = shownDashes(pageC)
         check("[20] ...and the line shows in BOTH states, at the true y of each state's own pair",
-            #dC == 108 and math.abs(dC[1].__pt[5] - barY(200000, c1.floor, c1.ceiling)) < 1e-6
+            #dC == GG.TARGET_DASH_COUNT and math.abs(dC[1].__pt[5] - barY(200000, c1.floor, c1.ceiling)) < 1e-6
             and headerNote(pageC) == nil, tostring(dC[1] and dC[1].__pt and dC[1].__pt[5]))
         press(chipFor(pageC, "TARGET"))                          -- switch off
         local pageC2, c2 = page()
@@ -2712,7 +2712,7 @@ local function run(files)
         ns.db.goldTarget = 50000
         local pageD, d1 = page()
         check("[20] target under the floor (5g): not pinned, no header note, drawn on the baseline sliver",
-            d1.targetPinned == false and headerNote(pageD) == nil and #shownDashes(pageD) == 108
+            d1.targetPinned == false and headerNote(pageD) == nil and #shownDashes(pageD) == GG.TARGET_DASH_COUNT
             and shownDashes(pageD)[1].__pt[5] == GG.MIN_BAR_H
             and math.abs(d1.targetY - GG.MIN_BAR_H) < 1e-6, tostring(d1.targetY))
         press(chipFor(pageD, "TARGET"))
@@ -2783,7 +2783,7 @@ local function run(files)
             local chip = chipFor(win(), "TARGET")
             return ns3.GoldGraph.ShowTarget() == true and chip ~= nil and chip:IsShown() == true
                 and chipOn(chip) == true and math.abs(m.ceiling - GOAL * 1.02) < 1e-6
-                and #shownDashes(win()) == 108 and headerNote(win()) == nil
+                and #shownDashes(win()) == GG.TARGET_DASH_COUNT and headerNote(win()) == nil
         end)(), "reload")
 
         -- ---- G: the pure text rules, both directions

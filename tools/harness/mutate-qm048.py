@@ -82,9 +82,9 @@ FOCUS_GONE = "        -- MUTANT: focus loss saves nothing\n"
 HINT = '    ns.PaintText(targetHint, ns.Ink("textMuted"))\n'
 HINT_TAG = '    ns.PaintText(targetHint, ns.Ink("textSection"))   -- MUTANT: the .41 tag grey\n'
 
-# (viii) 2px on, 2px off: the pitch is wrong
-PITCH = "        local x = (i - 1) * DASH_PITCH\n"
-PITCH_2 = "        local x = (i - 1) * DASH_ON   -- MUTANT: 2px pitch\n"
+# (viii) 6px on, 6px off: the pitch is wrong (QM-111's long glyph)
+PITCH = "        local x = (i - 1) * TARGET_DASH_PITCH\n"
+PITCH_2 = "        local x = (i - 1) * TARGET_DASH_ON   -- MUTANT: 6px pitch\n"
 
 # QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
 # and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
@@ -114,8 +114,8 @@ MUTANTS = [
      "[19] ...in the .53 grey, not the .41 tag step",
      "the hint is drawn in the .41 tag step"),
     ("viii dash-pitch-wrong", GRAPH, PITCH, PITCH_2,
-     "[19] ...every dash on that y, on a 5px pitch",
-     "the dashes are not 2px on / 3px off"),
+     "[19] ...every dash on that y, on a 10px pitch",
+     "the dashes are not 6px on / 4px off"),
     ("ix focus-loss-save-gone", SETTINGS, FOCUS, FOCUS_GONE,
      "[19] leaving the box (focus loss) saves 150s",
      "clicking away no longer saves the target"),

@@ -311,14 +311,14 @@ end
 local G10, G11, G12 = 100000, 110000, 120000        -- 10g / 11g / 12g
 local G20 = 200000
 
---- QM-108: turn the AXIS switch ON for the toon this world plays, the way the
---- chip/setting writes it (a per-character book keyed by Gold.PurseKey's rule).
---- Every block that wants the EXPANDED domain asks for it here, so the suite
---- keeps testing the projection-wide axis -- behind the switch, not by default.
-local function axisOn(ns)
+--- QM-111: turn the ONE ETA switch ON for the toon this world plays, the way
+--- the chip/setting writes it (a per-character book keyed by Gold.PurseKey's
+--- rule). Every block that wants the TREND (and the axis it buys) asks for it
+--- here, so the suite keeps testing the trend behind the switch, not by default.
+local function etaOn(ns)
     if type(ns.db.goldGraph) ~= "table" then ns.db.goldGraph = {} end
-    local key = ns.GoldGraph.AxisKey()
-    ns.db.goldGraph.extendAxis = { [key or "?"] = true }
+    local key = ns.GoldGraph.EtaKey()
+    ns.db.goldGraph.eta = { [key or "?"] = true }
     return ns.db.goldGraph
 end
 
@@ -612,6 +612,7 @@ do
         { 0, 1040000 },
     }, 2)
     ns.db.goldTarget = 1200000
+    etaOn(ns)                                 -- QM-111: the sentence needs ETA on
     ns.Tabs.Show("gold")
     local win = _G.FacteurGoldGraph
     local GG = ns.GoldGraph
@@ -713,7 +714,7 @@ do
     GG.SetRange("all")
     local plotted = GG.Info()
     check("[4] the plot carries the target's dashes AND the projection's own dots",
-        plotted.dashes == GG.DASH_COUNT and plotted.dashShown == GG.DASH_COUNT
+        plotted.dashes == GG.TARGET_DASH_COUNT and plotted.dashShown == GG.TARGET_DASH_COUNT
         and plotted.projDots == GG.PROJ_DOTS and plotted.projectionState == "ready"
         and plotted.projDotsShown > 0 and plotted.projDotsShown <= plotted.projDots,
         ("dashes=%s/%s dots=%s/%s state=%s"):format(tostring(plotted.dashes), tostring(plotted.dashShown),
@@ -738,6 +739,7 @@ do
     GG = ns.GoldGraph
     ns.db.goldHistory = rows(both, 2)
     ns.db.goldTarget = 1200000
+    etaOn(ns)                                  -- QM-111: the sentence needs ETA on
     ns.Tabs.Show("gold")
     win = _G.FacteurGoldGraph
 
@@ -787,7 +789,7 @@ do
     ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
     ns.db.goldTarget = 121000                  -- 1,000 copper short at 1g/day = 2.4h
     ns.db.goldGraph = { showTargetScale = true }
-    axisOn(ns)                                 -- QM-108: the crossed domain needs AXIS
+    etaOn(ns)                                  -- QM-111: the crossed domain needs ETA
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
     local win = _G.FacteurGoldGraph
@@ -843,24 +845,24 @@ do
     end
     check("[12] ...1 device px thick, in the accent at 0.55 (never the target's dim dashes)",
         oneDevicePx and accentOK, "size/alpha")
-    check("[12] ...and the target's own 108 dashes are untouched",
-        info.dashes == GG.DASH_COUNT and info.dashShown == GG.DASH_COUNT,
+    check("[12] ...and the target's own long dashes are untouched",
+        info.dashes == GG.TARGET_DASH_COUNT and info.dashShown == GG.TARGET_DASH_COUNT,
         tostring(info.dashes) .. "/" .. tostring(info.dashShown))
 end
 
--- ================================ [13] an ETA past the plotted window (QM-072)
--- QM-099: the 7-day floor gives the fit 168 future buckets (217 in all, 2 px a
--- slot), so an 8-day ETA now runs PAST the axis' own end (51 + 217*2 = 485) and
--- is clipped there -- not at the plot's frame (535), which the centred row never
--- reaches. The y on that edge is the straight line's, measured from the two
--- hand-computed ends.
+-- ================ [13] QM-111: ON gives the ETA room, so the trail is whole
+-- QM-099's 7-day floor alone left an 8-day fit running past the axis' own end;
+-- the ONE switch now buys the fit's own crossing too (241 buckets), so the
+-- plainest "ETA past the window" page ends AT the crossing, inside the row,
+-- with no arrowhead. (The clip path still exists and is pinned where it can
+-- still happen -- the 4x cap, block [25].)
 do
     local history = { { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }
     local ns = world(files)
     ns.db.goldHistory = rows(history, 1)
-    ns.db.goldTarget = G20                     -- 8 days at 1g/day, 7 days of room
+    ns.db.goldTarget = G20                     -- 8 days at 1g/day
     ns.db.goldGraph = { showTargetScale = true }
-    axisOn(ns)                                 -- QM-108: the floor's axis needs AXIS
+    etaOn(ns)                                  -- QM-111: the trend AND its room
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
     local win = _G.FacteurGoldGraph
@@ -870,27 +872,33 @@ do
     local function handY(v)
         return GG.MIN_BAR_H + (v - floor) / (ceiling - floor) * (GG.PLOT_H - GG.MIN_BAR_H)
     end
-    -- 217 slots of 2: startDev 51, bar 49's centre 147.5; the fit needs
-    -- (8d / 1h) * 2 = 384 px, so the crossing is at 531.5 and the axis ends at
-    -- 51 + 217*2 = 485. The clipped y is linear between those two ends.
-    local x0, xFull = 147.5, 147.5 + (8 * DAY / HOUR) * 2
-    local edge = 51 + 217 * 2
-    local wantY = handY(G12) + (edge - x0) * (handY(G20) - handY(G12)) / (xFull - x0)
+    -- 241 slots of 2: startDev 27, bar 49's centre 123.5; the fit needs
+    -- (8d / 1h) * 2 = 384 px, so the crossing is at 507.5 and the axis ends at
+    -- 27 + 241*2 = 509.
+    local x0, xFull = 123.5, 123.5 + (8 * DAY / HOUR) * 2
+    local edge = 27 + 241 * 2
 
-    check("[13] an ETA outside the window still draws -- up to the axis' own right edge",
-        line ~= nil and line.clipped == true and near(line.x1, edge, 1e-9),
-        line and (tostring(line.clipped) .. " x1=" .. tostring(line.x1) .. " edge=" .. tostring(edge)))
-    check("[13] ...ending ON that edge with the y the straight fit has there",
-        line ~= nil and near(line.y1, wantY, 1e-6),
-        line and (tostring(line.y1) .. " wanted " .. tostring(wantY)))
-    check("[13] ...the arrowhead is shown there", info.projArrowShown == 5,
+    check("[13] ON: the 8-day ETA is given its room (241 buckets) and ends at the crossing",
+        info.projExtra == 192 and info.domainBuckets == 241
+        and line ~= nil and line.clipped == false
+        and near(line.x0, x0, 1e-9) and near(line.x1, xFull, 1e-9)
+        and line.x1 <= edge + 1e-9,
+        line and (tostring(info.domainBuckets) .. " x " .. tostring(line.x0)
+            .. "->" .. tostring(line.x1) .. " edge=" .. tostring(edge)))
+    check("[13] ...ending on the target's own y, inside the plot",
+        line ~= nil and math.abs(line.y1 - handY(G20)) <= 0.5
+        and line.y1 >= 0 and line.y1 <= GG.PLOT_H - 1,
+        line and (tostring(line.y1) .. " wanted " .. tostring(handY(G20))))
+    check("[13] ...with no arrowhead (nothing is clipped)",
+        info.projArrowShown == 0 and info.projDotsShown > 0,
         tostring(info.projArrowShown) .. " of " .. tostring(info.projArrow))
-    check("[13] ...and the sentence trails off with an ellipsis",
-        has(info.projectionText, "8 days …"), tostring(info.projectionText))
+    check("[13] ...and the sentence is whole (no ellipsis)",
+        type(info.projectionText) == "string" and not has(info.projectionText, "…"),
+        tostring(info.projectionText))
 
     -- and a page with NO target keeps the samples' own axis: the domain needs a
-    -- crossing to make room for (QM-099), so 49 bars at the 10 px pitch of a
-    -- 536-unit plot, exactly as QM-072 drew it.
+    -- crossing to make room for, so 49 bars at the 10 px pitch of a 536-unit
+    -- plot, exactly as QM-072 drew it.
     local nsB = world(files)
     nsB.db.goldHistory = rows(history, 1)
     nsB.db.goldTarget = nil
@@ -911,6 +919,7 @@ end
 do
     local ns = world(files)
     ns.Tabs.Show("gold")
+    etaOn(ns)                                 -- QM-111: the sentence needs ETA on
     local GG = ns.GoldGraph
     local win = _G.FacteurGoldGraph
     local cases = {
@@ -961,6 +970,7 @@ do
         { -6 * DAY, 1000000 }, { -3 * DAY, 1020000 }, { -1 * DAY, 1030000 }, { 0, 1040000 },
     }, 2)
     ns.db.goldTarget = 1200000
+    etaOn(ns)                                 -- QM-111: dots need the switch on
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
     local win = _G.FacteurGoldGraph
@@ -997,6 +1007,7 @@ do
         local ns = world(files, nil, { scale = scale })
         ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
         ns.db.goldTarget = G20
+        etaOn(ns)                             -- QM-111: the sentence needs ETA on
         ns.Tabs.Show("gold")
         local GG = ns.GoldGraph
         local win = _G.FacteurGoldGraph
@@ -1045,16 +1056,17 @@ do
     ns.db.goldHistory = rows({ { -52 * HOUR, G10 }, { -28 * HOUR, G11 }, { -4 * HOUR, G12 } }, 1)
     ns.db.goldTarget = G20
     ns.db.goldGraph = { showTargetScale = true }
-    axisOn(ns)                                 -- QM-108: 57 + 168 buckets needs AXIS
+    etaOn(ns)                                  -- QM-111: 57 + 168 buckets needs ETA
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
     local info = GG.Info()
     local line = info.projLine
     local n, slot = info.bars, info.projSlot
-    -- QM-073 + QM-099: 57 drawn buckets + the 168 the 7-day floor reserves = 225
-    -- slots of 2 device px: 225*2 - 1 = 449 px of row, so startDev =
-    -- floor((536 - 449) / 2) = 43 and bar i's centre is 43 + (i-1)*2 + 1/2.
-    local function centre(i) return 43 + (i - 1) * slot + 0.5 end
+    -- QM-073 + QM-111: 57 drawn buckets + the 192 the 8-day ETA reserves (wider
+    -- than the 168 floor) = 249 slots of 2 device px: 249*2 - 1 = 497 px of row,
+    -- so startDev = floor((536 - 497) / 2) = 19 and bar i's centre is
+    -- 19 + (i-1)*2 + 1/2.
+    local function centre(i) return 19 + (i - 1) * slot + 0.5 end
     local last = _G["FacteurGoldBar" .. tostring(n)]
     check("[18] the fixture's newest bar really is CARRIED (positive control)",
         last and last.__bar and last.__bar.carried == true and n == 57,
@@ -1085,16 +1097,16 @@ do
     out("[19] /fac debug goldgraph line: " .. tostring(line):sub(-160))
     check("[19] /fac debug's goldgraph line carries proj=<state>/<samples>/(+<carried>)",
         type(line) == "string" and line:find("proj=ready/3/(+", 1, true) ~= nil, tostring(line))
-    -- QM-108: and the AXIS switch, on|off, next to the projection fields -- the
-    -- answer to "is the chart squashed" without a screenshot.
-    check("[19] ...and extend=off while the AXIS switch is off (the default)",
-        type(line) == "string" and line:find("extend=off", 1, true) ~= nil, tostring(line))
-    ns.GoldGraph.SetExtendAxis(true)
+    -- QM-111: and the ONE ETA switch, on|off, next to the projection fields --
+    -- the answer to "is the chart drawing a trend" without a screenshot.
+    check("[19] ...and eta=off while the ETA switch is off (the default)",
+        type(line) == "string" and line:find("eta=off", 1, true) ~= nil, tostring(line))
+    ns.GoldGraph.SetEta(true)
     local onLine = lineOf(ns.Debug.Build())
-    check("[19] ...and extend=on once the AXIS switch is on",
-        type(onLine) == "string" and onLine:find("extend=on", 1, true) ~= nil
+    check("[19] ...and eta=on once the ETA switch is on",
+        type(onLine) == "string" and onLine:find("eta=on", 1, true) ~= nil
         and onLine:find("proj=ready/3/(+", 1, true) ~= nil, tostring(onLine))
-    ns.GoldGraph.SetExtendAxis(false)
+    ns.GoldGraph.SetEta(false)
     ns.Tabs.Show("gold")
     local drawn = lineOf(ns.Debug.Build())
     check("[19] ...and the same line after a draw (state, readings used, carried hours)",
@@ -1207,16 +1219,17 @@ do
     local win = _G.FacteurGoldGraph
     local info = GG.Info()
     local line = info.projLine
-    -- QM-108: BOTH switches default OFF, and the line is still drawn -- PROJ was
-    -- never the line's visibility in this tree, only its room.
-    check("[20] AXIS and PROJ are off by default, and the line is still drawn",
-        GG.ExtendAxis() == false and info.extendAxis == false
-        and GG.ShowProjection() == false and info.showProjection == false
-        and info.projectionState == "ready" and line ~= nil,
-        tostring(info.extendAxis) .. "/" .. tostring(info.showProjection)
-            .. " line=" .. tostring(line ~= nil))
-    -- an EXISTING save (other goldGraph keys, no extendAxis) is OFF too: the
-    -- switch must never re-squash a chart the player already tuned.
+    -- QM-111: OFF by default, and "off = neither": no domain, no trail, no
+    -- sentence, no divider. The target rule is a DIFFERENT switch and still draws.
+    check("[20] the ETA switch is off by default and NOTHING is predicted",
+        GG.Eta() == false and info.eta == false
+        and info.projectionState == "ready" and line == nil
+        and info.projDotsShown == 0 and info.projArrowShown == 0
+        and info.nowShown == 0 and info.projectionText == nil,
+        tostring(info.eta) .. " line=" .. tostring(line ~= nil)
+            .. " text=" .. tostring(info.projectionText))
+    -- an EXISTING save (other goldGraph keys, no eta) is OFF too, AND the one
+    -- migration writes the answer back for this toon -- no re-squash on upgrade.
     local nsOld = world(files)
     nsOld.db.goldHistory = rows(history, 1)
     nsOld.db.goldTarget = 520000
@@ -1224,35 +1237,35 @@ do
     nsOld.Tabs.Show("gold")
     local oldInfo = nsOld.GoldGraph.Info()
     check("[20] an older save without the key is still OFF (no re-squash on upgrade)",
-        nsOld.GoldGraph.ExtendAxis() == false and oldInfo.extendAxis == false
+        nsOld.GoldGraph.Eta() == false and oldInfo.eta == false
         and oldInfo.projExtra == 0 and oldInfo.domainBuckets == oldInfo.bars
-        and nsOld.db.goldGraph.extendAxis == nil,
+        and type(nsOld.db.goldGraph.eta) == "table"
+        and nsOld.db.goldGraph.eta[nsOld.GoldGraph.EtaKey()] == false,
         tostring(oldInfo.domainBuckets) .. "/" .. tostring(oldInfo.bars))
     -- OFF is the fixed span: the domain IS the drawn history -- no 7-day floor,
-    -- no room for a 40-day ETA. 49 one-hour buckets, `extra` 0.
+    -- no room for a 40-day ETA. 49 one-hour buckets, `extra` 0. (The selected
+    -- range is 7d; this fixture's series only spans 49 hours, so the axis is
+    -- the 49 hours it has -- the "range you picked" is not widened at all.)
     local spanSeconds = info.domainBuckets * HOUR      -- this fixture is 1 h a bucket
     out(("[20] off: axis span %d s (%d h), selected range %d s, ETA %d s")
         :format(spanSeconds, spanSeconds / HOUR, 7 * DAY, 40 * DAY))
-    check("[20] off: the axis is the history window itself (49 of 49 buckets, extra 0)",
+    check("[20] off: the axis is the selected window, not a widened one (49 of 49 buckets)",
         info.bars == 49 and info.projExtra == 0 and info.domainBuckets == 49
         and info.projCapped == false and near(spanSeconds, 49 * HOUR, 1e-9),
         tostring(info.domainBuckets) .. "/" .. tostring(info.bars))
-    -- The 40-day crossing (507.5 + 40*24*10 = 10,107.5) is far past the plot, so
-    -- the segment clips ON the plot's right edge (PLOT_W - 1 = 535) -- never
-    -- drawn outside it -- with QM-072's arrowhead.
-    check("[20] off: a 40-day ETA clips on the plot's right edge (x 535), with its arrowhead",
-        line ~= nil and line.clipped == true and near(line.x1, GG.PLOT_W - 1, 1e-9)
-        and info.projArrowShown == 5 and info.projDotsShown > 0,
-        line and (tostring(line.clipped) .. " x1=" .. tostring(line.x1)
-            .. " arrow=" .. tostring(info.projArrowShown)))
-    check("[20] ...and the clipped y is the straight fit's there, inside the plot",
-        line ~= nil and line.y1 >= 0 and line.y1 <= GG.PLOT_H - 1,
-        line and tostring(line.y1) .. " of " .. tostring(GG.PLOT_H))
-    -- no expanded row, so no measured/predicted divider: the whole plot is the
-    -- history (QM-108 turns QM-089's marker off with the switch).
-    check("[20] off: no 'now' divider and no label (nothing is predicted on this axis)",
-        info.nowShown == 0 and not shown(findText(win, "now")),
-        tostring(info.nowShown) .. " x=" .. tostring(info.nowX))
+    -- no trail, no arrow, no "now" divider, and no sentence -- the answer to
+    -- "why is nothing drawn" is the switch, not a half-drawn forecast.
+    check("[20] off: no trail, no arrowhead, no divider and no sentence",
+        line == nil and info.projDotsShown == 0 and info.projArrowShown == 0
+        and info.nowShown == 0 and not shown(findText(win, "now"))
+        and info.projectionText == nil
+        and #shownPixels(win, GG.PROJ_ALPHA) == 0,
+        tostring(info.projDotsShown) .. "/" .. tostring(info.projArrowShown))
+    -- ...while the TARGET rule, which has its own switch, still draws.
+    check("[20] off: the target rule still draws (it is a different switch)",
+        info.dashes == GG.TARGET_DASH_COUNT and info.dashShown == GG.TARGET_DASH_COUNT
+        and type(info.target) == "number",
+        tostring(info.dashes) .. "/" .. tostring(info.dashShown))
     -- the drawn bar geometry: the PRE-QM-099 row -- 49 buckets at a 10 device px
     -- pitch (RowLayout(49) at 1.0), 9 px bars and a 1 px gap, startDev 23.
     local first = _G.FacteurGoldBar1
@@ -1261,28 +1274,29 @@ do
         and near(rawget(first, "__barW"), 9, 1e-9) and near(rawget(first, "__slot"), 10, 1e-9)
         and near((rawget(first, "__pt") or {})[4], 23, 1e-9),
         tostring(info.projSlot) .. " x=" .. tostring((rawget(first or {}, "__pt") or {})[4]))
-    -- both view switches are on screen (there IS a target), neither wears an
-    -- accent box until it is turned on.
-    local chip = chipFor(win, "PROJ")
-    local axischip = chipFor(win, "AXIS")
-    check("[20] off: the PROJ and AXIS chips exist, are shown, and wear no accent box",
-        chip ~= nil and chip:IsShown() == true and chipOn(chip) == false
-        and axischip ~= nil and axischip:IsShown() == true and chipOn(axischip) == false
-        and info.axisSwitch == true,
-        tostring(chip ~= nil) .. "/" .. tostring(axischip ~= nil)
-            .. " axis=" .. tostring(info.axisSwitch))
-    -- ...and with no target there is nothing to expand, so they hide, exactly like
-    -- TARGET: a switch that cannot act must not look like it can.
+    -- the chip row: exactly ONE trend/axis control, labelled ETA, shown, no
+    -- accent box until it is turned on. The two chips it replaces are GONE.
+    local etachip = chipFor(win, "ETA")
+    check("[20] off: ONE trend/axis chip labelled ETA, shown, no accent box",
+        etachip ~= nil and etachip:IsShown() == true and chipOn(etachip) == false
+        and info.etaSwitch == true and GG.ETA_LABEL == "ETA"
+        and GG.AXIS_TOGGLE_LABEL == nil and GG.PROJ_LABEL == nil,
+        tostring(etachip ~= nil) .. " axis=" .. tostring(info.etaSwitch))
+    check("[20] ...and the chips it folded are gone (no PROJ, no AXIS rect)",
+        chipFor(win, "PROJ") == nil and chipFor(win, "AXIS") == nil,
+        tostring(chipFor(win, "PROJ") ~= nil) .. "/" .. tostring(chipFor(win, "AXIS") ~= nil))
+    -- ...and with no target there is nothing to draw or widen, so it hides,
+    -- exactly like TARGET: a switch that cannot act must not look like it can.
     local nsNT = world(files)
     nsNT.db.goldHistory = rows(history, 1)
     nsNT.db.goldTarget = nil
-    nsNT.db.goldGraph = { showProjection = true, extendAxis = { brinwen = true } }
+    etaOn(nsNT)
     nsNT.Tabs.Show("gold")
     local nt = nsNT.GoldGraph.Info()
-    check("[20] with no target both view switches hide and the axis is the samples'",
-        nt.projSwitch == false and nt.axisSwitch == false
+    check("[20] with no target the ETA switch hides and the axis is the samples'",
+        nt.etaSwitch == false and nt.eta == true
         and nt.domainBuckets == nt.bars and nt.nowShown == 0,
-        tostring(nt.projSwitch) .. "/" .. tostring(nt.axisSwitch)
+        tostring(nt.etaSwitch) .. " eta=" .. tostring(nt.eta)
             .. " domain=" .. tostring(nt.domainBuckets))
 end
 
@@ -1302,8 +1316,8 @@ do
     local ns = world(files)
     ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
     ns.db.goldTarget = G20
-    ns.db.goldGraph = { showProjection = true }        -- the switch; the TARGET chip stays off
-    axisOn(ns)                                         -- QM-108: and the master AXIS switch
+    ns.db.goldGraph = {}                               -- nothing saved yet; TARGET stays off
+    etaOn(ns)                                          -- QM-111: the ONE switch, ON
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
     local win = _G.FacteurGoldGraph
@@ -1352,10 +1366,10 @@ do
         tostring(info.projectionText))
     check("[21] on: the chip wears the accent box, from the switch the model carries",
         (function()
-            local chip = chipFor(win, "PROJ")
-            return info.showProjection == true and chip ~= nil and chip:IsShown() == true
+            local chip = chipFor(win, "ETA")
+            return info.eta == true and chip ~= nil and chip:IsShown() == true
                 and chipOn(chip) == true
-        end)(), tostring(info.showProjection))
+        end)(), tostring(info.eta))
     -- 241 slots still fit 2 px pitches, so the real bars keep their width and the
     -- row is simply re-centred across the wider domain.
     check("[21] on: the row is re-laid out (49 bars at slot 2, startDev 27), 1 px wide",
@@ -1377,8 +1391,8 @@ do
         local ns = world(files)
         ns.db.goldHistory = rows(history, 1)
         ns.db.goldTarget = 121000
-        if cfg then ns.db.goldGraph = cfg end
-        if cfg and cfg.axis then axisOn(ns) end        -- QM-108: the expanded domain
+        if cfg then ns.db.goldGraph = {} end
+        if cfg and cfg.eta then etaOn(ns) end          -- QM-111: the expanded domain
         ns.Tabs.Show("gold")
         local hit, slots = 0, {}
         for i = 1, 80 do
@@ -1392,10 +1406,10 @@ do
         return ns.GoldGraph.Info(), hit, slots, _G.FacteurGoldGraph
     end
     local infoOff, hitOff, slotsOff = draw(nil)
-    local infoOn, hitOn, slotsOn, winOn = draw({ showProjection = true, axis = true })
-    -- QM-108: the axis switch is what moves the row now. OFF is the pre-QM-099
-    -- row (10 px pitch, 9 px bars); ON is the wide domain (2 px pitch, 1 px
-    -- bars). The invariant that survives both is the 1 DEVICE px gap.
+    local infoOn, hitOn, slotsOn, winOn = draw({ eta = true })
+    -- QM-111: the ONE switch is what moves the row. OFF is the pre-QM-099 row
+    -- (10 px pitch, 9 px bars); ON is the wide domain (2 px pitch, 1 px bars).
+    -- The invariant that survives both is the 1 DEVICE px gap.
     local gapOK = true
     for i = 1, 49 do
         local a, b = slotsOff[i], slotsOn[i]
@@ -1435,8 +1449,7 @@ do
     local ns = world(files)
     ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
     ns.db.goldTarget = 121000
-    ns.db.goldGraph = { showProjection = true }
-    axisOn(ns)                                 -- QM-108: the divider rides the AXIS row
+    etaOn(ns)                                  -- QM-111: the divider rides the ETA row
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
     local win = _G.FacteurGoldGraph
@@ -1481,13 +1494,13 @@ do
         local ns = world(files)
         ns.db.goldHistory = rows(history, 1)
         ns.db.goldTarget = target
-        if cfg then ns.db.goldGraph = cfg end
-        if cfg and cfg.axis then axisOn(ns) end
+        if cfg then ns.db.goldGraph = {} end
+        if cfg and cfg.eta then etaOn(ns) end
         ns.Tabs.Show("gold")
         return ns, ns.GoldGraph.Info()
     end
     local nsOff, off = draw(nil)
-    local nsOn, on = draw({ showProjection = true, axis = true })
+    local nsOn, on = draw({ eta = true })
     check("[24] off (no TARGET chip): the target is pinned to the plot's top and the ceiling is the data's",
         off.targetPinned == true and off.targetOffChart == true
         and near(off.ceiling, 120000 * 1.02, 1e-6) and near(off.floor, 114000 * 0.98, 1e-6)
@@ -1521,8 +1534,7 @@ do
     local ns = world(files)
     ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
     ns.db.goldTarget = 4120000                  -- 400 days at 1g/day from 12g
-    ns.db.goldGraph = { showProjection = true }
-    axisOn(ns)                                  -- QM-108: the cap is an AXIS-on case
+    etaOn(ns)                                   -- QM-111: the cap is an ETA-on case
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
     local info = GG.Info()
@@ -1558,17 +1570,17 @@ do
     for _, case in ipairs(cases) do
         ns.db.goldHistory = rows(case.history, 1)
         ns.db.goldTarget = case.target
-        ns.db.goldGraph = { showProjection = true }        -- ON, and it must not help
-        axisOn(ns)                                         -- QM-108: neither switch helps
+        ns.db.goldGraph = nil
+        etaOn(ns)                                          -- ON, and it must not help
         GG.SetRange("all")
         GG.Draw()
         local info = GG.Info()
-        -- the axis' own bucket count for the same history, both switches off
+        -- the axis' own bucket count for the same history, switch off
         ns.db.goldGraph = nil
         GG.Draw()
         local plain = GG.Info()
-        ns.db.goldGraph = { showProjection = true }
-        axisOn(ns)
+        ns.db.goldGraph = nil
+        etaOn(ns)
         check(("[26] %s: neither switch expands the axis and nothing draws a line"):format(case.name),
             info.projectionState == case.name and info.domainBuckets == plain.domainBuckets
             and info.projExtra == 0 and info.projLine == nil and info.projDotsShown == 0
@@ -1581,12 +1593,11 @@ do
     ns.db.goldGraph = nil
 end
 
--- ============ [27] QM-108: the AXIS switch is saved per character, and a redraw
+-- ============ [27] QM-111: the ETA switch is saved per character, and a redraw
 -- is free. The ladder this block pins, on a 49-bar window with an 8-day ETA:
---   both off        49 buckets (the fixed span -- QM-108's default)
---   AXIS on          217 (the 7-day floor; PROJ still off)
---   AXIS + PROJ on   241 (room for the crossing)
---   PROJ off again   217, AXIS off again 49.
+--   off   49 buckets (the fixed span -- the default)
+--   on    241 (QM-099's 7-day floor AND room for the 8-day crossing)
+--   off   49 again (a toggle, not a one-way door).
 do
     local history = { { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }
     local ns = world(files)
@@ -1598,52 +1609,40 @@ do
     local before = countTextures(win)
     local offBuckets = GG.Info().domainBuckets
     check("[27] off by default: the fixed span (49 buckets for a 49-bar window)",
-        offBuckets == 49 and GG.ExtendAxis() == false and ns.db.goldGraph == nil,
+        offBuckets == 49 and GG.Eta() == false and ns.db.goldGraph == nil,
         tostring(offBuckets))
-    local axischip = chipFor(win, "AXIS")
-    local projchip = chipFor(win, "PROJ")
-    local clicked, err = press(axischip)
-    local floorOn = GG.Info()
-    check("[27] clicking AXIS stores the choice for THIS toon and opens the 7-day floor",
+    local etachip = chipFor(win, "ETA")
+    local clicked, err = press(etachip)
+    local on = GG.Info()
+    check("[27] clicking ETA stores the choice for THIS toon and draws the trend (241)",
         clicked == true and type(ns.db.goldGraph) == "table"
-        and type(ns.db.goldGraph.extendAxis) == "table"
-        and ns.db.goldGraph.extendAxis[GG.AxisKey()] == true
-        and GG.ExtendAxis() == true and floorOn.extendAxis == true
-        and floorOn.domainBuckets == offBuckets + 168 and floorOn.showProjection == false,
-        tostring(err) .. " domain=" .. tostring(floorOn.domainBuckets) .. "/" .. tostring(offBuckets))
-    press(projchip)
-    local wide = GG.Info()
-    check("[27] ...and PROJ then buys room for the 8-day ETA (241 buckets)",
-        GG.ShowProjection() == true and ns.db.goldGraph.showProjection == true
-        and wide.domainBuckets == offBuckets + 192 and wide.nowShown == 1,
-        tostring(wide.domainBuckets))
+        and type(ns.db.goldGraph.eta) == "table"
+        and ns.db.goldGraph.eta[GG.EtaKey()] == true
+        and GG.Eta() == true and on.eta == true
+        and on.domainBuckets == offBuckets + 192 and on.nowShown == 1,
+        tostring(err) .. " domain=" .. tostring(on.domainBuckets) .. "/" .. tostring(offBuckets))
     check("[27] ...without creating a single texture (the divider came from the pool)",
         countTextures(win) == before,
         tostring(countTextures(win)) .. "/" .. tostring(before))
-    -- pressing them again is a toggle, not a one-way door
-    press(projchip)
-    check("[27] pressing PROJ again keeps the floor and drops the ETA room (217)",
-        GG.ShowProjection() == false and GG.Info().domainBuckets == offBuckets + 168,
-        tostring(GG.Info().domainBuckets))
-    press(axischip)
-    check("[27] ...and pressing AXIS again puts the axis back where it started (49)",
-        GG.ExtendAxis() == false and GG.Info().domainBuckets == offBuckets
-        and ns.db.goldGraph.extendAxis[GG.AxisKey()] == false,
+    -- pressing it again is a toggle, not a one-way door
+    press(etachip)
+    check("[27] pressing ETA again puts the axis back where it started (49)",
+        GG.Eta() == false and GG.Info().domainBuckets == offBuckets
+        and ns.db.goldGraph.eta[GG.EtaKey()] == false,
         tostring(GG.Info().domainBuckets))
     -- the /reload: a fresh load reads the saved db and the first draw follows it
     local ns3 = world(files)
-    ns3.db.goldGraph = { showProjection = true }       -- FacteurDB after the reload
-    axisOn(ns3)
+    ns3.db.goldGraph = {}                          -- FacteurDB after the reload
+    etaOn(ns3)
     ns3.db.goldHistory = rows(history, 1)
     ns3.db.goldTarget = G20
     ns3.Tabs.Show("gold")
     local i3 = ns3.GoldGraph.Info()
     check("[27] ...and survives a /reload: the saved book drives the first draw",
-        ns3.GoldGraph.ExtendAxis() == true and ns3.GoldGraph.ShowProjection() == true
+        ns3.GoldGraph.Eta() == true
         and i3.domainBuckets == 241 and i3.nowShown == 1
-        and i3.projSwitch == true and i3.axisSwitch == true
-        and chipOn(chipFor(_G.FacteurGoldGraph, "PROJ")) == true
-        and chipOn(chipFor(_G.FacteurGoldGraph, "AXIS")) == true,
+        and i3.etaSwitch == true and i3.eta == true
+        and chipOn(chipFor(_G.FacteurGoldGraph, "ETA")) == true,
         tostring(i3.domainBuckets) .. " now=" .. tostring(i3.nowShown))
 end
 
@@ -1665,8 +1664,8 @@ do
     ns.db.goldHistory = rows({ { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }, 1)
     ns.db.goldTarget = 140000                   -- 2 days at 1g/day
     ns.db.goldGraph = { showTargetScale = true }
-    axisOn(ns)                                  -- QM-108: AXIS on, PROJ still off
-    ns.Tabs.Show("gold")                        -- the floor alone widens X
+    etaOn(ns)                                   -- QM-111: ETA on; the 2-day fit is inside the floor
+    ns.Tabs.Show("gold")                        -- the 7-day floor widens X
     local GG = ns.GoldGraph
     local info = GG.Info()
     local line = info.projLine
@@ -1676,8 +1675,8 @@ do
     local pxPerCopper = (GG.PLOT_H - GG.MIN_BAR_H) / (ceiling - floor)
     local wantSlope = perHour * pxPerCopper / info.projSlot
 
-    check("[28] PROJ off: the 7-day floor still makes 217 buckets (49 + 168)",
-        info.showProjection == false and info.bars == 49 and info.projExtra == 168
+    check("[28] ON, 2-day ETA: the 7-day floor still makes 217 buckets (49 + 168)",
+        info.eta == true and info.bars == 49 and info.projExtra == 168
         and info.domainBuckets == 217,
         ("%s/%s/%s"):format(tostring(info.bars), tostring(info.projExtra),
             tostring(info.domainBuckets)))
@@ -1715,14 +1714,14 @@ do
     local GG = ns.GoldGraph
     local cases = {
         -- label, history, perBar, eta, span, useEta, extra, capped, capText
-        { "7d, 2d ETA, PROJ off", 49, HOUR, 2 * DAY, 7 * DAY, false, 168, false, nil },
-        { "7d, 2d ETA, PROJ on", 49, HOUR, 2 * DAY, 7 * DAY, true, 168, false, nil },
-        { "7d, 8d ETA, PROJ off", 49, HOUR, 8 * DAY, 7 * DAY, false, 168, false, nil },
-        { "7d, 8d ETA, PROJ on", 49, HOUR, 8 * DAY, 7 * DAY, true, 192, false, nil },
-        { "7d, 400d ETA, PROJ on", 49, HOUR, 400 * DAY, 7 * DAY, true, 504, true, "28d" },
-        { "30d, 2h bars, PROJ off", 84, 2 * HOUR, 2 * DAY, 30 * DAY, false, 84, false, nil },
-        { "all, 2h bars, PROJ off", 84, 2 * HOUR, 2 * DAY, nil, false, 84, false, nil },
-        { "1d range, PROJ off", 24, HOUR, 2 * DAY, DAY, false, 168, false, nil },
+        { "7d, 2d ETA, switch off", 49, HOUR, 2 * DAY, 7 * DAY, false, 168, false, nil },
+        { "7d, 2d ETA, switch on", 49, HOUR, 2 * DAY, 7 * DAY, true, 168, false, nil },
+        { "7d, 8d ETA, switch off", 49, HOUR, 8 * DAY, 7 * DAY, false, 168, false, nil },
+        { "7d, 8d ETA, switch on", 49, HOUR, 8 * DAY, 7 * DAY, true, 192, false, nil },
+        { "7d, 400d ETA, switch on", 49, HOUR, 400 * DAY, 7 * DAY, true, 504, true, "28d" },
+        { "30d, 2h bars, switch off", 84, 2 * HOUR, 2 * DAY, 30 * DAY, false, 84, false, nil },
+        { "all, 2h bars, switch off", 84, 2 * HOUR, 2 * DAY, nil, false, 84, false, nil },
+        { "1d range, switch off", 24, HOUR, 2 * DAY, DAY, false, 168, false, nil },
     }
     for _, c in ipairs(cases) do
         local label, history, perBar, eta, span, useEta, want, capped, capText =
@@ -1743,16 +1742,15 @@ do
         GG.PROJ_MIN_AHEAD == 7 * DAY, tostring(GG.PROJ_MIN_AHEAD))
 end
 
--- ================== [30] QM-108: the AXIS switch -- ON, four combos, two toons, layout
+-- ================== [30] QM-111: the ONE ETA switch -- ON, two toons, layout
 do
     local history = { { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }
 
-    -- acceptance 2: ON (AXIS + PROJ) makes room for the fit's own crossing.
+    -- acceptance 2: ON draws the trail AND makes room for the fit's own crossing.
     local ns = world(files)
     ns.db.goldHistory = rows(history, 1)
     ns.db.goldTarget = G20                     -- 8 days at 1g/day
-    axisOn(ns)
-    ns.db.goldGraph.showProjection = true
+    etaOn(ns)
     ns.Tabs.Show("gold")
     local GG = ns.GoldGraph
     local info = GG.Info()
@@ -1769,101 +1767,72 @@ do
         and info.projLine ~= nil and info.projLine.clipped == false
         and info.projLine.x1 > 0 and info.projLine.x1 <= GG.PLOT_W - 1,
         tostring(info.domainBuckets) .. "/" .. tostring(etaBars))
-
-    -- acceptance 3: the line is drawn in ALL four switch combinations, always
-    -- inside the plot box, and clipped when the axis (or the room) stops it.
-    local combos = { { false, false }, { false, true }, { true, false }, { true, true } }
-    for _, combo in ipairs(combos) do
-        local axis, projOn = combo[1], combo[2]
-        local w = world(files)
-        w.db.goldHistory = rows(history, 1)
-        w.db.goldTarget = G20
-        w.db.goldGraph = { showProjection = projOn }
-        if axis then axisOn(w) end
-        w.Tabs.Show("gold")
-        local WG = w.GoldGraph
-        local i = WG.Info()
-        local line = i.projLine
-        local tag = ("[30] axis=%s proj=%s"):format(tostring(axis), tostring(projOn))
-        local inside = line ~= nil
-            and line.x0 >= 0 and line.x0 <= WG.PLOT_W - 1
-            and line.x1 >= 0 and line.x1 <= WG.PLOT_W - 1
-            and line.y0 >= 0 and line.y0 <= WG.PLOT_H - 1
-            and line.y1 >= 0 and line.y1 <= WG.PLOT_H - 1
-        -- the crossing is only whole when BOTH switches are on (that is what the
-        -- domain is sized for); every other combination runs out of room.
-        local wantClip = not (axis and projOn)
-        local okX = false
-        if line then
-            if not wantClip then
-                okX = line.x1 <= line.edge + 1e-9        -- the crossing, inside the room
-            elseif axis then
-                okX = near(line.x1, line.edge, 1e-9)     -- stopped by the axis' own end
-            else
-                okX = near(line.x1, WG.PLOT_W - 1, 1e-9) -- stopped by the plot's edge
-            end
+    -- ...and ONE model fact drives both halves: the flag is on, so the domain was
+    -- built AND the trail/divider/sentence were drawn. (Block [20] owns the OFF
+    -- side: same flag, no domain, nothing drawn.)
+    check("[30] one flag, both behaviours: eta on => domain built AND the trail drawn",
+        info.eta == true and info.projExtra == etaBars
+        and info.projDotsShown > 0 and info.nowShown == 1
+        and type(info.projectionText) == "string",
+        ("eta=%s extra=%s dots=%s now=%s"):format(tostring(info.eta),
+            tostring(info.projExtra), tostring(info.projDotsShown), tostring(info.nowShown)))
+    -- and every dot is inside the plot box.
+    local outside = 0
+    for _, tex in ipairs(shownPixels(_G.FacteurGoldGraph, GG.PROJ_ALPHA)) do
+        local pt = rawget(tex, "__pt") or {}
+        local px, py = tonumber(pt[4]), tonumber(pt[5])
+        if not px or not py or px < 0 or px > GG.PLOT_W - 1
+            or py < 0 or py > GG.PLOT_H - 1 then
+            outside = outside + 1
         end
-        check(tag .. ": drawn inside the plot box, clipped exactly where the axis stops it",
-            i.projectionState == "ready" and line ~= nil and inside and i.projDotsShown > 0
-            and line.clipped == wantClip and okX,
-            line and ("x " .. tostring(line.x0) .. "->" .. tostring(line.x1)
-                .. " y " .. tostring(line.y0) .. "->" .. tostring(line.y1)
-                .. " clip=" .. tostring(line.clipped) .. " edge=" .. tostring(line.edge)))
-        local outside = 0
-        for _, tex in ipairs(shownPixels(_G.FacteurGoldGraph, WG.PROJ_ALPHA)) do
-            local pt = rawget(tex, "__pt") or {}
-            local px, py = tonumber(pt[4]), tonumber(pt[5])
-            if not px or not py or px < 0 or px > WG.PLOT_W - 1
-                or py < 0 or py > WG.PLOT_H - 1 then
-                outside = outside + 1
-            end
-        end
-        check(tag .. ": no projection dot is drawn outside the plot", outside == 0,
-            tostring(outside) .. " outside")
     end
+    check("[30] on: no projection dot is drawn outside the plot", outside == 0,
+        tostring(outside) .. " outside")
 
-    -- acceptance 4: per character -- two toons, two values, ONE saved book.
+    -- acceptance 3/4: per character -- two toons, two values, ONE saved book.
     local p = world(files)
     p.db.goldHistory = rows(history, 1)
     p.db.goldTarget = G20
     p.Tabs.Show("gold")
     local PG = p.GoldGraph
-    local keyA = PG.AxisKey()
-    PG.SetExtendAxis(true)
-    local savedA = PG.ExtendAxis()
+    local keyA = PG.EtaKey()
+    PG.SetEta(true)
+    local savedA = PG.Eta()
     override("UnitName", function(unit)
         if unit == "player" then return "Amelia" end
         return nil
     end)
-    local keyB = PG.AxisKey()
-    local readB = PG.ExtendAxis()
-    PG.SetExtendAxis(false)
-    local book = p.db.goldGraph and p.db.goldGraph.extendAxis or {}
+    local keyB = PG.EtaKey()
+    local readB = PG.Eta()
+    check("[30] per character: Brinwen on, Amelia off (the second toon inherits nothing)",
+        keyA == "brinwen" and keyB == "amelia" and savedA == true and readB == false,
+        tostring(keyA) .. "/" .. tostring(keyB) .. " readA=" .. tostring(savedA)
+            .. " readB=" .. tostring(readB))
+    local book = p.db.goldGraph and p.db.goldGraph.eta or {}
+    PG.SetEta(true)                            -- Amelia's own choice, now written
+    check("[30] ...and two toons live in ONE book (Brinwen true, Amelia true)",
+        book.brinwen == true and book.amelia == true and PG.Eta() == true,
+        tostring(book.brinwen) .. "/" .. tostring(book.amelia))
     override("UnitName", function(unit)
         if unit == "player" then return "Brinwen", "Stonecursed" end
         return nil
     end)
-    check("[30] per character: Brinwen on, Amelia off, one book holding both keys",
-        keyA == "brinwen" and keyB == "amelia" and savedA == true and readB == false
-        and book.brinwen == true and book.amelia == false and PG.ExtendAxis() == true,
-        tostring(keyA) .. "/" .. tostring(keyB) .. " book="
-            .. tostring(book.brinwen) .. "/" .. tostring(book.amelia))
-    -- acceptance 5: a toggle re-lays in place -- same window, same draw path.
+    -- a toggle re-lays in place -- same window, same draw path.
     local beforeDraws = PG.Info().draws
-    local chip = chipFor(_G.FacteurGoldGraph, "AXIS")
+    local chip = chipFor(_G.FacteurGoldGraph, "ETA")
     press(chip)
     local after = PG.Info()
     check("[30] toggling re-lays immediately (one more draw, new domain, no reopen)",
         after.draws == beforeDraws + 1 and after.domainBuckets == 49
-        and after.extendAxis == false and PG.ExtendAxis() == false,
+        and after.eta == false and PG.Eta() == false,
         tostring(beforeDraws) .. "->" .. tostring(after.draws)
             .. " domain=" .. tostring(after.domainBuckets))
 
-    -- the settings page's switch: the same key, and it repaints itself
+    -- the settings page's switch: the same key, relabelled, and it repaints itself
     local sw = _G.FacteurExtendAxisToggle
     check("[30] settings GOLD has the switch, labelled, with its hint",
         type(sw) == "table" and sw.label ~= nil
-        and sw.label:GetText() == "Extend the chart to the projected date"
+        and sw.label:GetText() == "Draw the trend and extend the chart to the projected date"
         and (function()
             local hit = findText(_G.FacteurSettings or {}, "off: the chart keeps the range you picked")
             return hit ~= nil
@@ -1871,36 +1840,55 @@ do
         tostring(sw and sw.label and sw.label:GetText()))
     local clicked, err = press(sw)
     check("[30] ...and clicking it writes the SAME per-character key and repaints the box",
-        clicked == true and PG.ExtendAxis() == true
-        and p.db.goldGraph.extendAxis[PG.AxisKey()] == true
+        clicked == true and PG.Eta() == true
+        and p.db.goldGraph.eta[PG.EtaKey()] == true
         and (rawget(sw.fill, "__shown") ~= false),
         tostring(err))
     press(sw)
-    check("[30] ...and clicking it again clears it", PG.ExtendAxis() == false
-        and rawget(sw.fill, "__shown") == false, tostring(PG.ExtendAxis()))
+    check("[30] ...and clicking it again clears it", PG.Eta() == false
+        and rawget(sw.fill, "__shown") == false, tostring(PG.Eta()))
+
+    -- the relabelled row is LONGER than QM-108's (52 glyphs vs 37): its ink must
+    -- not run off the 618-wide page at the player's scales, so it wraps inside
+    -- the gold column and the row grows by the lines it really takes.
+    for _, scale in ipairs({ 1.0, 0.7 }) do
+        local w = world(files, nil, { scale = scale })
+        w.Settings:Open()
+        local lsw = _G.FacteurExtendAxisToggle
+        local lbl = lsw and lsw.label or nil
+        local bow = lbl and tonumber(lbl:GetWidth()) or 0
+        local right = 330 + 16 + 8 + bow
+        local wantLines = (scale < 0.9) and 2 or 1
+        check((("[30] @%s: the settings label wraps inside the page (box %.1f, right %.1f <= 618)")
+            :format(scale, bow, right)),
+            lbl ~= nil and bow > 0 and right <= w.GoldGraph.W - 10
+            and lsw.rowH == (wantLines == 2 and (2 * w.Skin.TextBox(lbl, w.Skin.PX.body) + 4) or 20),
+            ("box=%.1f right=%.1f rowH=%s"):format(bow, right, tostring(lsw and lsw.rowH)))
+    end
 
     -- the chip's own sentence (the card's tooltip line)
-    local axischip = chipFor(_G.FacteurGoldGraph, "AXIS")
+    local etachip = chipFor(_G.FacteurGoldGraph, "ETA")
     local said = false
-    if axischip and axischip.__scripts and axischip.__scripts.OnEnter then
+    if etachip and etachip.__scripts and etachip.__scripts.OnEnter then
         tipLines = {}
-        pcall(axischip.__scripts.OnEnter, axischip)
+        pcall(etachip.__scripts.OnEnter, etachip)
         for _, l in ipairs(tipLines) do
-            if type(l) == "string" and l:find("extend the chart to the date the target is projected to be met", 1, true) then
+            if type(l) == "string" and l:find("draw the trend and extend the chart to the date the target is projected to be met", 1, true) then
                 said = true
             end
         end
     end
-    check("[30] the AXIS chip's tooltip states what it extends to", said, "no tooltip line")
+    check("[30] the ETA chip's tooltip states both halves of the behaviour", said, "no tooltip line")
 
-    -- acceptance 6: the chip row, measured at uiScale 1.0 and 0.7.
+    -- acceptance 1/6: the chip row, measured at uiScale 1.0 and 0.7 -- exactly
+    -- ONE trend/axis control (ETA), no PROJ and no AXIS, and no overlap.
     for _, scale in ipairs({ 1.0, 0.7 }) do
         local w = world(files, nil, { scale = scale })
         w.db.goldHistory = rows(history, 1)
         w.db.goldTarget = G20
         w.Tabs.Show("gold")
         local win = _G.FacteurGoldGraph
-        local labels = { "AXIS", "PROJ", "TARGET", "MIN", "0", "7d", "30d", "all" }
+        local labels = { "ETA", "TARGET", "MIN", "0", "7d", "30d", "all" }
         local rects, complete = {}, true
         for _, label in ipairs(labels) do
             local c = chipFor(win, label)
@@ -1916,35 +1904,44 @@ do
                 end
             end
         end
-        check((("[30] @%s: AXIS sits one CHIP_GAP left of PROJ and no chip row overlaps")
+        -- count the labelled chips on the page: the seven above, nothing else.
+        local chipCount = 0
+        for _, kid in ipairs(rawget(win, "__children") or {}) do
+            if rawget(kid, "__kind") == "Button" and kid.label
+                and type(kid.label:GetText()) == "string" and kid.label:GetText() ~= "" then
+                chipCount = chipCount + 1
+            end
+        end
+        check((("[30] @%s: ONE trend/axis chip (ETA) left of TARGET, no chip row overlaps")
             :format(scale)),
-            complete and #overlaps == 0
-            and near(rects["PROJ"].l - rects["AXIS"].r, w.GoldGraph.CHIP_GAP, 1e-9)
-            and rects["AXIS"].l >= 0,
-            table.concat(overlaps, ",") .. (" AXIS %.1f..%.1f PROJ %.1f..%.1f @%s")
-                :format(rects["AXIS"] and rects["AXIS"].l or -1,
-                        rects["AXIS"] and rects["AXIS"].r or -1,
-                        rects["PROJ"] and rects["PROJ"].l or -1,
-                        rects["PROJ"] and rects["PROJ"].r or -1, scale))
-        out(("[30] @%s chip row: AXIS %.1f..%.1f PROJ %.1f..%.1f TARGET %.1f..%.1f")
-            :format(scale, rects["AXIS"].l, rects["AXIS"].r,
-                rects["PROJ"].l, rects["PROJ"].r, rects["TARGET"].l, rects["TARGET"].r))
+            complete and #overlaps == 0 and chipCount == #labels
+            and chipFor(win, "PROJ") == nil and chipFor(win, "AXIS") == nil
+            and near(rects["TARGET"].l - rects["ETA"].r, w.GoldGraph.CHIP_GAP, 1e-9)
+            and rects["ETA"].l >= 0,
+            table.concat(overlaps, ",") .. ((" chips=%d ETA %.1f..%.1f TARGET %.1f..%.1f @%s")
+                :format(chipCount,
+                        rects["ETA"] and rects["ETA"].l or -1,
+                        rects["ETA"] and rects["ETA"].r or -1,
+                        rects["TARGET"] and rects["TARGET"].l or -1,
+                        rects["TARGET"] and rects["TARGET"].r or -1, scale)))
+        out(("[30] @%s chip row: ETA %.1f..%.1f TARGET %.1f..%.1f MIN %.1f..%.1f")
+            :format(scale, rects["ETA"].l, rects["ETA"].r,
+                rects["TARGET"].l, rects["TARGET"].r, rects["MIN"].l, rects["MIN"].r))
 
-        -- QM-108: the "off chart" note is anchored to the cluster's LEFT edge, so
-        -- the new chip moved it 46 px left. Its own width comes from that room
-        -- now; measure that the longest note this rule writes still lands on the
-        -- page at this scale.
+        -- the "off chart" note is anchored to the cluster's LEFT edge (the ETA
+        -- chip now), and its width comes from the room left of it; the longest
+        -- note this rule writes must still land on the page at this scale.
         local pinned = world(files, nil, { scale = scale })
         pinned.db.goldHistory = rows(history, 1)
         pinned.db.goldTarget = 900000             -- 90g > 2 x the 12g max: pinned
         pinned.Tabs.Show("gold")
         local pwin = _G.FacteurGoldGraph
-        local pchip = chipFor(pwin, "AXIS")
+        local pchip = chipFor(pwin, "ETA")
         local prect = pchip and rectOf(pchip)
         local note = findText(pwin, "off chart")
         local nw = note and tonumber(note:GetStringWidth()) or 0
         local margin = prect and (prect.l - 8 - nw) or -1
-        check((("[30] @%s: the 'off chart' note still fits left of the AXIS chip (margin %.1f)")
+        check((("[30] @%s: the 'off chart' note still fits left of the ETA chip (margin %.1f)")
             :format(scale, margin)),
             note ~= nil and shown(note) and nw > 0 and margin >= 0,
             ("note=%s width=%.1f margin=%.1f"):format(tostring(note ~= nil), nw, margin))
@@ -1971,7 +1968,7 @@ do
         local ns = world(files, nil, { scale = scale })
         ns.db.goldHistory = rows(hist, 1)
         ns.db.goldTarget = target
-        ns.GoldGraph.SetExtendAxis(ext)
+        ns.GoldGraph.SetEta(ext)
         ns.Tabs.Show("gold")
         return ns, _G.FacteurGoldGraph
     end
@@ -2109,19 +2106,24 @@ do
             -- the top-row note (width-derived by QM-108): its right-justified box
             -- still starts on the page at this scale. A fresh world with a target
             -- the scale leaves behind (90g > 2 x the 12g max) so the note shows.
-            build(scale, ext, history, 900000)
-            local pwin = _G.FacteurGoldGraph
-            local chip = chipFor(pwin, "AXIS")
-            local crect = chip and rectOf(chip)
-            local note = findText(pwin, "off chart")
-            -- QM-110: the note's BOX is deliberately as wide as the room left of
-            -- the switch cluster (QM-108) and it is right-justified, so what
-            -- must start on the page is its INK, not the invisible box.
-            local nink = note and (tonumber(note:GetStringWidth()) or nil) or nil
-            local nl = (crect and nink) and (crect.l - 8 - nink) or -1
-            check(tag .. ": the off-chart note's right-justified ink still starts on the page (left >= 0)",
-                note ~= nil and shown(note) and nl >= 0,
-                ("ink left=%.1f ink=%s box=%s"):format(nl, tostring(nink), tostring(note and rawget(note, "__w"))))
+            -- QM-111: the note only exists with the ETA switch OFF -- ON carries
+            -- the target into the ceiling, so nothing is off chart any more.
+            if not ext then
+                build(scale, ext, history, 900000)
+                local pwin = _G.FacteurGoldGraph
+                local chip = chipFor(pwin, "ETA")
+                local crect = chip and rectOf(chip)
+                local note = findText(pwin, "off chart")
+                -- QM-110: the note's BOX is deliberately as wide as the room left
+                -- of the switch cluster (QM-108) and it is right-justified, so
+                -- what must start on the page is its INK, not the invisible box.
+                local nink = note and (tonumber(note:GetStringWidth()) or nil) or nil
+                local nl = (crect and nink) and (crect.l - 8 - nink) or -1
+                check(tag .. ": the off-chart note's right-justified ink still starts on the page (left >= 0)",
+                    note ~= nil and shown(note) and nl >= 0,
+                    ("ink left=%.1f ink=%s box=%s"):format(nl, tostring(nink),
+                        tostring(note and rawget(note, "__w"))))
+            end
         end
     end
     for _, p in ipairs(pins) do out("[31] pin " .. p) end
@@ -2172,6 +2174,144 @@ do
             tostring(err) .. " box " .. tostring(wBefore) .. " -> " .. tostring(want))
     end
 end
+
+-- ================= [32] QM-111: migration, exactly once, and the target glyph
+-- Acceptance 3: a save with showProjection = true (QM-089), extendAxis = true
+-- (the card's spelling) or a QM-108 per-character extendAxis book reads back
+-- eta = true; a save with neither reads false; the answer is written back as
+-- `eta` and it is per character. Acceptance 4: the target rule's dashes are
+-- LONGER than the trend's dots, the two inks differ, and both stay 1 px tall
+-- and inside the plot.
+do
+    local history = { { -48 * HOUR, G10 }, { -24 * HOUR, G11 }, { 0, G12 } }
+    local function saveOf(cfg)
+        local ns = world(files)
+        ns.db.goldHistory = rows(history, 1)
+        ns.db.goldTarget = G20
+        ns.db.goldGraph = cfg
+        ns.Tabs.Show("gold")
+        return ns
+    end
+
+    -- 1. QM-089's plain flag
+    local a = saveOf({ showProjection = true })
+    local akey = a.GoldGraph.EtaKey()
+    check("[32] a save with showProjection = true migrates to eta = true (for this toon)",
+        a.GoldGraph.Eta() == true and type(a.db.goldGraph.eta) == "table"
+        and a.db.goldGraph.eta[akey] == true
+        and a.db.goldGraph.showProjection == true,          -- left in place
+        tostring(a.GoldGraph.Eta()) .. " eta=" .. tostring(a.db.goldGraph.eta))
+    -- 2. the card's plain boolean spelling
+    local b = saveOf({ extendAxis = true })
+    check("[32] a save with extendAxis = true migrates the same way",
+        b.GoldGraph.Eta() == true and b.db.goldGraph.eta[b.GoldGraph.EtaKey()] == true
+        and b.db.goldGraph.extendAxis == true,
+        tostring(b.GoldGraph.Eta()))
+    -- 3. QM-108's per-character book
+    local c = saveOf({ extendAxis = { brinwen = true } })
+    check("[32] a QM-108 extendAxis book migrates THIS toon's own answer",
+        c.GoldGraph.Eta() == true and c.db.goldGraph.eta.brinwen == true,
+        tostring(c.GoldGraph.Eta()) .. " eta=" .. tostring(c.db.goldGraph.eta.brinwen))
+    -- 4. neither: false, written back
+    local d = saveOf({ axis = "zero" })
+    check("[32] a save with neither key reads eta = false, and the false is written back",
+        d.GoldGraph.Eta() == false and type(d.db.goldGraph.eta) == "table"
+        and d.db.goldGraph.eta[d.GoldGraph.EtaKey()] == false,
+        tostring(d.GoldGraph.Eta()))
+    -- 5. exactly once: a second read never consults the old keys again
+    d.db.goldGraph.showProjection = true
+    check("[32] the migration runs ONCE: flipping the old key afterwards changes nothing",
+        d.GoldGraph.Eta() == false
+        and d.db.goldGraph.eta[d.GoldGraph.EtaKey()] == false,
+        "re-read after showProjection=true said " .. tostring(d.GoldGraph.Eta()))
+    -- 6. per character through the whole migration
+    local e = saveOf({})
+    e.GoldGraph.SetEta(true)
+    override("UnitName", function(unit)
+        if unit == "player" then return "Amelia" end
+        return nil
+    end)
+    local amelia = e.GoldGraph.Eta()
+    e.GoldGraph.SetEta(false)
+    override("UnitName", function(unit)
+        if unit == "player" then return "Brinwen", "Stonecursed" end
+        return nil
+    end)
+    check("[32] ...and per character: Brinwen true, Amelia false in one eta book",
+        e.db.goldGraph.eta.brinwen == true and e.db.goldGraph.eta.amelia == false
+        and amelia == false and e.GoldGraph.Eta() == true,
+        tostring(e.db.goldGraph.eta.brinwen) .. "/" .. tostring(e.db.goldGraph.eta.amelia))
+
+    -- acceptance 4: the target rule's glyph is a DIFFERENT, longer line
+    local ns = world(files)
+    ns.db.goldHistory = rows(history, 1)
+    ns.db.goldTarget = 121000
+    etaOn(ns)
+    ns.Tabs.Show("gold")
+    local GG = ns.GoldGraph
+    local win = _G.FacteurGoldGraph
+    local info = GG.Info()
+
+    --- every SHOWN long dash on the page: 1 px tall, TARGET_DASH_ON wide
+    local function dashTextures(frame)
+        local list = {}
+        local function walk(f)
+            for _, kid in ipairs(rawget(f, "__children") or {}) do
+                local sz = rawget(kid, "__size")
+                if rawget(kid, "__kind") == "Texture" and rawget(kid, "__shown") ~= false
+                    and type(sz) == "table" and near(sz[2], 1, 1e-9)
+                    and near(sz[1], GG.TARGET_DASH_ON, 1e-9) then
+                    list[#list + 1] = kid
+                end
+                walk(kid)
+            end
+        end
+        walk(frame)
+        return list
+    end
+    local dashes = dashTextures(win)
+    local xs, inside, colours, onePx = {}, true, {}, true
+    for _, tex in ipairs(dashes) do
+        local pt, sz, vc = rawget(tex, "__pt") or {}, rawget(tex, "__size"), rawget(tex, "__vc") or {}
+        local x, y = tonumber(pt[4]), tonumber(pt[5])
+        if not x or not y or x < 0 or x > GG.PLOT_W - 1 or y < 0 or y > GG.PLOT_H then
+            inside = false
+        end
+        if not sz or sz[2] ~= 1 then onePx = false end
+        xs[#xs + 1] = x or -1
+        colours[#colours + 1] = { vc[1], vc[2], vc[3], vc[4] }
+    end
+    table.sort(xs)
+    local pitch = (#xs > 1) and (xs[2] - xs[1]) or -1
+    local pitchOK = #xs > 1
+    for i = 2, #xs do
+        if not near(xs[i] - xs[i - 1], pitch, 1e-9) then pitchOK = false end
+    end
+    check("[32] the target rule draws its whole pool of LONG dashes (54 of 6 on / 4 off)",
+        info.dashes == GG.TARGET_DASH_COUNT and info.dashShown == GG.TARGET_DASH_COUNT
+        and #dashes == GG.TARGET_DASH_COUNT and GG.TARGET_DASH_ON == 6
+        and GG.TARGET_DASH_PITCH == 10,
+        tostring(#dashes) .. "/" .. tostring(GG.TARGET_DASH_COUNT))
+    check("[32] ...on a 10 px pitch, 6 px each -- longer than the trend's 2-on/3-off dots",
+        pitchOK and near(pitch, GG.TARGET_DASH_PITCH, 1e-9)
+        and GG.TARGET_DASH_ON > GG.DASH_ON and GG.TARGET_DASH_PITCH > GG.DASH_PITCH,
+        ("pitch=%s dash=%s trend pitch=%s"):format(tostring(pitch),
+            tostring(GG.TARGET_DASH_ON), tostring(GG.DASH_PITCH)))
+    check("[32] ...1 device px tall, every dash inside the plot", onePx and inside,
+        ("onePx=%s inside=%s n=%d"):format(tostring(onePx), tostring(inside), #dashes))
+    -- the two inks differ: the rule is the dim TEXT step, the trend the live accent
+    local dots = shownPixels(win, GG.PROJ_ALPHA)
+    local dotVC = dots[1] and rawget(dots[1], "__vc") or {}
+    local dashVC = colours[1] or {}
+    local differ = dotVC[1] ~= nil and dashVC[1] ~= nil
+        and (not near(dotVC[1], dashVC[1], 1e-9) or not near(dotVC[2], dashVC[2], 1e-9)
+            or not near(dotVC[3], dashVC[3], 1e-9))
+    check("[32] ...and the two marks wear different inks (dim rule vs live accent dots)",
+        #dots > 0 and differ,
+        ("dash=%s/%s/%s dot=%s/%s/%s"):format(tostring(dashVC[1]), tostring(dashVC[2]),
+            tostring(dashVC[3]), tostring(dotVC[1]), tostring(dotVC[2]), tostring(dotVC[3])))
+end
+
 
 -- ========================================================== [5] purity + tree
 do

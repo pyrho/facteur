@@ -4,12 +4,13 @@
 -- anchors: Logic/Gold.lua: Gold.Projection, Gold.PROJ_MIN_SAMPLES
 -- anchors: UI/GoldGraph.lua: GoldGraph.ProjectionLine, ProjectionDomain, RowLayout
 
-QM-063 (time to target) + QM-072 (the drawn line) + QM-089 (the PROJ switch) +
-QM-099 (the crossing endpoint and the 7-day floor).
-Twenty-two mutants, one broken tree each, one `goldprojection.lua` run. P1-P7 are
-QM-063's fit/text mutants; P8-P13 are the six the QM-072 card names; P14-P21 are
-the eight the QM-089 card names; P22 is QM-099's floor (its other two -- the
-endpoint and the carried bar -- are P18 and P9, re-aimed).
+QM-063 (time to target) + QM-072 (the drawn line) + QM-089 (the widened axis) +
+QM-099 (the crossing endpoint and the 7-day floor) + QM-111 (one ETA switch).
+Twenty mutants, one broken tree each, one `goldprojection.lua` run. P1-P7 are
+QM-063's fit/text mutants; P8-P13 are the six the QM-072 card names; P15-P21 are
+the seven left of the QM-089 card's eight (P14 retired by QM-111); P22 is
+QM-099's floor (its other two -- the endpoint and the carried bar -- are P18 and
+P9, re-aimed).
 
   P1  the fit runs against the BUCKET INDEX (i = 1..n), not the sample times
         -> must FAIL: the irregular 0h / 1h / 25h fixture answers 10,000 a
@@ -37,8 +38,8 @@ endpoint and the carried bar -- are P18 and P9, re-aimed).
         -> must FAIL: 51 dots where the pitch allows 10, and none of them 1px.
   P13 the sentence back at the meta 7 (QM-072 f)
         -> must FAIL: it no longer states 8 physical px at any uiScale.
-  P14 the ETA is added to the domain with the switch OFF (QM-099)
-        -> must FAIL: 241 buckets for an 8-day ETA where the floor's 168 says 217.
+  P14 RETIRED BY QM-111: "the ETA is added with the switch OFF" no longer exists
+        -- the domain is only built while ETA is on (proven by mutate-qm108.py).
   P15 a refusal state still expands the axis (QM-089 b)
         -> must FAIL: insufficient / flat / falling / reached all resize the plot.
   P16 a hit frame for a future bucket (QM-089 c)
@@ -51,8 +52,8 @@ endpoint and the carried bar -- are P18 and P9, re-aimed).
         -> must FAIL: the ceiling stops at the data and the line ends on the top edge.
   P20 the cap is not applied (QM-089 g)
         -> must FAIL: a 400-day ETA asks for 9,649 buckets instead of 553.
-  P21 the switch is not written to the db (QM-089 h)
-        -> must FAIL: clicking PROJ leaves ShowProjection() false and the axis at 49.
+  P21 the switch is not saved PER TOON (a plain account-wide boolean)
+        -> must FAIL: the second character inherits the first one's choice.
   P22 the 7-day floor is dropped (QM-099)
         -> must FAIL: one future bar instead of 168, and [29]'s per-range answer.
 
@@ -175,20 +176,17 @@ MUTANTS = [
     ]),
     # ---- QM-089/QM-099: the PROJ switch and the x-domain. Each edit must
     # produce a NAMED FAIL from goldprojection.lua.
-    # (a) the ETA is added to the domain even while the switch is OFF: the floor
-    #     is unconditional, the ETA's room is not (217 vs 241 on the 8-day
-    #     fixture).
-    ("P14-eta-added-with-the-switch-off", [
-        (U, "        domain = GoldGraph.ProjectionDomain(#bars, perBar, proj.etaSeconds, rsp, showProj)",
-            "        domain = GoldGraph.ProjectionDomain(#bars, perBar, proj.etaSeconds, rsp, true)"),
-    ]),
+    # (a) RETIRED BY QM-111: the old mutant proved "the ETA's room is added even
+    #     with the switch OFF" by passing `showProj` (false) into ProjectionDomain.
+    #     QM-111 merged the two switches: the domain is only BUILT while ETA is
+    #     on, so there is no off-with-eta-room state left to break. The gate is
+    #     proven by mutate-qm108.py (MA/MB) instead.
     # (b) a refusal state still expands the axis (the domain is built for any
-    #     page with a target, ready or not). QM-108 moved the switch in front of
-    #     the ready guard, so the mutant drops `projReady` only -- AXIS stays on,
-    #     which is the state [26] tests.
+    #     page with a target, ready or not). QM-111's gate is one `useEta`, so
+    #     this mutant drops the ready guard only.
     ("P15-expansion-when-the-state-is-not-ready", [
-        (U, "    if extendAxis and projReady and target > 0 then",
-            "    if extendAxis and target > 0 then"),
+        (U, "    if useEta then",
+            "    if eta and target > 0 then"),
     ]),
     # (c) the bar loop runs to the DOMAIN, not to the measurements: a hit frame
     #     (and its no-sample tick) for a bucket that has not happened yet.
@@ -212,10 +210,10 @@ MUTANTS = [
             "    if type(dom) == \"table\" then x1 = edge end\n"
             "    local clipped = false"),
     ]),
-    # (f) the y-axis does not carry the target with PROJ on, so the line has
+    # (f) the y-axis does not carry the target with ETA on, so the line has
     #     nowhere to end ([24] on: the ceiling stops at the data).
     ("P19-scale-does-not-include-the-target", [
-        (U, "    local carryTarget = showScale or (showProj and domain ~= nil)",
+        (U, "    local carryTarget = showScale or domain ~= nil",
             "    local carryTarget = showScale"),
     ]),
     # (g) no cap: a 400-day ETA turns the 7d chart into a 9,649-bucket sliver.
@@ -223,10 +221,11 @@ MUTANTS = [
         (U, "    local capped = want > capExtra",
             "    local capped = false"),
     ]),
-    # (h) the switch is not saved: the chip acts on nothing that survives a draw.
+    # (h) the switch is not saved PER TOON: a plain account-wide boolean, so the
+    #     second character inherits the first one's choice.
     ("P21-switch-not-persisted", [
-        (U, "    cfg.showProjection = on and true or false",
-            "    cfg.showProjection = nil"),
+        (U, "    book[key] = on and true or false",
+            "    cfg.eta = on and true or false"),
     ]),
     # ---- QM-099: the 7-day floor. One bar, whatever the range: every page with
     # a forecast shrinks back to the samples' window ([20], [28], [29] name it).

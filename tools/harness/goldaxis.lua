@@ -636,8 +636,8 @@ do
             end
         end)
         check("[5] the target's dashes sit ABOVE the marks (ARTWORK -1 on the same plot): the dash wins",
-            dashes == w5.GoldGraph.DASH_COUNT and dashBad == 0,
-            ("%d dashes of %d"):format(dashes, w5.GoldGraph.DASH_COUNT))
+            dashes == w5.GoldGraph.TARGET_DASH_COUNT and dashBad == 0,
+            ("%d dashes of %d"):format(dashes, w5.GoldGraph.TARGET_DASH_COUNT))
 
         -- ============================================== [6] the pooled draw
         local w6 = draw(0.64, 0, 900000)

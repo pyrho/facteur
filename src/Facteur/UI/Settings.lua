@@ -905,20 +905,21 @@ local function OutlineSquare(target, col)
     edge("right")
 end
 
--- --------------------------------------------------- QM-108: the axis switch
--- The chart's x-axis toggle, in the gold column: same square + accent fill and
--- the same whole-row click target as the item-tooltip switch above. It writes
--- the SAME per-character key the AXIS chip on the GOLD page writes, through
--- GoldGraph.SetExtendAxis (which re-lays the graph in place), so the two
--- controls can never disagree.
+-- --------------------------------------------------- QM-111: the ETA switch
+-- The chart's trend/axis toggle, in the gold column: same square + accent fill
+-- and the same whole-row click target as the item-tooltip switch above. It
+-- writes the SAME per-character key the ETA chip on the GOLD page writes,
+-- through GoldGraph.SetEta (which re-lays the graph in place), so the two
+-- controls can never disagree. One switch for both behaviours: on draws the
+-- trend and widens the axis to its crossing, off does neither.
 
 --- ON paints the accent square, OFF leaves it hollow. Reads the live answer, so
 --- a chip click on the GOLD page repaints this row on the next page reveal.
 local function PaintExtendSwitch()
     if not extendSwitch or not extendSwitch.fill then return end
     local graph = ns.GoldGraph
-    local on = type(graph) == "table" and type(graph.ExtendAxis) == "function"
-        and graph.ExtendAxis() or false
+    local on = type(graph) == "table" and type(graph.Eta) == "function"
+        and graph.Eta() or false
     extendSwitch.on = on and true or false
     extendSwitch.fill:SetShown(on and true or false)
 end
@@ -951,10 +952,26 @@ function BuildExtendSwitch(top)
     sw.fill = fill
 
     local label = FS(sw, "GameFontNormalSmall", "body")
-    label:SetPoint("LEFT", box, "RIGHT", 8, 0)
-    label:SetText("Extend the chart to the projected date")
+    label:SetText("Draw the trend and extend the chart to the projected date")
     ns.PaintText(label, ns.Ink("text"))
     sw.label = label
+    -- QM-111: QM-108's sentence was 37 glyphs; this one is 52, and at the
+    -- player's 0.7 scale it measures ~358 UI units of ink against the 254 the
+    -- gold column has. It WRAPS (two lines at most) instead of running off the
+    -- 618-wide page, and the row below moves by the height it really takes.
+    local room = FRAME_W - (COL_G + 24) - 10
+    local ink = tonumber(label:GetStringWidth()) or 0
+    local px = (ns.Skin and ns.Skin.PX and ns.Skin.PX.body) or 8
+    local lineH = (ns.Skin and type(ns.Skin.TextBox) == "function"
+        and ns.Skin.TextBox(label, px)) or 10
+    local lines = 1
+    if room > 0 and ink > room then lines = math.min(2, math.ceil(ink / room)) end
+    local rowH = math.max(20, lines * lineH + 4)
+    label:SetWidth(room)
+    label:SetWordWrap(true)
+    label:SetJustifyV("TOP")
+    label:SetPoint("TOPLEFT", box, "TOPRIGHT", 8, 2)
+    sw.rowH = rowH
 
     local hl = sw:CreateTexture(nil, "HIGHLIGHT")
     hl:SetTexture(WHITE8X8)
@@ -963,28 +980,29 @@ function BuildExtendSwitch(top)
 
     sw:SetScript("OnClick", function()
         local graph = ns.GoldGraph
-        if type(graph) ~= "table" or type(graph.SetExtendAxis) ~= "function" then
+        if type(graph) ~= "table" or type(graph.SetEta) ~= "function" then
             ns.Print("gold graph module not loaded (UI/GoldGraph.lua)")
             return
         end
-        local on = not graph.ExtendAxis()
-        graph.SetExtendAxis(on)
+        local on = not graph.Eta()
+        graph.SetEta(on)
         PaintExtendSwitch()
-        ns.Print(on and "chart: extended to the projected date"
+        ns.Print(on and "chart: drawing the trend to the projected date"
             or "chart: keeping the range you picked")
     end)
 
     -- The hint is the .53 grey behind the switch, exactly like the tooltip row:
-    -- it explains the switch, it is not a tag.
+    -- it explains the switch, it is not a tag. QM-111: under the WRAPPED label,
+    -- so a two-line row pushes it down instead of letting the ink collide.
     local hint = FS(frame, "GameFontNormalSmall", "meta")
-    hint:SetPoint("TOPLEFT", COL_G, -(top + 20))
+    hint:SetPoint("TOPLEFT", COL_G, -(top + rowH))
     hint:SetText("off: the chart keeps the range you picked")
     ns.PaintText(hint, ns.Ink("textDim"))
 
     extendSwitch = sw
     PaintExtendSwitch()
-    -- QM-109: the next free gold-column row: this switch (20) + its hint (20).
-    return top + 40
+    -- QM-109: the next free gold-column row: this switch (rowH) + its hint (20).
+    return top + rowH + 20
 end
 
 --- ON paints the accent square, OFF leaves it hollow. Reads the live answer, so
