@@ -66,6 +66,35 @@ local function whole(v, eps)
     return math.abs(v - math.floor(v + 0.5)) <= (eps or 1e-6)
 end
 
+--- QM-113: a recorded SetPoint names an ORIGIN, not only a side. Given a
+--- widget's `__pt` = {point, relativeTo, relativePoint, x, y} and the plot's
+--- height in the SAME units as y, answer the distance from the plot's BOTTOM
+--- where the client actually puts the widget's anchor:
+---   BOTTOM family -> 0        (the foot)
+---   TOP family    -> plotH    (the top edge)
+---   LEFT / RIGHT / CENTER -> plotH / 2  (the edge's vertical MIDDLE)
+--- then + y. Comparing `pt[5]` to `mp[5]` is not a row match: both can hold the
+--- same number while the client resolves them against two different origins --
+--- exactly how the y-axis labels shipped PLOT_H / 2 high (0.28.2).
+local function resolvedRow(pt, plotH)
+    pt = type(pt) == "table" and pt or {}
+    local rel = tostring(pt[3] or "")
+    local base = 0
+    if rel:sub(1, 6) == "BOTTOM" then
+        base = 0
+    elseif rel:sub(1, 3) == "TOP" then
+        base = tonumber(plotH) or 0
+    else
+        base = (tonumber(plotH) or 0) / 2
+    end
+    return base + (tonumber(pt[5]) or 0)
+end
+
+local function bottomAnchored(pt)
+    local rel = type(pt) == "table" and tostring(pt[3] or "") or ""
+    return rel:sub(1, 6) == "BOTTOM"
+end
+
 -- ----------------------------------------------------------------- the world
 local baseline = {}
 for k in pairs(_G) do baseline[k] = true end
@@ -529,35 +558,68 @@ do
             local info = w.GoldGraph.Info()
             local rule = w.GoldGraph.AxisMarks(info.floor, info.ceiling, w.GoldGraph.PLOT_H, scale)
             local want = rule.count
-            local bad = {}
+            -- QM-113: resolve against the height the PLOT FRAME was given, not the
+            -- module's copy of it. If the two ever disagree, every row below is
+            -- measured against a stale origin -- that is a second defect, so it
+            -- is its own check (and printed), never silently substituted.
+            local plot = plotFrame()
+            local psz = rawget(plot or {}, "__size") or {}
+            local plotH = tonumber(psz[2]) or w.GoldGraph.PLOT_H
+            local plotHDev = dev(plotH, scale)
+            check(("[4 @%s] the axis is resolved against the drawn plot's own height (module PLOT_H=%.2f UI, frame=%.2f UI)"):format(
+                tostring(scale), w.GoldGraph.PLOT_H, plotH),
+                plot ~= nil and near(w.GoldGraph.PLOT_H, plotH, 1e-6),
+                ("PLOT_H=%s frame=%s"):format(tostring(w.GoldGraph.PLOT_H), tostring(plotH)))
+            local bad, anchorBad = {}, {}
             for i, t in ipairs(marks) do
                 local sz = rawget(t, "__size") or {}
                 local pt = rawget(t, "__pt") or {}
-                local h, wd, y, x = dev(sz[2], scale), dev(sz[1], scale), dev(pt[5], scale), dev(pt[4], scale)
+                -- the hairline's own row, RESOLVED: it is anchored BOTTOMLEFT to the
+                -- plot's BOTTOMLEFT, so a TOP/LEFT relative point would move the
+                -- grid too -- the resolver audits both halves of the pair.
+                local y = dev(resolvedRow(pt, plotH), scale)
+                local h, wd, x = dev(sz[2], scale), dev(sz[1], scale), dev(pt[4], scale)
                 if not near(h, 1, 1e-9) then bad[#bad + 1] = ("h[%d]=%.4f"):format(i, h) end
                 if not near(wd, plotDev, 1e-9) then bad[#bad + 1] = ("w[%d]=%.2f"):format(i, wd) end
                 if not whole(y) then bad[#bad + 1] = ("y[%d]=%.4f"):format(i, y) end
                 if not near(x, 0, 1e-9) then bad[#bad + 1] = ("x[%d]=%.2f"):format(i, x) end
+                if not bottomAnchored(pt) then anchorBad[#anchorBad + 1] = tostring(pt[3]) end
                 if #bad > 6 then break end
             end
             check(("[4 @%s] every hairline is 1 device px tall, whole-row, plot-wide (%d drawn, %d by the rule)"):format(
                 tostring(scale), #marks, want),
                 want >= 1 and #marks == want and #bad == 0, table.concat(bad, " "))
-            local pxBad, centreBad = {}, {}
+            check(("[4 @%s] every hairline is anchored to a BOTTOM relative point"):format(tostring(scale)),
+                #marks == want and #anchorBad == 0, table.concat(anchorBad, " "))
+            local pxBad, centreBad, labelAnchorBad, rows = {}, {}, {}, {}
             for i, fs in ipairs(labels) do
                 local _, size = fs.GetFont(fs)
                 local sz = dev(size, scale)
                 if not near(sz, 7, 1e-9) then pxBad[#pxBad + 1] = ("%s=%.3f"):format(i, sz) end
                 local pt = rawget(fs, "__pt") or {}
                 local mp = rawget(marks[i] or {}, "__pt") or {}
-                if pt[1] ~= "RIGHT" or not near(dev(pt[5], scale), dev(mp[5], scale), 1e-9) then
-                    centreBad[#centreBad + 1] = ("%s@%s"):format(tostring(pt[1]), tostring(pt[5]))
+                local rl, rm = dev(resolvedRow(pt, plotH), scale), dev(resolvedRow(mp, plotH), scale)
+                rows[#rows + 1] = ("%s=%.1f/%.1f"):format(tostring(rawget(fs, "__text")), rl, rm)
+                if pt[1] ~= "RIGHT" or not near(rl, rm, 1e-6) then
+                    centreBad[#centreBad + 1] = ("%s %s@%s resolves %.2f, hairline %.2f"):format(
+                        tostring(rawget(fs, "__text")), tostring(pt[1]), tostring(pt[3]), rl, rm)
+                end
+                if not bottomAnchored(pt) then
+                    labelAnchorBad[#labelAnchorBad + 1] = (("%s@%s"):format(
+                        tostring(rawget(fs, "__text")), tostring(pt[3])))
                 end
             end
             check(("[4 @%s] every label is 7 PHYSICAL px (%d labels)"):format(tostring(scale), #labels),
                 #labels == want and #pxBad == 0, table.concat(pxBad, " "))
-            check(("[4 @%s] every label is RIGHT-anchored on its hairline's row"):format(tostring(scale)),
-                #labels == want and #centreBad == 0, table.concat(centreBad, " "))
+            -- QM-113: the re-pin. `pt[5] == mp[5]` is true for the 0.28.2 defect
+            -- too; only the RESOLVED rows tell a row match from two different
+            -- origins. The label's right-middle must land on the hairline's row.
+            check(("[4 @%s] every label RESOLVES to its hairline's row (not the plot's middle)"):format(tostring(scale)),
+                #labels == want and #centreBad == 0, table.concat(centreBad, " | "))
+            check(("[4 @%s] every label's relative point is a BOTTOM one"):format(tostring(scale)),
+                #labels == want and #labelAnchorBad == 0, table.concat(labelAnchorBad, " "))
+            out(("[4 @%s] resolved rows from the plot's bottom, label/hairline px: %s")
+                :format(tostring(scale), table.concat(rows, " ")))
             -- acceptance 7, on the DRAWN page
             local ys, gapOK, worst = markYs(), true, nil
             for i = 2, #ys do
@@ -567,6 +629,47 @@ do
             end
             check(("[4 @%s] no two drawn labels are closer than 14 device px (%s)")
                 :format(tostring(scale), tostring(worst)), #ys >= 2 and gapOK, tostring(worst))
+        end
+
+        -- ========================== [4] nothing resolves OUTSIDE the plot
+        -- QM-113: the player's screenshot is "40g" painted over the window header
+        -- -- a label resolved above the plot's top edge. The end labels are
+        -- anchored to the plot's own TOPLEFT / BOTTOMLEFT corners, so the marks
+        -- are the only rows that can leave it. Every shown label's box (its
+        -- resolved centre +/- half the string) must sit inside 0..PLOT_H, and
+        -- its resolved centre must equal its hairline's, at the player's 0.64
+        -- and 0.7 scales.
+        for _, scale in ipairs({ 0.64, 0.7 }) do
+            local w = draw(scale, 0, 900000)
+            local plot = plotFrame()
+            local psz = rawget(plot or {}, "__size") or {}
+            local plotH = tonumber(psz[2]) or w.GoldGraph.PLOT_H
+            local plotHDev = dev(plotH, scale)
+            local labels, marks = shownLabels(), shownMarks()
+            local above, below, mism = 0, 0, {}
+            local rows = {}
+            for i, fs in ipairs(labels) do
+                local pt = rawget(fs, "__pt") or {}
+                local mp = rawget(marks[i] or {}, "__pt") or {}
+                local _, size = fs.GetFont(fs)
+                local half = dev(size, scale) / 2
+                local centre = dev(resolvedRow(pt, plotH), scale)
+                local mrow = dev(resolvedRow(mp, plotH), scale)
+                local txt = tostring(rawget(fs, "__text"))
+                rows[#rows + 1] = ("%s=%.1f/%.1f"):format(txt, centre, mrow)
+                if not near(centre, mrow, 1e-6) then
+                    mism[#mism + 1] = ("%s %.1f vs %.1f"):format(txt, centre, mrow)
+                end
+                if centre + half > plotHDev + 1e-6 then above = above + 1 end
+                if centre - half < -1e-6 then below = below + 1 end
+            end
+            check(("[4 @%s] no label resolves outside the plot: %d above, %d below (plot %.1f px tall)"):format(
+                tostring(scale), above, below, plotHDev),
+                #labels > 0 and #mism == 0 and above == 0 and below == 0,
+                ("above=%d below=%d mismatched=%s rows=%s"):format(
+                    above, below, table.concat(mism, " "), table.concat(rows, " ")))
+            out(("[4 @%s] resolved rows from the plot's bottom, label/hairline px: %s | above the plot = %d, below = %d")
+                :format(tostring(scale), table.concat(rows, " "), above, below))
         end
 
         -- the 30g and 900g fixtures must hold the 14 px rule too

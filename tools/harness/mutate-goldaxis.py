@@ -24,6 +24,10 @@ guard the rules this card had to decide on its own:
        -> must FAIL: a 0.87g span chooses 10g and labels nothing.
   I  the ends' own text not protected (a mark repeats the ceiling's label)
        -> must FAIL: the 21g44s..22g21s MIN span prints "22g" twice.
+  J  (QM-113) the label anchored to the plot's LEFT (vertical MIDDLE) instead
+     of BOTTOMLEFT, while its y stays a distance from the plot's BOTTOM
+       -> must FAIL: the RESOLVED row check. The old check compared pt[5] to
+          mp[5] -- the same number in both -- and would have SURVIVED this.
 
 Run:  python tools/harness/mutate-goldaxis.py
 CAUGHT   = the run printed a real `FAIL  ` line.
@@ -82,6 +86,14 @@ MUTANTS = [
     ("I-prints-the-ends-text", "goldaxis.lua", [
         (U, "        if text ~= endFloor and text ~= endCeil and #keep < #pool and #keep < #labels then",
             "        if shown < #pool and shown < #labels then"),
+    ]),
+    # QM-113: the exact shape 0.28.2 shipped -- the label's y is a distance from
+    # the plot's BOTTOM but the relative point is the plot's LEFT (its vertical
+    # MIDDLE), so the client resolves the number PLOT_H / 2 above its gridline.
+    # An offsets-only check (pt[5] vs mp[5]) passes this; the resolver must fail it.
+    ("J-label-on-the-plot-middle", "goldaxis.lua", [
+        (U, '        fs:SetPoint("RIGHT", S.plot, "BOTTOMLEFT", -AXIS_GUTTER, y)',
+            '        fs:SetPoint("RIGHT", S.plot, "LEFT", -AXIS_GUTTER, y)'),
     ]),
 ]
 

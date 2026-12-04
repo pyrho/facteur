@@ -45,7 +45,7 @@ GG = "UI/GoldGraph.lua"
 # The literals each mutant replaces (each must occur exactly once in its file).
 MARK_WIDTH = ("        fs:SetWidth(boxW)\n"
               "        fs:ClearAllPoints()")
-MARK_ANCHOR = 'fs:SetPoint("RIGHT", S.plot, "LEFT", -AXIS_GUTTER, y)'
+MARK_ANCHOR = 'fs:SetPoint("RIGHT", S.plot, "BOTTOMLEFT", -AXIS_GUTTER, y)'
 BOX_W = "    local boxW = GoldGraph.AxisBoxWidth(widths)"
 END_WIDTH = ("    S.maxFS:SetWidth(boxW)\n"
              "    S.minFS:SetWidth(boxW)")

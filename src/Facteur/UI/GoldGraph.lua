@@ -2121,10 +2121,14 @@ local function DrawAxis(model)
         fs:SetText(m.text)
         fs:SetWidth(boxW)
         fs:ClearAllPoints()
-        -- RIGHT anchors the box's vertical MIDDLE on the hairline (a BOTTOM
-        -- anchor would put the number half a line above it); AXIS_GUTTER is
-        -- the same gutter the max / min labels sit in.
-        fs:SetPoint("RIGHT", S.plot, "LEFT", -AXIS_GUTTER, y)
+        -- RIGHT anchors the box's vertical MIDDLE on the hairline, and y is a
+        -- distance from the plot's BOTTOM (the same y the hairline got, in
+        -- device rows) -- so the relative point must name that same origin.
+        -- QM-113: "LEFT" is the edge's vertical MIDDLE, not its foot: it
+        -- resolved every number PLOT_H / 2 above its gridline and painted the
+        -- top half of the axis over the page header. AXIS_GUTTER is the same
+        -- gutter the max / min labels sit in.
+        fs:SetPoint("RIGHT", S.plot, "BOTTOMLEFT", -AXIS_GUTTER, y)
         fs:Show()
     end
     S.axisShown = shown
