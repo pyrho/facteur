@@ -259,6 +259,16 @@ for script in "${RUN[@]}"; do
         continue
     fi
     out="$(python3 "$HERE_W/$script" 2>&1)"; rc=$?
+    # A script whose own baseline is red refuses to score (it cannot tell a
+    # survivor from a broken check). That is a REFUSAL, not a crash, and the
+    # difference matters: a crash needs debugging, a red baseline needs the card
+    # fixed. Both are failures, but they are not the same sentence.
+    if printf '%s' "$out" | grep -q 'BASELINE IS NOT GREEN'; then
+        fail=1
+        printf 'FAIL  BASELINE RED  %s -- the unmutated suite is not green, so no mutant can be scored; fix the card first\n' "$script"
+        printf '%s\n' "$out" | grep -E '^baseline:' | head -2 | sed 's/^/      /'
+        continue
+    fi
     if ! nums="$(parse_summary "$out")"; then
         fail=1
         printf 'FAIL  NO SUMMARY  %s (exit=%s) -- a crash must not read as a skip\n' "$script" "$rc"
