@@ -253,6 +253,19 @@ for f in "$HERE"/mutate-*.py; do
     fi
 done
 
+# 2026-12-05: PARALLEL. ~500 mutants, each one copy of the tree + one 2-3 s suite run, strictly one after another,
+# was a 55 minute release gate on a 16-core machine. Three phases:
+#   1. anchors (cheap) -- sequential, prints as before;
+#   2. the scripts run JOBS at a time, EACH with its OWN QM_MUT root and its own output / exit-code file. Two scripts
+#      sharing one scratch root delete each other's copies mid-run (the storm of APPLY FAILED noted above), so a
+#      script never shares a root; nothing else is shared (QM_SRC / QM_HARNESS are read-only);
+#   3. scoring, in the ORIGINAL order, with the unchanged scoring code below -- the output reads the same and a
+#      result can never be attributed to the wrong script (files are keyed by queue index, not by arrival order).
+# MUTATIONS_JOBS=1 is the old serial sweep. Default 8 (the machine has 16 cores; the gate's other steps need some).
+JOBS="${MUTATIONS_JOBS:-8}"
+case "$JOBS" in ''|*[!0-9]*|0) JOBS=1 ;; esac
+
+QUEUE=()
 for script in "${RUN[@]}"; do
     nscripts=$((nscripts + 1))
     if ! check_anchors "$script"; then
@@ -260,7 +273,26 @@ for script in "${RUN[@]}"; do
         printf 'skip  %-26s not run: the anchor guard fired first\n' "$script"
         continue
     fi
-    out="$(python3 "$HERE_W/$script" 2>&1)"; rc=$?
+    QUEUE+=("$script")
+done
+
+SWEEP_ROOT="$QM_MUT"
+SWEEP_T0=$SECONDS
+for idx in "${!QUEUE[@]}"; do
+    (
+        export QM_MUT="$SWEEP_ROOT/j$idx"
+        mkdir -p "$QM_MUT"
+        python3 "$HERE_W/${QUEUE[$idx]}" > "$SWEEP_ROOT/out.$idx" 2>&1
+        echo $? > "$SWEEP_ROOT/rc.$idx"
+    ) &
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
+done
+wait
+
+for idx in "${!QUEUE[@]}"; do
+    script="${QUEUE[$idx]}"
+    out="$(cat "$SWEEP_ROOT/out.$idx" 2>/dev/null)"
+    rc="$(cat "$SWEEP_ROOT/rc.$idx" 2>/dev/null)"; rc="${rc:-99}"   # no rc file = the job died: a crash, never a skip
     # A script whose own baseline is red refuses to score (it cannot tell a
     # survivor from a broken check). That is a REFUSAL, not a crash, and the
     # difference matters: a crash needs debugging, a red baseline needs the card
@@ -316,5 +348,6 @@ fi
 # A run of a subset is not the release gate, and it says so on its last line.
 subset=""
 [ "$nscripts" = "${#SCRIPTS[@]}" ] || subset=" (SUBSET of ${#SCRIPTS[@]}: not the release gate)"
+printf 'note: swept %s scripts, %s at a time, in %ss\n' "${#QUEUE[@]}" "$JOBS" "$((SECONDS - SWEEP_T0))"
 printf 'mutations: %s scripts%s, caught=%s, survived=0, invalid=0\n' "$nscripts" "$subset" "$tcaught"
 exit 0

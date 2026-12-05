@@ -57,16 +57,6 @@ printf '%s\n' "$tc" | grep -E '^FAIL' | head -10
 echo "== toccheck.sh :: ok=$(printf '%s\n' "$tc" | grep -c '^OK') fail=$(printf '%s\n' "$tc" | grep -c '^FAIL') exit=$trc =="
 [ "$trc" = 0 ] || bad=1
 
-# QM-084: the mutation set is itself a gate. An unappliable mutant (INVALID) used
-# to print, exit 0 and read as `survived=0` -- a behaviour nothing proved. The
-# sweep names the script, the failing mutant tags and any missing anchor, and a
-# release cannot ship on a broken mutant set.
-echo "== mutations.sh (every mutation script must apply and be caught) =="
-mut="$(bash "$HERE/mutations.sh" 2>&1)"; mrc=$?
-printf '%s\n' "$mut" | grep -E '^(FAIL|ok |skip |mutations:|note:)' | head -40
-echo "== mutations.sh :: scripts=$(printf '%s\n' "$mut" | grep -c '^ok ') invalid=$(printf '%s\n' "$mut" | sed -n 's/.*invalid=\([0-9]*\).*/\1/p' | tail -1) exit=$mrc =="
-[ "$mrc" = 0 ] || bad=1
-
 # 2026-12-05: the Forever author checklist (wowforeverguides.com developer guide) as greps. Only rules
 # the hated-wow API index also backs can FAIL; the rest WARN. Proven both ways in foreverrules.sh's header.
 echo "== foreverrules.sh (toc 16001, no 5.2 tokens, no dropped globals, no combat log, no tainting calls) =="
@@ -108,9 +98,35 @@ else
     [ "$wrc" = 0 ] || bad=1
 fi
 
+# ORDER (2026-12-05): the cheap gates run first and the mutation sweep runs LAST. The sweep is ~500 mutants and
+# the long pole of the release gate; a red in anything above surfaces in minutes instead of after it (a path bug in the
+# field-error block cost a full hour that way). FACTEUR_FAST=1 skips the sweep for the dev loop: it prints that it did and
+# exits 3 -- green but NOT a release gate, so `runall.sh && deploy` can never pass on it.
+# QM-084: the mutation set is itself a gate. An unappliable mutant (INVALID) used
+# to print, exit 0 and read as `survived=0` -- a behaviour nothing proved. The
+# sweep names the script, the failing mutant tags and any missing anchor, and a
+# release cannot ship on a broken mutant set.
+if [ "${FACTEUR_FAST:-0}" = "1" ]; then
+    fast=1
+    echo "== mutations.sh :: SKIPPED (FACTEUR_FAST=1) -- NOT the release gate; runall will exit 3, never 0 =="
+else
+echo "== mutations.sh (every mutation script must apply and be caught) =="
+mt0=$SECONDS
+mut="$(bash "$HERE/mutations.sh" 2>&1)"; mrc=$?
+# only what needs a human: failures, skips and the totals (a per-script `ok` list under head -40 once hid every
+# result after the 40th script)
+printf '%s\n' "$mut" | grep -E '^(FAIL|skip |mutations:|note:)' | head -60
+echo "== mutations.sh :: scripts=$(printf '%s\n' "$mut" | grep -c '^ok ') invalid=$(printf '%s\n' "$mut" | sed -n 's/.*invalid=\([0-9]*\).*/\1/p' | tail -1) exit=$mrc in $((SECONDS - mt0))s =="
+[ "$mrc" = 0 ] || bad=1
+fi
+
 if [ "$bad" != 0 ]; then
     echo "== runall: FAILED (a gate above is red) =="
     exit 1
+fi
+if [ "${fast:-0}" = "1" ]; then
+    echo "== runall: FAST gates green -- the mutation sweep did NOT run, this is not a release gate (exit 3) =="
+    exit 3
 fi
 echo "== runall: every gate green =="
 exit 0
