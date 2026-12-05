@@ -78,6 +78,20 @@ echo "== foreverrules.sh :: pass=$(printf '%s
 ' "$fr" | grep -c '^FAIL') exit=$frc =="
 [ "$frc" = 0 ] || bad=1
 
+# 2026-12-05: field errors. fielderrors.py reads what the REAL client captured (BugGrabber SavedVariables).
+# The gate runs its SELF-TEST and its mutants (so the reader provably can fail); the live file is printed as
+# information only -- live data must never turn a release red, but a Facteur entry in it is the first thing to read.
+echo "== fielderrors.py (self-test + mutants; the reader of the real client's captured errors) =="
+# $HERE is an MSYS path (/c/Users/...); native python turns it into C:\c\Users\... and cannot open the script.
+HEW="$(cygpath -m "$HERE")"
+fe="$(python3 -I "$HEW/fielderrors.py" --selftest 2>&1)"; fec=$?
+fm="$(TMPDIR="${TMPDIR:-$HEW}" python3 -I "$HEW/fielderrors-mutants.py" 2>&1)"; fmc=$?
+printf '%s\n' "$fe" | grep -E '^FAIL' | head -10
+printf '%s\n' "$fm" | grep -E '^(SURVIVED|INVALID)' | head -10
+echo "== fielderrors :: $(printf '%s\n' "$fe" | tail -1 | sed 's/^fielderrors //') | $(printf '%s\n' "$fm" | tail -1 | sed 's/^fielderrors //') exit=$fec/$fmc =="
+[ "$fec" = 0 ] && [ "$fmc" = 0 ] || bad=1
+echo "== field (live, informational): $(python3 -I "$HEW/fielderrors.py" 2>&1 | tail -1) =="
+
 # 2026-12-05: the emulated WoW Forever client (wowlua, real Blizzard UI). The stub suites above cannot see
 # a window that threw inside Build (0.29.0: blank white plate, 5626 green checks) or a badge whose F is painted
 # UNDER its plate. This gate builds the window, clicks every tab through the hit-test and compares screenshot

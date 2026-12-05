@@ -1,0 +1,108 @@
+-- ORDERS tab, in the emulated WoW Forever client.
+--
+-- Why this file exists: 0.29.1's AUCTIONATOR button called CopyToClipboard (HasRestrictions in the
+-- client's own API docs) through two pcalls inside the click, and the REAL client answered with
+-- ADDON_ACTION_FORBIDDEN (BugGrabber session 151, 2026-12-05 01:29, x2) while the stub suite's fake
+-- `CopyToClipboard = function(t) copied = t end` certified the call. Panels are only worth testing in
+-- this layer when the test drives the PLAYER path: tab click -> page -> button click.
+--
+-- The profile turns the ORDERS flag on in FacteurDB before load (the tab is built at Install only).
+import test, skip, beforeEach, expect, config from "wowlua:test"
+import * as mock from "wowlua:mock"
+
+config({ profile = "orders" })
+
+local function walk(root, fn, depth)
+    depth = depth or 0
+    if fn(root) then return root end
+    if depth > 6 then return nil end
+    for _, c in ipairs({ root:GetChildren() }) do
+        local r = walk(c, fn, depth + 1)
+        if r then return r end
+    end
+end
+
+local function buttonWhere(root, pred)
+    return walk(root, function(f)
+        return f:GetObjectType() == "Button" and f.label and f.label.GetText and pred(f.label:GetText() or "")
+    end)
+end
+
+local LINEN = 2589
+
+local function seed()
+    mock.defineItem(LINEN, { name = "Linen Cloth" })
+end
+
+@beforeEach
+local function closed()
+    local f = _G["FacteurFrame"]
+    if f and f:IsShown() then f:Hide() end
+end
+
+@test("the ORDERS tab exists when the flag is on, and its page builds with no Lua error")
+local function ordersTab()
+    seed()
+    mock.slash("/facteur")
+    expect(#mock.errors()).toBe(0)
+    local tab = buttonWhere(FacteurFrame, function(t) return t == "ORDERS" end)
+    expect(tab).toBeVisible()
+    mock.click(tab)
+    expect(Facteur.Tabs.Current()).toBe("orders")
+    expect(#mock.errors()).toBe(0)
+end
+
+-- mock.printed() ACCUMULATES across the tests of a file (the VM is shared), so a test reads only the
+-- lines that arrived after `since`: without this, test 2's "copied" line fails test 3 on any code.
+local function chatSince(since)
+    local out = {}
+    for i, l in ipairs(mock.printed()) do
+        if i > since then out[#out + 1] = tostring(l) end
+    end
+    return table.concat(out, "\n")
+end
+
+-- Open the ORDERS page with one open order and Auctionator "installed", return the AUCTIONATOR button.
+local function ordersPageWithButton()
+    seed()
+    _G["Auctionator"] = _G["Auctionator"] or {}          -- A.Installed()'s first test is this global
+    Facteur.Orders.Add("Brinwen", LINEN, 20)
+    mock.slash("/facteur")
+    mock.click(buttonWhere(FacteurFrame, function(t) return t == "ORDERS" end))
+    local btn = buttonWhere(FacteurFrame, function(t) return t:lower():find("^auctionator") ~= nil end)
+    expect(btn).toBeVisible()
+    return btn
+end
+
+@test("AUCTIONATOR click, clipboard works: the batch string is staged and Facteur says so")
+local function copiesWhenAllowed()
+    local btn = ordersPageWithButton()
+    local got
+    _G["CopyToClipboard"] = function(text) got = text; return #text end
+    local since = #mock.printed()
+    mock.click(btn)
+    expect(got).toBe("Facteur orders^Linen Cloth")
+    expect(chatSince(since)).toContain("copied the Auctionator list")
+    expect(#mock.errors()).toBe(0)
+end
+
+-- The REAL client (BugGrabber, session 151, 2026-12-05 01:29, x2) answered this click with
+-- ADDON_ACTION_FORBIDDEN 'UNKNOWN()': CopyToClipboard is HasRestrictions in OsDocumentation.lua and the call
+-- reached it through pcall(shop.Copy) -> pcall(fn, text). A refused call raises no Lua error, so pcall says
+-- `true` and the old code reported success. This double behaves as the field capture says the client did:
+-- nothing copied, nothing thrown, nothing returned. The emulator's own protected-function list does not
+-- include CopyToClipboard (spec 17.4), so the refusal has to be modelled here.
+@skip("OPEN DEFECT (field, 2026-12-05): A.Copy reports success when the client refuses CopyToClipboard. FAILS on 0.29.1 (line 105) and passes with the one-line fix in notes/fielderrors-0.29.1.md. The fix card un-skips this.")
+@test("AUCTIONATOR click, clipboard REFUSED by the client: Facteur must not claim it copied")
+local function refusedIsNotSuccess()
+    local btn = ordersPageWithButton()
+    local calls = 0
+    _G["CopyToClipboard"] = function() calls = calls + 1 end
+    local since = #mock.printed()
+    mock.click(btn)
+    expect(calls > 0).toBe(true)                           -- the click really reached the clipboard
+    local said = chatSince(since)
+    expect(said ~= "").toBe(true)                          -- ... and Facteur said SOMETHING (silence would pass vacuously)
+    expect(said:find("copied the Auctionator list", 1, true) == nil).toBe(true)
+    expect(#mock.errors()).toBe(0)
+end

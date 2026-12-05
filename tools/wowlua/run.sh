@@ -30,9 +30,12 @@ rc=$?
 # one line per test: the emulator prints a check mark / cross under each file
 passed=$(grep -c -E '^[[:space:]]+✓' "$OUT")
 failed=$(grep -c -E '^[[:space:]]+✗' "$OUT")
+# a skipped test renders as `- name (reason)`: counted and printed so an OPEN DEFECT parked behind @skip
+# can never read as a clean pass (the reason is the card that will un-skip it).
+skipped=$(grep -c -E '^[[:space:]]+-[[:space:]]' "$OUT")
 compile=$(grep -c -E 'it does not compile|^error\[E0' "$OUT")
-grep -E '^[[:space:]]+(✓|✗)|^ (PASS|FAIL) |^[[:space:]]+(wowlua/|at tests/|expected |mock\.|attempt to)' "$OUT" | sed 's/^/  /' | head -80
-echo "== wowlua :: PASS=$passed FAIL=$failed compile_errors=$compile exit=$rc =="
+grep -E '^[[:space:]]+(✓|✗)|^[[:space:]]+-[[:space:]]|^ (PASS|FAIL) |^[[:space:]]+(wowlua/|at tests/|expected |mock\.|attempt to)' "$OUT" | sed 's/^/  /' | cut -c1-260 | head -80
+echo "== wowlua :: PASS=$passed FAIL=$failed SKIPPED=$skipped compile_errors=$compile exit=$rc =="
 
 if [ "${BLESS:-0}" = "1" ] && [ "$failed" = 0 ]; then
   for d in __screenshots__ __snapshots__; do
