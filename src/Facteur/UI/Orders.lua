@@ -897,7 +897,13 @@ end
 
 function UI.BuildAdd(page)
     local pop = CreateFrame("Frame", "FacteurOrderAdd", page)
-    pop:SetSize(360, 176)
+    -- QM-120: the popup is a POPOVER. Without a strata/level of its own it sits
+    -- on the page's own frame level, so every row, SEND button and price in the
+    -- table drew straight through it (0.29.0's screenshot). DIALOG puts it over
+    -- the window; +40 over the page clears the rows and the header chips.
+    pop:SetFrameStrata("DIALOG")
+    pop:SetFrameLevel((page.GetFrameLevel and page:GetFrameLevel() or 1) + 40)
+    pop:SetSize(400, 214)
     pop:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -HEAD_TOP - 30)
     pop:EnableMouse(true)
     pop:Hide()
@@ -908,22 +914,22 @@ function UI.BuildAdd(page)
     end
 
     local fields = {
-        { key = "toon", label = "TOON", y = -8, w = 210 },
-        { key = "item", label = "ITEM LINK / ID", y = -42, w = 210,
+        { key = "toon", label = "TOON", y = -12, by = -28, w = 376 },
+        { key = "item", label = "ITEM LINK / ID", y = -56, by = -72, w = 376,
           hint = "paste an item link, or type the item id" },
-        { key = "qty", label = "QTY", y = -76, w = 90 },
-        { key = "cap", label = "CAP (s/unit, blank = none)", y = -76, w = 130, x = 130,
+        { key = "qty", label = "QTY", y = -102, by = -118, w = 90 },
+        { key = "cap", label = "CAP (s/unit)", y = -102, by = -118, w = 150, x = 114,
           hint = "blank = no cap" },
     }
     pop.boxes = {}
     for _, f in ipairs(fields) do
         local lab = FS(pop, "GameFontNormalSmall", "meta", f.label)
-        lab:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, f.y)
+        lab:SetPoint("TOPLEFT", pop, "TOPLEFT", (f.x or 12), f.y)
         ns.PaintText(lab, Ink("textMuted"))
         -- QM-116: a REAL field (face, insets, ground, border) -- not a bare
         -- EditBox, which drew no text, no caret and nothing to click.
         local box = Field(pop, f.w, 20, f.hint)
-        box:SetPoint("TOPLEFT", pop, "TOPLEFT", (f.x or 10), f.y - 13)
+        box:SetPoint("TOPLEFT", pop, "TOPLEFT", (f.x or 12), f.by)
         box:SetText("")
         -- QM-116: Enter submits from any field (a pasted link plus Enter is the
         -- natural gesture); Escape closes the POPUP, never the window.
@@ -945,8 +951,8 @@ function UI.BuildAdd(page)
     S.add.note = nil
 
     local add = CreateFrame("Button", nil, pop)
-    add:SetSize(80, 20)
-    add:SetPoint("BOTTOMRIGHT", pop, "BOTTOMRIGHT", -10, 8)
+    add:SetSize(84, 20)
+    add:SetPoint("BOTTOMRIGHT", pop, "BOTTOMRIGHT", -12, 12)
     add.label = FS(add, "GameFontNormalSmall", "meta", "ADD")
     add.label:SetPoint("CENTER", add, "CENTER", 0, 0)
     add.label:SetJustifyH("CENTER")
