@@ -3364,9 +3364,14 @@ function Main.BuildHeader()
     local MARK_FALLBACK_FACE = "Fonts\\MORPHEUS.TTF"
     local MARK_INK_PHYS = 16
     local inkPx = Main.PhysPx(MARK_INK_PHYS)
-    local markInk = markHost:CreateFontString("FacteurHeaderInk", "OVERLAY")
+    -- 0.28.5/0.29.1: a FontString created WITHOUT a template has no font, and on
+    -- this client SetText on a font-less string RAISES "Font not set" -- inside
+    -- Build, that aborted the whole window (the blank 0.29.0: white plate, no
+    -- tabs, no rows, no error in BugSack because the throw is a Lua error the
+    -- build never caught). The template is the belt; the pcall below is the
+    -- braces, because a cosmetic mark must never be able to abort a Build.
+    local markInk = markHost:CreateFontString("FacteurHeaderInk", "OVERLAY", "GameFontNormal")
     markInk:SetPoint("CENTER", mark, "CENTER", 0, 0)
-    markInk:SetText("F")
     -- "thick" comes from the 700 weight in the file; an OUTLINE flag on a 16 px
     -- glyph is mud. SetFont answers false when the face cannot be read -- only
     -- then fall back to the client's serif, upright: a near miss, not a sans.
@@ -3376,6 +3381,9 @@ function Main.BuildHeader()
         pcall(markInk.SetFont, markInk, MARK_FALLBACK_FACE, inkPx, "")
         markFont = "fallback"
     end
+    -- text LAST: it is the call that needs the font, so it comes after the font.
+    local inkOK = pcall(markInk.SetText, markInk, "F")
+    if not inkOK then markFont = "none" end
     -- What /fac debug prints about it: window coordinates (a screenshot's
     -- corner), recorded once at build -- /fac debug does not re-derive them.
     -- QM-075 adds the coverability facts (layer, sublevel, both frame levels,
