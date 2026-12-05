@@ -337,6 +337,11 @@ local function NewWidget(kind, name, parent)
         if key == "SetFocus" then
             return function(s) rawset(s, "__focus", true) end
         end
+        -- 2026-12-05: selection is a STATE too (the AUCTIONATOR copy box is selected so the player's Ctrl+C
+        -- takes it): record the text that was highlighted, so a suite can ask "is THIS text selected".
+        if key == "HighlightText" then
+            return function(s) rawset(s, "__highlighted", tostring(rawget(s, "__text") or "")) end
+        end
         if key == "ClearFocus" then
             return function(s) rawset(s, "__focus", false) end
         end

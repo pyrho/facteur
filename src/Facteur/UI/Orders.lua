@@ -734,6 +734,7 @@ function UI.BuildPage(parent, width, height, pageLevel)
     end
 
     UI.BuildAdd(page)
+    UI.BuildCopy(page)
     UI.Draw()
     return page
 end
@@ -766,6 +767,7 @@ UI.CoinOf = CoinOf
 function UI.AddOpen()
     if not S.add then return false end
     if S.add:IsShown() then return true end
+    if S.copy and S.copy:IsShown() then UI.CopyClose() end   -- both sit at the page's top right
     S.add:Show()
     -- QM-116: a hidden popup takes its children's shown flags with it, so the
     -- placeholders are re-synced on open -- an empty field must say what it
@@ -974,6 +976,86 @@ function UI.BuildAdd(page)
     return pop
 end
 
+-- ------------------------------------------------------------ the copy popup
+-- 2026-12-05: the client REFUSES an addon's CopyToClipboard (ADDON_ACTION_FORBIDDEN, BugGrabber), so the
+-- AUCTIONATOR button shows the batch string SELECTED in a box and the player presses Ctrl+C. Nothing here
+-- calls the clipboard. The box is a normal field (face, ground, border) built by Field().
+
+function UI.CopyClose()
+    if S.copy then S.copy:Hide() end
+    if S.copy and S.copy.box then S.copy.box:ClearFocus() end
+end
+
+--- Show `text` selected in the popup. Returns true, or false when the popup was never built.
+function UI.CopyOpen(text)
+    local pop = S.copy
+    if not pop or type(text) ~= "string" or text == "" then return false end
+    if S.add and S.add:IsShown() then UI.AddClose() end   -- both sit at the page's top right
+    S.copyText = text
+    pop.box:SetText(text)
+    pop:Show()
+    pop.box:SetFocus()
+    pop.box:HighlightText()
+    return true
+end
+
+function UI.BuildCopy(page)
+    local pop = CreateFrame("Frame", "FacteurOrderCopy", page)
+    pop:SetFrameStrata("DIALOG")                       -- a popover, like the + ORDER one (QM-120)
+    pop:SetFrameLevel((page.GetFrameLevel and page:GetFrameLevel() or 1) + 40)
+    pop:SetSize(400, 104)
+    pop:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -HEAD_TOP - 30)
+    pop:EnableMouse(true)
+    pop:Hide()
+    local ground = Solid(pop, "BACKGROUND", -4, C.panel or C.bg, 1)
+    ground:SetAllPoints(pop)
+    if type(ns.Skin) == "table" and type(ns.Skin.Border) == "function" then
+        ns.Skin.Border(pop, C.borderControl or C.border, 1)
+    end
+
+    local lab = FS(pop, "GameFontNormalSmall", "meta", "AUCTIONATOR LIST")
+    lab:SetPoint("TOPLEFT", pop, "TOPLEFT", 12, -12)
+    ns.PaintText(lab, Ink("textMuted"))
+
+    local box = Field(pop, 376, 20)
+    box:SetPoint("TOPLEFT", pop, "TOPLEFT", 12, -28)
+    box:SetMaxLetters(0)                               -- Field caps at 120; a long list must not be cut
+    -- the text is the point, never an input: anything typed puts the list back, selected
+    box:SetScript("OnTextChanged", function(self, userInput)
+        if userInput and S.copyText then
+            self:SetText(S.copyText)
+            self:HighlightText()
+        end
+    end)
+    box:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
+    box:SetScript("OnMouseUp", function(self) self:HighlightText() end)
+    box:SetScript("OnEnterPressed", function() UI.CopyClose() end)
+    box:SetScript("OnEscapePressed", function() UI.CopyClose() end)
+    pop.box = box
+
+    local hint = FS(pop, "GameFontNormalSmall", "meta",
+        "Press Ctrl+C, then paste it into Auctionator's list import.")
+    hint:SetPoint("TOPLEFT", pop, "TOPLEFT", 12, -56)
+    hint:SetWidth(376)
+    ns.PaintText(hint, Ink("textMuted"))
+    pop.hint = hint
+
+    local close = CreateFrame("Button", nil, pop)
+    close:SetSize(80, 20)
+    close:SetPoint("BOTTOMRIGHT", pop, "BOTTOMRIGHT", -12, 12)
+    close.label = FS(close, "GameFontNormalSmall", "meta", "CLOSE")
+    close.label:SetPoint("CENTER", close, "CENTER", 0, 0)
+    close.label:SetJustifyH("CENTER")
+    ns.PaintText(close.label, Ink("text"))
+    close.ground = Solid(close, "BACKGROUND", -3, C.panelAlt or C.panel, 1)
+    close.ground:SetAllPoints(close)
+    close:SetScript("OnClick", function() UI.CopyClose() end)
+    S.buttons.copyClose = close
+
+    S.copy = pop
+    return pop
+end
+
 -- ------------------------------------------------- QM-081: the shared list
 -- The button is the face of Logic/Auctionator.lua: what the list holds, the one
 -- honest sentence about names-vs-counts, and the manual copy path. The module
@@ -1014,7 +1096,7 @@ function UI.AuctionatorTip(owner)
     GameTooltip:AddLine("Facteur orders", 1, 1, 1)
     if installed then
         GameTooltip:AddLine(shop.TIP, 0.75, 0.75, 0.75, true)
-        GameTooltip:AddLine("Click: refresh the list and copy it to the clipboard",
+        GameTooltip:AddLine("Click: refresh the list and show it selected - press Ctrl+C to copy it",
             0.75, 0.75, 0.75, true)
     else
         GameTooltip:AddLine("Auctionator is not installed - nothing is written.",
@@ -1024,21 +1106,25 @@ function UI.AuctionatorTip(owner)
     return true
 end
 
---- The player's click: refresh the shared list, then hand the batch string to
---- the clipboard. Staging only -- nothing is bought and no list but ours moves.
+--- The player's click: refresh the shared list, then show the batch string
+--- SELECTED in a box for the player's own Ctrl+C. The clipboard call is the
+--- client's to refuse and it does (see UI.CopyOpen), so it is never made.
+--- Staging only -- nothing is bought and no list but ours moves.
 function UI.AuctionatorClick()
     local shop = ns.ShopList
     if type(shop) ~= "table" then return false, "module missing" end
     pcall(shop.Sync)
-    local ran, copied, payload = pcall(shop.Copy)
-    local ok = ran and copied == true and type(payload) == "string"
+    local ran, got, payload = pcall(shop.Export)
+    local ok = ran and got == true and type(payload) == "string" and UI.CopyOpen(payload)
     if ok then
-        ns.Print(("orders: copied the Auctionator list - %s"):format(payload))
-    else
+        ns.Print("orders: the Auctionator list is selected - press Ctrl+C, then paste it into Auctionator")
+    elseif ran and payload == "no open orders" then
         ns.Print("orders: nothing to copy - no open orders")
+    else
+        ns.Print(("orders: could not show the list - %s"):format(tostring(ran and payload or got)))
     end
     UI.SyncAuctionator()
-    return ok, payload
+    return ok and true or false, payload
 end
 
 -- --------------------------------------------------------------------- readers
@@ -1059,6 +1145,9 @@ function UI.Info()
         empty = S.empty and (S.empty:IsShown() and S.empty:GetText() or "") or nil,
         banner = S.banner and (S.banner:IsShown() and S.banner:GetText() or "") or nil,
         add = S.add and S.add:IsShown() or false,
+        -- 2026-12-05: the copy popup (the AUCTIONATOR click shows the list selected, for Ctrl+C)
+        copy = S.copy and S.copy:IsShown() or false,
+        copyText = S.copy and S.copy.box and S.copy.box:GetText() or nil,
         -- QM-081: the shared list's button, as drawn
         auc = S.buttons.auc and S.buttons.auc.label:GetText() or nil,
         aucEnabled = S.buttons.auc and S.buttons.auc:IsEnabled() or false,

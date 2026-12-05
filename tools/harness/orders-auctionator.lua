@@ -506,14 +506,54 @@ local function run(files)
             Joined(items) == Joined(Items(_G.AUCTIONATOR_SHOPPING_LISTS)),
             Joined(items))
 
-        -- the player path: the header button copies it
+        -- the player path: the header button SHOWS it selected (2026-12-05: the real client refused the
+        -- addon's CopyToClipboard -- ADDON_ACTION_FORBIDDEN -- so the player presses Ctrl+C)
         local btn = aucButton(ns)
         check("[6] the AUCTIONATOR button exists", type(btn) == "table")
         local okClick, errClick = pcall(btn.Click, btn)
-        check("[6] clicking it copies the batch string", okClick and clipped[#clipped] == text,
-            tostring(errClick) .. " :: " .. tostring(clipped[#clipped]))
-        check("[6] ...and says so in chat",
-            has(chat[#chat], text), chat[#chat])
+        local info = ns.OrdersUI.Info()
+        check("[6] clicking it opens the copy popup", okClick and info.copy == true,
+            tostring(errClick) .. " :: copy=" .. tostring(info.copy))
+        check("[6] ...holding exactly the batch string", info.copyText == text, tostring(info.copyText))
+        local focused, highlighted
+        walk(ns.OrdersUI.Frame(), function(w)
+            if rawget(w, "__kind") == "EditBox" and w:GetText() == text then
+                focused, highlighted = w:HasFocus(), rawget(w, "__highlighted")
+            end
+        end)
+        check("[6] ...focused, with THAT text selected (Ctrl+C takes it)",
+            focused == true and highlighted == text, tostring(focused) .. " :: " .. tostring(highlighted))
+        check("[6] ...and the restricted clipboard call is NEVER made", #clipped == 0, tostring(#clipped))
+        check("[6] ...and the chat line says it is selected for Ctrl+C, not that it copied",
+            has(chat[#chat], "Ctrl+C") and not has(chat[#chat], "copied"), chat[#chat])
+
+        -- a refusing client changes nothing: the call is not made, so there is nothing to refuse
+        override("CopyToClipboard", function() error("ADDON_ACTION_FORBIDDEN", 0) end)
+        local okAgain = pcall(btn.Click, btn)
+        check("[6] ...a clipboard that THROWS cannot break the click either", okAgain and ns.OrdersUI.Info().copy == true)
+
+        -- typing into the box puts the list back, selected: it is a text to take, not a field to edit
+        local boxW
+        walk(ns.OrdersUI.Frame(), function(w)
+            if rawget(w, "__kind") == "EditBox" and w:GetText() == text then boxW = w end
+        end)
+        if boxW then
+            boxW:SetText("garbage")
+            local cb = rawget(boxW, "__scripts").OnTextChanged
+            if cb then pcall(cb, boxW, true) end
+            check("[6] ...typing into it restores the list", boxW:GetText() == text, boxW:GetText())
+        else
+            check("[6] ...typing into it restores the list", false, "no copy box found")
+        end
+
+        -- closing it, and the + ORDER popup taking the corner, both clear the copy popup
+        ns.OrdersUI.CopyClose()
+        check("[6] ...CLOSE hides it", ns.OrdersUI.Info().copy == false)
+        pcall(btn.Click, btn)
+        ns.OrdersUI.AddOpen()
+        check("[6] ...opening + ORDER closes it (they share the corner)",
+            ns.OrdersUI.Info().copy == false and ns.OrdersUI.Info().add == true)
+        ns.OrdersUI.AddClose()
 
         -- /fac orders list prints the same string
         local slash = _G.SlashCmdList and _G.SlashCmdList["FACTEUR"]
@@ -528,6 +568,17 @@ local function run(files)
             check("[6] /fac orders list prints the same string",
                 printed ~= nil and has(printed, text), printed)
         end
+
+        -- nothing open (LAST in this block: it cancels the orders the checks above read): no popup,
+        -- and the honest sentence -- not "copied", not a clipboard excuse
+        for _, r in ipairs({ { "Nocturne", ARROW }, { "Nocturne", CLOTH } }) do
+            pcall(ns.Orders.Cancel, r[1], r[2])
+        end
+        local before = #chat
+        pcall(btn.Click, btn)
+        check("[6] ...with no open order there is no popup", ns.OrdersUI.Info().copy == false)
+        check("[6] ...and it says so",
+            #chat > before and has(chat[#chat], "no open orders"), tostring(chat[#chat]))
     end
 
     -- ==================== [7] acceptance 7: a name the client cannot answer

@@ -196,16 +196,17 @@ function A.String()
     return A.NAME .. "^" .. table.concat(names, "^")
 end
 
---- Hand the batch string to the clipboard. Called from a CLICK (the client
---- restricts CopyToClipboard to user input), so this file never calls it on its
---- own. Returns ok, text|why.
-function A.Copy()
+--- The batch string, for the player to copy BY HAND. Returns ok, text|why.
+--- This module never calls CopyToClipboard: it is HasRestrictions in the client's
+--- own API docs, and the real client REFUSED this addon's call (BugGrabber,
+--- ADDON_ACTION_FORBIDDEN 'UNKNOWN()', 2026-12-05). A refused call raises no Lua
+--- error, so the old A.Copy answered `true` for a clipboard it never touched and
+--- the click said "copied". The UI shows the text selected in a box instead and
+--- the player presses Ctrl+C (UI/Orders.lua, UI.CopyOpen).
+function A.Export()
     local text = A.String()
     if text == "" then return false, "no open orders" end
-    local fn = rawget(_G, "CopyToClipboard")
-    if type(fn) ~= "function" then return false, "no clipboard" end
-    local ok = pcall(fn, text)
-    return ok, ok and text or "clipboard refused"
+    return true, text
 end
 
 -- --------------------------------------------------------------- the sync
