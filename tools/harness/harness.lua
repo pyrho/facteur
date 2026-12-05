@@ -169,7 +169,20 @@ local function NewWidget(kind, name, parent)
                 return s:Hide()
             end
         end
-        if key == "SetText" then return function(s, t) s.__text = t end end
+        if key == "SetText" then
+            return function(s, t)
+                -- 0.28.5: mirror the client. A FontString with no font raises
+                -- here, which is the failure that blanked the whole 0.29.0 window
+                -- (a cosmetic header mark aborting Build) and that no stub check
+                -- could see because the stub used to invent a font.
+                if rawget(s, "__kind") == "FontString" and rawget(s, "__font") == nil then
+                    error("Font not set: SetText on a FontString with no font (" ..
+                        tostring(rawget(s, "__name") or (rawget(s, "__tmpl") and "tmpl?") or "unnamed") ..
+                        ")", 2)
+                end
+                s.__text = t
+            end
+        end
         if key == "GetText" then return function(s) return s.__text end end
         if key == "SetScript" then
             return function(s, ev, fn) s.__scripts[ev] = fn end
@@ -212,9 +225,14 @@ local function NewWidget(kind, name, parent)
         if key == "CreateFontString" then
             return function(s, n, layer, tmpl)
                 local fs = NewWidget("FontString", n, s)
-                local t = FONT_TEMPLATES[tmpl or "GameFontNormal"] or FONT_TEMPLATES.GameFontNormal
                 rawset(fs, "__tmpl", tmpl)
-                rawset(fs, "__font", { t[1], t[2], t[3] })
+                -- 0.28.5: a FontString created WITHOUT a template has no font on
+                -- this client, and SetText on it RAISES "Font not set". The stub
+                -- used to hand every string GameFontNormal, which is why 0.29.0's
+                -- header mark (CreateFontString(name,"OVERLAY") + SetText before
+                -- SetFont) aborted the whole window and 5614 checks passed.
+                rawset(fs, "__font", tmpl and FONT_TEMPLATES[tmpl] and
+                    { FONT_TEMPLATES[tmpl][1], FONT_TEMPLATES[tmpl][2], FONT_TEMPLATES[tmpl][3] } or nil)
                 return fs
             end
         end
