@@ -51,11 +51,11 @@ FILL = '    mailButton = Make("Fill mail", 210, function() Main.FillMail() end, 
 SRC = os.environ.get("QM_SRC", SRC)
 HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
-    ("i header-back-to-plain-A", MAIN,
-     "ns.PaintText(h.label, C.accent)",
-     "ns.PaintText(h.label, C.textSection)   -- MUTANT: the A variant",
-     "[2] the section header label IS the accent",
-     "the section header drops the accent and goes back to the .41 white"),
+    ("i header-back-to-accent-A", MAIN,
+     "ns.PaintText(h.label, C.textSection)",
+     "ns.PaintText(h.label, C.accent)   -- MUTANT: the A variant",
+     "[2] [header] the section header label is the white .41 textSection step",
+     "the section header wears the accent again (QM-115 retired that job)"),
     ("ii accent-on-row-label", MAIN,
      "ns.PaintText(row.label, C.text)",
      "ns.PaintText(row.label, C.accent)   -- MUTANT: accent bleeds into body text",
