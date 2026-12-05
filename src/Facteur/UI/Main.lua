@@ -3370,7 +3370,18 @@ function Main.BuildHeader()
     -- tabs, no rows, no error in BugSack because the throw is a Lua error the
     -- build never caught). The template is the belt; the pcall below is the
     -- braces, because a cosmetic mark must never be able to abort a Build.
-    local markInk = markHost:CreateFontString("FacteurHeaderInk", "OVERLAY", "GameFontNormal")
+    --
+    -- 0.29.1: the F also has to paint ABOVE the plate. The plate is OVERLAY sublevel
+    -- 7 (QM-075, pinned), and a FontString has sublevel 0 -- so the plate covered the
+    -- F and the badge was a blank accent-coloured square (the 0.29.0 screenshot: a
+    -- blue block, no letter, with the face loaded and the ink contrast-correct).
+    -- Frame level beats sublevel outright, so the ink lives in its own child frame one
+    -- level above the plate's host instead of fighting the plate for a sublevel.
+    local inkHost = CreateFrame("Frame", nil, markHost)
+    inkHost:SetAllPoints(markHost)
+    inkHost:SetFrameLevel(hostLevel + 1)
+    inkHost:EnableMouse(false)          -- same rule as the host: never eat a title-band drag
+    local markInk = inkHost:CreateFontString("FacteurHeaderInk", "OVERLAY", "GameFontNormal")
     markInk:SetPoint("CENTER", mark, "CENTER", 0, 0)
     -- "thick" comes from the 700 weight in the file; an OUTLINE flag on a 16 px
     -- glyph is mud. SetFont answers false when the face cannot be read -- only
