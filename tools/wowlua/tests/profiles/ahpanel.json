@@ -1,0 +1,17 @@
+{
+  "character": { "name": "Amelia", "class": "PALADIN", "race": "Human", "level": 20 },
+  "items": {
+    "2770": { "name": "Copper Ore", "classID": 7, "subclassID": 7, "quality": 1, "itemLevel": 1, "sellPrice": 1 },
+    "2318": { "name": "Light Leather", "classID": 7, "subclassID": 6, "quality": 1, "itemLevel": 1, "sellPrice": 2 }
+  },
+  "bags": {
+    "0": { "slots": 16, "items": { "1": { "id": 2770, "count": 1 }, "2": { "id": 2318, "count": 1 } } }
+  },
+  "savedVariables": {
+    "FacteurDB": {
+      "overrides": {
+        "2770": { "verdict": "auction", "to": null, "at": 1 }
+      }
+    }
+  }
+}

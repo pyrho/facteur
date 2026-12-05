@@ -86,6 +86,64 @@ local function ListW()
     return PANEL_W - 2 * EDGE - 2 * PAD
 end
 
+--- QM-120: a row's height is CONTENT (QM-095's Main.RowBox), read at DRAW time
+--- through ns.Main -- this file loads BEFORE UI/Main.lua in Facteur.toc, so
+--- ns.Main does not exist at file scope. A Main without RowBox (or none at
+--- all) keeps the old literal as the floor. Same five returns as Main.RowBox:
+--- height, labelBox, gap, hintBox, topPad.
+--- DEFINED HERE, ABOVE Build(): the scroll's OnMouseWheel closure calls
+--- RowBox, and a local named below its caller is a GLOBAL (nil) at that
+--- closure -- the lint pass caught exactly that (api/unknown, 2026-12-05).
+local function RowBox()
+    local Main = ns.Main
+    if type(Main) == "table" and type(Main.RowBox) == "function" then
+        local ok, h, label, gap, hint, topPad = pcall(Main.RowBox)
+        if ok and type(h) == "number" and h > 0 and type(label) == "number"
+            and type(gap) == "number" and type(hint) == "number"
+            and type(topPad) == "number" then
+            return h, label, gap, hint, topPad
+        end
+    end
+    -- The old literal, and a two-line block that fits inside it (body 8 px /
+    -- meta 7 px at uiScale 1: 13 + 1 + 11 with 2.5 of air on both sides).
+    return ROW_H, 13, 1, 11, 2.5
+end
+
+--- QM-120: a row's geometry, applied on EVERY call -- the pool outlives a
+--- uiScale change, and the height is content. The shape is Main.lua's QM-095
+--- layout: the two-line block hangs from the row's TOP (topPad), so nothing
+--- can drop below the row; icon, border and chip are centred on the NAME line
+--- (topPad + labelBox/2 below the row's top); the "-> toon" value rides the
+--- HINT line, right-aligned, instead of the row's bottom edge.
+local function LayoutRow(row)
+    local rowH, labelBox, lineGap, hintBox, topPad = RowBox()
+    row:SetSize(ListW(), rowH)
+    local nameY = rowH / 2 - topPad - labelBox / 2   -- name line centre, above the row's middle
+    row.iconBorder:ClearAllPoints()
+    row.iconBorder:SetPoint("LEFT", row, "LEFT", PAD - 2, nameY)
+    row.icon:ClearAllPoints()
+    row.icon:SetPoint("LEFT", row, "LEFT", PAD - 1, nameY)
+    row.chip:ClearAllPoints()
+    -- The chip keeps its TOPRIGHT -2 column; its box is centred on the name
+    -- line: its top sits half a chip ABOVE that centre.
+    row.chip:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2, CHIP_H / 2 - topPad - labelBox / 2)
+    row.label:ClearAllPoints()
+    -- 33 = the icon's column: LEFT 9 (PAD - 1) + 16 wide + 8 of air.
+    row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 33, -topPad)
+    row.label:SetPoint("RIGHT", row.chip, "LEFT", -6, 0)
+    row.value:ClearAllPoints()
+    -- The value's RIGHT point is its vertical MIDDLE: put it on the hint
+    -- line's centre. Measured from the row's TOP that centre is
+    -- topPad + labelBox + lineGap + hintBox/2 down; the RIGHT anchor point is
+    -- the row's MIDDLE (rowH/2 down), so the offset is the difference.
+    row.value:SetPoint("RIGHT", row, "RIGHT", -2,
+        rowH / 2 - (topPad + labelBox + lineGap + hintBox / 2))
+    row.hint:ClearAllPoints()
+    row.hint:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -lineGap)
+    row.hint:SetPoint("RIGHT", row.value, "LEFT", -6, 0)
+    return row
+end
+
 local frame, scroll, content, titleFS, subFS, hintFS, emptyFS
 local pool = {}                -- row buttons, reused
 local panelH = 240
@@ -270,7 +328,10 @@ local function Build()
     ns.PaintText(titleFS, C.text)
 
     subFS = FS(frame, "GameFontNormalSmall", "meta")
-    subFS:SetPoint("RIGHT", frame, "RIGHT", -PAD, -10)
+    -- QM-120: RIGHT anchors the frame's vertical MIDDLE, so the count sat in
+    -- the middle of the LIST (on the last row's chip). The header band is
+    -- 0..-HEAD_H; titleFS beside it hangs from TOPLEFT -10.
+    subFS:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, -10)
     subFS:SetWordWrap(false)
     subFS:SetNonSpaceWrap(false)
     ns.PaintText(subFS, C.textMuted)
@@ -282,7 +343,8 @@ local function Build()
     scroll:SetScript("OnMouseWheel", function(self, delta)
         local view = self:GetHeight() or 0
         local range = (self:GetVerticalScrollRange() or 0)
-        local at = (self:GetVerticalScroll() or 0) - (delta or 0) * (ROW_H + ROW_GAP) * 2
+        local rowH = RowBox()      -- QM-120: the step is the content height, read at scroll time
+        local at = (self:GetVerticalScroll() or 0) - (delta or 0) * (rowH + ROW_GAP) * 2
         if at < 0 then at = 0 end
         if range > 0 and at > range then at = range end
         if view <= 0 and range <= 0 then at = 0 end
@@ -339,7 +401,7 @@ local function RowAt(i)
     local row = pool[i]
     if row then return row end
     row = CreateFrame("Button", nil, content)
-    row:SetSize(ListW(), ROW_H)
+    -- sized and anchored by LayoutRow on every draw (QM-120)
     -- The client only delivers an OnClick for a button registered here, and only
     -- a registered drag button starts a drag: both lists are the feature.
     row:RegisterForClicks("RightButtonUp")
@@ -351,19 +413,16 @@ local function RowAt(i)
     hl:SetAllPoints(row)
 
     row.iconBorder = Solid(row, "BORDER", 0, { 1, 1, 1, 1 })
-    row.iconBorder:SetSize(18, 18)
-    row.iconBorder:SetPoint("LEFT", row, "LEFT", PAD - 2, 0)
+    row.iconBorder:SetSize(18, 18)                  -- anchored by LayoutRow (QM-120)
 
     row.icon = row:CreateTexture(nil, "ARTWORK")
-    row.icon:SetSize(16, 16)
-    row.icon:SetPoint("LEFT", row, "LEFT", PAD - 1, 0)
+    row.icon:SetSize(16, 16)                        -- anchored by LayoutRow (QM-120)
     row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 
     -- The chip walks the shipped chip order. It sits over the row, so it takes
     -- the right-click too: one gesture, one meaning across the whole row.
     local chip = CreateFrame("Button", nil, row)
-    chip:SetSize(CHIP_W, CHIP_H)
-    chip:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2, -3)
+    chip:SetSize(CHIP_W, CHIP_H)                    -- anchored by LayoutRow (QM-120)
     chip:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     chip.bg = Solid(chip, "BACKGROUND", -4, C.panel)
     chip.bg:SetAllPoints(chip)
@@ -392,24 +451,19 @@ local function RowAt(i)
     row.chip = chip
 
     row.label = FS(row, "GameFontNormalSmall", "body")
-    row.label:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 8, -4)
-    row.label:SetPoint("RIGHT", chip, "LEFT", -6, 0)
-    row.label:SetJustifyH("LEFT")
+    row.label:SetJustifyH("LEFT")                   -- anchored by LayoutRow (QM-120)
     row.label:SetWordWrap(false)
     row.label:SetNonSpaceWrap(false)
     ns.PaintText(row.label, C.text)
 
     row.value = FS(row, "GameFontNormalSmall", "meta")
-    row.value:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -2, 3)
-    row.value:SetJustifyH("RIGHT")
+    row.value:SetJustifyH("RIGHT")                  -- anchored by LayoutRow (QM-120)
     row.value:SetWordWrap(false)
     row.value:SetNonSpaceWrap(false)
     ns.PaintText(row.value, C.textDim)
 
     row.hint = FS(row, "GameFontNormalSmall", "meta")
-    row.hint:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -1)
-    row.hint:SetPoint("RIGHT", row.value, "LEFT", -6, 0)
-    row.hint:SetJustifyH("LEFT")
+    row.hint:SetJustifyH("LEFT")                    -- anchored by LayoutRow (QM-120)
     row.hint:SetWordWrap(false)
     row.hint:SetNonSpaceWrap(false)
     ns.PaintText(row.hint, C.textMuted)
@@ -559,10 +613,12 @@ function Panel.Draw()
     local n = #list
     state.rows = list
 
+    local rowH = RowBox()          -- QM-120: content-derived height, once per draw
     local shownCount = 0
     for i = 1, n do
         local d = list[i]
         local row = RowAt(i)
+        LayoutRow(row)             -- QM-120: geometry on every draw (the pool outlives a scale change)
         row:Show()
         -- The strict stub never re-shows a hidden parent's children; on the
         -- client Show() does this for us. Same for a pooled row coming back.
@@ -573,7 +629,7 @@ function Panel.Draw()
         row.value:Show()
         row.hint:Show()
         row:ClearAllPoints()
-        row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(i - 1) * (ROW_H + ROW_GAP))
+        row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(i - 1) * (rowH + ROW_GAP))
         row.__itemID = d.itemID
         row.__entry = d.entry
         row.__name = d.name
@@ -606,9 +662,9 @@ function Panel.Draw()
     -- PAD + blocks + PAD. LIST_MAX still caps the visible window.
     local blocks = 0
     if shownCount > 0 then
-        blocks = shownCount * ROW_H + (shownCount - 1) * ROW_GAP
+        blocks = shownCount * rowH + (shownCount - 1) * ROW_GAP
     end
-    local viewH = math.min(math.max(blocks, ROW_H), LIST_MAX)
+    local viewH = math.min(math.max(blocks, rowH), LIST_MAX)
     content:SetHeight(math.max(blocks + PAD, 1))
     panelH = HEAD_H + FOOT_H + 2 * EDGE + 2 * PAD + viewH
     frame:SetHeight(panelH)
@@ -809,7 +865,11 @@ boot:SetScript("OnEvent", function(_, event, itemID, success)
         return
     end
     if event == "UI_SCALE_CHANGED" then
-        if frame and frame:IsShown() then Panel.Place() end
+        -- QM-120: the pooled rows carry the OLD scale's geometry; re-lay them.
+        -- Skin's own UI_SCALE_CHANGED watcher has already refreshed the scale
+        -- and every sized string (Skin.lua loads first), so RowBox() reads the
+        -- new scale here. Draw() ends in Place(), so the placement follows too.
+        if frame and frame:IsShown() then Panel.Draw() end
         return
     end
     if event == "ITEM_DATA_LOAD_RESULT" and success == false then return end

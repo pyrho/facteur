@@ -1,0 +1,127 @@
+-- Facteur's AH helper panel, in the emulated WoW Forever client (real Blizzard UI,
+-- real click path). QM-120: the panel's rows take Main.RowBox's CONTENT height
+-- (the second line sits INSIDE its row), the chip rides the NAME line, the
+-- "-> toon" value rides the HINT line and the "N items" count sits in the
+-- header band -- the same shapes QM-095 gave the main window's rows.
+--
+-- The world (tests/profiles/ahpanel.json): Copper Ore with the player's own
+-- auction override ("You set this") and Light Leather, an unpriced trade good
+-- (the reagent rule routes it: "reagent -> AH (no price yet)"). No Crafters
+-- Journal data exists in the emulator, so nothing has a price -- exactly the
+-- two reason shapes the player's screenshot showed.
+--
+-- Blizzard's auction frame is a LAZY global the emulator never loads, so the
+-- panel opens PARKED at the screen edge (the same fallback the retry covers);
+-- that is fine here: this file is about the panel's own rows, not its place.
+--
+-- Rules (the layer's lessons): the tests of one file share ONE client -- the
+-- panel is opened by the first test and stays open; every test ends with
+-- expect(#mock.errors()).toBe(0); a screenshot golden is only blessed after
+-- someone LOOKED at it (BLESS=1 writes it, then vision-check the PNG).
+
+import test, expect, config from "wowlua:test"
+import * as mock from "wowlua:mock"
+
+config({ profile = "ahpanel" })
+
+local function panel()
+    return _G.FacteurAuctionPanel
+end
+
+local function content()
+    return _G.FacteurAuctionContent
+end
+
+-- The shown item rows of the list, top to bottom.
+local function rows()
+    local list = {}
+    local c = content()
+    if not c then return list end
+    for _, k in ipairs({ c:GetChildren() }) do
+        if k.IsShown and k:IsShown() and k.icon then list[#list + 1] = k end
+    end
+    table.sort(list, function(a, b) return a:GetTop() > b:GetTop() end)
+    return list
+end
+
+local function rowByText(needle)
+    for _, r in ipairs(rows()) do
+        if r.hint and r.hint.GetText and (r.hint:GetText() or ""):find(needle, 1, true) then
+            return r
+        end
+    end
+end
+
+local function countLabel()
+    for _, r in ipairs({ panel():GetRegions() }) do
+        if r.GetObjectType and r:GetObjectType() == "FontString" and r.GetText
+            and (r:GetText() or ""):match("%d+ items?") then
+            return r
+        end
+    end
+end
+
+@test("AUCTION_HOUSE_SHOW opens the panel with the two pile rows")
+local function opens()
+    mock.fireEvent("AUCTION_HOUSE_SHOW")
+    expect(panel()).toBeShown()
+    expect(#rows()).toBe(2)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("row 1 is the player's own override, row 2 the unpriced reagent")
+local function rowTexts()
+    local mine = rowByText("You set this")
+    local reagent = rowByText("reagent -> AH (no price yet)")
+    expect(mine).never.toBe(nil)
+    expect(reagent).never.toBe(nil)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("the count sits in the header band, clear of the rows")
+local function countInHeader()
+    local sub = countLabel()
+    expect(sub).never.toBe(nil)
+    local top = panel():GetTop()
+    -- The header band is the panel's top 30 units; the label hangs -10 from it.
+    expect(sub:GetTop()).toBeLessThan(top + 0.01)
+    expect(sub:GetBottom()).toBeGreaterThan(top - 30.01)
+    for _, r in ipairs(rows()) do
+        -- No row's span reaches the header band.
+        expect(r:GetTop()).toBeLessThan(top - 30.01)
+    end
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("each row holds its two lines: hint inside, chip on the name line, value on the hint line")
+local function rowGeometry()
+    for i, r in ipairs(rows()) do
+        local label, hint, chip, value = r.label, r.hint, r.chip, r.value
+        expect(label).never.toBe(nil)
+        -- (b) the block hangs from the row's TOP: the hint's bottom stays
+        -- inside the row (the QM-095 report was the second line BELOW it).
+        expect(hint:GetBottom() >= r:GetBottom() - 0.01).toBe(true)
+        expect(label:GetTop() <= r:GetTop() + 0.01).toBe(true)
+        -- (c) the chip is centred on the NAME line (the label's mid), and both
+        -- sit inside the row.
+        local labelMid = (label:GetTop() + label:GetBottom()) / 2
+        local chipMid = (chip:GetTop() + chip:GetBottom()) / 2
+        expect(math.abs(chipMid - labelMid) < 0.05).toBe(true)
+        -- (d) the value shares the HINT line.
+        local hintMid = (hint:GetTop() + hint:GetBottom()) / 2
+        local valueMid = (value:GetTop() + value:GetBottom()) / 2
+        expect(math.abs(valueMid - hintMid) < 0.05).toBe(true)
+        -- (a) the row is at least its content: label + gap + hint of text.
+        expect(r:GetHeight() >= (label:GetTop() - label:GetBottom())
+            + (hint:GetTop() - hint:GetBottom()) + 1).toBe(true)
+        expect(i <= 2).toBe(true)   -- keeps the loop honest if a stray row appears
+    end
+    expect(#rows()).toBe(2)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("the rows are drawn right (golden)")
+local function golden()
+    expect(panel()).toMatchScreenshot("ahpanel two rows")
+    expect(#mock.errors()).toBe(0)
+end
