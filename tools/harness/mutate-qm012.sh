@@ -5,7 +5,7 @@
 set -u
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
 SRC="C:/Users/black/wow-addons/quartermaster/src/Facteur"
-HARN="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck"
+HARN="C:/Users/black/wow-addons/quartermaster/tools/harness"
 MUT="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm-mut"
 TAG="${1:-qm012}"
 

@@ -20,7 +20,8 @@ run from the repo. Nothing here touches the game install.
     outer/inner=3, shadow=1/2, globals=0, method=0) and fails if the counter cannot reproduce them.
   - `lua51compile.py`: compiles files with a REAL Lua 5.1 (`lupa`'s bundled lua51, `loadstring` only, nothing
     runs). On the 12:21 `Main.lua` it prints the client's own message, same line numbers. Needs
-    `python3 -m pip install --target <scratch>/lupa51 lupa`; `runall.sh` uses it when that folder exists.
+    `python3 -m pip install --target C:/Users/black/.local/facteur-tooling/lupa51 lupa` (durable: never under
+    cache/scratch, which Hermes prunes after 24 h); `runall.sh` uses it when that folder exists.
   - Rule: any file that fails either check is not deployable, whatever the suites say. `mutate-*.sh` count
     SYNTAX / LOAD FAILED as caught, so run `check.js` first.
 

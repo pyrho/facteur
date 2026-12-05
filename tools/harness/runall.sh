@@ -4,7 +4,12 @@
 # Runs from tools/harness (the repo copy); node_modules comes from scratch/luacheck.
 # Prints every suite's PASS / FAIL counts. run.js exits 0 even with FAIL lines, so COUNT them.
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
-export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
+# node_modules: same resolution as countall.sh. The scratch/luacheck path this used to hard-code is gone, and
+# with it every node suite printed PASS=0 FAIL=0 -- which the checks below used to read as green.
+NM="C:/Users/black/.local/facteur-tooling/node_modules"
+[ -d "$NM/fengari" ] || NM="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
+[ -d "$NM/fengari" ] || { echo "== runall: FAILED (no node_modules with fengari: tried facteur-tooling and scratch/luacheck) =="; exit 2; }
+export NODE_PATH="$NM"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="${1:-C:/Users/black/wow-addons/quartermaster/src/Facteur}"
 cd "$HERE" || exit 2
@@ -23,11 +28,14 @@ for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm
   f=$(printf '%s\n' "$out" | grep -c '^FAIL')
   echo "== $s.lua :: PASS=$p FAIL=$f =="
   [ "$f" = 0 ] || bad=1
+  # house rule 1: PASS=0 FAIL=0 means the suite did not run (bad path, no node_modules, LOAD error) -- not green
+  [ "$p" -gt 0 ] || { echo "   ^ NOT RUN: $s.lua executed zero checks"; bad=1; }
 done
 out="$(node run.js "$REPO" harness.lua 2>&1)"
 hp=$(printf '%s\n' "$out" | grep -c '^PASS'); hf=$(printf '%s\n' "$out" | grep -c '^FAIL')
 echo "== harness.lua :: PASS=$hp FAIL=$hf =="
 [ "$hf" = 0 ] || bad=1
+[ "$hp" -gt 0 ] || { echo "   ^ NOT RUN: harness.lua executed zero checks"; bad=1; }
 
 # QM-068: the deploy script's own gate. deploy.sh must make the install a MIRROR
 # of the tree -- every file the release dropped is backed up and then pruned --
@@ -58,6 +66,33 @@ mut="$(bash "$HERE/mutations.sh" 2>&1)"; mrc=$?
 printf '%s\n' "$mut" | grep -E '^(FAIL|ok |skip |mutations:|note:)' | head -40
 echo "== mutations.sh :: scripts=$(printf '%s\n' "$mut" | grep -c '^ok ') invalid=$(printf '%s\n' "$mut" | sed -n 's/.*invalid=\([0-9]*\).*/\1/p' | tail -1) exit=$mrc =="
 [ "$mrc" = 0 ] || bad=1
+
+# 2026-12-05: the Forever author checklist (wowforeverguides.com developer guide) as greps. Only rules
+# the hated-wow API index also backs can FAIL; the rest WARN. Proven both ways in foreverrules.sh's header.
+echo "== foreverrules.sh (toc 16001, no 5.2 tokens, no dropped globals, no combat log, no tainting calls) =="
+fr="$(bash "$HERE/foreverrules.sh" "$REPO" 2>&1)"; frc=$?
+printf '%s
+' "$fr" | grep -E '^(FAIL|WARN)' | head -10
+echo "== foreverrules.sh :: pass=$(printf '%s
+' "$fr" | grep -c '^PASS') fail=$(printf '%s
+' "$fr" | grep -c '^FAIL') exit=$frc =="
+[ "$frc" = 0 ] || bad=1
+
+# 2026-12-05: the emulated WoW Forever client (wowlua, real Blizzard UI). The stub suites above cannot see
+# a window that threw inside Build (0.29.0: blank white plate, 5626 green checks) or a badge whose F is painted
+# UNDER its plate. This gate builds the window, clicks every tab through the hit-test and compares screenshot
+# goldens. Needs the game install; set FACTEUR_SKIP_WOWLUA=1 only on a machine without one (printed, never silent).
+if [ "${FACTEUR_SKIP_WOWLUA:-0}" = "1" ]; then
+    echo "== wowlua :: SKIPPED (FACTEUR_SKIP_WOWLUA=1) -- the emulated-client gate did NOT run =="
+else
+    echo "== wowlua (emulated client: complete window, tabs by real click, screenshot goldens) =="
+    wl="$(bash "$HERE/../wowlua/run.sh" "$REPO" 2>&1)"; wrc=$?
+    printf '%s
+' "$wl" | grep -E '✗|^  diff:|FAIL wowlua' | head -10
+    printf '%s
+' "$wl" | grep -E '^== wowlua ::'
+    [ "$wrc" = 0 ] || bad=1
+fi
 
 if [ "$bad" != 0 ]; then
     echo "== runall: FAILED (a gate above is red) =="

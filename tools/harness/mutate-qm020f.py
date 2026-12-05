@@ -26,7 +26,7 @@ AFTER = REPO + "/tools/harness"
 SCR = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch"
 OUT = os.path.join(os.environ.get("QM_MUT", SCR + "/qm-mut"), "qm020f")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
-env = dict(os.environ, NODE_PATH=SCR + "/luacheck/node_modules")
+env = dict(os.environ, NODE_PATH="C:/Users/black/.local/facteur-tooling/node_modules")
 
 # (tag, what, file, old, new, [suites])
 # RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062

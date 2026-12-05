@@ -3,7 +3,7 @@
 # If autocomplete goes back to 111/0, the only failures on the tree are that
 # card's, not this one's.
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
-export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
+export NODE_PATH="C:/Users/black/.local/facteur-tooling/node_modules"
 S=/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm013-proof3
 mkdir -p "$S"
 cp -r /c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm013-proof2/Facteur "$S/Facteur"

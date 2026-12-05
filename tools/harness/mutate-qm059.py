@@ -40,7 +40,7 @@ HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
 HERMES_TOOLS = r"C:\Users\black\AppData\Local\hermes\tools"
-MODULES = os.path.join(SCRATCH, "luacheck", "node_modules")
+MODULES = "C:/Users/black/.local/facteur-tooling/node_modules"
 MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 
 

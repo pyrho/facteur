@@ -27,7 +27,7 @@ SRC = sys.argv[1] if len(sys.argv) > 1 else \
 OUTROOT = sys.argv[2] if len(sys.argv) > 2 else \
     "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm-mut/qm028"
 NODEDIR = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64"
-NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
+NODE_PATH = "C:/Users/black/.local/facteur-tooling/node_modules"
 
 # (tag, file, search, replace, the check name that MUST fail)
 # RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062

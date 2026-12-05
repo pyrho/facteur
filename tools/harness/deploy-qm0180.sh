@@ -5,7 +5,7 @@
 # proves the result with diff + the real evidence run against the INSTALL dir.
 set -u
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
-export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
+export NODE_PATH="C:/Users/black/.local/facteur-tooling/node_modules"
 SRC="C:/Users/black/wow-addons/quartermaster/src/Facteur"
 DST="C:/Program Files (x86)/Battle.net/World of Warcraft/_forever_/Interface/AddOns/Facteur"
 BAK="bak-0180"

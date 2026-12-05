@@ -5,7 +5,7 @@
 # CAUGHT only counts a real "FAIL <check name>" line: a SYNTAX / LOAD FAILED / RUN error is
 # printed as BROKEN and is NOT a catch, and a 0 PASS / 0 FAIL run is SUITE-DID-NOT-RUN.
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
-export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
+export NODE_PATH="C:/Users/black/.local/facteur-tooling/node_modules"
 SRC=/c/Users/black/wow-addons/quartermaster/src/Facteur
 HARN=/c/Users/black/wow-addons/quartermaster/tools/harness
 MUT=/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm-mut

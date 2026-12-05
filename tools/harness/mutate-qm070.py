@@ -54,7 +54,7 @@ HARNESS = REPO + "/tools/harness"
 SRC = REPO + "/src/Facteur"
 MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
-NODE_PATH = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
+NODE_PATH = "C:/Users/black/.local/facteur-tooling/node_modules"
 
 M = "UI/Main.lua"
 

@@ -1,0 +1,156 @@
+-- Facteur window, in the emulated WoW Forever client (real Blizzard UI, real click path).
+--
+-- What this layer exists for: the class of failure the strict-stub suites CANNOT see.
+-- 0.29.0 shipped a window that was a white plate and nothing else: a FontString with no
+-- font threw "Font not set" INSIDE Main:Build, so no tab, no title, no row ever existed,
+-- BugSack stayed empty, and 5626 stub checks were green. Every test here is a way of
+-- asking "did the window actually get built and drawn", never "did a function return".
+--
+-- Rules for adding to this file (they are the lessons, not style):
+--  * every test starts from a CLOSED window (the file shares one client; /facteur TOGGLES)
+--  * every test ends with `expect(#mock.errors()).toBe(0)` -- a throw is the failure
+--  * a screenshot golden is only blessed after a human (or a vision pass) has LOOKED at it
+import test, beforeEach, expect, config from "wowlua:test"
+import * as mock from "wowlua:mock"
+
+config({ profile = "his" })
+
+-- The unnamed tab buttons carry their text on `.label`; find one by its text.
+local function findButton(root, text, depth)
+    depth = depth or 0
+    for _, c in ipairs({ root:GetChildren() }) do
+        if c:GetObjectType() == "Button" and c.label and c.label.GetText and c.label:GetText() == text then
+            return c
+        end
+        if depth < 4 then
+            local r = findButton(c, text, depth + 1)
+            if r then return r end
+        end
+    end
+end
+
+local function countShownFontStrings(root, depth)
+    depth = depth or 0
+    local n = 0
+    for _, r in ipairs({ root:GetRegions() }) do
+        if r:GetObjectType() == "FontString" and r:IsShown() and r:GetText() and r:GetText() ~= "" then n = n + 1 end
+    end
+    if depth < 4 then
+        for _, c in ipairs({ root:GetChildren() }) do
+            if c:IsShown() then n = n + countShownFontStrings(c, depth + 1) end
+        end
+    end
+    return n
+end
+
+@beforeEach
+local function closed()
+    local f = _G["FacteurFrame"]
+    if f and f:IsShown() then f:Hide() end
+end
+
+@test("the addon loads with no Lua error")
+local function loads()
+    expect(#mock.errors()).toBe(0)
+    expect(_G["Facteur"]).toBeTruthy()
+end
+
+@test("/facteur builds a COMPLETE window, not a white plate")
+local function complete()
+    mock.slash("/facteur")
+    expect(#mock.errors()).toBe(0)                      -- the 0.29.0 break: a throw inside Build
+    expect(FacteurFrame).toBeShown()
+    -- a half-built window has a frame and nothing in it
+    expect(findButton(FacteurFrame, "ITEMS")).toBeVisible()
+    expect(findButton(FacteurFrame, "SETTINGS")).toBeVisible()
+    expect(findButton(FacteurFrame, "GOLD")).toBeVisible()
+    expect(_G["FacteurTitle"]).toBeShown()
+    expect(countShownFontStrings(FacteurFrame) >= 8).toBe(true)
+end
+
+@test("the header mark has a face and a tinted plate (the exact 0.29.0 failure)")
+local function headerMark()
+    mock.slash("/facteur")
+    local ink = _G["FacteurHeaderInk"]
+    local plate = _G["FacteurHeaderMark"]
+    expect(ink).toBeTruthy()
+    expect(plate).toBeTruthy()
+    expect(ink:GetFont()).toBeTruthy()                  -- font nil = no face ever applied
+    expect(ink:GetText()).toBe("F")
+    local r, g, b, a = plate:GetVertexColor()
+    -- 1,1,1,1 = the plate was created and never repainted: the abort happened between
+    local untouched = (r == 1 and g == 1 and b == 1 and a == 1)
+    expect(untouched).toBe(false)
+    expect(#mock.errors()).toBe(0)
+end
+
+local KEY = { ITEMS = "items", SETTINGS = "settings", GOLD = "gold" }
+
+-- Which of two regions paints on top? The client's rule: a region of a frame at a HIGHER level
+-- paints over every region of a lower-level frame (same strata); in the same frame the draw
+-- layer decides, then the sublevel. Returns true when `a` paints over `b`.
+local LAYER = { BACKGROUND = 1, BORDER = 2, ARTWORK = 3, OVERLAY = 4, HIGHLIGHT = 5 }
+local function paintsOver(a, b)
+    local pa, pb = a:GetParent(), b:GetParent()
+    local la, lb = pa:GetFrameLevel(), pb:GetFrameLevel()
+    if la ~= lb then return la > lb end
+    local layerA, subA = a:GetDrawLayer()
+    local layerB, subB = b:GetDrawLayer()
+    if layerA ~= layerB then return LAYER[layerA] > LAYER[layerB] end
+    return subA > subB          -- a tie is NOT "above": it is undefined order, so it must not count
+end
+
+@test("the F paints OVER the plate, not under it (0.29.0 drew a blank blue square)")
+local function inkOverPlate()
+    mock.slash("/facteur")
+    local ink, plate = _G["FacteurHeaderInk"], _G["FacteurHeaderMark"]
+    expect(paintsOver(ink, plate)).toBe(true)
+    -- the ink must also CONTRAST with the plate: black-on-black is the same blank square
+    local tr, tg, tb = ink:GetTextColor()
+    local pr, pg, pb = plate:GetVertexColor()
+    local function lum(r, g, b) return 0.2126 * r + 0.7152 * g + 0.0722 * b end
+    local hi, lo = math.max(lum(tr, tg, tb), lum(pr, pg, pb)), math.min(lum(tr, tg, tb), lum(pr, pg, pb))
+    expect((hi + 0.05) / (lo + 0.05) >= 4.5).toBe(true)  -- WCAG AA for text
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("each tab is reachable by a real, hit-tested click")
+local function tabs()
+    mock.slash("/facteur")
+    expect(Facteur.Tabs.Current()).toBe("items")        -- a fresh open lands on ITEMS
+    for _, label in ipairs({ "GOLD", "SETTINGS", "ITEMS" }) do
+        local b = findButton(FacteurFrame, label)
+        expect(b).toBeVisible()
+        mock.click(b)                                   -- the mouse moves onto it first
+        expect(Facteur.Tabs.Current()).toBe(KEY[label]) -- and the page really switched
+        expect(#mock.errors()).toBe(0)
+    end
+end
+
+@test("a click eaten by an overlay is seen (frame occlusion, which the stub suites cannot model)")
+local function occlusion()
+    mock.slash("/facteur")
+    local gold = findButton(FacteurFrame, "GOLD")
+    -- a mouse-enabled frame in a higher strata sitting on the tab: the click must land on IT
+    local shade = CreateFrame("Frame", "FacteurTestShade", UIParent)
+    shade:SetFrameStrata("TOOLTIP")
+    shade:SetAllPoints(gold)
+    shade:EnableMouse(true)
+    mock.click(gold)
+    expect(Facteur.Tabs.Current()).toBe("items")        -- eaten: nothing switched
+    shade:Hide()
+    mock.click(gold)
+    expect(Facteur.Tabs.Current()).toBe("gold")         -- and it works again once the shade is gone
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("screenshots: ITEMS, GOLD and SETTINGS at 2560x1440 / UI scale 0.65")
+local function shots()
+    mock.slash("/facteur")
+    expect(FacteurFrame).toMatchScreenshot("items")
+    mock.click(findButton(FacteurFrame, "GOLD"))
+    expect(FacteurFrame).toMatchScreenshot("gold")
+    mock.click(findButton(FacteurFrame, "SETTINGS"))
+    expect(FacteurFrame).toMatchScreenshot("settings")
+    expect(#mock.errors()).toBe(0)
+end

@@ -2,7 +2,7 @@
 # QM-009 mutation run: break one line of UI/Main.lua (or Logic/Debug.lua) in a copy, expect the ux2 suite to FAIL.
 # Usage: mutate-ux2.sh <tag>   (copies land in scratch/qm-mut/<tag>-N; the repo is never touched)
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
-export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
+export NODE_PATH="C:/Users/black/.local/facteur-tooling/node_modules"
 SRC=/c/Users/black/wow-addons/quartermaster/src/Facteur
 HARN=/c/Users/black/wow-addons/quartermaster/tools/harness
 MUT=/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm-mut

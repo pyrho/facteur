@@ -33,6 +33,20 @@ bash tools/harness/toccheck.sh          # toc <-> tree agree, both directions
 node tools/mcp-lint.js                  # WoW API lint -> notes/lint-forever.txt (~15 s)
 ```
 
+```bash
+bash tools/harness/foreverrules.sh      # Forever author checklist as greps (~1 s); exit 1 on a FAIL
+```
+
+`foreverrules.sh` (2026-12-05) is the static half of the wowforeverguides.com developer-guide
+checklist: toc is 16001 · no `goto`/`//`/`_ENV`/`require`/`io`/`os` · no bare `GetItemInfo`/`GetSpellInfo`/
+talent globals · no `COMBAT_LOG_EVENT_UNFILTERED` · no `ChatFrame_OpenChat`/`ChatEdit_ActivateChat`/
+`SetSuperTrackedUserWaypoint`/`loadstring_untainted`. It WARNs (never fails) on `WOW_PROJECT_ID`
+branches, unit reads with no `issecretvalue`, a SavedVariable not tied to `ADDON_LOADED`. Proven both
+ways: clean on `src`, on the install, and FAIL on a copy with one injected violation per rule. The
+guide's claims are community/press reports, so only rules the hated-wow API index also backs may FAIL.
+It scans live files only (the install carries `backups/` and `.bak-*` twins the toc never loads).
+Not yet wired into `runall.sh`: add it there when you want it to gate a release.
+
 After a deploy, run the first two **against the install**, not the repo:
 
 ```bash
@@ -48,9 +62,11 @@ Environment (only needed when you call node/`compile51.sh` directly — `runall.
 
 ```bash
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
-export NODE_PATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
-# lua51compile.py needs lupa:  python -m pip install --target <scratch>/lupa51 lupa
-#                              export PYTHONPATH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/lupa51"
+export NODE_PATH="C:/Users/black/.local/facteur-tooling/node_modules"
+# lua51compile.py needs lupa:  export PYTHONPATH="C:/Users/black/.local/facteur-tooling/lupa51"
+#   NEVER point tooling at cache/scratch: Hermes prunes scratch entries idle for 24 h. On 2026-12-05 that deleted
+#   scratch/luacheck/node_modules and 254 mutants went INVALID at once ("the suite did not run", not "survived").
+#   `bash tools/harness/ensure-tooling.sh` restores the durable folder (copies from scratch or installs).
 ```
 
 Native node/python want Windows paths (`C:/...`), not `/c/...`. Paths with spaces go to

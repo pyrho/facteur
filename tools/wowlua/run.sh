@@ -1,0 +1,48 @@
+#!/bin/bash
+# run.sh -- the emulated-client UI layer: build a throwaway wowlua package from a Facteur
+# tree and run tools/wowlua/tests against it.
+#
+#   bash tools/wowlua/run.sh [SRC_DIR]          # default src/Facteur (pass the INSTALL dir to test what he runs)
+#   BLESS=1 bash tools/wowlua/run.sh [SRC_DIR]  # rewrite the screenshot goldens, copy them back into the repo
+#
+# Prints PASS / FAIL counts and exits 1 unless: >= 1 test ran, 0 failed, and the run did not
+# stop on a compile error. (House rule 1: count lines, never trust an exit code -- a run
+# that executed ZERO tests must not read as green.)
+#
+# Needs the game install: wowlua draws with its real textures/fonts and loads Blizzard's UI
+# from it. Nothing under the install is written.
+set -u
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+SRC="${1:-$REPO/src/Facteur}"
+export WOWLUA_WOW_PATH="${WOWLUA_WOW_PATH:-C:/Program Files (x86)/Battle.net/World of Warcraft}"
+WOWLUA="$(bash "$HERE/ensure-wowlua.sh")" || { echo "FAIL wowlua: could not install the pinned binary"; exit 2; }
+
+STAGE="$(bash "$HERE/stage.sh" "$SRC" "${STAGE_DIR:-$REPO/scratch/wowlua-stage}")" || { echo "FAIL wowlua: staging failed"; exit 2; }
+cd "$STAGE" || exit 2
+
+ARGS=(test --flavor camelot --color never)
+[ "${BLESS:-0}" = "1" ] && ARGS+=(-u)
+OUT="$(mktemp "${TMPDIR:-/tmp}/wowlua-run.XXXXXX")"
+"$WOWLUA" "${ARGS[@]}" > "$OUT" 2>&1
+rc=$?
+
+# one line per test: the emulator prints a check mark / cross under each file
+passed=$(grep -c -E '^[[:space:]]+✓' "$OUT")
+failed=$(grep -c -E '^[[:space:]]+✗' "$OUT")
+compile=$(grep -c -E 'it does not compile|^error\[E0' "$OUT")
+grep -E '^[[:space:]]+(✓|✗)|^ (PASS|FAIL) |^[[:space:]]+(wowlua/|at tests/|expected |mock\.|attempt to)' "$OUT" | sed 's/^/  /' | head -80
+echo "== wowlua :: PASS=$passed FAIL=$failed compile_errors=$compile exit=$rc =="
+
+if [ "${BLESS:-0}" = "1" ] && [ "$failed" = 0 ]; then
+  for d in __screenshots__ __snapshots__; do
+    [ -d "$STAGE/tests/$d" ] && { rm -rf "$HERE/tests/$d"; cp -r "$STAGE/tests/$d" "$HERE/tests/$d"; }
+  done
+  echo "blessed: goldens copied to tools/wowlua/tests/ (LOOK at them before you commit)"
+fi
+# failures leave actual/diff PNGs beside the golden: surface where
+find "$STAGE/tests" -name '*.diff.png' 2>/dev/null | sed 's/^/  diff: /' | head -5
+
+rm -f "$OUT"
+if [ "$failed" != 0 ] || [ "$compile" != 0 ] || [ "$passed" = 0 ]; then exit 1; fi
+exit 0
