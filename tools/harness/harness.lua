@@ -50,6 +50,11 @@ M("SetPoint", "SetAllPoints", "ClearAllPoints", "SetSize", "SetWidth", "SetHeigh
     -- `local fontFile, fontHeight, fontFlags = currentChatFrame:GetFont()`);
     -- the stub records the face so a re-font can be observed.
     "SetMultiLine", "SetFontObject", "SetRotation", "GetWidth", "SetFont", "GetFont",
+    -- QM-121: geometry is readable now (the +ORDER popover was drawn UNDER the
+    -- table for a release; no suite could see it). GetPoint answers the anchor
+    -- SetPoint recorded, GetFrameStrata/MSetFrameStrata let a popover be proven
+    -- to sit above its page.
+    "GetPoint", "GetFrameStrata", "GetFrameLevel",
     -- QM-116: EditBox:Insert(text) is SimpleEditBoxAPI on 16001 (wow_api_search
     -- flavor forever) -- the client's own typing entry point, so the suite can
     -- drive click -> type -> Enter instead of calling SetText.
@@ -172,6 +177,30 @@ local function NewWidget(kind, name, parent)
         if key == "GetScript" then return function(s, ev) return s.__scripts[ev] end end
         if key == "GetFrameLevel" then return function(s) return rawget(s, "__frameLevel") or 1 end end
         if key == "SetFrameLevel" then return function(s, l) rawset(s, "__frameLevel", l) end end
+        -- QM-121: GEOMETRY. SetPoint used to be a no-op here, so no suite could
+        -- see two widgets on top of each other -- the +ORDER popover drew UNDER
+        -- the table for a whole release and 5614 checks said "fine".
+        -- NOTE: sizes and GetWidth/GetHeight are the QM-042 handlers further down
+        -- (a FontString answers its measured ink); do not shadow them here.
+        if key == "SetPoint" then
+            return function(s, pt, rel, rpt, x, y)
+                local list = rawget(s, "__points")
+                if not list then list = {}; rawset(s, "__points", list) end
+                list[#list + 1] = { pt = pt, rel = rel, rpt = rpt,
+                                    x = tonumber(x) or 0, y = tonumber(y) or 0 }
+            end
+        end
+        if key == "GetPoint" then
+            return function(s, i)
+                local list = rawget(s, "__points")
+                local p = list and list[i or 1]
+                if not p then return nil end
+                return p.pt, p.rel, p.rpt, p.x, p.y
+            end
+        end
+        -- QM-121: the strata too, so a popover can be asserted to sit over its page.
+        if key == "SetFrameStrata" then return function(s, v) rawset(s, "__strata", v) end end
+        if key == "GetFrameStrata" then return function(s) return rawget(s, "__strata") end end
         if key == "SetRotation" then return function(s, r) rawset(s, "__rot", tonumber(r) or 0) end end
         if key == "Click" then
             return function(s, ...)

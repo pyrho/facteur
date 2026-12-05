@@ -1002,6 +1002,139 @@ local function run(files)
             r and tostring(r.maxUnit))
         check("[16] ...and the popup closed", ns.OrdersUI.Info().add == false)
 
+        -- [17] QM-121: LAYOUT IS MEASURABLE NOW. The frame stub records SetPoint,
+        -- SetSize, SetFrameLevel and SetFrameStrata, so a popover can be measured
+        -- instead of eyeballed. The 0.29.0 bug was invisible to 5614 checks: the
+        -- popup had no level of its own (the table drew straight through it) and
+        -- its four rows were crammed into 176 units (QTY/CAP collided).
+        local function first(w)
+            local pts = rawget(w, "__pts")            -- this suite's own SetPoint
+            local p = pts and pts[1]
+            if p then
+                return { pt = p[1], rel = p[2], rpt = p[3],
+                         x = tonumber(p[4]) or 0, y = tonumber(p[5]) or 0 }
+            end
+            local sp = (rawget(w, "__points") or {})[1]   -- the stub's own record
+            return sp
+        end
+        local function wh(w)
+            local s = rawget(w, "__size")             -- { w, h } from this suite
+            if s then return tonumber(s[1]), tonumber(s[2]) end
+            return rawget(w, "__w"), rawget(w, "__h")
+        end
+        local function tlRect(w)
+            local p = first(w)
+            local W, H = wh(w)
+            if not p or not W or not H then return nil end
+            if p.pt ~= "TOPLEFT" or p.rpt ~= "TOPLEFT" then return nil end
+            return { l = p.x, t = -p.y, r = p.x + W, b = -p.y + H }
+        end
+        local popW, popH = wh(pop)
+        check("[17] the popover states its own size (400x214)", popW == 400 and popH == 214,
+            tostring(popW) .. "x" .. tostring(popH))
+        check("[17] ...and sits on DIALOG, not the page's own strata",
+            pop:GetFrameStrata() == "DIALOG", tostring(pop:GetFrameStrata()))
+        check("[17] ...at a level ABOVE its page (the table must not draw through it)",
+            (pop:GetFrameLevel() or 0) > (page:GetFrameLevel() or 0),
+            tostring(pop:GetFrameLevel()) .. " vs page " .. tostring(page:GetFrameLevel()))
+
+        local keys = { "toon", "item", "qty", "cap" }
+        local rects, missing = {}, {}
+        for _, key in ipairs(keys) do
+            rects[key] = tlRect(pop.boxes[key])
+            if not rects[key] then missing[#missing + 1] = key end
+        end
+        check("[17] every field states a TOPLEFT anchor and a size", #missing == 0,
+            table.concat(missing, " "))
+        if #missing == 0 then
+            local outside = {}
+            for _, key in ipairs(keys) do
+                local r = rects[key]
+                if r.l < 0 or r.t < 0 or r.r > popW + 1e-9 or r.b > popH + 1e-9 then
+                    outside[#outside + 1] = ("%s[%d..%d x %d..%d]")
+                        :format(key, r.l, r.r, r.t, r.b)
+                end
+            end
+            check("[17] no field escapes the popover", #outside == 0,
+                table.concat(outside, " ") .. (" popover %dx%d"):format(popW, popH))
+
+            local over = {}
+            for i = 1, #keys do
+                for j = i + 1, #keys do
+                    local a, b = rects[keys[i]], rects[keys[j]]
+                    if a.l < b.r and b.l < a.r and a.t < b.b and b.t < a.b then
+                        over[#over + 1] = keys[i] .. "/" .. keys[j]
+                    end
+                end
+            end
+            check("[17] no two fields overlap", #over == 0, table.concat(over, " "))
+
+            local order = { "toon", "item" }
+            local stacked = {}
+            for i = 2, #order do
+                local prev, cur = rects[order[i - 1]], rects[order[i]]
+                if cur.t <= prev.b then stacked[#stacked + 1] = order[i - 1] .. "/" .. order[i] end
+            end
+            if rects.qty.t <= rects.item.b then stacked[#stacked + 1] = "item/qty" end
+            check("[17] the rows are stacked top to bottom, no overlaps", #stacked == 0,
+                table.concat(stacked, " "))
+
+            local p = first(pop.boxes.cap)
+            check("[17] QTY and CAP share a row", rects.qty.t == rects.cap.t,
+                tostring(rects.qty.t) .. " vs " .. tostring(rects.cap.t))
+
+            local function popBtn(text)
+                for _, child in ipairs(rawget(pop, "__children") or {}) do
+                    if rawget(child, "__kind") == "Button" and child.label
+                        and (child.label:GetText() or "") == text then
+                        return child
+                    end
+                end
+                return nil
+            end
+            local addBtnEl, cancelEl = popBtn("ADD"), popBtn("CANCEL")
+            local addP = addBtnEl and first(addBtnEl)
+            local cancelP = cancelEl and first(cancelEl)
+            local addH = addBtnEl and select(2, wh(addBtnEl))
+            check("[17] ADD is anchored to the popover's own bottom-right",
+                addP and addP.pt == "BOTTOMRIGHT" and addP.rel == pop,
+                addP and tostring(addP.pt))
+            local addTop = addP and addH and (popH - addP.y - addH)
+            local lastBottom = rects.cap.b
+            check("[17] ...and clears the last field row", addTop and addTop > lastBottom,
+                tostring(addTop) .. " vs fields ending at " .. tostring(lastBottom))
+            check("[17] CANCEL sits left of ADD, same row",
+                cancelP and cancelP.pt == "BOTTOMRIGHT" and cancelP.rel == addBtnEl
+                    and cancelP.rpt == "BOTTOMLEFT" and cancelP.y == 0,
+                cancelP and (tostring(cancelP.pt) .. " " .. tostring(cancelP.rpt)
+                    .. " " .. tostring(cancelP.y)))
+            -- every label sits ABOVE its own field, inside the popover
+            local want = { toon = "TOON", item = "ITEM LINK / ID", qty = "QTY",
+                           cap = "CAP (s/unit)" }
+            local seenLabels = {}
+            local badLabel = {}
+            for _, key in ipairs(keys) do
+                local found = nil
+                for _, child in ipairs(rawget(pop, "__children") or {}) do
+                    if rawget(child, "__kind") == "FontString" then
+                        local ok, t = pcall(function() return child:GetText() end)
+                        t = ok and tostring(t) or "?"
+                        seenLabels[#seenLabels + 1] = t
+                        if t == want[key] then found = child end
+                    end
+                end
+                local lr = found and first(found)
+                local boxAnchor = first(pop.boxes[key])
+                if not lr then
+                    badLabel[#badLabel + 1] = key .. "(no label '" .. want[key] .. "')"
+                elseif not (boxAnchor and lr.y > boxAnchor.y) then
+                    badLabel[#badLabel + 1] = key .. "(label not above its field)"
+                end
+            end
+            check("[17] every field has its label directly above it", #badLabel == 0,
+                table.concat(badLabel, " ") .. "  labels=" .. table.concat(seenLabels, "|"))
+        end
+
         -- Escape in a field closes the POPUP only
         click(openBtn)
         check("[16] the popup reopens", pop:IsShown() == true)
