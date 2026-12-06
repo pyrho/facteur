@@ -1,4 +1,6 @@
 {
   "screen": { "width": 2560, "height": 1440, "uiScale": 0.65 },
-  "savedVariables": { "FacteurDB": { "flags": { "orders": true } } }
+  "savedVariables": { "FacteurDB": { "flags": { "orders": true },
+    "known": { "Nocturne": true, "Coppegate": true },
+    "roles": { "bank": "Coppegate" } } }
 }

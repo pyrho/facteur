@@ -733,6 +733,13 @@ function UI.BuildPage(parent, width, height, pageLevel)
         S.trackPool[i] = host
     end
 
+    -- QM-121: the character select's sizes are physical-px derivations, so a
+    -- scale change re-paints the open select (Skin's own watcher has already
+    -- refreshed the scale and the fonts when this event fires).
+    local toonScaleWatch = CreateFrame("Frame", nil, page)
+    toonScaleWatch:RegisterEvent("UI_SCALE_CHANGED")
+    toonScaleWatch:SetScript("OnEvent", function() UI.ToonScaleChanged() end)
+
     UI.BuildAdd(page)
     UI.BuildCopy(page)
     UI.Draw()
@@ -769,6 +776,11 @@ function UI.AddOpen()
     if S.add:IsShown() then return true end
     if S.copy and S.copy:IsShown() then UI.CopyClose() end   -- both sit at the page's top right
     S.add:Show()
+    -- QM-121: the character select resets on EVERY open -- button mode, the
+    -- playing toon selected, any open list closed. The old blank-means-me rule
+    -- is gone (there is no blank), and a stale pick must not survive into the
+    -- next order.
+    UI.ToonReset()
     -- QM-116: a hidden popup takes its children's shown flags with it, so the
     -- placeholders are re-synced on open -- an empty field must say what it
     -- wants the moment the box appears.
@@ -809,8 +821,20 @@ function UI.AddSubmit()
         return false, why
     end
     local qty = tonumber(text(S.add.qty))
-    local toon = text(S.add.toon)
-    if toon == "" then toon = (ns.PlayerName and ns.PlayerName()) or "" end
+    -- QM-121: the TOON control carries the selection. Button mode reads
+    -- S.add.toonValue (there is no blank any more); Other-character mode reads
+    -- the fallback field. An empty value is refused with a sentence -- O.Add
+    -- would refuse it too, but the popup names the problem at the control.
+    local toon
+    if S.add.other then
+        toon = text(S.add.toon):match("^%s*(.-)%s*$") or ""
+    else
+        toon = S.add.toonValue or ""
+    end
+    if toon == "" then
+        ns.Print("order: pick a character for the order")
+        return false, "no toon"
+    end
     local cap = CoinOf(text(S.add.cap))
     local ok, err = orders.Add(toon, id, qty, cap, text(S.add.note))
     if not ok then
@@ -821,6 +845,371 @@ function UI.AddSubmit()
     UI.AddClose()
     UI.Draw()
     return true, id
+end
+
+-- ------------------------------------------------ QM-121: the character select
+-- The popup's TOON control is a dropdown now. The button keeps the field's
+-- exact rect (376x20 at 12,-28, same ground and border) so the popup does not
+-- change size; a click opens the roster (Orders.Toons()) directly under it.
+-- One row per toon -- name left, a you/bank tag dim at the right, the selected
+-- row marked by an accent bar at its left edge -- and a last row
+-- "Other character..." that swaps the button for the old text field, so an
+-- order for a toon the roster has never seen is still possible. At most 8
+-- rows visible; more scroll with the mouse wheel (the addon's own pooled-row
+-- scroll -- the offset is state, so the wheel is testable). Padding is a
+-- POSITION (QM-078): the rows sit TOON_LIST_PAD inside the list on BOTH edges.
+-- The list closes on pick, on Escape (the LIST first, the popup on the next
+-- press, never the window), on a click anywhere else (a full-screen catcher
+-- below the list, above the popup) and when the popup hides. No frame here is
+-- in UISpecialFrames: CloseSpecialWindows hides EVERY shown entry, and one ESC
+-- must not close the window with its selection (0.19.5). Everything is built
+-- LAZILY on first open, so a world that never opens the list gains no frames
+-- and no EditBoxes at all.
+
+local TOON_LIST_W = 376     -- the field column's width (the rect it replaces)
+local TOON_VIEW_ROWS = 8    -- at most 8 rows visible; more scroll
+local TOON_LIST_PAD = 4     -- ONE pad, a POSITION on both edges (QM-078)
+local TOON_H = 20           -- the field height the button keeps
+
+--- The row's height, DERIVED from its own string: Skin.TextBox's line box (the
+--- outlined face's +2 rides inside it) plus 2 physical px of air -- the
+--- Main.RowBox() rule, never a literal. Read again on every layout, so a
+--- scale change lands on the next open / wheel / UI_SCALE_CHANGED.
+local function ToonRowH(fs)
+    local skin = ns.Skin
+    local box = 10
+    if type(skin) == "table" and type(skin.TextBox) == "function" then
+        box = skin.TextBox(fs, (type(skin.PX) == "table" and skin.PX.body) or 8)
+    end
+    local air = 2
+    if type(skin) == "table" and type(skin.PhysPx) == "function" then
+        air = skin.PhysPx(1) * 2
+    end
+    return box + air
+end
+
+--- A roster entry's tag: you / bank / "you bank", or "" when neither.
+local function ToonTagOf(entry)
+    if type(entry) ~= "table" or entry.other then return "" end
+    local t = ""
+    if entry.me then t = "you" end
+    if entry.bank then t = (t == "") and "bank" or (t .. " bank") end
+    return t
+end
+
+--- The selected entry's tag, looked up in the roster snapshot taken at open.
+local function ToonTagText(pop)
+    local v = pop.toonValue
+    if type(v) ~= "string" or v == "" then return "" end
+    for _, e in ipairs(type(pop.toonRoster) == "table" and pop.toonRoster or {}) do
+        if not e.other and ns.SameToon(e.name, v) then return ToonTagOf(e) end
+    end
+    return ""
+end
+
+--- The caret: three WHITE8X8 rows (5/3/1 PHYSICAL px wide, one px tall) -- a
+--- pixel triangle no font has to cover (the shipped faces prove only the
+--- middot and the em dash). Re-sized on every paint, so a scale change lands
+--- on the next paint, never a stale size.
+local function ToonPaintCaret(btn)
+    if not rawget(btn, "caret") then
+        btn.caret = {}
+        for i = 1, 3 do
+            local t = btn:CreateTexture(nil, "OVERLAY", nil, 7)
+            t:SetTexture(WHITE8X8)
+            btn.caret[i] = t
+        end
+    end
+    local px = 1
+    if type(ns.Skin) == "table" and type(ns.Skin.PhysPx) == "function" then
+        px = ns.Skin.PhysPx(1)
+    end
+    local widths = { 5, 3, 1 }
+    local top = -(TOON_H - 3 * px) / 2
+    for i = 1, 3 do
+        local t = btn.caret[i]
+        t:SetWidth(widths[i] * px)
+        t:SetHeight(px)
+        t:SetPoint("TOP", btn, "TOPRIGHT", -10 * px, top - (i - 1) * px)
+        t:Show()
+    end
+end
+
+--- The button's paint: the selected toon's short name, its tag dim on the
+--- right (re-anchored, so a scale change re-positions it too) and the caret.
+local function ToonPaintButton(pop)
+    local btn = rawget(pop, "toonBtn")
+    if type(btn) ~= "table" then return end
+    btn.fsName:SetText(pop.toonValue or "")
+    btn.fsTags:SetText(ToonTagText(pop))
+    local px = 1
+    if type(ns.Skin) == "table" and type(ns.Skin.PhysPx) == "function" then
+        px = ns.Skin.PhysPx(1)
+    end
+    btn.fsTags:ClearAllPoints()
+    btn.fsTags:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -16 * px, 0)
+    ToonPaintCaret(btn)
+end
+
+--- The model: Orders.Toons() (the ONE roster) plus the Other character... row
+--- that hands the old field back. Snapshot taken at open, so the order counts
+--- and the tags are what the model says NOW.
+local function ToonSnapshot(pop)
+    local roster = {}
+    local orders = ns.Orders
+    if type(orders) == "table" and type(orders.Toons) == "function" then
+        local ok, list = pcall(orders.Toons)
+        if ok and type(list) == "table" then roster = list end
+    end
+    pop.toonRoster = roster
+    local model = {}
+    for _, e in ipairs(roster) do model[#model + 1] = e end
+    model[#model + 1] = { name = "Other character...", other = true }
+    return model
+end
+
+--- Lay the visible rows out. Only TOON_VIEW_ROWS buttons ever exist; the
+--- offset decides which model rows they show. The height comes from the first
+--- row's own string, read NOW (never a stale literal), and the list is sized
+--- to the viewport: min(#model, 8) rows plus one pad on top and bottom.
+local function ToonLayRows(pop)
+    local list = rawget(pop, "toonList")
+    if type(list) ~= "table" then return end
+    local model = type(pop.toonModel) == "table" and pop.toonModel or {}
+    local rows = type(pop.toonRows) == "table" and pop.toonRows or {}
+    local rowH = TOON_H
+    if rows[1] then rowH = ToonRowH(rows[1].fsName) end
+    local off = tonumber(pop.toonOffset) or 0
+    for i = 1, TOON_VIEW_ROWS do
+        local row = rows[i]
+        if not row then break end
+        local entry = model[off + i]
+        if entry then
+            row:ClearAllPoints()
+            row:SetHeight(rowH)
+            row:SetPoint("TOPLEFT", list, "TOPLEFT", TOON_LIST_PAD,
+                -TOON_LIST_PAD - (i - 1) * rowH)
+            row:SetPoint("TOPRIGHT", list, "TOPRIGHT", -TOON_LIST_PAD,
+                -TOON_LIST_PAD - (i - 1) * rowH)
+            row.fsName:SetText(entry.name or "?")
+            row.fsTags:SetText(ToonTagOf(entry))
+            local selected = (not entry.other) and pop.toonValue ~= nil
+                and ns.SameToon(entry.name, pop.toonValue) or false
+            if selected then
+                row.selBar:SetVertexColor(C.accent and C.accent[1] or 0.3,
+                    C.accent and C.accent[2] or 0.65, C.accent and C.accent[3] or 1, 1)
+                row.selBar:Show()
+                row.__selAccent = true
+            else
+                row.selBar:Hide()
+                row.__selAccent = nil
+            end
+            row:Show()
+        else
+            row:Hide()
+        end
+    end
+    local visible = math.min(#model, TOON_VIEW_ROWS)
+    list:SetSize(TOON_LIST_W, visible * rowH + 2 * TOON_LIST_PAD)
+end
+
+--- Build the list ONCE, on first open: the frame, the full-screen catcher
+--- (below the list, above the popup), the ESC sink and the row pool.
+local function ToonEnsureList(pop)
+    if rawget(pop, "toonList") then return pop.toonList end
+    local popLevel = (pop.GetFrameLevel and pop:GetFrameLevel() or 1)
+
+    local list = CreateFrame("Frame", "FacteurOrderToonList", pop)
+    -- ABOVE the popup: same strata, level + 20, so the popup's own fields
+    -- never draw through the rows (the popover lesson, pointed the other way).
+    list:SetFrameStrata("DIALOG")
+    list:SetFrameLevel(popLevel + 20)
+    -- directly under the TOON button, the same width, so the roster hangs off
+    -- the control that opened it.
+    list:SetPoint("TOPLEFT", rawget(pop, "toonBtn") or pop, "BOTTOMLEFT", 0, -2)
+    list:EnableMouse(true)
+    list:EnableMouseWheel(true)
+    local lground = Solid(list, "BACKGROUND", -4, C.panel or C.bg, 1)
+    lground:SetAllPoints(list)
+    if type(ns.Skin) == "table" and type(ns.Skin.Border) == "function" then
+        ns.Skin.Border(list, C.borderControl or C.border, 1)
+    end
+
+    -- the catcher: full screen, BELOW the list (level + 10), ABOVE the popup.
+    -- A click anywhere else closes the list; the click itself is eaten (the
+    -- next click lands normally on whatever was under it).
+    local catcher = CreateFrame("Frame", "FacteurOrderToonCatcher", pop)
+    catcher:SetFrameStrata("DIALOG")
+    catcher:SetFrameLevel(popLevel + 10)
+    catcher:EnableMouse(true)
+    local uiParent = rawget(_G, "UIParent")
+    if uiParent then
+        catcher:SetPoint("TOPLEFT", uiParent, "TOPLEFT", 0, 0)
+        catcher:SetPoint("BOTTOMRIGHT", uiParent, "BOTTOMRIGHT", 0, 0)
+    end
+    catcher:SetScript("OnMouseDown", function() UI.ToonListClose() end)
+
+    -- the ESC sink: an invisible dressed EditBox INSIDE the list (Field is the
+    -- one builder, so it has a face, a ground and insets). Focused while the
+    -- list is open, its OnEscapePressed closes the LIST -- never the popup,
+    -- never the window -- and refocuses the item field, so the NEXT Escape
+    -- closes the popup through the field path the popup already has.
+    local sink = Field(list, 12, 12)
+    sink:SetAlpha(0)
+    sink:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 2, 2)
+    sink:SetScript("OnEscapePressed", function(self)
+        self:ClearFocus()
+        UI.ToonListClose()
+        if type(S.add) == "table" and S.add.item then S.add.item:SetFocus() end
+    end)
+
+    -- the row pool: at most TOON_VIEW_ROWS buttons; the offset picks the model
+    -- rows they show (the wheel moves it, see UI.ToonScroll).
+    pop.toonRows = {}
+    for i = 1, TOON_VIEW_ROWS do
+        local row = CreateFrame("Button", nil, list)
+        row:SetPoint("TOPLEFT", list, "TOPLEFT", TOON_LIST_PAD, -TOON_LIST_PAD)
+        row:SetPoint("TOPRIGHT", list, "TOPRIGHT", -TOON_LIST_PAD, -TOON_LIST_PAD)
+        row:EnableMouse(true)
+        row.selBar = Solid(row, "BACKGROUND", -5, C.accent or C.panelAlt, 1)
+        row.selBar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+        row.selBar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+        row.selBar:SetWidth(2)
+        row.selBar:Hide()
+        row.fsName = FS(row, "GameFontNormalSmall", "body")
+        row.fsName:SetPoint("LEFT", row, "LEFT", 6, 0)
+        row.fsName:SetJustifyH("LEFT")
+        row.fsTags = FS(row, "GameFontNormalSmall", "meta")
+        row.fsTags:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+        row.fsTags:SetJustifyH("RIGHT")
+        ns.PaintText(row.fsName, Ink("text"))
+        ns.PaintText(row.fsTags, Ink("textDim"))
+        local hl = row:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetTexture(WHITE8X8)
+        hl:SetAllPoints(row)
+        ns.PaintTex(hl, C.hover or C.panelAlt, 0.35)
+        row:SetScript("OnClick", function() UI.ToonPick(i) end)
+        pop.toonRows[i] = row
+    end
+
+    list:SetScript("OnMouseWheel", function(_, delta) UI.ToonScroll(delta) end)
+    list:Hide()
+    catcher:Hide()
+    pop.toonList = list
+    pop.toonCatcher = catcher
+    pop.toonSink = sink
+    return list
+end
+
+--- Open the roster under the TOON button. The model is snapshotted HERE, so
+--- the order counts and the tags are current; the offset restarts at the top.
+function UI.ToonListOpen()
+    local pop = S.add
+    if type(pop) ~= "table" or pop:IsShown() ~= true then return false end
+    ToonEnsureList(pop)
+    pop.toonModel = ToonSnapshot(pop)
+    pop.toonOffset = 0
+    ToonLayRows(pop)
+    pop.toonList:Show()
+    pop.toonCatcher:Show()
+    if rawget(pop, "toonSink") then pop.toonSink:SetFocus() end
+    return true
+end
+
+function UI.ToonListClose()
+    local pop = S.add
+    if type(pop) ~= "table" then return end
+    if rawget(pop, "toonSink") then pop.toonSink:ClearFocus() end
+    if rawget(pop, "toonList") then pop.toonList:Hide() end
+    if rawget(pop, "toonCatcher") then pop.toonCatcher:Hide() end
+end
+
+function UI.ToonListToggle()
+    if UI.ToonListIsOpen() then return UI.ToonListClose() end
+    return UI.ToonListOpen()
+end
+
+function UI.ToonListIsOpen()
+    local pop = S.add
+    return type(pop) == "table" and rawget(pop, "toonList") ~= nil
+        and pop.toonList:IsShown() == true
+end
+
+--- One roster row was clicked (the PLAYER path: the button's OnClick). Slot i
+--- resolves through the offset, so a scrolled row picks what its label says.
+function UI.ToonPick(i)
+    local pop = S.add
+    if type(pop) ~= "table" then return end
+    local model = type(pop.toonModel) == "table" and pop.toonModel or {}
+    local entry = model[(tonumber(pop.toonOffset) or 0) + (tonumber(i) or 0)]
+    if type(entry) ~= "table" then return end
+    if entry.other then
+        -- the OLD field comes back, focused: an order for a toon the roster
+        -- has never seen is still possible.
+        pop.other = true
+        if rawget(pop, "toonBtn") then pop.toonBtn:Hide() end
+        if type(pop.boxes) == "table" and pop.boxes.toon then
+            pop.boxes.toon:Show()
+            pop.boxes.toon:SetFocus()
+        end
+    else
+        pop.other = false
+        pop.toonValue = entry.name
+        ToonPaintButton(pop)
+    end
+    UI.ToonListClose()
+end
+
+--- The wheel: one row per notch, clamped to the model. A no-op while the list
+--- is closed, so a stray wheel never opens anything.
+function UI.ToonScroll(delta)
+    local pop = S.add
+    if type(pop) ~= "table" or not UI.ToonListIsOpen() then return end
+    local model = type(pop.toonModel) == "table" and pop.toonModel or {}
+    local maxOff = #model - TOON_VIEW_ROWS
+    if maxOff < 0 then maxOff = 0 end
+    local off = (tonumber(pop.toonOffset) or 0) - (tonumber(delta) or 0)
+    if off < 0 then off = 0 end
+    if off > maxOff then off = maxOff end
+    pop.toonOffset = off
+    ToonLayRows(pop)
+end
+
+--- Reset the select: button mode, the playing toon selected, the fallback
+--- field cleared and hidden, any open list closed. Runs on every AddOpen.
+function UI.ToonReset()
+    local pop = S.add
+    if type(pop) ~= "table" then return end
+    UI.ToonListClose()
+    pop.other = false
+    pop.toonValue = ""
+    if rawget(pop, "toonBtn") then
+        pop.toonBtn:Show()
+        if type(pop.boxes) == "table" and pop.boxes.toon then
+            pop.boxes.toon:SetText("")
+            pop.boxes.toon:Hide()
+        end
+    end
+    local roster = ToonSnapshot(pop)
+    local meName = ""
+    for _, e in ipairs(roster) do
+        if e.me then meName = e.name break end
+    end
+    if meName == "" and roster[1] then meName = roster[1].name end
+    pop.toonValue = meName
+    ToonPaintButton(pop)
+end
+
+--- A scale change re-derives every physical-px size here: the button's paint
+--- (tags, caret) and, if the list is open, its row heights and its size.
+function UI.ToonScaleChanged()
+    local pop = S.add
+    if type(pop) ~= "table" or pop:IsShown() ~= true then return end
+    ToonPaintButton(pop)
+    if UI.ToonListIsOpen() then
+        pop.toonOffset = 0
+        ToonLayRows(pop)
+    end
 end
 
 -- --------------------------------------------------------- QM-082: the boxes
@@ -909,6 +1298,9 @@ function UI.BuildAdd(page)
     pop:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -HEAD_TOP - 30)
     pop:EnableMouse(true)
     pop:Hide()
+    -- QM-121: when the popup goes, the roster list goes with it (pick, Escape
+    -- and the catcher each close it earlier; this is the backstop).
+    pop:SetScript("OnHide", function() UI.ToonListClose() end)
     local ground = Solid(pop, "BACKGROUND", -4, C.panel or C.bg, 1)
     ground:SetAllPoints(pop)
     if type(ns.Skin) == "table" and type(ns.Skin.Border) == "function" then
@@ -916,7 +1308,6 @@ function UI.BuildAdd(page)
     end
 
     local fields = {
-        { key = "toon", label = "TOON", y = -12, by = -28, w = 376 },
         { key = "item", label = "ITEM LINK / ID", y = -56, by = -72, w = 376,
           hint = "paste an item link, or type the item id" },
         { key = "qty", label = "QTY", y = -102, by = -118, w = 90 },
@@ -945,6 +1336,52 @@ function UI.BuildAdd(page)
         end)
         pop.boxes[f.key] = box
     end
+
+    -- QM-121: the TOON control. The label keeps the old field's spot; the
+    -- button keeps the field's exact rect (TOON_LIST_W x TOON_H at 12,-28,
+    -- same ground and border) so the popup does not change size, and the
+    -- roster opens under it on click. The fallback field is the OLD text
+    -- field through the ONE builder, hidden until "Other character..." hands
+    -- it back -- still in pop.boxes, so the field audit reads one shape.
+    local toonLab = FS(pop, "GameFontNormalSmall", "meta", "TOON")
+    toonLab:SetPoint("TOPLEFT", pop, "TOPLEFT", 12, -12)
+    ns.PaintText(toonLab, Ink("textMuted"))
+    local toonBtn = CreateFrame("Button", "FacteurOrderToonBtn", pop)
+    toonBtn:SetSize(TOON_LIST_W, TOON_H)
+    toonBtn:SetPoint("TOPLEFT", pop, "TOPLEFT", 12, -28)
+    toonBtn:EnableMouse(true)
+    local toonGround = Solid(toonBtn, "BACKGROUND", -4, C.footer or C.panelAlt or C.panel, 1)
+    toonGround:SetAllPoints(toonBtn)
+    if type(ns.Skin) == "table" and type(ns.Skin.Border) == "function" then
+        ns.Skin.Border(toonBtn, C.borderControl or C.border, 1)
+    end
+    local toonHl = toonBtn:CreateTexture(nil, "HIGHLIGHT")
+    toonHl:SetTexture(WHITE8X8)
+    toonHl:SetAllPoints(toonBtn)
+    ns.PaintTex(toonHl, C.hover or C.panelAlt, 0.35)
+    toonBtn.fsName = FS(toonBtn, "GameFontNormalSmall", "body")
+    toonBtn.fsName:SetPoint("LEFT", toonBtn, "LEFT", 6, 0)
+    toonBtn.fsName:SetWidth(TOON_LIST_W - 60)
+    toonBtn.fsName:SetJustifyH("LEFT")
+    ns.PaintText(toonBtn.fsName, Ink("text"))
+    toonBtn.fsTags = FS(toonBtn, "GameFontNormalSmall", "meta")
+    toonBtn.fsTags:SetJustifyH("RIGHT")
+    ns.PaintText(toonBtn.fsTags, Ink("textDim"))
+    toonBtn:SetScript("OnClick", function() UI.ToonListToggle() end)
+    pop.toonBtn = toonBtn
+    pop.boxes.toon = Field(pop, TOON_LIST_W, TOON_H)
+    pop.boxes.toon:SetPoint("TOPLEFT", pop, "TOPLEFT", 12, -28)
+    pop.boxes.toon:SetText("")
+    pop.boxes.toon:SetScript("OnEnterPressed", function(self)
+        self:ClearFocus()
+        UI.AddSubmit()
+    end)
+    pop.boxes.toon:SetScript("OnEscapePressed", function(self)
+        self:ClearFocus()
+        UI.AddClose()
+    end)
+    pop.boxes.toon:Hide()
+
     S.add = pop
     S.add.item = pop.boxes.item
     S.add.toon = pop.boxes.toon

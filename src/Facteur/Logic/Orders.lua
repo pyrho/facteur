@@ -630,6 +630,58 @@ function O.Total(rows)
     return t
 end
 
+--- QM-121: the + ORDER popup's character roster. The playing toon first (me),
+--- then the bank alt (bank), then everyone else alphabetically (case
+--- insensitive). The source is ONE roster -- Syndicator's KnownNames() through
+--- its export (Synd.Names), then any toon that already holds an open order, so
+--- a character the roster has never seen but the player ordered for still
+--- appears -- never a second list derived here. Deduped with ns.SameToon's
+--- first-word rule (O.Key is the same rule), which is what keeps
+--- "Brinwen-Realm" and "Brinwen Stonecursed" to one row. `orders` counts the
+--- toon's OPEN orders off O.List() -- the computed model the tab draws -- and
+--- is never re-derived from the raw store. Missing Syndicator, no ns.db.known
+--- and no bank alt still answer the playing toon; with no name at all the list
+--- is empty and the popup's Other character... row is the only way forward.
+function O.Toons()
+    local me = (ns.PlayerName and ns.PlayerName()) or ""
+    local bank = type(ns.Alts) == "table" and type(ns.Alts.Bank) == "function"
+        and ns.Alts:Bank() or nil
+    local open = O.List()
+    local counts = {}
+    for _, r in ipairs(open) do
+        local k = O.Key(r.toon)
+        if k then counts[k] = (counts[k] or 0) + 1 end
+    end
+    local seen, out = {}, {}
+    local function add(raw)
+        if type(raw) ~= "string" or raw == "" then return end
+        local key = O.Key(raw)
+        if not key or seen[key] then return end
+        seen[key] = true
+        out[#out + 1] = {
+            name = raw:match("^%s*([^%s%-]+)") or raw,
+            me = ns.SameToon(raw, me),
+            bank = bank ~= nil and ns.SameToon(raw, bank) or false,
+            orders = counts[key] or 0,
+        }
+    end
+    add(me)
+    add(bank)
+    if type(ns.Synd) == "table" and type(ns.Synd.Names) == "function" then
+        local ok, list = pcall(ns.Synd.Names)
+        if ok and type(list) == "table" then
+            for _, n in ipairs(list) do add(n) end
+        end
+    end
+    for _, r in ipairs(open) do add(r.toon) end
+    table.sort(out, function(a, b)
+        if a.me ~= b.me then return a.me end
+        if a.bank ~= b.bank then return a.bank end
+        return a.name:lower() < b.name:lower()
+    end)
+    return out
+end
+
 -- -------------------------------------------------------------------- the edits
 
 --- Add (or replace) an order: "toon wants qty of itemID, at <= maxUnit each".

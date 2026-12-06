@@ -172,6 +172,10 @@ local function KnownNames()
     return names
 end
 
+--- QM-121: the roster, verbatim from KnownNames() -- the + ORDER popup's
+--- character select is its only reader. Read-only, no behaviour change.
+function Synd.Names() return KnownNames() end
+
 --- QM-096: the roster's POLICY -- who is never REPORTED as short. The allocator
 --- already applies it (Judge's FloorRoster): the toon you are on keeps its floor
 --- locally, and the bank alt is the SINK for unclaimed surplus, never a

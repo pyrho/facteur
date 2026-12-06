@@ -135,6 +135,7 @@ SCRIPTS=(
     mutate-qm115.py
     mutate-orderscopy.py
     mutate-mailmoney.py
+    mutate-qm121.py
 )
 
 if [ "${1:-}" = "--list" ]; then

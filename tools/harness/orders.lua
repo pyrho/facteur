@@ -783,9 +783,20 @@ local function run(files)
         click(addBtn)
         check("[14] ...and opens the order box", ns.OrdersUI.Info().add == true)
 
-        -- the box takes a link (what a paste from the bags is)
+        -- the box takes a link (what a paste from the bags is). QM-121: the toon
+        -- is the CHARACTER SELECT now -- click the button, click the bank alt's
+        -- row (a NON-default toon: the old typed text could not tell default
+        -- from choice), then fill the rest of the form.
         local pop = _G.FacteurOrderAdd
-        pop.boxes.toon:SetText("Nocturne")
+        local toonBtn = _G.FacteurOrderToonBtn
+        click(toonBtn)
+        check("[14] the TOON button opens the roster", ns.OrdersUI.ToonListIsOpen() == true)
+        local bankRow = findButton(_G.FacteurOrderToonList, function(w)
+            return w.fsName and w.fsName.GetText and w.fsName:GetText() == "Coppegate"
+        end)
+        check("[14] the bank alt is a roster row", type(bankRow) == "table")
+        click(bankRow)
+        check("[14] ...picking it closes the list", ns.OrdersUI.ToonListIsOpen() == false)
         pop.boxes.item:SetText("|cff9d9d9d|Hitem:2515::::::::::|h[Sharp Arrow]|h|r")
         pop.boxes.qty:SetText("500")
         pop.boxes.cap:SetText("12s")
@@ -797,6 +808,8 @@ local function run(files)
         ns.OrdersUI.Draw()
         local r = firstRow(ns)
         check("[14] ADD wrote the order", r and r.requested == 500, r and r.requested)
+        check("[14] ...under the toon the dropdown picked", r and r.toon == "Coppegate",
+            r and tostring(r.toon))
         check("[14] ...with the cap converted from '12s'", r and r.maxUnit == 1200,
             r and tostring(r.maxUnit))
         check("[14] ...and the box closed", ns.OrdersUI.Info().add == false)
@@ -979,7 +992,22 @@ local function run(files)
             box:Insert(text)
             return (box:GetText() or "") == text
         end
-        check("[16] the toon, qty and cap fields take typed text too",
+        -- QM-121: the toon field only exists in OTHER-character mode now; the
+        -- player reaches it through the roster's last row.
+        click(_G.FacteurOrderToonBtn)
+        local otherRow = findButton(_G.FacteurOrderToonList, function(w)
+            return w.fsName and w.fsName.GetText
+                and w.fsName:GetText() == "Other character..."
+        end)
+        check("[16] Other character... is a roster row", type(otherRow) == "table")
+        click(otherRow)
+        check("[16] ...picking it swaps in the fallback field, focused",
+            pop.boxes.toon:IsShown() == true and _G.FacteurOrderToonBtn:IsShown() == false
+                and pop.boxes.toon:HasFocus() == true,
+            tostring(pop.boxes.toon:IsShown()) .. "/" ..
+            tostring(_G.FacteurOrderToonBtn:IsShown()) .. "/" ..
+            tostring(pop.boxes.toon:HasFocus()))
+        check("[16] the toon (fallback), qty and cap fields take typed text too",
             typeInto(pop.boxes.toon, "Nocturne") and typeInto(pop.boxes.qty, "120")
                 and typeInto(capBox, "9s"))
         check("[16] ...and each one drops its placeholder once it holds text",
@@ -1158,6 +1186,309 @@ local function run(files)
             said("paste an item link or type the item id") == 1,
             table.concat(chat, " / "))
         check("[16] ...and leaves the popup open", pop2:IsShown() == true)
+    end
+
+    -- ============================================= [18] QM-121: the roster dropdown
+    -- The + ORDER popup's TOON control is a character select: the button keeps
+    -- the field's rect, the roster (Orders.Toons() through Synd.Names) opens
+    -- under it, and "Other character..." hands the old field back. Every check
+    -- drives the PLAYER path: the button's OnClick, a row's OnClick, ADD.
+    do
+        local function fireEv(w, ev, ...)
+            local cb = rawget(w, "__scripts") and rawget(w, "__scripts")[ev]
+            if type(cb) ~= "function" then return false end
+            return pcall(cb, w, ...)
+        end
+        local function rowsOf()
+            local list = _G.FacteurOrderToonList
+            local out = {}
+            if type(list) ~= "table" then return out end
+            for _, k in ipairs(rawget(list, "__children") or {}) do
+                if rawget(k, "__kind") == "Button" and k.fsName then
+                    out[#out + 1] = k
+                end
+            end
+            return out
+        end
+        local function rowNamed(name)
+            for _, r in ipairs(rowsOf()) do
+                if r:IsShown() and r.fsName:GetText() == name then return r end
+            end
+            return nil
+        end
+        local function clickRow(name)
+            local r = rowNamed(name)
+            if not r then return false, "no row named " .. tostring(name) end
+            return click(r)
+        end
+        local function typeInto(box, text)
+            box:SetFocus()
+            box:Insert(text)
+            return (box:GetText() or "") == text
+        end
+        local function fillForm(pop)
+            pop.boxes.item:SetText("|cff9d9d9d|Hitem:2515::::::::::|h[Sharp Arrow]|h|r")
+            pop.boxes.qty:SetText("500")
+        end
+        local function openPopup(page)
+            local b = findButton(page, function(w)
+                local t = w.label and w.label.GetText and w.label:GetText()
+                return t == "+ ORDER"
+            end)
+            return click(b)
+        end
+
+        -- (a) THE ROSTER FIXTURE: Syndicator with four characters, the bank alt
+        -- set to Amelia, the playing toon Brinwen WITH A SURNAME (ns.PlayerName
+        -- builds it from UnitFullName), db.known spelling the same toon two
+        -- different ways.
+        local nsA = world(files, { flag = true })
+        override("Syndicator", { API = { GetAllCharacters = function()
+            return { "Brinwen-Khaz Modan", "Amelia-Khaz Modan",
+                     "Demetrius-Khaz Modan", "Nocturne-Khaz Modan" }
+        end } })
+        nsA.db.roles = { bank = "Amelia" }
+        nsA.db.known = { ["Brinwen Stonecursed"] = true, Nocturne = true }
+        override("UnitName", function() return "Brinwen", nil end)
+        override("UnitFullName", function() return "Brinwen", "Stonecursed" end)
+        nsA.Main:Toggle()
+        nsA.Tabs.Select("orders")
+        local pageA = nsA.OrdersUI.Frame()
+        openPopup(pageA)
+        check("[18a] the popup opens", nsA.OrdersUI.Info().add == true)
+        local popA = _G.FacteurOrderAdd
+        local btnA = _G.FacteurOrderToonBtn
+        check("[18a] the TOON control is the button, default = the playing toon",
+            btnA:IsShown() == true and popA.boxes.toon:IsShown() == false
+                and btnA.fsName:GetText() == "Brinwen",
+            "btn=" .. tostring(btnA.fsName:GetText()) .. " field shown="
+            .. tostring(popA.boxes.toon:IsShown()))
+        check("[18a] ...the button wears the selected toon's tag",
+            btnA.fsTags:GetText() == "you", tostring(btnA.fsTags:GetText()))
+        check("[18a] ...and the caret is drawn (three physical-px rows)",
+            type(btnA.caret) == "table" and #btnA.caret == 3, type(btnA.caret))
+        click(btnA)
+        check("[18a] the button opens the roster", nsA.OrdersUI.ToonListIsOpen() == true)
+        local namesA, tagsA = {}, {}
+        for _, r in ipairs(rowsOf()) do
+            if r:IsShown() then
+                namesA[#namesA + 1] = r.fsName:GetText()
+                tagsA[r.fsName:GetText()] = r.fsTags:GetText()
+            end
+        end
+        local brinA = 0
+        for _, n in ipairs(namesA) do
+            if nsA.SameToon(n, "Brinwen") then brinA = brinA + 1 end
+        end
+        check("[18a] the roster reads you, bank, then alphabetical",
+            namesA[1] == "Brinwen" and namesA[2] == "Amelia"
+                and namesA[3] == "Demetrius" and namesA[4] == "Nocturne"
+                and namesA[5] == "Other character...",
+            table.concat(namesA, " | "))
+        check("[18a] ...Brinwen-Realm and Brinwen Stonecursed are ONE row",
+            brinA == 1, tostring(brinA) .. " (" .. table.concat(namesA, " | ") .. ")")
+        check("[18a] ...the tags name you and bank, nobody else",
+            tagsA["Brinwen"] == "you" and tagsA["Amelia"] == "bank"
+                and tagsA["Demetrius"] == "",
+            tostring(tagsA["Brinwen"]) .. "/" .. tostring(tagsA["Amelia"])
+                .. "/" .. tostring(tagsA["Demetrius"]))
+
+        -- (b) the DEFAULT is the playing toon, and ADD with nothing else
+        -- changed stores the order under it.
+        nsA.OrdersUI.AddClose()
+        nsA.OrdersUI.AddOpen()
+        check("[18b] a fresh open selects the playing toon again",
+            btnA.fsName:GetText() == "Brinwen", tostring(btnA.fsName:GetText()))
+        fillForm(popA)
+        click(findButton(popA, function(w)
+            local t = w.label and w.label.GetText and w.label:GetText()
+            return t == "ADD"
+        end))
+        local rB = firstRow(nsA)
+        check("[18b] ADD with the default stores the order under it",
+            rB and rB.toon == "Brinwen" and rB.requested == 500,
+            rB and tostring(rB.toon) .. "/" .. tostring(rB.requested))
+
+        -- (c) pick Nocturne, ADD files it there, nothing stale survives.
+        openPopup(pageA)
+        check("[18c] the reopen shows no stale pick",
+            btnA.fsName:GetText() == "Brinwen", tostring(btnA.fsName:GetText()))
+        click(btnA)
+        check("[18c] picking Nocturne sets the value",
+            clickRow("Nocturne") and btnA.fsName:GetText() == "Nocturne"
+                and btnA.fsTags:GetText() == ""
+                and nsA.OrdersUI.ToonListIsOpen() == false,
+            tostring(btnA.fsName:GetText()) .. "/" .. tostring(btnA.fsTags:GetText()))
+        fillForm(popA)
+        click(findButton(popA, function(w)
+            local t = w.label and w.label.GetText and w.label:GetText()
+            return t == "ADD"
+        end))
+        -- firstRow() is the alphabetically-first row, not the newest: read the
+        -- order through the model's own toon filter.
+        local rC = nsA.Orders.List({ toon = "Nocturne" })[1]
+        check("[18c] ADD filed the order under Nocturne",
+            rC and rC.toon == "Nocturne", rC and tostring(rC.toon))
+        local toonN
+        for _, e in ipairs(nsA.Orders.Toons()) do
+            if e.name == "Nocturne" then toonN = e end
+        end
+        check("[18c] ...and the open-order count follows the pick",
+            toonN and toonN.orders == 1, toonN and tostring(toonN.orders))
+
+        -- (d) Other character... swaps in the old field, focused; a typed name
+        -- is stored; a fresh open is back on the button.
+        openPopup(pageA)
+        click(btnA)
+        check("[18d] Other character... is on the roster", rowNamed("Other character...") ~= nil)
+        clickRow("Other character...")
+        check("[18d] ...the old field is back, focused, button gone",
+            popA.boxes.toon:IsShown() == true and btnA:IsShown() == false
+                and popA.boxes.toon:HasFocus() == true,
+            tostring(popA.boxes.toon:IsShown()) .. "/" .. tostring(btnA:IsShown())
+                .. "/" .. tostring(popA.boxes.toon:HasFocus()))
+        typeInto(popA.boxes.toon, "Zellij")
+        popA.boxes.qty:SetText("20")
+        click(findButton(popA, function(w)
+            local t = w.label and w.label.GetText and w.label:GetText()
+            return t == "ADD"
+        end))
+        local rD = nsA.Orders.List({ toon = "Zellij" })[1]
+        check("[18d] the typed name is stored as the order's toon",
+            rD and rD.toon == "Zellij", rD and tostring(rD.toon))
+        openPopup(pageA)
+        check("[18d] ...a fresh open is back on the button, default me",
+            btnA:IsShown() == true and popA.boxes.toon:IsShown() == false
+                and btnA.fsName:GetText() == "Brinwen",
+            tostring(btnA:IsShown()) .. "/" .. tostring(popA.boxes.toon:IsShown())
+                .. "/" .. tostring(btnA.fsName:GetText()))
+
+        -- (e) the list's frame contract: above the popup, mouse-enabled, and
+        -- every close path.
+        local listA = _G.FacteurOrderToonList
+        click(btnA)
+        check("[18e] the list is DIALOG and ABOVE the popup",
+            listA:GetFrameStrata() == "DIALOG"
+                and (listA:GetFrameLevel() or 0) > (popA:GetFrameLevel() or 0),
+            tostring(listA:GetFrameStrata()) .. " lvl "
+                .. tostring(listA:GetFrameLevel()) .. " vs pop "
+                .. tostring(popA:GetFrameLevel()))
+        check("[18e] ...mouse-enabled, and the catcher below it too",
+            rawget(listA, "__mouse") == true
+                and rawget(_G.FacteurOrderToonCatcher, "__mouse") == true)
+        check("[18e] ...the catcher sits between popup and list",
+            (_G.FacteurOrderToonCatcher:GetFrameLevel() or 0) > (popA:GetFrameLevel() or 0)
+                and (_G.FacteurOrderToonCatcher:GetFrameLevel() or 0) < (listA:GetFrameLevel() or 0),
+            tostring(_G.FacteurOrderToonCatcher:GetFrameLevel()))
+        clickRow("Nocturne")
+        check("[18e] picking closes the list", nsA.OrdersUI.ToonListIsOpen() == false)
+        click(btnA)
+        nsA.OrdersUI.AddClose()
+        -- The stub's Hide CASCADE hides the list's frame either way, so the
+        -- own-shown flag alone cannot see a missing OnHide backstop; the sink's
+        -- FOCUS is what only ToonListClose drops.
+        check("[18e] hiding the popup closes the list and drops the sink's focus",
+            nsA.OrdersUI.ToonListIsOpen() == false
+                and popA.toonSink:HasFocus() ~= true,
+            "open=" .. tostring(nsA.OrdersUI.ToonListIsOpen())
+            .. " sinkFocus=" .. tostring(popA.toonSink and popA.toonSink:HasFocus()))
+        openPopup(pageA)
+        click(btnA)
+        local sinkA = popA.toonSink
+        check("[18e] the ESC sink holds focus while the list is open",
+            type(sinkA) == "table" and sinkA:HasFocus() == true,
+            type(sinkA) == "table" and tostring(sinkA:HasFocus()))
+        fireEv(sinkA, "OnEscapePressed")
+        check("[18e] Escape closes the LIST and leaves the popup",
+            nsA.OrdersUI.ToonListIsOpen() == false and nsA.OrdersUI.Info().add == true)
+        check("[18e] ...the item field holds focus for the next Escape",
+            popA.item and popA.item:HasFocus() == true)
+        fireEv(popA.item, "OnEscapePressed")
+        check("[18e] ...the next Escape closes the POPUP, never the window",
+            nsA.OrdersUI.Info().add == false and win() ~= nil
+                and win():IsShown() == true,
+            tostring(nsA.OrdersUI.Info().add) .. "/" ..
+            tostring(win() and win():IsShown()))
+        check("[18e] ...and the ESC sink is a dressed EditBox (face, insets, ground)",
+            rawget(sinkA, "__fontObject") ~= nil and type(rawget(sinkA, "__insets")) == "table")
+
+        -- (f) 9+ toons scroll: the viewport shows 8, the content is taller, the
+        -- wheel moves it, and the pad is a POSITION on both edges.
+        local nsF = world(files, { flag = true })
+        override("Syndicator", { API = { GetAllCharacters = function()
+            return { "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot",
+                     "Golf", "Hotel", "India", "Juliet" }
+        end } })
+        nsF.db.roles = { bank = "Echo" }
+        nsF.db.known = {}
+        nsF.Main:Toggle()
+        nsF.Tabs.Select("orders")
+        local pageF = nsF.OrdersUI.Frame()
+        openPopup(pageF)
+        local btnF = _G.FacteurOrderToonBtn
+        click(btnF)
+        local shownF = 0
+        for _, r in ipairs(rowsOf()) do
+            if r:IsShown() then shownF = shownF + 1 end
+        end
+        check("[18f] 9+ toons: the viewport shows 8 rows", shownF == 8, tostring(shownF))
+        local szF = rawget(_G.FacteurOrderToonList, "__size")
+        local lhF = szF and szF[2] or rawget(_G.FacteurOrderToonList, "__h")
+        local rowHF = (lhF - 2 * 4) / 8
+        -- 12 model rows (me + 10 + Other): the content is taller than the view
+        check("[18f] ...the content is taller than the viewport",
+            12 * rowHF + 8 > lhF,
+            ("content %.2f vs viewport %.2f"):format(12 * rowHF + 8, lhF))
+        local firstF1 = rowsOf()[1].fsName:GetText()
+        fireEv(_G.FacteurOrderToonList, "OnMouseWheel", -1)
+        local firstF2 = rowsOf()[1].fsName:GetText()
+        check("[18f] ...the wheel moves the window",
+            firstF1 ~= firstF2, firstF1 .. " -> " .. firstF2)
+        fireEv(_G.FacteurOrderToonList, "OnMouseWheel", 1)
+        check("[18f] ...and one notch back restores it",
+            rowsOf()[1].fsName:GetText() == firstF1, rowsOf()[1].fsName:GetText())
+        local overF, insetL, insetR = 0, nil, nil
+        for _, r in ipairs(rowsOf()) do
+            if r:IsShown() then
+                -- the instrument records SetPoint as __pts rows
+                -- { pt, rel, rpt, x, y }; take the LAST TOPLEFT/TOPRIGHT (the
+                -- layout re-anchors on every wheel).
+                for _, p in ipairs(rawget(r, "__pts") or {}) do
+                    if p[1] == "TOPLEFT" then insetL = tonumber(p[4]) end
+                    if p[1] == "TOPRIGHT" then insetR = tonumber(p[4]) end
+                end
+                local boxW = 376 - 2 * 4
+                local ink = r.fsName:GetStringWidth() + r.fsTags:GetStringWidth() + 12
+                if ink > boxW then overF = overF + 1 end
+            end
+        end
+        check("[18f] the pad is a POSITION: left inset == right inset == 4",
+            insetL == 4 and insetR == -4, tostring(insetL) .. "/" .. tostring(insetR))
+        check("[18f] ...and no row's text overruns its row", overF == 0,
+            tostring(overF) .. " rows over")
+
+        -- (g) the empty roster: the playing toon plus Other, no error.
+        local nsE = world(files, { flag = true })
+        nsE.db.roles = {}
+        nsE.db.known = nil
+        nsE.Main:Toggle()
+        nsE.Tabs.Select("orders")
+        local pageE = nsE.OrdersUI.Frame()
+        openPopup(pageE)
+        click(_G.FacteurOrderToonBtn)
+        local visE = 0
+        for _, r in ipairs(rowsOf()) do
+            if r:IsShown() then visE = visE + 1 end
+        end
+        check("[18g] an empty roster still lists one toon + Other, no error",
+            visE == 2 and rowsOf()[1].fsName:GetText() == "Nocturne",
+            tostring(visE) .. " rows, first=" ..
+            tostring(rowsOf()[1] and rowsOf()[1].fsName:GetText()))
+        local tE = nsE.Orders.Toons()
+        check("[18g] O.Toons with no Syndicator, no known, no bank = the playing toon",
+            #tE == 1 and tE[1].name == "Nocturne" and tE[1].me == true
+                and tE[1].bank == false and tE[1].orders == 0,
+            tE[1] and tostring(tE[1].name) .. "/" .. tostring(#tE))
     end
 
     print((("\norders: %d passed, %d failed"):format(passes, failures)))

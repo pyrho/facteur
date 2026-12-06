@@ -30,6 +30,14 @@ local function buttonWhere(root, pred)
     end)
 end
 
+-- QM-121: the roster rows wear fsName (Orders' own style), not label.
+local function rowWhere(root, pred)
+    return walk(root, function(f)
+        return f:GetObjectType() == "Button" and f.fsName and f.fsName.GetText
+            and pred(f.fsName:GetText() or "")
+    end)
+end
+
 local LINEN = 2589
 local LIST = "Facteur orders^Linen Cloth"
 
@@ -122,5 +130,54 @@ local function popupShot()
     local btn = ordersPageWithButton()
     mock.click(btn)
     expect(_G["FacteurOrderCopy"]).toMatchScreenshot("orders-copy-popup")
+    expect(#mock.errors()).toBe(0)
+end
+
+-- QM-121: the TOON field is a character select. The popup is open, the roster
+-- list open above it, and the row click is HIT-TESTED: it must land on the
+-- ROW, not on a popup field drawing through the list.
+@test("the + ORDER popup's TOON control opens the roster over the popup, and a row click picks")
+local function toonDropdown()
+    seed()
+    _G["Auctionator"] = _G["Auctionator"] or {}
+    Facteur.Orders.Add("Brinwen", LINEN, 20)
+    mock.slash("/facteur")
+    mock.click(buttonWhere(FacteurFrame, function(t) return t == "ORDERS" end))
+    local add = buttonWhere(FacteurFrame, function(t) return t == "+ ORDER" end)
+    expect(add).toBeVisible()
+    mock.click(add)
+    expect(_G["FacteurOrderAdd"]).toBeVisible()
+    local btn = _G["FacteurOrderToonBtn"]
+    expect(btn).toBeVisible()
+    -- the default selection is the roster's first row (the playing toon)
+    local defaultName = Facteur.Orders.Toons()[1] and Facteur.Orders.Toons()[1].name
+    expect(btn.fsName:GetText()).toBe(defaultName)
+    mock.click(btn)
+    expect(_G["FacteurOrderToonList"]).toBeVisible()
+    local row = rowWhere(_G["FacteurOrderToonList"],
+        function(t) return t ~= "Other character..." and t ~= defaultName end)
+    expect(row).toBeVisible()
+    local picked = row.fsName:GetText()
+    mock.click(row)
+    expect(btn.fsName:GetText()).toBe(picked)
+    expect(_G["FacteurOrderToonList"]:IsShown()).toBe(false)
+    expect(Facteur.OrdersUI.Info().add).toBe(true)          -- the popup survived the pick
+    expect(#mock.errors()).toBe(0)
+end
+
+-- The dropdown as drawn: the popup with the roster open under its TOON control.
+@test("the toon dropdown, as drawn")
+local function toonDropdownShot()
+    seed()
+    _G["Auctionator"] = _G["Auctionator"] or {}
+    Facteur.Orders.Add("Brinwen", LINEN, 20)
+    mock.slash("/facteur")
+    mock.click(buttonWhere(FacteurFrame, function(t) return t == "ORDERS" end))
+    mock.click(buttonWhere(FacteurFrame, function(t) return t == "+ ORDER" end))
+    local btn = _G["FacteurOrderToonBtn"]
+    expect(btn).toBeVisible()
+    mock.click(btn)
+    expect(_G["FacteurOrderToonList"]).toBeVisible()
+    expect(_G["FacteurOrderAdd"]).toMatchScreenshot("orders-toon-dropdown")
     expect(#mock.errors()).toBe(0)
 end
