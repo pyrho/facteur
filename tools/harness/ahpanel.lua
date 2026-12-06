@@ -14,13 +14,14 @@
 --       literal), grouped per item with xN; a routed row carries -> toon; a muted
 --       verdict lists nothing.
 --   [3] right-click writes the keep override and the row leaves in the same frame.
---   [4] the chip walks the shipped chip order and only ever writes a known verdict.
+--   [4] QM-142: the verdict chip is GONE -- no chip frame, no verdict tag string,
+--       and no left-click where it used to sit writes anything.
 --   [5] drag = exactly one C_Container.PickupContainerItem on the row's own
 --       stack; the static proof that the file posts nothing.
 --   [6] placement: right when it fits, left when it does not, parked above the
 --       bottom edge when neither fits; never over the AH frame; drag / scale /
 --       lazy-frame / retry rules.
---   [7] combat: drag, right-click and chip all refuse, and the counters say why.
+--   [7] combat: drag and right-click both refuse, and the counters say why.
 --   [8] /fac debug: the `ahpanel:` line, in order, read-only.
 
 unpack = unpack or table.unpack
@@ -339,10 +340,31 @@ end
 local function labelOf(row) return row and row.label and row.label:GetText() or nil end
 local function hintOf(row) return row and row.hint and row.hint:GetText() or nil end
 local function valueOf(row) return row and row.value and row.value:GetText() or nil end
-local function chipOf(row)
-    local t = row and row.chip and row.chip.label and row.chip.label:GetText() or nil
-    if type(t) ~= "string" then return nil end
-    return (t:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+
+--- QM-142: the plain text of every string the row owns (the chip's verdict tag was
+--- one of them), so a resurrected chip is visible even if the frame is not `chip`.
+local function rowTexts(row)
+    local list = {}
+    for _, k in ipairs(rawget(row, "__children") or {}) do
+        local get = type(k) == "table" and rawget(k, "GetText") or nil
+        if type(get) == "function" then
+            local ok, t = pcall(get, k)
+            if ok and type(t) == "string" then
+                list[#list + 1] = (t:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+            end
+        end
+    end
+    return list
+end
+
+--- QM-142: the Buttons the row owns. The chip was one; the market strip is the
+--- only one that may remain.
+local function rowButtons(row)
+    local list = {}
+    for _, k in ipairs(rawget(row, "__children") or {}) do
+        if rawget(k, "__kind") == "Button" then list[#list + 1] = k end
+    end
+    return list
 end
 
 local function scriptOf(w, name)
@@ -352,15 +374,6 @@ end
 local function rightClick(row)
     local h = scriptOf(row, "OnClick")
     if h then return h(row, "RightButton") end
-end
-
---- The chip's own OnClick, with the button (and shift state) the client would pass.
-local function chipClick(row, button, shift)
-    local chip = row and row.chip
-    local h = scriptOf(chip, "OnClick")
-    if not h then return nil end
-    if shift ~= nil then override("IsShiftKeyDown", function() return shift end) end
-    return h(chip, button or "LeftButton")
 end
 
 local function dragStart(row)
@@ -644,7 +657,22 @@ local function run(files)
             ore and (hintOf(ore) or ""):match("^AH 14s 25c %(15s 0c ea%)") ~= nil, ore and hintOf(ore))
         check("[2] ...an unpriced reagent keeps its reagent sentence",
             silk and has(hintOf(silk), "reagent -> AH (no Auctionator price yet)"), silk and hintOf(silk))
-        check("[2] the chip says AH", linen and chipOf(linen) == "AH", linen and tostring(chipOf(linen)))
+        -- QM-142: the verdict chip used to sit here and read "AH". It is gone: no
+        -- chip frame, no string repeating the verdict, and nothing but the market
+        -- strip is a Button on the row.
+        local tagged, extraButtons = {}, {}
+        for _, r in ipairs(ahRows()) do
+            if rawget(r, "chip") ~= nil then tagged[#tagged + 1] = "chip frame" end
+            for _, t in ipairs(rowTexts(r)) do
+                if t == "AH" then tagged[#tagged + 1] = "AH string" end
+            end
+            for _, b in ipairs(rowButtons(r)) do
+                if b ~= rawget(r, "strip") then extraButtons[#extraButtons + 1] = "button" end
+            end
+        end
+        check("[2] no row carries a verdict chip (no frame, no AH string, no extra Button)",
+            #tagged == 0 and #extraButtons == 0 and #ahRows() == 3,
+            table.concat(tagged, ",") .. " / buttons " .. #extraButtons)
         check("[2] no bank alt set -> no destination tag on any row",
             (valueOf(linen) or "") == "" and (valueOf(ore) or "") == "" and (valueOf(silk) or "") == "",
             tostring(valueOf(linen)))
@@ -746,11 +774,19 @@ local function run(files)
             fresh and tostring(fresh.verdict))
         check("[3] it picked nothing up and sold nothing", #pickups == 0 and #uses == 0)
 
-        -- The chip takes the right-click on its own area too: one gesture.
+        -- QM-142: the chip is gone, so a LEFT-click on the row -- where the chip
+        -- used to be -- writes nothing. The row registers its right button only
+        -- (+ the drag); the right-click above is the panel's remaining verdict path.
         local silk = rowFor(8888)
-        local okC, resC = pcall(function() return chipClick(silk, "RightButton") end)
-        check("[3] a right-click on the chip is the same keep", okC and resC == true
-            and overrideOf(ns, 8888) == "keep" and rowFor(8888) == nil, tostring(resC))
+        local regs = {}
+        for _, b in ipairs(rawget(silk, "__clicks") or {}) do regs[b] = true end
+        local beforeL = ns.Judge:OverrideCount()
+        local hLeft = scriptOf(silk, "OnClick")
+        local resL = hLeft and hLeft(silk, "LeftButton")
+        check("[3] a left-click where the chip was writes no verdict",
+            resL == nil and ns.Judge:OverrideCount() == beforeL and overrideOf(ns, 8888) == nil
+                and regs.LeftButtonUp == nil and rowFor(8888) ~= nil,
+            tostring(resL) .. " / " .. tostring(overrideOf(ns, 8888)))
 
         -- A row with no item id: nothing written, nothing thrown.
         local beforeNil = ns.Judge:OverrideCount()
@@ -762,79 +798,48 @@ local function run(files)
             tostring(ns.AuctionPanel.Info().lastBlock))
     end
 
-    -- ==================== 4 the chip walks the shipped chip order, never unknown
+    -- ============ 4 QM-142: the verdict chip is gone, and nothing replaces it
+    -- The chip used to be this panel's only way to reach a NON-keep verdict; that
+    -- belongs to the /fac window. What remains here is the right-click `keep`.
     do
         local ns = openAH(files, { bags = { [0] = { 2770 } } })
-        local known = { keep = true, mail = true, auction = true, disenchant = true, vendor = true, look = true }
-        local wrote = {}
-        local origApply = ns.ApplyVerdict
-        ns.ApplyVerdict = function(idsList, verdict, to, label)
-            wrote[#wrote + 1] = verdict
-            return origApply(idsList, verdict, to, label)
-        end
         local row = rowFor(2770)
-        check("[4] one AH row to walk", row ~= nil and #ahRows() == 1 and chipOf(row) == "AH", ids())
-        local seen = {}
-        for _, b in ipairs(rawget(row.chip, "__clicks") or {}) do seen[b] = true end
-        check("[4] the chip registers both buttons", seen.LeftButtonUp == true and seen.RightButtonUp == true,
-            table.concat(rawget(row.chip, "__clicks") or {}, ","))
+        check("[4] one AH row to inspect", row ~= nil and #ahRows() == 1, ids())
+        check("[4] the row has no chip frame", row ~= nil and rawget(row, "chip") == nil,
+            row and tostring(rawget(row, "chip")))
 
-        -- Derive the walk from Main.NextVerdict itself (the shipped order).
-        local steps, cur = {}, "auction"
-        for _ = 1, 4 do
-            local v = ns.Main.NextVerdict(row.__entry, cur, false)
-            steps[#steps + 1] = v
-            cur = v
+        -- The row's own children: the only Button on it is the market strip, and no
+        -- child string reads the verdict tag the chip used to paint.
+        local buttons, tags = rowButtons(row), {}
+        for _, t in ipairs(rowTexts(row)) do
+            if t == "AH" then tags[#tags + 1] = t end
         end
-        local reached = {}
-        for _, v in ipairs(steps) do reached[v] = true end
-        check("[4] the shipped order reaches vendor, look and keep from AH",
-            reached.vendor and reached.look and reached.keep and not reached.auction, table.concat(steps, ">"))
+        check("[4] ...no child string repeats the verdict", #tags == 0, table.concat(tags, ","))
+        check("[4] ...and its only Button is the market strip",
+            #buttons == 1 and buttons[1] == rawget(row, "strip"), #buttons)
+        check("[4] the panel no longer exposes a chip cycle",
+            type(ns.AuctionPanel.CycleRow) ~= "function")
 
-        local firstDraw = true
-        for i, want in ipairs(steps) do
-            local ok = chipClick(row, "LeftButton", false)
-            check("[4] chip click " .. i .. " writes the next verdict (" .. want .. ")",
-                ok == true and overrideOf(ns, 2770) == want, tostring(overrideOf(ns, 2770)) .. " / " .. tostring(ok))
-            if firstDraw then
-                check("[4] ...and the item left the panel in the same frame",
-                    rowFor(2770) == nil and #ahRows() == 0 and ns.AuctionPanel.Info().rows == 0, ids())
-                firstDraw = false
-            end
-        end
-        check("[4] the walk ended on KEEP, one override on the item", overrideOf(ns, 2770) == "keep"
-            and ns.Judge:OverrideCount() == 1, tostring(overrideOf(ns, 2770)))
-        check("[4] the panel counted four recategorizations", ns.AuctionPanel.Info().recat == 4,
-            ns.AuctionPanel.Info().recat)
-        local allKnown = true
-        for _, v in ipairs(wrote) do if not known[v] then allKnown = false end end
-        check("[4] every verdict it wrote is a shipped one", allKnown and #wrote == 4, table.concat(wrote, ","))
+        -- A left click where the chip used to sit writes nothing: the row registers
+        -- its right button (and the drag), nothing else.
+        local before = ns.Judge:OverrideCount()
+        local regs = {}
+        for _, b in ipairs(rawget(row, "__clicks") or {}) do regs[b] = true end
+        local hLeft = scriptOf(row, "OnClick")
+        local resL = hLeft and hLeft(row, "LeftButton")
+        check("[4] a left-click on the row writes no verdict",
+            resL == nil and ns.Judge:OverrideCount() == before and rowFor(2770) ~= nil,
+            tostring(resL) .. " / " .. tostring(ns.Judge:OverrideCount()))
+        check("[4] ...and the row registers its right button only",
+            regs.RightButtonUp == true and regs.LeftButtonUp == nil,
+            table.concat(rawget(row, "__clicks") or {}, ","))
 
-        -- Shift walks backwards from the same starting point.
-        local ns2 = openAH(files, { bags = { [0] = { 2770 } } })
-        local row2 = rowFor(2770)
-        local back = ns2.Main.NextVerdict(row2.__entry, "auction", true)
-        chipClick(row2, "LeftButton", true)
-        check("[4] shift-click walks backwards (the previous category)",
-            back ~= nil and overrideOf(ns2, 2770) == back, tostring(back) .. " / " .. tostring(overrideOf(ns2, 2770)))
-
-        -- A verdict the chip order does not know is never written.
-        local ns3 = openAH(files, { bags = { [0] = { 2770 } } })
-        local count = 0
-        local origApply3 = ns3.ApplyVerdict
-        ns3.ApplyVerdict = function(...) count = count + 1; return origApply3(...) end
-        ns3.Main.NextVerdict = function() return "bogus" end
-        local row3 = rowFor(2770)
-        local resB = chipClick(row3, "LeftButton", false)
-        check("[4] an unknown verdict from the cycle is refused: nothing written, nothing applied",
-            resB == false and count == 0 and ns3.Judge:OverrideCount() == 0 and rowFor(2770) ~= nil,
-            tostring(resB) .. " / " .. count)
-        check("[4] ...and the counters say which verdict",
-            has(ns3.AuctionPanel.Info().lastBlock, "unknown verdict bogus"), tostring(ns3.AuctionPanel.Info().lastBlock))
-        ns3.Main.NextVerdict = function() return nil end
-        local resN = chipClick(row3, "LeftButton", false)
-        check("[4] a cycle with nowhere to go writes nothing", resN == false and count == 0
-            and ns3.Judge:OverrideCount() == 0, tostring(resN))
+        -- The panel's REMAINING verdict path, named: right-click = keep. It still
+        -- writes the override and the row still leaves in the same frame.
+        local okK = rightClick(row)
+        check("[4] the right-click `keep` still changes a verdict from this panel",
+            okK == true and overrideOf(ns, 2770) == "keep" and #ahRows() == 0,
+            tostring(okK) .. " / " .. tostring(overrideOf(ns, 2770)))
     end
 
     -- ===================== 5 drag = one pickup of the row's own stack, never a post
@@ -1025,37 +1030,41 @@ local function run(files)
         check("[6] ...after a bounded number of ticks", ticks <= 62, ticks)
     end
 
-    -- ======================================================== 7 combat refuses all three
+    -- ======================================================== 7 combat refuses both
     do
         local ns = openAH(files)
         override("InCombatLockdown", function() return true end)
         said = {}
-        local row, chipRow, dragRow = rowFor(2770), rowFor(2589), rowFor(8888)
+        local row, dragRow = rowFor(2770), rowFor(8888)
         local rDrag = dragStart(dragRow)
         local rKeep = rightClick(row)
-        local rChip = chipClick(chipRow, "LeftButton", false)
         check("[7] in combat the drag picks nothing up", rDrag == false and #pickups == 0, #pickups)
         check("[7] ...the right-click writes no override", rKeep == false and ns.Judge:OverrideCount() == 0,
             ns.Judge:OverrideCount())
-        check("[7] ...the chip writes no override", rChip == false and ns.Judge:OverrideCount() == 0)
         check("[7] ...and all three rows are still listed", #ahRows() == 3 and ns.AuctionPanel.Info().recat == 0
             and ns.AuctionPanel.Info().picked == 0, ids())
         local info = ns.AuctionPanel.Info()
-        check("[7] the counters say why", info.lastBlock == "in combat" and info.refused == 3,
+        check("[7] the counters say why", info.lastBlock == "in combat" and info.refused == 2,
             tostring(info.lastBlock) .. " / " .. tostring(info.refused))
         local lines = 0
         for _, l in ipairs(said) do if has(l, "Not while in combat.") then lines = lines + 1 end end
-        check("[7] ...and each refusal said Not while in combat. in chat", lines == 3, lines)
+        check("[7] ...and each refusal said Not while in combat. in chat", lines == 2, lines)
         check("[7] /fac debug names the reason", has(ns.Debug.Build(), "blocked=in combat"))
 
-        -- Positive control, same panel: out of combat the same three gestures work.
+        -- Positive control, same panel: out of combat the same two gestures work, and
+        -- the spot the chip used to occupy still has no verdict on it.
         _G.InCombatLockdown = nil
         local okDrag = dragStart(dragRow)
         check("[7] out of combat the drag works again", okDrag == true and #pickups == 1
             and ns.AuctionPanel.Info().lastBlock == nil, #pickups)
         check("[7] ...and so does the right-click", rightClick(row) == true and overrideOf(ns, 2770) == "keep")
-        check("[7] ...and so does the chip", chipClick(chipRow, "LeftButton", false) == true
-            and overrideOf(ns, 2589) ~= nil)
+        local rowL = rowFor(2589)
+        local beforeL = ns.Judge:OverrideCount()
+        local hL = rowL and scriptOf(rowL, "OnClick")
+        local resL = hL and hL(rowL, "LeftButton")
+        check("[7] ...and a left-click where the chip was still writes nothing",
+            resL == nil and ns.Judge:OverrideCount() == beforeL and overrideOf(ns, 2589) == nil,
+            tostring(resL))
     end
 
     -- ================================================================ 8 /fac debug
@@ -1109,7 +1118,7 @@ local function run(files)
 
     -- ================================================ 9 QM-120 content rows
     -- The AH panel's rows take Main.RowBox's CONTENT height (QM-095), the icon
-    -- and chip ride the NAME line, the "-> toon" value rides the HINT line and
+    -- rides the NAME line, the "-> toon" value rides the HINT line and
     -- the "N items" count sits in the header band. Every number here is a
     -- RESOLVED panel-local rect read from the anchors AS WRITTEN, at 1 row,
     -- 2 rows and a scrolling count, at four scales.
@@ -1138,7 +1147,7 @@ local function run(files)
         -- __points accumulate, so a re-draw is measured after clearing them.
         local function clearChildPts(rows)
             for _, r in ipairs(rows) do
-                for _, c in ipairs({ r.icon, r.iconBorder, r.chip, r.chip.label,
+                for _, c in ipairs({ r.icon, r.iconBorder,
                     r.label, r.value, r.hint }) do
                     rawset(c, "__points", nil)
                 end
@@ -1174,21 +1183,40 @@ local function run(files)
                     ("label.top %.2f vs row.top %.2f; hint.bottom %.2f vs row.bottom %.2f")
                         :format(lr and lr.top or -999, rr and rr.top or -999,
                             hr and hr.bottom or -999, rr and rr.bottom or -999))
-                -- (c) icon, quality border and chip are centred on the NAME
-                -- line (the label's own resolved mid) and inside the row.
-                local cr, ir, br = rectIn(r.chip), rectIn(r.icon), rectIn(r.iconBorder)
+                -- (c) the icon and the quality border are centred on the NAME
+                -- line (the label's own resolved mid) and inside the row. QM-142:
+                -- the verdict chip that used to ride this line is gone.
+                local ir, br = rectIn(r.icon), rectIn(r.iconBorder)
                 local labelMid = lr and (lr.top + lr.bottom) / 2 or 0
-                local chipMid = cr and (cr.top + cr.bottom) / 2 or 0
                 local iconMid = ir and (ir.top + ir.bottom) / 2 or 0
                 local borderMid = br and (br.top + br.bottom) / 2 or 0
                 check(("[9] name line at %s (%d, scale %.2f)")
                         :format(tag, i, scale),
-                    math.abs(chipMid - labelMid) < 0.05
-                        and math.abs(iconMid - labelMid) < 0.05
+                    math.abs(iconMid - labelMid) < 0.05
                         and math.abs(borderMid - labelMid) < 0.05
-                        and insidePt(chipMid, rr),
-                    ("chip mid %.2f icon mid %.2f border mid %.2f vs label mid %.2f")
-                        :format(chipMid, iconMid, borderMid, labelMid))
+                        and insidePt(iconMid, rr),
+                    ("icon mid %.2f border mid %.2f vs label mid %.2f")
+                        :format(iconMid, borderMid, labelMid))
+                -- (d2) QM-142: the name line ends at the row's INNER EDGE (its 2-unit
+                -- inset) when the row has no strip, and one STRIP_GAP before the
+                -- strip when it has one; the strip itself ends on that same edge.
+                local mkR = rawget(r, "__market")
+                local lrR, srR = rectIn(r.label), rectIn(r.strip)
+                local endOK, endDetail
+                if mkR and srR then
+                    endOK = lrR and math.abs(lrR.right - (srR.left - 6)) < 0.05
+                        and math.abs(srR.right - (rr.right - 2)) < 0.05
+                    endDetail = ("label.right %.2f vs strip.left-6 %.2f; strip.right %.2f vs row.right-2 %.2f")
+                        :format(lrR and lrR.right or -999, srR.left - 6,
+                            srR.right, rr.right - 2)
+                else
+                    endOK = lrR and math.abs(lrR.right - (rr.right - 2)) < 0.05
+                    endDetail = ("label.right %.2f vs row.right-2 %.2f")
+                        :format(lrR and lrR.right or -999, rr.right - 2)
+                end
+                check(("[9] name/strip end on the inner edge at %s (%d, scale %.2f)")
+                        :format(tag, i, scale),
+                    endOK and true or false, endDetail)
                 -- (d) the value shares the HINT line and stays inside the row.
                 local vr = rectIn(r.value)
                 local hintMid = hr and (hr.top + hr.bottom) / 2 or 0
@@ -1201,6 +1229,17 @@ local function run(files)
                             vr and vr.bottom or -999, rr and rr.top or -999,
                             rr and rr.bottom or -999))
             end
+            -- (g2) QM-142: every drawn row is chip-free, in every fixture and at
+            -- every scale -- no chip frame, no verdict-tag string.
+            local chipped = {}
+            for i, r in ipairs(rows) do
+                if rawget(r, "chip") ~= nil then chipped[#chipped + 1] = "frame " .. i end
+                for _, t in ipairs(rowTexts(r)) do
+                    if t == "AH" then chipped[#chipped + 1] = "text " .. i end
+                end
+            end
+            check(("[9] every row is chip-free at %s (scale %.2f)"):format(tag, scale),
+                #chipped == 0, table.concat(chipped, ","))
             -- (e) consecutive rows are exactly rowH + ROW_GAP apart, and the
             -- content and the panel carry the same rowH.
             for i = 2, #rows do
@@ -1231,9 +1270,8 @@ local function run(files)
                 and sr.top >= -HEAD_H - 0.01 and sr.bottom <= 0.01
             local clash = nil
             for _, r in ipairs(rows) do
-                local rr, cr, vr = rectIn(r), rectIn(r.chip), rectIn(r.value)
-                if sr and (rectsOverlap(sr, rr) or rectsOverlap(sr, cr)
-                    or rectsOverlap(sr, vr)) then
+                local rr, vr = rectIn(r), rectIn(r.value)
+                if sr and (rectsOverlap(sr, rr) or rectsOverlap(sr, vr)) then
                     clash = r
                 end
             end
@@ -1303,20 +1341,18 @@ local function run(files)
         for i, r in ipairs(pooled) do
             geoReset()
             local rr, lr, hr = rectIn(r), rectIn(r.label), rectIn(r.hint)
-            local cr, vr = rectIn(r.chip), rectIn(r.value)
+            local vr = rectIn(r.value)
             local labelMid = lr and (lr.top + lr.bottom) / 2 or 0
-            local chipMid = cr and (cr.top + cr.bottom) / 2 or 0
             local hintMid = hr and (hr.top + hr.bottom) / 2 or 0
             local valueMid = vr and (vr.top + vr.bottom) / 2 or 0
             check(("[9] scale change re-lays pooled row %d (h, block, name line, hint line)")
                     :format(i),
                 rr and math.abs(rr.h - rowH) < 0.01
                     and hr and rr and hr.bottom >= rr.bottom - 0.01
-                    and math.abs(chipMid - labelMid) < 0.05
                     and math.abs(valueMid - hintMid) < 0.05,
-                ("row h %.2f (want %.2f) hint.bottom %.2f vs %.2f chip mid %.2f vs %.2f value mid %.2f vs %.2f")
+                ("row h %.2f (want %.2f) hint.bottom %.2f vs %.2f value mid %.2f vs %.2f")
                     :format(rr and rr.h or -1, rowH, hr and hr.bottom or -999,
-                        rr and rr.bottom or -999, chipMid, labelMid, valueMid, hintMid))
+                        rr and rr.bottom or -999, valueMid, hintMid))
         end
     end
 
@@ -1382,7 +1418,7 @@ local function run(files)
         --- after a second draw would mix two scales (the QM-120 lesson, block [9]).
         local function clearPts(rows)
             for _, r in ipairs(rows) do
-                for _, c in ipairs({ r.icon, r.iconBorder, r.chip, r.chip.label,
+                for _, c in ipairs({ r.icon, r.iconBorder,
                     r.label, r.value, r.hint, r.market, r.strip }) do
                     rawset(c, "__points", nil)
                 end
@@ -1612,16 +1648,19 @@ local function run(files)
                 mrG and mrG.top or -999, mrG and mrG.bottom or -999,
                 rrG and rrG.top or -999, rrG and rrG.bottom or -999))
         -- The grown row still rides QM-120's name/hint lines: the taller box must
-        -- not push the chip or the value off the line they belong to.
-        local lrG, crG, vrG = rectIn(rowG2.label), rectIn(rowG2.chip), rectIn(rowG2.value)
+        -- not push the value off the line it belongs to. QM-142: the chip is gone,
+        -- and the strip ends on the row's inner edge (2 UI units).
+        local lrG, vrG = rectIn(rowG2.label), rectIn(rowG2.value)
         local hrG = rectIn(rowG2.hint)
-        check("[10] (g) ...the taller row keeps chip on the name line and value on the hint line",
-            lrG and crG and vrG and hrG
-                and math.abs((crG.top + crG.bottom) / 2 - (lrG.top + lrG.bottom) / 2) < 0.05
+        check("[10] (g) ...the taller row keeps the value on the hint line", 
+            lrG and vrG and hrG
                 and math.abs((vrG.top + vrG.bottom) / 2 - (hrG.top + hrG.bottom) / 2) < 0.05,
-            ("chip mid %.2f vs label %.2f; value mid %.2f vs hint %.2f"):format(
-                crG and (crG.top + crG.bottom) / 2 or -999, lrG and (lrG.top + lrG.bottom) / 2 or -999,
+            ("value mid %.2f vs hint %.2f"):format(
                 vrG and (vrG.top + vrG.bottom) / 2 or -999, hrG and (hrG.top + hrG.bottom) / 2 or -999))
+        check("[10] (g) ...and the strip still ends on the row's inner edge (QM-142)",
+            srG and rrG and math.abs(srG.right - (rrG.right - 2)) < 0.05,
+            ("strip.right %.2f vs row.right-2 %.2f"):format(
+                srG and srG.right or -999, rrG and (rrG.right - 2) or -999))
 
         -- (h) switch OFF / recorder OFF: the 0.29.7 draw, and no reader at all
         local function signature()
@@ -1802,7 +1841,7 @@ local function run(files)
         end
         local function clearPts(rows)
             for _, r in ipairs(rows) do
-                for _, c in ipairs({ r.icon, r.iconBorder, r.chip, r.chip.label,
+                for _, c in ipairs({ r.icon, r.iconBorder,
                     r.label, r.value, r.hint, r.market, r.strip }) do
                     rawset(c, "__points", nil)
                 end
@@ -1836,6 +1875,24 @@ local function run(files)
         check("[11] (a) short text stays at PANEL_MIN",
             math.abs(info(nsA).w - MIN) < 0.01 and info(nsA).need <= MIN + 0.01,
             ("w %.2f need %.2f"):format(info(nsA).w, info(nsA).need))
+
+        -- (a2) QM-142: the name line's need lost EXACTLY the chip's old share ----
+        -- A NAME longer than its reason makes the name line the binding one, so the
+        -- panel's own need moves with the chip's removal (body 8 px beats meta 7 px).
+        local nsA2 = openAH(files, { bags = { [0] = { 7001 } }, noShow = true })
+        nsA2.Judge:SetOverride(7001, "auction", nil)
+        fireEvent("AUCTION_HOUSE_SHOW")
+        local rA2 = rowFor(7001)
+        local inkName = rA2 and rA2.label:GetStringWidth() or 0
+        local inkWhy = rA2 and rA2.hint:GetStringWidth() or 0
+        local pads = 2 * 1 + 2 * 10            -- 2*EDGE + 2*PAD
+        local oldNeed = 33 + inkName + 6 + 40 + 2 + pads
+        check("[11] (a2) fixture: the name line is the binding one",
+            rA2 ~= nil and inkName > inkWhy, ("name %.2f reason %.2f"):format(inkName, inkWhy))
+        check("[11] (a2) the width need shrank by exactly the chip's old share (40 + 6)",
+            rA2 ~= nil and math.abs(info(nsA2).need - (oldNeed - 46)) < 0.01,
+            ("ink %.2f pre-QM-142 need %.2f now %.2f delta %.2f")
+                :format(inkName, oldNeed, info(nsA2).need, oldNeed - info(nsA2).need))
 
         -- (b) a longer market line widens to EXACTLY its need, no overdraw ---
         local nsB = openAH(files, { bags = { [0] = { 2770 } } })

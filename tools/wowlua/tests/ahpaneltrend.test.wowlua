@@ -100,6 +100,10 @@ local function oreRow()
     -- the third line is INSIDE the row and one hint line belongs to it
     expect(row.market:GetBottom() >= row:GetBottom() - 0.01).toBe(true)
     expect(row.market:GetTop() < row.hint:GetBottom() + 0.01).toBe(true)
+    -- QM-142: no verdict chip on the row, and the strip now ends on the row's own
+    -- inner edge (2 UI units) instead of at the chip's left edge.
+    expect(row.chip).toBe(nil)
+    expect(math.abs(row.strip:GetRight() - (row:GetRight() - 2)) < 0.05).toBe(true)
     expect(#mock.errors()).toBe(0)
 end
 

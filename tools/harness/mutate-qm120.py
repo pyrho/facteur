@@ -9,7 +9,7 @@ RESOLVED panel-local rects from the anchors AS WRITTEN, at four scales.
 
   MA  rowH-ignores-RowBox   -> the shim drops ns.Main, the 30 floor always wins
   MB  label-off-the-topPad  -> the label hangs off the icon again (old anchor)
-  MC  chip-off-the-name-line-> the chip is pinned TOPRIGHT -2,-3 again
+  MC  icon-off-the-name-line-> the icon is pinned to the row's bottom edge again
   MD  count-back-mid-panel  -> subFS anchors RIGHT (the frame's vertical middle)
   ME  viewport-uses-30      -> blocks/panelH keep the literal while rows grow
 
@@ -50,8 +50,7 @@ SHIM_HEAD = 'local function RowBox()\n    local Main = ns.Main\n'
 
 LABEL_TOP = '    row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 33, -topPad)\n'
 
-CHIP_Y = ('    row.chip:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2,'
-          ' CHIP_H / 2 - topPad - labelBox / 2)\n')
+CHIP_Y = ('    row.icon:SetPoint("LEFT", row, "LEFT", PAD - 1, nameY)\n')
 
 SUBFS = '    subFS:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, -10)\n'
 
@@ -75,10 +74,10 @@ MUTANTS = [
          '    row.label:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 8, -4)'
          '   -- MUTANT MB: the old icon anchor\n'),
     ], [(SUITE, G_BLOCK)]),
-    ("MC-chip-off-the-name-line", [
+    ("MC-icon-off-the-name-line", [
         (AUCTION, CHIP_Y,
-         '    row.chip:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2, -3)'
-         '   -- MUTANT MC: the old top pin\n'),
+         '    row.icon:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", PAD - 1, 0)'
+         '   -- MUTANT MC: the icon left the name line\n'),
     ], [(SUITE, G_NAME)]),
     ("MD-count-back-mid-panel", [
         (AUCTION, SUBFS,

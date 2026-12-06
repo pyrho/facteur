@@ -94,20 +94,24 @@ local function countInHeader()
     expect(#mock.errors()).toBe(0)
 end
 
-@test("each row holds its two lines: hint inside, chip on the name line, value on the hint line")
+@test("each row holds its two lines: hint inside, icon on the name line, no chip")
 local function rowGeometry()
     for i, r in ipairs(rows()) do
-        local label, hint, chip, value = r.label, r.hint, r.chip, r.value
+        local label, hint, icon, border, value = r.label, r.hint, r.icon, r.iconBorder, r.value
         expect(label).never.toBe(nil)
+        -- QM-142: the verdict chip is gone from every row (it repeated the panel).
+        expect(r.chip).toBe(nil)
         -- (b) the block hangs from the row's TOP: the hint's bottom stays
         -- inside the row (the QM-095 report was the second line BELOW it).
         expect(hint:GetBottom() >= r:GetBottom() - 0.01).toBe(true)
         expect(label:GetTop() <= r:GetTop() + 0.01).toBe(true)
-        -- (c) the chip is centred on the NAME line (the label's mid), and both
-        -- sit inside the row.
+        -- (c) the icon and its quality border are centred on the NAME line --
+        -- what the chip used to share with them.
         local labelMid = (label:GetTop() + label:GetBottom()) / 2
-        local chipMid = (chip:GetTop() + chip:GetBottom()) / 2
-        expect(math.abs(chipMid - labelMid) < 0.05).toBe(true)
+        local iconMid = (icon:GetTop() + icon:GetBottom()) / 2
+        local borderMid = (border:GetTop() + border:GetBottom()) / 2
+        expect(math.abs(iconMid - labelMid) < 0.05).toBe(true)
+        expect(math.abs(borderMid - labelMid) < 0.05).toBe(true)
         -- (d) the value shares the HINT line.
         local hintMid = (hint:GetTop() + hint:GetBottom()) / 2
         local valueMid = (value:GetTop() + value:GetBottom()) / 2

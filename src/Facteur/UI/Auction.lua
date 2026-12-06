@@ -14,11 +14,13 @@
 --   * Dragging a row picks that row's own stack up onto the cursor through
 --     C_Container.PickupContainerItem (the same call the addon's bag writes use).
 --   * Recategorize from here: right-click = "not for the AH" (writes the player's
---     `keep` override, the vendor panel's verb), and the row's chip walks the
---     shipped chip order. Both go through ns.ApplyVerdict, then the panel redraws,
---     so an item that is no longer `auction` leaves the list in the same frame.
---   * In combat the drag, the right-click and the chip all refuse, and
---     /fac debug (`ahpanel:`) says why.
+--     `keep` override, the vendor panel's verb). It goes through ns.ApplyVerdict,
+--     then the panel redraws, so an item that is no longer `auction` leaves the
+--     list in the same frame. QM-142: the row's verdict chip is GONE -- every row
+--     here is already the auction verdict, so the chip repeated the panel and ate
+--     the width the market line needs. The other verdicts are one /fac window away.
+--   * In combat the drag and the right-click refuse, and /fac debug
+--     (`ahpanel:`) says why.
 --
 -- The price and the route are READ off the judged row (row.reason, and
 -- Judge.DeliveryTo), never recomputed: this file asks the price module nothing.
@@ -54,23 +56,11 @@ if ns.Skin and type(ns.Skin.T) == "table" then
     for k, v in pairs(ns.Skin.T) do C[k] = v end
 end
 
--- The verdicts a chip may write, and the colour each chip wears (the same hexes
--- UI/Main.lua paints its chips with). A verdict that is not a key here is never
--- handed to ns.ApplyVerdict by this file.
-local VERDICT_HEX = {
-    keep       = "ff4dd44d",
-    mail       = "ffffd200",
-    auction    = "ff6bd999",
-    disenchant = "ffa64dff",
-    vendor     = "ffa2a5a9",
-    look       = "ff7a7d82",
-}
-
 -- QM-139: the panel's width follows its text. PANEL_MIN is the pre-0.29.16
 -- literal and the floor; the cap is BOTH a constant and a share of the screen,
 -- so a wide monitor never gets a 560 UI-unit slab and a narrow one keeps the
 -- panel usable. Past the cap a line ends in ELLIPSIS and the row's hover
--- carries the full sentence (never wrap, never overdraw the chip).
+-- carries the full sentence (never wrap, never overdraw the row's own box).
 local PANEL_MIN = 300          -- the panel's width before QM-139, and its floor
 local PANEL_WIDE = 560         -- the widest it may grow on a wide screen
 local PANEL_SHARE = 0.30       -- ...and never more than 30% of the screen
@@ -85,7 +75,6 @@ local PAD = 10                 -- inset of the list from the panel edge (UI unit
 local EDGE = 1                 -- the scroll's own border inset inside the panel
 local GAP = 8                  -- between the AH window and this panel
 local BOTTOM_LIFT = 120        -- the park spot's height above the screen's bottom edge
-local CHIP_W, CHIP_H = 40, 16
 local QUEUE_DELAY = 0.25       -- BAG_UPDATE bursts collapse into one redraw
 local RETRY_TICKS = 60         -- ~1s of frames to wait for the AH's real rect
 local COUNT_HEX = "|cffa2a5a9" -- the dim tone /fac uses after a name
@@ -94,8 +83,11 @@ local COUNT_HEX = "|cffa2a5a9" -- the dim tone /fac uses after a name
 -- rule); they are turned into UI units through Skin.PhysPx at layout time, so a
 -- uiScale change re-lays the same 3px bar instead of scaling the strip.
 local BAR_W, BAR_GAP, BAR_MAX, BAR_BARS = 3, 1, 12, 7
-local STRIP_GAP = 6            -- between the strip and the chip
+local STRIP_GAP = 6            -- between the name line and the strip (QM-142: the
+                               -- strip now ends on the row's inner edge, so this is
+                               -- the name's gap, not the old chip's)
 local STALE_SECS = 24 * 3600   -- the same 24 h rule the market tooltip uses
+local ROW_INSET = 2            -- the row's right inset for the strip / the name
 
 -- QM-139: the LIVE width. Every layout and placement site reads THIS (ListW,
 -- SetSize, the placement, emptyFS) -- never a constant -- so a measured need
@@ -380,13 +372,15 @@ end
 
 --- QM-139: the panel width this row needs with all of its text shown. The three
 --- lines are measured on the row's OWN FontStrings after SetText; the constants
---- are the ones LayoutRow anchors with (icon column 33, the chip's 2-unit inset
---- and 40-unit box, 6-unit gaps, then 2*EDGE + 2*PAD for the list's pads).
+--- are the ones LayoutRow anchors with (icon column 33, the row's 2-unit right
+--- inset, the strip's gap and width, then 2*EDGE + 2*PAD for the list's pads).
+--- QM-142: the 40-unit verdict chip and its 6-unit gap are GONE from the name
+--- line's need -- that is the share the removal freed.
 local function RowNeed(row, mk)
-    local label = 33 + Ink(row.label) + 6 + CHIP_W + 2
+    local label = 33 + Ink(row.label) + ROW_INSET
     if mk then label = label + STRIP_GAP + StripW(mk) end
-    local hint = 33 + Ink(row.hint) + 6 + Ink(row.value) + 2
-    local market = mk and (33 + Ink(row.market) + 2) or 0
+    local hint = 33 + Ink(row.hint) + 6 + Ink(row.value) + ROW_INSET
+    local market = mk and (33 + Ink(row.market) + ROW_INSET) or 0
     local need = label
     if hint > need then need = hint end
     if market > need then need = market end
@@ -396,13 +390,15 @@ end
 --- QM-120: a row's geometry, applied on EVERY call -- the pool outlives a
 --- uiScale change, and the height is content. The shape is Main.lua's QM-095
 --- layout: the two-line block hangs from the row's TOP (topPad), so nothing
---- can drop below the row; icon, border and chip are centred on the NAME line
---- (topPad + labelBox/2 below the row's top); the "-> toon" value rides the
---- HINT line, right-aligned, instead of the row's bottom edge.
+--- can drop below the row; the icon and the quality border are centred on the
+--- NAME line (topPad + labelBox/2 below the row's top); the "-> toon" value
+--- rides the HINT line, right-aligned, instead of the row's bottom edge.
 --- QM-134: a row WITH market data gains ONE hint line of height (the shim's own
 --- hintBox + lineGap, never a literal) and the strip on the name line, right
---- against the chip; the label then ends before the strip. Returns the height
---- the caller must stack the next row after.
+--- against the row's inner edge; the label then ends before the strip.
+--- QM-142: no verdict chip on the row any more, so the strip and the name both
+--- end at the row's own inset (ROW_INSET) instead of at the chip's left edge.
+--- Returns the height the caller must stack the next row after.
 local function LayoutRow(row)
     local mk = rawget(row, "__market")
     local rowH = RowH(mk)
@@ -413,16 +409,13 @@ local function LayoutRow(row)
     row.iconBorder:SetPoint("LEFT", row, "LEFT", PAD - 2, nameY)
     row.icon:ClearAllPoints()
     row.icon:SetPoint("LEFT", row, "LEFT", PAD - 1, nameY)
-    row.chip:ClearAllPoints()
-    -- The chip keeps its TOPRIGHT -2 column; its box is centred on the name
-    -- line: its top sits half a chip ABOVE that centre.
-    row.chip:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2, CHIP_H / 2 - topPad - labelBox / 2)
     row.label:ClearAllPoints()
     -- 33 = the icon's column: LEFT 9 (PAD - 1) + 16 wide + 8 of air.
     row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 33, -topPad)
     if mk then
-        -- QM-134: the strip owns the gap before the chip; the name ends before it.
-        row.label:SetPoint("RIGHT", row.strip, "LEFT", -6, 0)
+        -- QM-134/QM-142: the strip ends on the row's inner edge; the name ends
+        -- before it, one STRIP_GAP away.
+        row.label:SetPoint("RIGHT", row.strip, "LEFT", -STRIP_GAP, 0)
         local px = Px(1)
         local n = #mk.shown
         -- QM-134: never taller than the row's own top room (the pad above the
@@ -433,7 +426,8 @@ local function LayoutRow(row)
         if cap > BAR_MAX then cap = BAR_MAX elseif cap < 1 then cap = 1 end
         row.strip:SetSize(StripW(mk), cap * px)
         row.strip:ClearAllPoints()
-        row.strip:SetPoint("RIGHT", row.chip, "LEFT", -STRIP_GAP, 0)
+        -- QM-142: the strip ends on the row's inner edge -- no chip to clear.
+        row.strip:SetPoint("RIGHT", row, "RIGHT", -ROW_INSET, 0)
         for i = 1, BAR_BARS do
             local bar, rec = row.bars[i], mk.shown[i]
             if bar and rec then
@@ -458,7 +452,7 @@ local function LayoutRow(row)
         row.market:SetPoint("RIGHT", row, "RIGHT", -2, 0)
         row.market:Show()
     else
-        row.label:SetPoint("RIGHT", row.chip, "LEFT", -6, 0)
+        row.label:SetPoint("RIGHT", row, "RIGHT", -ROW_INSET, 0)
         row.strip:Hide()
         row.market:Hide()
     end
@@ -510,12 +504,6 @@ local function InCombat()
     if type(fn) ~= "function" then return false end
     local ok, v = pcall(fn)
     return ok and v and true or false
-end
-
---- "aarrggbb" -> r, g, b in 0..1.
-local function HexRGB(hex)
-    local r, g, b = tostring(hex):match("^%x%x(%x%x)(%x%x)(%x%x)$")
-    return tonumber(r or "ff", 16) / 255, tonumber(g or "ff", 16) / 255, tonumber(b or "ff", 16) / 255
 end
 
 --- Blizzard's auction window, as a frame. A LAZY global: nil until the client has
@@ -694,7 +682,7 @@ local function Build()
 
     subFS = FS(frame, "GameFontNormalSmall", "meta")
     -- QM-120: RIGHT anchors the frame's vertical MIDDLE, so the count sat in
-    -- the middle of the LIST (on the last row's chip). The header band is
+    -- the middle of the LIST (over the last row). The header band is
     -- 0..-HEAD_H; titleFS beside it hangs from TOPLEFT -10.
     subFS:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, -10)
     subFS:SetWordWrap(false)
@@ -740,28 +728,10 @@ local function Build()
     return frame
 end
 
---- TAG in the verdict's colour on a faint wash of the same colour: the chip a row
---- wears, repainted whenever the row is bound to an item.
-local function PaintChip(chip, verdict)
-    local hex = VERDICT_HEX[verdict] or VERDICT_HEX.look
-    local Main = ns.Main
-    local tag = (type(Main) == "table" and type(Main.VerdictTag) == "function"
-        and Main.VerdictTag(verdict)) or "AH"
-    chip.label:SetText(("|c%s%s|r"):format(hex, tag))
-    local r, g, b = HexRGB(hex)
-    ns.PaintTex(chip.bg, { r, g, b, 0.16 })
-end
-
-local function IsShift()
-    local fn = rawget(_G, "IsShiftKeyDown")
-    if type(fn) ~= "function" then return false end
-    local ok, v = pcall(fn)
-    return ok and v and true or false
-end
-
---- One reusable row: 16px icon (quality border) | name xTOTAL | chip, and the
---- judged price sentence underneath with the "-> toon" tag at its right end.
---- Drag = pick the stack up. Right-click = not for the AH. Chip = next verdict.
+--- One reusable row: 16px icon (quality border) | name xTOTAL | the trend strip,
+--- and the judged price sentence underneath with the "-> toon" tag at its right
+--- end. Drag = pick the stack up. Right-click = not for the AH. QM-142: no verdict
+--- chip -- every row is already the auction verdict.
 local function RowAt(i)
     local row = pool[i]
     if row then return row end
@@ -783,37 +753,6 @@ local function RowAt(i)
     row.icon = row:CreateTexture(nil, "ARTWORK")
     row.icon:SetSize(16, 16)                        -- anchored by LayoutRow (QM-120)
     row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-
-    -- The chip walks the shipped chip order. It sits over the row, so it takes
-    -- the right-click too: one gesture, one meaning across the whole row.
-    local chip = CreateFrame("Button", nil, row)
-    chip:SetSize(CHIP_W, CHIP_H)                    -- anchored by LayoutRow (QM-120)
-    chip:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-    chip.bg = Solid(chip, "BACKGROUND", -4, C.panel)
-    chip.bg:SetAllPoints(chip)
-    chip.label = FS(chip, "GameFontNormalSmall", "meta")
-    chip.label:SetPoint("CENTER", chip, "CENTER", 0, 0)
-    chip.label:SetJustifyH("CENTER")
-    chip.label:SetWordWrap(false)
-    chip:SetScript("OnClick", function(_, button)
-        if button == "RightButton" then
-            return Panel:KeepRow(row)
-        end
-        return Panel:CycleRow(row, IsShift())
-    end)
-    chip:SetScript("OnEnter", function(self)
-        if not GameTooltip then return end
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        GameTooltip:AddLine("Click: send it to the next category   Shift-click: the previous",
-            ns.Shade(C.textDim))
-        GameTooltip:AddLine("Vendor, look, keep or disenchant - it leaves this list at once",
-            ns.Shade(C.textMuted))
-        GameTooltip:Show()
-    end)
-    chip:SetScript("OnLeave", function()
-        if GameTooltip then GameTooltip:Hide() end
-    end)
-    row.chip = chip
 
     row.label = FS(row, "GameFontNormalSmall", "body")
     row.label:SetJustifyH("LEFT")                   -- anchored by LayoutRow (QM-120)
@@ -1071,8 +1010,10 @@ local function Lay(list, n, Wr)
         local d, row = list[i], pool[i]
         local mk = rawget(row, "__market")
         local cut = {}
-        local labelAvail = Wr - 81
-        if mk then labelAvail = Wr - 87 - StripW(mk) end
+        -- QM-142: no chip column -- 35 = the icon column (33) + the row's right
+        -- inset (2); the market strip and its gap come off the name when drawn.
+        local labelAvail = Wr - 35
+        if mk then labelAvail = labelAvail - STRIP_GAP - StripW(mk) end
         if FitName(row.label, rawget(row, "__name") or "", rawget(row, "__count") or "", labelAvail) then
             cut[#cut + 1] = (rawget(row, "__name") or "") .. (rawget(row, "__count") or "")
         end
@@ -1103,7 +1044,6 @@ local function Lay(list, n, Wr)
         -- client Show() does this for us. Same for a pooled row coming back.
         row.icon:Show()
         row.iconBorder:Show()
-        row.chip:Show()
         row.label:Show()
         row.value:Show()
         row.hint:Show()
@@ -1116,7 +1056,6 @@ local function Lay(list, n, Wr)
         row.__slot = d.slot
         row.__stacks = d.stacks
         row.__to = d.to
-        row.__verdict = "auction"
         local q = QualityColor(d.entry.quality)
         row.iconBorder:SetVertexColor(q and q[1] or 1, q and q[2] or 1, q and q[3] or 1,
             q and 1 or 0.18)
@@ -1125,7 +1064,6 @@ local function Lay(list, n, Wr)
         else
             row.icon:SetTexture(tonumber(d.entry.icon) or 134400)
         end
-        PaintChip(row.chip, "auction")
         if ns.Skin then ns.Skin.RowStripe(row, i) end
     end
     return clipped
@@ -1337,41 +1275,20 @@ local function Recategorize(row, itemID, verdict, to)
     state.recat = state.recat + 1
     state.lastRecat = { itemID = itemID, name = name, verdict = verdict, to = to }
     state.lastBlock = nil
-    row.__verdict = verdict
     Panel.Draw()
     return true
 end
 
 --- Right-click: "this is not for the AH". The player's own `keep` override (the
 --- vendor panel's verb); the row has to leave the panel NOW. Refused in combat.
+--- QM-142: this is the ONLY verdict change the panel still offers -- every row is
+--- already `auction`, and the chip that walked the other verdicts is gone.
 function Panel:KeepRow(row)
     local itemID = RowItem(row)
     if not itemID then return Refuse("row lost its item id") end
     if InCombat() then return Refuse("in combat", "Not while in combat.") end
     if type(ns.ApplyVerdict) ~= "function" then return Refuse("no ApplyVerdict") end
     return Recategorize(row, itemID, "keep", nil)
-end
-
---- The chip: walk the shipped chip order (Main.NextVerdict) one step from the
---- verdict this row stands under; shift walks backwards. Only a known verdict is
---- ever written. Refused in combat.
-function Panel:CycleRow(row, backwards)
-    local itemID = RowItem(row)
-    if not itemID then return Refuse("row lost its item id") end
-    if InCombat() then return Refuse("in combat", "Not while in combat.") end
-    local Main = ns.Main
-    if type(ns.ApplyVerdict) ~= "function" or type(Main) ~= "table"
-        or type(Main.NextVerdict) ~= "function" then
-        return Refuse("no chip cycle")
-    end
-    local current = rawget(row, "__verdict") or "auction"
-    local ok, verdict, to = pcall(Main.NextVerdict, rawget(row, "__entry"), current,
-        backwards and true or false)
-    if not ok or verdict == nil then return Refuse("no next verdict") end
-    if not VERDICT_HEX[verdict] then
-        return Refuse("unknown verdict " .. tostring(verdict))
-    end
-    return Recategorize(row, itemID, verdict, to)
 end
 
 -- ------------------------------------------------------------------ the panel
