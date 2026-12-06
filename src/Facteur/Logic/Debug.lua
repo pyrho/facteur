@@ -1257,6 +1257,40 @@ local function PostingLine()
         type(st.last) == "string" and T(st.last) or "-")
 end
 
+-- ------------------------------------------------------------ QM-122: item index
+--- The name index's own state: what each pool produced, how many names are
+--- cached, what is still waiting for the client, and what a build/tick costs.
+--- READ-ONLY and idempotent: Index.Status() reads module state and the saved
+--- table, never the client, so a second dump is byte-identical and no ns.Call
+--- counter moves (the `use:` line lesson).
+local function ItemIndexLine()
+    local index = ns.ItemIndex
+    if type(index) ~= "table" or type(index.Status) ~= "function" then
+        return { "item index module not loaded (Logic/ItemIndex.lua)" }
+    end
+    local ok, st = pcall(index.Status)
+    if not ok or type(st) ~= "table" then
+        return { "unreadable (" .. T(st, 80) .. ")" }
+    end
+    local pools = type(st.pools) == "table" and st.pools or {}
+    local lines = {}
+    lines[1] = ("built=%s  indexed=%s  names=%s/%s  pending=%s  dropped=%s  pruned=%s"):format(
+        st.built and "yes" or "no", T(st.indexed), T(st.names), T(st.cap),
+        T(st.pending), T(st.dropped), T(st.pruned))
+    lines[2] = ("pools  bags=%s  recipe=%s  order=%s  ah=%s  (%s)"):format(
+        T(pools.bags), T(pools.recipe), T(pools.order), T(pools.ah),
+        st.auc and "ah pool ON (Auctionator)" or "ah pool off")
+    lines[3] = ("worker  asks=%s/tick each %ss  last build=%sms  worst tick=%sms  (harness clock is not the client's)"):format(
+        T(st.perTick), T(st.tick), T(st.lastBuildMs), T(st.worstFrameMs))
+    local notes = type(st.notes) == "table" and table.concat(st.notes, "; ") or ""
+    lines[4] = ("stamp  %s%s%s"):format(
+        type(st.stamp) == "string" and st.stamp or "-",
+        notes ~= "" and ("  notes: " .. notes) or "",
+        st.err and ("  last error: " .. T(st.err, 80)) or "")
+    return lines, ("itemindex built=%s indexed=%s names=%s pending=%s"):format(
+        st.built and "yes" or "no", T(st.indexed), T(st.names), T(st.pending))
+end
+
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
     { "keep", Keep }, { "minimums", Minimums }, { "stock", Stock }, { "scan", Scan }, { "verdicts", Verdicts }, { "de", DisenchantNumbers }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
@@ -1267,6 +1301,7 @@ local SECTIONS = {
     { "market", MarketLine },
     { "posts", PostsLine },
     { "posting", PostingLine },
+    { "itemindex", ItemIndexLine },
     { "tooltip", TooltipState }, { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },
 }
 
