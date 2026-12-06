@@ -771,6 +771,31 @@ local function Pattern(global)
     return M.ChatPattern(fmt)
 end
 
+--- QM-136: the value the client's owned row uses for "this one is gone". Read
+--- from the enum every time (SoldStatus is called once per read and once per
+--- close), so a client that renames the numbers is followed instead of a
+--- literal going stale; the literal 1 is the fallback ONLY when the enum is
+--- absent, which is the shape this was measured on.
+local function SoldStatus()
+    local e = rawget(_G, "Enum")
+    local a = type(e) == "table" and rawget(e, "AuctionStatus")
+    local v = type(a) == "table" and rawget(a, "Sold")
+    if tonumber(v) and not Secret(v) then return math.floor(tonumber(v)) end
+    return 1
+end
+
+--- QM-136: one owned row's `status` as a small integer, or nil when it is
+--- missing, secret or not a number. Secret is checked BEFORE tonumber (a
+--- secret value throws on arithmetic), and unknown is an answer: never a
+--- throw, never a zero that would read as Active.
+local function StatusOf(a)
+    local v = rawget(a, "status")
+    if Secret(v) then return nil end
+    local n = tonumber(v)
+    if not n then return nil end
+    return math.floor(n)
+end
+
 --- ONE pure decision: what ended this auction, or nil when nothing can be said.
 --- `ev` is { kind = "sold"|"expired"|"cancelled", src = "chat"|"mail"|"event",
 --- t = epoch } or nil. An evidence stamp only counts INSIDE the auction's own
@@ -801,8 +826,11 @@ end
 --- Write the decision onto the record. Only `gone` -- the bucket that names no
 --- ending at all -- is upgraded by real evidence; an inferred `expired` already
 --- names one and is NOT re-decided by a later chat line, which is as likely to
---- be about another stack of the same item. Nothing ever overwrites a proven
---- outcome: the direction is inference -> proof, never the reverse.
+--- be about another stack of the same item. QM-136: the owned list's `status`
+--- is the exception -- it is the client's own answer about THIS auction, so it
+--- upgrades an inferred `gone` AND an inferred `expired`. Nothing ever
+--- overwrites a proven outcome: the direction is inference -> proof, never the
+--- reverse.
 local function Apply(rec, ev, now)
     if type(rec) ~= "table" then return false end
     local outcome, src, outT = M.Classify(rec, ev, now)
@@ -812,6 +840,10 @@ local function Apply(rec, ev, now)
         return true
     end
     if rec.outcome == "gone" and rec.outSrc == "inferred" and src ~= "inferred" then
+        rec.outcome, rec.outSrc, rec.outT = outcome, src, outT
+        return true
+    end
+    if src == "status" and rec.outSrc == "inferred" then
         rec.outcome, rec.outSrc, rec.outT = outcome, src, outT
         return true
     end
@@ -1039,14 +1071,22 @@ local function NewPost(m, char, a, id, band, secs, now)
 end
 
 --- The id left the owned list: classify it. A cancel id the client named is the
---- strongest evidence there is; otherwise whatever was attached while it was
---- still listed; otherwise the clock.
+--- strongest evidence there is; then whatever was attached while it was still
+--- listed; then a `status` the client showed us on the last sighting; otherwise
+--- the clock.
 local function CloseOne(rec, id, now)
     if rec.outcome ~= nil and rec.outSrc ~= "inferred" then return end
     local ev
     local t = state.cancelled[id]
     if t then ev = { kind = "cancelled", src = "event", t = t } end
     if not ev then ev = rec.ev end
+    -- QM-136: the last sighting's status is below a cancel (which names the id)
+    -- and below a chat line/invoice (which name the ending), above the clock.
+    -- A record that left the list after showing Sold has already been closed
+    -- by ReadOwned; this covers one carried over from an older build.
+    if not ev and rec.status and rec.status == SoldStatus() then
+        ev = { kind = "sold", src = "status", t = now }
+    end
     Apply(rec, ev, now)
     rec.ev = nil
 end
@@ -1098,6 +1138,9 @@ ReadOwned = function()
                 local rb, rs = rawget(a, "timeLeft"), rawget(a, "timeLeftSeconds")
                 if tonumber(rb) and not Secret(rb) then band = math.floor(tonumber(rb)) end
                 if tonumber(rs) and not Secret(rs) then secs = math.floor(tonumber(rs)) end
+                -- QM-136: the one signal this client gives for free. Secret or
+                -- non-number answers "unknown" (nil), never a throw.
+                local status = StatusOf(a)
                 -- The band table is folded from every sighting: the pair
                 -- (band, seconds) is the client's own answer to "how long is
                 -- that band", and it is unpublished anywhere else.
@@ -1129,6 +1172,19 @@ ReadOwned = function()
                     -- retry below is what turns a link into one.
                     local l = rawget(a, "itemLink")
                     if type(l) == "string" and l ~= "" and not Secret(l) then byId[id].link = l end
+                end
+                -- QM-136: store the LAST status this record was seen with, and
+                -- close a Sold right here. The client keeps a sold auction in
+                -- the owned list until it is collected, so waiting for the id
+                -- to leave is exactly the bug: the log said "open" (then
+                -- "expired, inferred") about an auction the client had already
+                -- marked sold on every read.
+                local trec = byId[id]
+                if type(trec) == "table" then
+                    trec.status = status
+                    if status and status == SoldStatus() then
+                        Apply(trec, { kind = "sold", src = "status", t = now }, now)
+                    end
                 end
                 if type(s) ~= "table" then s = {}; snap.ids[id] = s end
                 s.b, s.s, s.t = band, secs, now
@@ -1978,7 +2034,7 @@ function M.PostsStatus()
     local list = Posts(m) or {}
     local open, closed, bytes, unnamed = 0, 0, 0, 0
     local out = { sold = 0, expired = 0, cancelled = 0, gone = 0 }
-    local src = { inferred = 0, chat = 0, mail = 0, event = 0 }
+    local src = { inferred = 0, chat = 0, mail = 0, event = 0, status = 0 }
     for i = 1, #list do
         local rec = list[i]
         if type(rec) == "table" then
@@ -2022,6 +2078,7 @@ function M.PostsStatus()
         bytes = bytes, cap = K.maxPosts,
         sold = out.sold, expired = out.expired, cancelled = out.cancelled, gone = out.gone,
         inferred = src.inferred, chat = src.chat, mail = src.mail, event = src.event,
+        status = src.status,
         bands = bands, owned = owned, last = list[#list],
         unnamed = unnamed, queued = queued,
         reads = state.oreads, lastRead = state.olast, err = state.oerr,

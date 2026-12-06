@@ -147,6 +147,7 @@ SCRIPTS=(
     mutate-qm135.py
     mutate-qm132.py
     mutate-qm134.py
+    mutate-qm136.py
 )
 
 if [ "${1:-}" = "--list" ]; then
