@@ -136,10 +136,13 @@ local function menu()
     end)
     expect(mtip).toBeVisible()
     expect(mtip:GetText()).toBe("Market tip: OFF")     -- the profile does not set it
+    -- QM-132: the posting probe, on its own fourth row.
+    local post = buttonWhere(_G["FacteurDebugMenu"], function(t) return t == "Post probe" end)
+    expect(post).toBeVisible()
     -- The label must FIT the button, and the button must sit inside the popup:
     -- the player's complaint this menu has to survive is a clipped control.
     local menu = _G["FacteurDebugMenu"]
-    for _, btn in ipairs({ rec, probe, posts, mtip }) do
+    for _, btn in ipairs({ rec, probe, posts, mtip, post }) do
         local fs = btn:GetFontString()
         expect(fs:GetStringWidth()).toBeLessThan(btn:GetWidth() - 4)
         expect(btn:GetLeft()).toBeGreaterThan(menu:GetLeft())
@@ -165,7 +168,7 @@ local function menu()
             expect(overlap).toBe(false)
         end
     end
-    expect(#action).toBe(8)          -- 3 actions + 4 switch/probe buttons + Copy
+    expect(#action).toBe(9)          -- 3 actions + 5 switch/probe buttons + Copy (QM-132 added Post probe)
     expect(#mock.errors()).toBe(0)
 end
 

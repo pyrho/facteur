@@ -1425,7 +1425,13 @@ function Judge.StockPass()
                     -- what `missing` and `low` are measured against.
                     onHand = tonumber(stock.onHand) or 0, routable = routable,
                     demand = demand, missing = math.max(0, demand - routable),
-                    low = routable < demand }
+                    low = routable < demand,
+                    -- QM-130: the per-toon breakdown the Orders page words as
+                    -- "(Brinwen 20, Nocturne 4)". It is the SAME roster demand
+                    -- is summed from (`FloorRoster` -> {name, need, held}),
+                    -- carried out instead of re-queried by the reader. Additive:
+                    -- `missing`/`low` still come from `routable` alone.
+                    roster = roster }
             end
         end
         if item == nil then

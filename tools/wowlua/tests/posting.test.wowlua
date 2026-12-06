@@ -1,0 +1,206 @@
+-- Posting group + Post probe, in the emulated WoW Forever client.
+--
+-- Why this file exists: QM-132 ships NO posting call, but it does put four new
+-- controls on the settings page and a fifth button in the Diagnostics popup --
+-- and the stub gate sees no pixels. A row anchored into the Orders switch, a
+-- switch whose fill never paints (so "OFF" and "ON" look identical), or a probe
+-- button that lands outside the popup's list area are all green in 98 stub
+-- checks. Here the real Blizzard UI builds the page and the popup and the test
+-- drives the PLAYER path: /facteur -> SETTINGS -> click, and -> Diagnostics ->
+-- Post probe -> one chat line.
+--
+-- The profile's FacteurDB is EMPTY: this is the OFF default a fresh player has,
+-- which is the state the master switch's whole promise is about.
+import test, beforeEach, expect, config from "wowlua:test"
+import * as mock from "wowlua:mock"
+
+config({ profile = "posting" })
+
+local function walk(root, fn, depth)
+    depth = depth or 0
+    if not root then return nil end
+    if fn(root) then return root end
+    if depth > 6 then return nil end
+    for _, c in ipairs({ root:GetChildren() }) do
+        local r = walk(c, fn, depth + 1)
+        if r then return r end
+    end
+end
+
+-- A control by its visible text. The tab buttons carry `.label`; a
+-- UIPanelButtonTemplate answers GetText(). Both shapes exist on this page, so
+-- the finder tries both (and a button with no text simply does not match).
+local function buttonWithText(root, text)
+    return walk(root, function(f)
+        if f:GetObjectType() ~= "Button" then return false end
+        if f.label and f.label.GetText and f.label:GetText() == text then return true end
+        if f.GetText then
+            local ok, t = pcall(f.GetText, f)
+            if ok and t == text then return true end
+        end
+        return false
+    end)
+end
+
+-- mock.printed() accumulates across the whole file (one shared VM), so a test
+-- reads only the lines that arrived after `since`.
+local function chatSince(since)
+    local out = {}
+    for i, l in ipairs(mock.printed()) do
+        if i > since then out[#out + 1] = tostring(l) end
+    end
+    return table.concat(out, "\n")
+end
+
+local function countLines(text)
+    local n = 0
+    for line in (tostring(text or "") .. "\n"):gmatch("([^\n]*)\n") do
+        if line:match("%S") then n = n + 1 end
+    end
+    return n
+end
+
+local function openSettings()
+    mock.slash("/facteur")
+    local tab = buttonWithText(FacteurFrame, "SETTINGS")
+    expect(tab).toBeVisible()
+    mock.click(tab)
+    return tab
+end
+
+@beforeEach
+local function closed()
+    local f = _G["FacteurFrame"]
+    if f and f:IsShown() then f:Hide() end
+    local menu = _G["FacteurDebugMenu"]
+    if menu and menu:IsShown() then menu:Hide() end
+end
+
+@test("the settings page carries the posting group, and its master switch writes this toon's book")
+local function postingGroup()
+    openSettings()
+    local toggle = _G["FacteurPostToggle"]
+    local under = _G["FacteurPostUndercut"]
+    local hours = _G["FacteurPostDuration"]
+    local vendor = _G["FacteurPostVendor"]
+    expect(toggle).toBeVisible()
+    expect(under).toBeVisible()
+    expect(hours).toBeVisible()
+    expect(vendor).toBeVisible()
+    -- The defaults, READ off the page (not off the module): a chip that does not
+    -- print its value is a control the player cannot use.
+    expect(under.text:GetText()).toBe("Undercut 1 copper")
+    expect(hours.text:GetText()).toBe("Duration 24 h")
+    -- OFF is the default and it LOOKS off: an unfilled square.
+    expect(_G["Facteur"].Posting.On()).toBe(false)
+    expect(toggle.fill:IsShown()).toBe(false)
+    expect(vendor.fill:IsShown()).toBe(true)
+
+    -- The click writes the per-toon key and the fill follows it.
+    local since = #mock.printed()
+    mock.click(toggle)
+    expect(_G["Facteur"].Posting.On()).toBe(true)
+    expect(toggle.fill:IsShown()).toBe(true)
+    local said = chatSince(since)
+    expect(said:find("posting: ON", 1, true)).toBeTruthy()
+
+    -- The undercut chip cycles its ladder and the label follows.
+    mock.click(under)
+    expect(_G["Facteur"].Posting.Settings().undercut).toBe("2c")
+    expect(under.text:GetText()).toBe("Undercut 2 copper")
+
+    -- The duration chip stays inside the client's own set.
+    mock.click(hours)
+    expect(_G["Facteur"].Posting.Settings().duration).toBe(2)
+
+    -- The vendor floor toggles off.
+    mock.click(vendor)
+    expect(_G["Facteur"].Posting.Settings().minVendor).toBe(false)
+    expect(vendor.fill:IsShown()).toBe(false)
+
+    -- GEOMETRY, from the client's own rects (the golden is a picture; these are
+    -- the numbers a picture cannot argue with). Containment in the page, the
+    -- order the rows are drawn in, and no collision with the controls that
+    -- already owned this column (the item-tooltip switch above, the Orders
+    -- switch below).
+    local page = _G["FacteurSettings"]
+    local rows = { toggle, under, hours, vendor }
+    for i = 1, #rows do
+        local c = rows[i]
+        expect(c:GetLeft()).toBeGreaterThan(page:GetLeft())
+        expect(c:GetRight()).toBeLessThan(page:GetRight())
+        expect(c:GetTop()).toBeLessThan(page:GetTop())
+        expect(c:GetBottom()).toBeGreaterThan(page:GetBottom())
+    end
+    -- no two of the group's controls overlap
+    for i = 1, #rows do
+        for j = i + 1, #rows do
+            local a, b = rows[i], rows[j]
+            local overlap = a:GetLeft() < b:GetRight() and b:GetLeft() < a:GetRight()
+                and a:GetBottom() < b:GetTop() and b:GetBottom() < a:GetTop()
+            expect(overlap).toBe(false)
+        end
+    end
+    -- stacked in the documented order: switch, the two chips, the floor
+    expect(toggle:GetTop()).toBeGreaterThan(under:GetTop())
+    expect(under:GetTop()).toBeGreaterThan(vendor:GetTop())
+    expect(hours:GetLeft()).toBeGreaterThan(under:GetRight() - 1)
+    -- ...and the band does not touch the Orders switch below it
+    local orders = _G["FacteurOrdersToggle"]
+    expect(orders).toBeTruthy()
+    expect(vendor:GetBottom() - orders:GetTop() >= 4).toBe(true)
+    -- ...nor the item-tooltip switch above it
+    local tooltip = _G["FacteurTooltipToggle"]
+    expect(tooltip).toBeTruthy()
+    expect(tooltip:GetBottom() - toggle:GetTop() >= 4).toBe(true)
+    -- A chip's label FITS its ground: ink wider than the chip is the clip the
+    -- player reports as "the text runs out of the box".
+    expect(under.text:GetStringWidth() < under:GetWidth() - 4).toBe(true)
+    expect(hours.text:GetStringWidth() < hours:GetWidth() - 4).toBe(true)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("Diagnostics -> Post probe prints ONE line and posts nothing")
+local function postProbe()
+    openSettings()
+    local diag = buttonWithText(FacteurFrame, "Diagnostics")
+    expect(diag).toBeVisible()
+    mock.click(diag)
+    expect(_G["FacteurDebugMenu"]).toBeVisible()
+    local probe = buttonWithText(_G["FacteurDebugMenu"], "Post probe")
+    expect(probe).toBeVisible()
+
+    local since = #mock.printed()
+    mock.click(probe)
+    local said = chatSince(since)
+    -- ONE chat line: the probe's own. The status strip is not a second line.
+    expect(countLines(said)).toBe(1)
+    expect(said:find("post probe: set=", 1, true)).toBeTruthy()
+    expect(said:find("ready=", 1, true)).toBeTruthy()
+    expect(said:find("commodity=", 1, true)).toBeTruthy()
+    -- ...and the same line is in the popup's read-only box, so it can be selected.
+    -- The chat line carries the addon's colour prefix; the box must hold the
+    -- plain text (a copy that lands in a bug report with escape codes in it is
+    -- a copy nobody can read).
+    local box = _G["FacteurDebugMenuEdit"]
+    expect(box).toBeTruthy()
+    expect(box:GetText():find("post probe: set=", 1, true)).toBeTruthy()
+    expect(box:GetText():find("|c", 1, true)).toBe(nil)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("the posting group, as drawn (golden)")
+local function postingShot()
+    openSettings()
+    expect(_G["FacteurFrame"]).toMatchScreenshot("posting settings")
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("the Diagnostics popup with the Post probe, as drawn (golden)")
+local function probeShot()
+    openSettings()
+    mock.click(buttonWithText(FacteurFrame, "Diagnostics"))
+    expect(_G["FacteurDebugMenu"]).toBeVisible()
+    expect(_G["FacteurDebugMenu"]).toMatchScreenshot("posting probe menu")
+    expect(#mock.errors()).toBe(0)
+end

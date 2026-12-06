@@ -1206,6 +1206,36 @@ local function PostsLine()
         T(st.cancelled), T(st.gone))
 end
 
+-- -------------------------------------------------------------- QM-132: posting
+--- Posting step one: the master switch, the duration set the client answered and
+--- which rule fired, the undercut and the last pre-flight sentence. READ-ONLY and
+--- idempotent: Posting.Status() reads the saved table and module state, and the
+--- client was asked ONCE a session (the resolved memo), so a second dump is
+--- byte-identical and no ns.Call counter moves.
+local function PostingLine()
+    local post = ns.Posting
+    if type(post) ~= "table" or type(post.Status) ~= "function" then
+        return { "posting module not loaded (Logic/Posting.lua)" }
+    end
+    local ok, st = pcall(post.Status)
+    if not ok or type(st) ~= "table" then
+        return { "unreadable (" .. T(st, 80) .. ")" }
+    end
+    local cut = math.floor((tonumber(st.cut) or 0) * 100 + 0.5)
+    local lines = {}
+    lines[1] = ("switch=%s  toon=%s  price rule=row-undercut  undercut=%s  AH cut=%d%%"):format(
+        st.on and "ON" or "OFF", T(st.key), T(st.undercut), cut)
+    lines[2] = ("duration set=%s  rule=%s  posts at %sh (index %s)  deposit(1)=%s deposit(3)=%s"):format(
+        T(st.set), T(st.rule), T(st.hours), T(st.index),
+        tonumber(st.d1) and T(st.d1) or "-", tonumber(st.d3) and T(st.d3) or "-")
+    lines[3] = ("min price vs vendor=%s  pending post=%s"):format(
+        B(st.minVendor), B(st.pending))
+    lines[4] = "last pre-flight=" .. (type(st.last) == "string" and st.last or "none yet")
+    return lines, ("posting=%s set=%s rule=%s undercut=%s hours=%s last=%s"):format(
+        st.on and "ON" or "OFF", T(st.set), T(st.rule), T(st.undercut), T(st.hours),
+        type(st.last) == "string" and T(st.last) or "-")
+end
+
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
     { "keep", Keep }, { "minimums", Minimums }, { "stock", Stock }, { "scan", Scan }, { "verdicts", Verdicts }, { "de", DisenchantNumbers }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
@@ -1215,6 +1245,7 @@ local SECTIONS = {
     { "gold", GoldSource }, { "goldgraph", GoldGraphLine },
     { "market", MarketLine },
     { "posts", PostsLine },
+    { "posting", PostingLine },
     { "tooltip", TooltipState }, { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },
 }
 

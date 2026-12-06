@@ -41,10 +41,10 @@ JUDGE = "Logic/Judge.lua"
 
 # The literals. Each must occur exactly once in its file.
 ROUTABLE = ("                    demand = demand, missing = math.max(0, demand - routable),\n"
-            "                    low = routable < demand }")
+            "                    low = routable < demand,")
 SHARE = "    if not f or f <= 0 then return n end\n    return math.max(0, n - f)\n"
 PER_HOLDER = "routable = routable + Judge.RoutableShare(held, floor)"
-LOW_TEST = "low = routable < demand }"
+LOW_TEST = "low = routable < demand,"
 CLAMP = "missing = math.max(0, demand - routable)"
 UNKNOWN = "        if item == nil then\n            pass.unknown = pass.unknown + 1"
 
@@ -52,7 +52,7 @@ UNKNOWN = "        if item == nil then\n            pass.unknown = pass.unknown 
 MUTANTS = [
     ("MA", "the pass still measures the WHOLE account (the player's bug)", JUDGE, ROUTABLE,
      "                    demand = demand, missing = math.max(0, demand - (tonumber(stock.onHand) or 0)),\n"
-     "                    low = (tonumber(stock.onHand) or 0) < demand }",
+     "                    low = (tonumber(stock.onHand) or 0) < demand,",
      "[19] 1: the player's case is LOW"),
     ("MB", "the floor subtraction is dropped: every held unit looks spare", JUDGE, SHARE,
      "    return n\n",
@@ -61,7 +61,7 @@ MUTANTS = [
      "routable = routable + Judge.RoutableShare(held, ns.SameToon(name, bank) and 0 or floor)",
      "[19] 3: the bank alt short of its own floor"),
     ("MD", "`low` uses `<=`: exactly enough reads short", JUDGE, LOW_TEST,
-     "low = routable <= demand }",
+     "low = routable <= demand,",
      "[19] 4: routable exactly equal to the demand is NOT low"),
     ("ME", "`missing` no longer clamps at 0: a surplus reads negative", JUDGE, CLAMP,
      "missing = demand - routable",

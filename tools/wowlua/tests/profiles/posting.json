@@ -1,0 +1,5 @@
+{
+  "screen": { "width": 2560, "height": 1440, "uiScale": 0.65 },
+  "character": { "name": "Amelia", "class": "PALADIN", "race": "Human", "level": 20 },
+  "savedVariables": { "FacteurDB": {} }
+}

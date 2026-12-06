@@ -181,3 +181,87 @@ local function toonDropdownShot()
     expect(_G["FacteurOrderAdd"]).toMatchScreenshot("orders-toon-dropdown")
     expect(#mock.errors()).toBe(0)
 end
+
+-- QM-130: a floor shortfall the account cannot ROUTE raises one SUGGESTED row.
+-- The block is derived from Judge.StockPass on every draw (nothing is stored),
+-- and its click only PREFILLS the + ORDER popup: the player's ADD is the write.
+-- The fixture is the player's case -- a floor of 20 on Linen Cloth, Brinwen
+-- holding none and Demetrius 16, so 24 units are missing and nothing is spare.
+@test("the Orders page shows a SUGGESTED row for a floor shortfall, and a click prefills + ORDER")
+local function suggestedRow()
+    seed()
+    _G["Auctionator"] = _G["Auctionator"] or {}
+    local function p(name, bags)
+        return { character = name, realmNormalized = "Test", className = "PALADIN",
+            race = "Human", sex = 2, bags = bags or 0, bank = 0, mail = 0,
+            equipped = 0, auctions = 0, void = 0 }
+    end
+    -- Syndicator's read-only API, in the shape the real addon answers with. The
+    -- playing toon (Nocturne) and the bank alt (Coppegate, the profile's) are
+    -- skipped by the roster the way QM-096's rule does, so they stay out of it.
+    _G["Syndicator"] = { API = {
+        IsReady = function() return true end,
+        GetAllCharacters = function() return { "Brinwen-Test", "Demetrius-Test" } end,
+        GetInventoryInfoByItemID = function(id)
+            if tonumber(id) ~= LINEN then return { characters = {}, guilds = {} } end
+            return { characters = { p("Brinwen", 0), p("Demetrius", 16) }, guilds = {} }
+        end,
+    } }
+    -- both the availability probe and the stock pass are cached: forget them,
+    -- then set the floor (SetMinimum also drops the memoised pass)
+    -- The profile remembers Nocturne/Coppegate as known names; this fixture's
+    -- roster is Syndicator's own two toons only, so the numbers are the player's
+    -- case (Brinwen 20 + Demetrius 4 = 24 missing, nothing above a floor).
+    Facteur.db.known = nil
+    Facteur.Synd.Invalidate()
+    Facteur.Judge:SetMinimum(LINEN, 20)
+    mock.slash("/facteur")
+    mock.click(buttonWhere(FacteurFrame, function(t) return t == "ORDERS" end))
+
+    -- the suggestion row is the one wearing a reason line (fsName/fsTag/fsReason)
+    local row = walk(_G["FacteurOrders"], function(f)
+        return f:GetObjectType() == "Button" and f.fsReason and f.fsReason.GetText
+            and (f.fsReason:GetText() or ""):find("short 24", 1, true) ~= nil
+    end)
+    expect(row).toBeTruthy()
+    expect(row.fsName:GetText()).toBe("Linen Cloth")
+    expect(row.fsTag:GetText()).toBe("suggested 24")
+    expect(row.fsReason:GetText()).toBe("short 24 across the account (Brinwen 20, Demetrius 4)")
+    expect(Facteur.OrdersUI.Info().suggestCount).toBe(1)
+    expect(Facteur.OrdersUI.Info().suggestChip).toBe("+1 suggested")
+    expect(#mock.errors()).toBe(0)
+
+    -- geometry, with the client's own font metrics (what the stub suite cannot
+    -- see): the band and its row sit INSIDE the page, the row hangs under the
+    -- band, and each string fits inside the row it is drawn in.
+    local pl, pb, pw = _G["FacteurOrders"]:GetRect()
+    local band = Facteur.OrdersUI.Info().suggestTitleFrame
+    expect(band ~= nil).toBe(true)
+    local bl, bb, bw, bh = band:GetRect()
+    local rl, rb, rw, rh = row:GetRect()
+    expect(bl >= pl - 0.5 and (bl + bw) <= (pl + pw) + 0.5).toBe(true)   -- band inside
+    expect(bl >= pb - 0.5 and (bl + bh) <= (pb + 490) + 0.5).toBe(true)  -- band inside (vert)
+    expect(rl >= pl - 0.5 and (rl + rw) <= (pl + pw) + 0.5).toBe(true)   -- row inside
+    expect(rb <= bb).toBe(true)                                          -- row under the band
+    expect(rh >= 20).toBe(true)                                          -- two lines fit
+    expect(row.fsName:GetStringWidth() + row.fsTag:GetStringWidth() + 20 <= rw).toBe(true)
+    expect(row.fsReason:GetStringWidth() <= rw - 20).toBe(true)
+
+    -- the block, as drawn (the popup is still closed here)
+    expect(_G["FacteurOrders"]).toMatchScreenshot("orders-suggested")
+
+    -- a click PREFILLS the same popup -- and writes nothing yet
+    mock.click(row)
+    expect(_G["FacteurOrderAdd"]).toBeVisible()
+    local function texts(root, out)
+        out = out or {}
+        local t = root.GetText and root:GetText()
+        if type(t) == "string" then out[#out + 1] = t end
+        for _, c in ipairs({ root:GetChildren() }) do texts(c, out) end
+        return out
+    end
+    local said = table.concat(texts(_G["FacteurOrderAdd"]), "|")
+    expect("fields=" .. said .. "|EOF").toBe("fields=2589|24||||EOF")  -- item + qty prefilled
+    expect(Facteur.Orders.Row("Nocturne", LINEN) == nil).toBe(true)   -- nothing saved yet
+    expect(#mock.errors()).toBe(0)
+end

@@ -1267,18 +1267,29 @@ local function run(files)
 
     -- ---------------------------------------------------------- [14] guardrail
     do
-        local banned = { "PostItem", "PlaceBid", "StartCommoditiesPurchase", "CancelAuction", "ActivateChat" }
+        local banned = { "PostItem", "PlaceBid", "StartCommoditiesPurchase", "CancelAuction", "ActivateChat",
+            -- QM-132: the two posting calls that were never named here. The
+            -- recorder is read-only, so they are banned in THIS file too.
+            "PostCommodity", "ConfirmPostItem", "ConfirmPostCommodity" }
+        -- QM-132: ONE file may call them -- Logic/Posting.lua, where a click on
+        -- a Facteur button posts (QM-133). Everywhere else, Market.lua included,
+        -- a call is a hit. tools/harness/posting.lua owns the full rule.
+        local POSTING_FILES = { ["Logic/Posting.lua"] = true }
         local hits = {}
         local request = 0
         for _, file in ipairs(files or {}) do
             local code = type(file) == "table" and file.code or ""
+            local posting = POSTING_FILES[file.name] == true
             local n = 0
             for line in (code .. "\n"):gmatch("([^\n]*)\n") do
                 n = n + 1
                 local stripped = line:gsub("%-%-.*$", "")
                 for _, word in ipairs(banned) do
                     if stripped:find(word, 1, true) then
-                        hits[#hits + 1] = file.name .. ":" .. n .. " " .. word
+                        if not (posting and (word == "PostItem" or word == "PostCommodity"
+                            or word == "ConfirmPostItem" or word == "ConfirmPostCommodity")) then
+                            hits[#hits + 1] = file.name .. ":" .. n .. " " .. word
+                        end
                     end
                 end
                 if stripped:find("[^%w_]ReplicateItems%s*%(") then

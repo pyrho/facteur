@@ -1,0 +1,768 @@
+-- posting.lua -- QM-132 evidence: posting step one, and NOT one call that spends money.
+--
+-- The player wants auctions posted from the AH panel the way Crafter's Journal
+-- does. That is a spend-money action, so it ships in two cards: THIS one proves
+-- everything that can be proven without a posting call (the duration set the
+-- client offers, the price arithmetic, the eight pre-flight gates, the probe
+-- line the player reads in game), and QM-133 adds the call behind a click.
+--
+-- Run after harness.lua (it replaces RUN, so it runs alone):
+--   cd tools/harness && node run.js <addonDir> harness.lua posting.lua
+--
+-- Blocks:
+--   [1]  Duration(): the ratio rule (12x -> 2/8/24, 4x -> 12/24/48, anything in
+--        between -> the fallback set), nil / throwing / absent API, the answer
+--        asked ONCE a session (the stub counts), and the hours setting moving
+--        the index without a second question.
+--   [2]  Quote(): the undercut in copper and in percent, never above the quote,
+--        the vendor floor refused with ITS numbers, the deposit+cut floor, Shift
+--        letting a money floor through (never "no price"), and no price at all.
+--   [3]  Preflight(): the eight gates, each with its own stable sentence, and
+--        the ORDER they fire in.
+--   [4]  Probe(): one line for every combination of commodity/ready/AH, and the
+--        stub's posting counter stays 0 -- the probe posts nothing.
+--   [5]  the settings: the master switch defaults OFF, the four controls exist
+--        on the settings page, and nothing else in src/ draws a Post button.
+--   [6]  the `posting` Dump section: present, read-only, byte-identical twice.
+--   [7]  guardrail: the four posting calls may be a CALL in Logic/Posting.lua
+--        and nowhere else (Market.lua -- the recorder and the log -- included),
+--        and Posting.lua itself makes none today.
+
+unpack = unpack or table.unpack
+
+local out = print
+local failures, passes = 0, 0
+local function check(name, cond, detail)
+    if cond then
+        passes = passes + 1
+        out("PASS  " .. name)
+    else
+        failures = failures + 1
+        out("FAIL  " .. name .. (detail ~= nil and ("  :: " .. tostring(detail)) or ""))
+    end
+end
+
+local function has(text, needle)
+    return type(text) == "string" and text:find(needle, 1, true) ~= nil
+end
+
+-- ----------------------------------------------------------------- the world
+local baseline = {}
+for k in pairs(_G) do baseline[k] = true end
+local originals = {}
+
+local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
+    if originals[name] == nil then
+        originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
+    end
+    _G[name] = value
+end
+
+local function reset()
+    for name, o in pairs(originals) do
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
+    end
+    originals = {}
+    for k in pairs(_G) do
+        if not baseline[k] then _G[k] = nil end
+    end
+    _G.SlashCmdList = {}
+    _G.UISpecialFrames = {}
+    _G.FacteurDB = nil
+end
+
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
+local function loadFresh(files)
+    local ns = {}
+    for _, f in ipairs(files) do
+        if LoadFile(f, ns) == false then
+            error("LOAD error: " .. tostring(f.name) .. " refused", 0)
+        end
+    end
+    return ns
+end
+
+local SECRET = 77777
+
+-- The auction house the client would answer with. EVERY call is counted, so
+-- "the probe posts nothing" is a number and not a promise.
+local AH = { calls = {}, posted = 0, open = false, commodity = nil, ready = nil,
+    d1 = nil, d3 = nil, throwing = false, itemDeposit = nil }
+
+local function installAH()
+    override("C_AuctionHouse", {
+        CalculateCommodityDeposit = function(id, index, qty)
+            AH.calls.commodity = (AH.calls.commodity or 0) + 1
+            AH.asked = { id = id, index = index, qty = qty }
+            if AH.throwing then error("the AH refused", 0) end
+            if AH.d1 == nil or AH.d3 == nil then return nil end
+            if index == 1 then return AH.d1 end
+            if index == 3 then return AH.d3 end
+            return math.floor((AH.d1 + AH.d3) / 2)
+        end,
+        CalculateItemDeposit = function(loc, index, qty)
+            AH.calls.item = (AH.calls.item or 0) + 1
+            if AH.itemDeposit == nil then return nil end
+            return index == 3 and AH.itemDeposit * 3 or AH.itemDeposit
+        end,
+        GetItemCommodityStatus = function(loc)
+            AH.calls.status = (AH.calls.status or 0) + 1
+            if AH.commodity == "throw" then error("no status", 0) end
+            if AH.commodity == nil then return nil end
+            return AH.commodity and 1 or 0
+        end,
+        IsThrottledMessageSystemReady = function()
+            AH.calls.ready = (AH.calls.ready or 0) + 1
+            if AH.ready == "throw" then error("no answer", 0) end
+            return AH.ready
+        end,
+        -- The four calls this addon may make ONLY from Logic/Posting.lua (QM-133).
+        -- They exist in the stub so a mutant that calls one is CAUGHT by the
+        -- counter instead of by a "no such field" crash.
+        PostItem = function() AH.posted = AH.posted + 1 return false end,
+        PostCommodity = function() AH.posted = AH.posted + 1 return false end,
+        ConfirmPostItem = function() AH.posted = AH.posted + 1 return false end,
+        ConfirmPostCommodity = function() AH.posted = AH.posted + 1 return false end,
+    })
+end
+
+local BAG = { list = {} }
+
+local function installBags(list)
+    BAG.list = list or {}
+    override("C_Container", {
+        GetContainerNumSlots = function(bag) return #(BAG.list[bag] or {}) end,
+        GetContainerItemInfo = function(bag, slot)
+            local e = (BAG.list[bag] or {})[slot]
+            if not e then return nil end
+            return { itemID = e.itemID, stackCount = e.count or 1, isLocked = e.locked }
+        end,
+    })
+end
+
+local function world(opts)
+    opts = opts or {}
+    reset()
+    AH.calls, AH.posted, AH.open = {}, 0, opts.open == true
+    AH.commodity, AH.ready, AH.d1, AH.d3 = nil, nil, nil, nil
+    AH.throwing, AH.itemDeposit, AH.asked = false, nil, nil
+    if opts.noAH then
+        _G.C_AuctionHouse = nil
+    else
+        installAH()
+    end
+    override("ItemLocation", {
+        CreateFromBagAndSlot = function(bag, slot) return { bag = bag, slot = slot } end,
+    })
+    override("AuctionFrame", { IsShown = function() return AH.open end })
+    override("InCombatLockdown", function() return opts.combat == true end)
+    override("issecretvalue", function(v) return v == SECRET end)
+    override("print", function() end)
+    override("UnitName", function() return opts.char or "Amelia" end)
+    override("GetUnitName", function() return nil end)
+    _G.FacteurDB = opts.db or {}
+    local ns = loadFresh(FILES)
+    ns.Posting.Reset()
+    return ns
+end
+
+-- A row as the AH panel draws it: copper PER UNIT, the units in the stack, the
+-- vendor value per unit.
+local function row(opts)
+    opts = opts or {}
+    return {
+        itemID = opts.itemID or 2589,
+        ahPrice = opts.ahPrice,
+        qty = opts.qty or 6,
+        vendor = opts.vendor,
+        bag = 0,
+        slot = opts.slot or 1,
+        verdict = "auction",
+    }
+end
+
+-- ---------------------------------------------------------------- the guardrail
+-- ONE rule, in ONE place: those four names may be a CALL in Logic/Posting.lua
+-- and nowhere else in src/. The recorder (Logic/Market.lua) and the own-auction
+-- log stay read-only, and the AH panel never posts by itself -- a call there is
+-- exactly the "it posted something I did not ask for" defect.
+local POSTING_API = { "PostItem", "PostCommodity", "ConfirmPostItem", "ConfirmPostCommodity" }
+local POSTING_FILE = "Logic/Posting.lua"
+
+--- The offending "file:line Word" entries, over a list of { name, code } files.
+--- A COMMENT is not a call: prose about the posting API is allowed everywhere.
+--- Both call shapes are hits: a direct `Name(` AND a reference handed to
+--- `pcall(C_AuctionHouse.Name, ...)` -- a name followed by a comma is a call
+--- site too, and catching only the parenthesised form would let the second
+--- shape through (the MG mutant proves it).
+--- `strict` ignores the allowlist: "no file at all calls one", which is the
+--- claim THIS build makes (QM-133 is the card that earns the exemption).
+local function PostingGuard(files, strict)
+    local hits = {}
+    for _, f in ipairs(type(files) == "table" and files or {}) do
+        local name = tostring(f.name or "?")
+        local allowed = (not strict) and name == POSTING_FILE
+        local n = 0
+        for line in (tostring(f.code or "") .. "\n"):gmatch("([^\n]*)\n") do
+            n = n + 1
+            local code = line:gsub("%-%-.*$", "")
+            for _, word in ipairs(POSTING_API) do
+                if code:find(word .. "[%s]*[%(,]") and not allowed then
+                    hits[#hits + 1] = ("%s:%d %s"):format(name, n, word)
+                end
+            end
+        end
+    end
+    return hits
+end
+
+local function srcCode(name)
+    for _, f in ipairs(type(SRC_TEXT) == "table" and SRC_TEXT or {}) do
+        if f.name == name then return f.code end
+    end
+    return nil
+end
+
+-- =========================================================================== RUN
+local function run(files)
+    -- -------------------------------------------------------- [1] the duration set
+    do
+        -- 24/2 = 12: the 2/8/24 client.
+        local ns = world({})
+        AH.d1, AH.d3 = 100, 1200
+        local dur = ns.Posting.Duration({ itemID = 2589, qty = 1 })
+        check("[1] a 12x deposit ratio is the 2/8/24 set", dur.set == "2/8/24", dur.set)
+        check("[1] ...and the rule that fired is `ratio`", dur.rule == "ratio", dur.rule)
+        check("[1] ...the default 24 h resolves to index 3 of 2/8/24",
+            dur.index == 3 and dur.hours == 24, ("index=%s hours=%s"):format(
+                tostring(dur.index), tostring(dur.hours)))
+        check("[1] ...and the two deposits it was decided from ride along",
+            dur.d1 == 100 and dur.d3 == 1200,
+            ("d1=%s d3=%s"):format(tostring(dur.d1), tostring(dur.d3)))
+
+        -- 48/12 = 4: the 12/24/48 client.
+        ns = world({})
+        AH.d1, AH.d3 = 500, 2000
+        dur = ns.Posting.Duration({ itemID = 2589, qty = 1 })
+        check("[1] a 4x ratio is the 12/24/48 set", dur.set == "12/24/48", dur.set)
+        check("[1] ...24 h is index 2 there", dur.index == 2 and dur.hours == 24,
+            ("index=%s hours=%s"):format(tostring(dur.index), tostring(dur.hours)))
+
+        -- 1.5x: between the two rules (a minimum deposit can flatten them).
+        ns = world({})
+        AH.d1, AH.d3 = 100, 150
+        dur = ns.Posting.Duration({ itemID = 2589, qty = 1 })
+        check("[1] a ratio between the two rules falls back to 2/8/24",
+            dur.set == "2/8/24" and dur.rule == "fallback",
+            ("set=%s rule=%s"):format(tostring(dur.set), tostring(dur.rule)))
+
+        -- The client answers nil (an item it does not know as a commodity).
+        ns = world({})
+        AH.d1, AH.d3 = nil, nil
+        dur = ns.Posting.Duration({ itemID = 2589, qty = 1 })
+        check("[1] a nil deposit answer is the fallback set, never a crash",
+            dur.set == "2/8/24" and dur.rule == "fallback" and dur.d1 == nil,
+            ("set=%s rule=%s d1=%s"):format(tostring(dur.set), tostring(dur.rule),
+                tostring(dur.d1)))
+
+        -- The client THROWS.
+        ns = world({})
+        AH.throwing = true
+        dur = ns.Posting.Duration({ itemID = 2589, qty = 1 })
+        check("[1] a throwing deposit call is the fallback set", dur.set == "2/8/24"
+            and dur.rule == "fallback", ("set=%s rule=%s"):format(dur.set, dur.rule))
+
+        -- No C_AuctionHouse at all.
+        ns = world({ noAH = true })
+        dur = ns.Posting.Duration({ itemID = 2589, qty = 1 })
+        check("[1] no C_AuctionHouse at all is the fallback set", dur.set == "2/8/24"
+            and dur.rule == "fallback", ("set=%s rule=%s"):format(dur.set, dur.rule))
+
+        -- ONCE a session: two indices, two calls, then nothing more.
+        ns = world({})
+        AH.d1, AH.d3 = 100, 1200
+        ns.Posting.Duration({ itemID = 2589, qty = 1 })
+        local first = AH.calls.commodity or 0
+        ns.Posting.Duration({ itemID = 774, qty = 20 })
+        ns.Posting.Duration({ itemID = 2589, qty = 1 })
+        check("[1] the client is asked ONCE per index per session",
+            first == 2 and AH.calls.commodity == 2,
+            ("after reload=%d, after three more calls=%d"):format(first, AH.calls.commodity))
+
+        -- The HOURS setting moves the index without asking again.
+        local db = { post = { amelia = { duration = 8 } } }
+        ns = world({ db = db })
+        AH.d1, AH.d3 = 100, 1200
+        dur = ns.Posting.Duration({ itemID = 2589, qty = 1 })
+        check("[1] a saved 8 h is index 2 of 2/8/24, and costs no second question",
+            dur.index == 2 and dur.hours == 8 and AH.calls.commodity == 2,
+            ("index=%s hours=%s calls=%s"):format(tostring(dur.index), tostring(dur.hours),
+                tostring(AH.calls.commodity)))
+
+        -- A caller with NOTHING to ask about (a dump, or a price before the
+        -- panel drew a row) must not freeze `fallback` for the session.
+        ns = world({})
+        AH.d1, AH.d3 = 100, 1200
+        local early = ns.Posting.Duration()
+        check("[1] no item to ask about: no question asked, the fallback for now",
+            early.rule == "fallback" and (AH.calls.commodity or 0) == 0,
+            ("rule=%s calls=%s"):format(tostring(early.rule), tostring(AH.calls.commodity)))
+        local later = ns.Posting.Duration({ itemID = 2589, qty = 1 })
+        check("[1] ...and the first real probe still asks the client",
+            later.rule == "ratio" and later.set == "2/8/24"
+                and (AH.calls.commodity or 0) == 2,
+            ("rule=%s set=%s calls=%s"):format(tostring(later.rule), tostring(later.set),
+                tostring(AH.calls.commodity)))
+    end
+
+    -- ----------------------------------------------------------------- [2] Quote
+    do
+        local ns = world({})
+        -- No deposit in this block's arithmetic cases: a deposit big enough to
+        -- cover the price would make the vendor-floor check pass for the WRONG
+        -- reason (the MD mutant proved exactly that).
+        AH.d1, AH.d3 = nil, nil
+        ns.Posting.Reset()
+
+        -- 1 copper off a 1g quote.
+        local q = ns.Posting.Quote(row({ ahPrice = 10000 }), nil, false)
+        check("[2] the default undercut is ONE copper", q.ok and q.unit == 9999,
+            ("ok=%s unit=%s"):format(tostring(q.ok), tostring(q.unit)))
+        check("[2] ...and it never exceeds the quote", q.ok and q.unit <= 10000,
+            tostring(q.unit))
+
+        -- Half a percent off 1g.
+        q = ns.Posting.Quote(row({ ahPrice = 10000 }), { undercut = "0.5%", minVendor = false })
+        check("[2] 0.5 percent off a 1g quote is 9950", q.ok and q.unit == 9950,
+            ("ok=%s unit=%s"):format(tostring(q.ok), tostring(q.unit)))
+
+        -- 5 percent, the cap; and a 9 percent token is capped to 5.
+        q = ns.Posting.Quote(row({ ahPrice = 10000 }), { undercut = "5%", minVendor = false })
+        check("[2] 5 percent off a 1g quote is 9500", q.ok and q.unit == 9500, tostring(q.unit))
+        local under = ns.Posting.UndercutValue("9%")
+        check("[2] a token above the cap is clamped to 5 percent",
+            under.kind == "percent" and under.value == 5,
+            ("kind=%s value=%s"):format(tostring(under.kind), tostring(under.value)))
+
+        -- A copper undercut bigger than the quote never makes a free auction.
+        q = ns.Posting.Quote(row({ ahPrice = 3 }), { undercut = "25c", minVendor = false }, true)
+        check("[2] a price can never go below 1 copper", q.ok and q.unit == 1, tostring(q.unit))
+
+        -- The vendor floor, with ITS numbers.
+        q = ns.Posting.Quote(row({ ahPrice = 110, vendor = 120, qty = 1 }))
+        check("[2] a price under the vendor value is refused", q.ok == false, tostring(q.ok))
+        check("[2] ...and the reason carries both numbers",
+            q.reason == "vendor 1s 20c > price 1s 9c", tostring(q.reason))
+        check("[2] ...and the floor that fired is named", q.floorWhy == "vendor",
+            tostring(q.floorWhy))
+
+        -- Shift lets a money floor through -- and does not invent a price.
+        q = ns.Posting.Quote(row({ ahPrice = 110, vendor = 120, qty = 1 }), nil, true)
+        check("[2] Shift lets the vendor floor through", q.ok == true and q.unit == 109,
+            ("ok=%s unit=%s"):format(tostring(q.ok), tostring(q.unit)))
+        q = ns.Posting.Quote(row({ ahPrice = nil }), nil, true)
+        check("[2] ...but Shift never turns `no price` into a number",
+            q.ok == false and q.reason == "no price", tostring(q.reason))
+
+        -- Nothing priced at all: never 0.
+        q = ns.Posting.Quote(row({ ahPrice = 0 }))
+        check("[2] a row with no AH price is `no price`, never a zero price",
+            q.ok == false and q.reason == "no price" and q.unit == nil,
+            ("reason=%s unit=%s"):format(tostring(q.reason), tostring(q.unit)))
+
+        -- The deposit floor: the deposit alone eats the auction.
+        ns = world({})
+        AH.d1, AH.d3 = 40000, 400000      -- a 40s deposit at index 1, 40g at index 3
+        q = ns.Posting.Quote(row({ ahPrice = 60, qty = 1, vendor = nil }),
+            { undercut = "0c", minVendor = false })
+        check("[2] a price under deposit + the AH cut is refused",
+            q.ok == false and q.floorWhy == "deposit", ("ok=%s why=%s"):format(
+                tostring(q.ok), tostring(q.floorWhy)))
+        check("[2] ...and the sentence carries deposit, cut and the price",
+            has(q.reason, "deposit") and has(q.reason, "cut") and has(q.reason, "price"),
+            tostring(q.reason))
+    end
+
+    -- -------------------------------------------------------------- [3] Preflight
+    do
+        local ns = world({ open = true })
+        local ok, why = ns.Posting.Preflight({ enabled = true, ahOpen = true, combat = false,
+            scanning = false, throttled = true, pending = false, units = true, locked = false })
+        check("[3] every gate open passes with no reason", ok == true and why == nil,
+            tostring(why))
+
+        local cases = {
+            { "enabled", "posting is off", false },
+            { "ahOpen", "the auction house is not open", false },
+            { "combat", "in combat", true },
+            { "scanning", "the market scan is running", true },
+            { "throttled", "the auction house is not ready", false },
+            { "pending", "a post is already pending", true },
+            { "units", "the item is no longer in the bags", false },
+            { "locked", "the bag slot is locked", true },
+        }
+        -- One gate at a time, on an otherwise open context.
+        for _, c in ipairs(cases) do
+            local ctx = { enabled = true, ahOpen = true, combat = false, scanning = false,
+                throttled = true, pending = false, units = true, locked = false }
+            ctx[c[1]] = c[3]
+            local pass, reason = ns.Posting.Preflight(ctx)
+            check("[3] " .. c[1] .. " alone refuses: " .. c[2],
+                pass == false and reason == c[2], tostring(reason))
+        end
+
+        -- The ORDER: every gate failing at once answers with the FIRST of the list.
+        local pass, reason = ns.Posting.Preflight({ enabled = false, ahOpen = false,
+            combat = true, scanning = true, throttled = false, pending = true,
+            units = false, locked = true })
+        check("[3] with every gate closed the FIRST one answers", pass == false
+            and reason == "posting is off", tostring(reason))
+        local _, afterEnabled = ns.Posting.Preflight({ enabled = true, ahOpen = false,
+            combat = true, scanning = true, throttled = false, pending = true,
+            units = false, locked = true })
+        check("[3] ...then the AH, then combat, then the scan, in that order",
+            afterEnabled == "the auction house is not open", tostring(afterEnabled))
+        local _, afterAH = ns.Posting.Preflight({ enabled = true, ahOpen = true,
+            combat = true, scanning = true, throttled = false, pending = true,
+            units = false, locked = true })
+        check("[3] ...combat outranks the scan", afterAH == "in combat", tostring(afterAH))
+        local _, afterCombat = ns.Posting.Preflight({ enabled = true, ahOpen = true,
+            combat = false, scanning = true, throttled = false, pending = true,
+            units = false, locked = true })
+        check("[3] ...the scan outranks the throttle", afterCombat == "the market scan is running",
+            tostring(afterCombat))
+        local _, afterScan = ns.Posting.Preflight({ enabled = true, ahOpen = true,
+            combat = false, scanning = false, throttled = false, pending = true,
+            units = false, locked = true })
+        check("[3] ...the throttle outranks a pending post",
+            afterScan == "the auction house is not ready", tostring(afterScan))
+        local _, afterThrottle = ns.Posting.Preflight({ enabled = true, ahOpen = true,
+            combat = false, scanning = false, throttled = true, pending = true,
+            units = false, locked = true })
+        check("[3] ...a pending post outranks the bag re-read",
+            afterThrottle == "a post is already pending", tostring(afterThrottle))
+        local _, afterPending = ns.Posting.Preflight({ enabled = true, ahOpen = true,
+            combat = false, scanning = false, throttled = true, pending = false,
+            units = false, locked = true })
+        check("[3] ...the bag re-read outranks the locked slot",
+            afterPending == "the item is no longer in the bags", tostring(afterPending))
+
+        -- A throttle the client cannot answer is NOT a refusal (n/a).
+        local pass2, reason2 = ns.Posting.Preflight({ enabled = true, ahOpen = true,
+            throttled = nil, units = true })
+        check("[3] a client with no throttle call is not refused", pass2 == true,
+            tostring(reason2))
+
+        -- The LIVE context: bags, combat, AH frame, throttle, scan.
+        ns = world({ open = true, db = { post = { amelia = { on = true } } } })
+        installBags({ [0] = { { itemID = 2589, count = 6 }, { itemID = 774, count = 1 } } })
+        AH.ready = true
+        local ctx = ns.Posting.Context(row({ itemID = 2589, qty = 6 }))
+        check("[3] Context: the AH frame is open and the bags hold the units",
+            ctx.ahOpen == true and ctx.units == true and ctx.held == 6,
+            ("ahOpen=%s units=%s held=%s"):format(tostring(ctx.ahOpen),
+                tostring(ctx.units), tostring(ctx.held)))
+        ctx = ns.Posting.Context(row({ itemID = 2589, qty = 7 }))
+        check("[3] Context: a row asking for more units than the bags hold refuses",
+            ctx.units == false, ("held=%s want=%s"):format(tostring(ctx.held),
+                tostring(ctx.want)))
+        check("[3] ...and the sentence says which gate it was",
+            select(2, ns.Posting.Preflight(ctx)) == "the item is no longer in the bags",
+            tostring(select(2, ns.Posting.Preflight(ctx))))
+
+        -- Locked slot.
+        installBags({ [0] = { { itemID = 2589, count = 6, locked = true } } })
+        ctx = ns.Posting.Context(row({ itemID = 2589, qty = 6 }))
+        check("[3] Context: a locked bag slot is its own refusal",
+            ctx.locked == true, tostring(ctx.locked))
+
+        -- The scan gate reads the recorder, READ-ONLY.
+        installBags({ [0] = { { itemID = 2589, count = 6 } } })
+        ns.Market.Status = function() return { session = "reading", seen = 0 } end
+        ctx = ns.Posting.Context(row({ itemID = 2589, qty = 6 }))
+        check("[3] a recorder mid-scan refuses the post", ctx.scanning == true
+            and select(2, ns.Posting.Preflight(ctx)) == "the market scan is running",
+            tostring(ctx.scanning))
+        ns.Market.Status = function() return { session = "none" } end
+        ctx = ns.Posting.Context(row({ itemID = 2589, qty = 6 }))
+        check("[3] an idle recorder does not", ctx.scanning == false, tostring(ctx.scanning))
+
+        -- A client that cannot answer the bags is not a refusal.
+        _G.C_Container = nil
+        ctx = ns.Posting.Context(row({ itemID = 2589, qty = 99 }))
+        check("[3] a client with no bag API invents no refusal",
+            ctx.units == true and ctx.held == nil,
+            ("units=%s held=%s"):format(tostring(ctx.units), tostring(ctx.held)))
+
+        -- The last sentence is kept for the Dump, and a pass clears it.
+        ns.Posting.Preflight({ enabled = false })
+        check("[3] the Dump can read the last refusal",
+            ns.Posting.Last() == "posting is off", tostring(ns.Posting.Last()))
+        ns.Posting.Preflight({ enabled = true, ahOpen = true, throttled = true, units = true })
+        check("[3] ...and a passing context clears it", ns.Posting.Last() == nil,
+            tostring(ns.Posting.Last()))
+    end
+
+    -- ----------------------------------------------------------------- [4] Probe
+    do
+        local ns = world({ open = true })
+        AH.d1, AH.d3 = 100, 1200
+        AH.ready = true
+        installBags({ { itemID = 2589, count = 6 } })
+        local line = ns.Posting.Probe(row({ itemID = 2589, qty = 6 }))
+        check("[4] the line names the set and the rule",
+            has(line, "post probe: set=2/8/24 (rule=ratio)"), line)
+        check("[4] ...the two deposits it read",
+            has(line, "deposit(1)=100 deposit(3)=1200"), line)
+        check("[4] ...the commodity status, the AH and the throttle",
+            has(line, "commodity=unknown") and has(line, "ahOpen=yes")
+                and has(line, "ready=yes") and has(line, "combat=no"), line)
+        check("[4] the probe posts NOTHING", AH.posted == 0, AH.posted)
+
+        -- commodity true, ready false
+        AH.commodity, AH.ready = true, false
+        line = ns.Posting.Probe(row({ itemID = 2589, qty = 6 }))
+        check("[4] a commodity item prints commodity=true", has(line, "commodity=true"), line)
+        check("[4] a throttled AH prints ready=no", has(line, "ready=no"), line)
+        AH.commodity = false
+        line = ns.Posting.Probe(row({ itemID = 2589, qty = 6 }))
+        check("[4] a non-commodity prints commodity=false", has(line, "commodity=false"), line)
+
+        -- The status call throws or is absent -> unknown, never a guess.
+        AH.commodity = "throw"
+        line = ns.Posting.Probe(row({ itemID = 2589, qty = 6 }))
+        check("[4] a throwing status call is `unknown`", has(line, "commodity=unknown"), line)
+        local ns2 = world({ open = false, noAH = true })
+        line = ns2.Posting.Probe(row({ itemID = 2589, qty = 6 }))
+        check("[4] no C_AuctionHouse at all: ready=n/a, ahOpen=no, commodity=unknown",
+            has(line, "ready=n/a") and has(line, "ahOpen=no")
+                and has(line, "commodity=unknown"), line)
+        check("[4] ...and it still posts nothing", AH.posted == 0, AH.posted)
+
+        -- combat=yes when the client says so
+        ns = world({ open = true, combat = true })
+        AH.d1, AH.d3 = 100, 1200
+        line = ns.Posting.Probe(row({ itemID = 2589, qty = 6 }))
+        check("[4] combat prints combat=yes", has(line, "combat=yes"), line)
+
+        -- No row drawn: the probe still answers, and says unknown.
+        ns = world({ open = true })
+        AH.d1, AH.d3 = 100, 1200
+        line = ns.Posting.Probe(nil)
+        check("[4] with no auction row drawn the line still prints",
+            has(line, "post probe:") and has(line, "commodity=unknown"), line)
+
+        -- The first AUCTION row is what it reads when handed nothing.
+        ns.Judge.last = { rows = {
+            { itemID = 2589, verdict = "keep", count = 6 },
+            { itemID = 774, verdict = "auction", count = 2, bag = 1, slot = 3 },
+        } }
+        ns.Posting.Reset()
+        AH.calls.commodity = 0
+        line = ns.Posting.Probe(nil)
+        check("[4] no row handed in: it reads the FIRST auction-verdict row",
+            AH.asked ~= nil and AH.asked.id == 774, AH.asked and AH.asked.id)
+    end
+
+    -- -------------------------------------------------------------- [5] settings
+    do
+        local ns = world({})
+        local s = ns.Posting.Settings()
+        check("[5] the master switch defaults OFF", s.on == false, tostring(s.on))
+        check("[5] the undercut defaults to 1 copper", s.undercut == "1c", s.undercut)
+        check("[5] the duration defaults to 24 h", s.duration == 24, s.duration)
+        check("[5] the vendor floor defaults ON", s.minVendor == true, tostring(s.minVendor))
+
+        -- A write lands in the per-toon book, under SameToon's key rule.
+        check("[5] turning it on writes the per-toon key", ns.Posting.SetOn(true) == true
+            and ns.db.post ~= nil and ns.db.post.amelia ~= nil
+            and ns.db.post.amelia.on == true, tostring(ns.db.post))
+        check("[5] ...and survives a re-read", ns.Posting.On() == true)
+        ns.Posting.Set("undercut", "2%")
+        ns.Posting.Set("duration", 8)
+        ns.Posting.Set("minVendor", false)
+        s = ns.Posting.Settings()
+        check("[5] the three values round-trip",
+            s.undercut == "2%" and s.duration == 8 and s.minVendor == false,
+            ("%s/%s/%s"):format(s.undercut, tostring(s.duration), tostring(s.minVendor)))
+
+        -- A FULL name reads the SAME book: one toon, one first word (QM-060's rule).
+        local db = { post = { amelia = { on = true, undercut = "5%" } } }
+        local ns2 = world({ db = db, char = "Amelia Stonecursed" })
+        check("[5] a character with a surname reads the same book",
+            ns2.Posting.On() == true and ns2.Posting.Settings().undercut == "5%",
+            tostring(ns2.Posting.Settings().key))
+
+        -- The ladder cycles and wraps.
+        local tok = "1c"
+        for _ = 1, #ns.Posting.UNDERCUTS do tok = ns.Posting.NextUndercut(tok) end
+        check("[5] the undercut ladder wraps back to where it started", tok == "1c", tok)
+
+        -- The settings page carries the four controls, and only this card's four.
+        -- A FRESH world, so the chips read the DEFAULTS and the click writes them.
+        local pageNs = world({})
+        local page = CreateFrame("Frame", "PostingParent", UIParent)
+        page:SetSize(618, 497)
+        local built = pcall(pageNs.Settings.BuildPage, page, nil, nil, nil)
+        check("[5] the settings page builds with the posting group", built == true
+            and _G.FacteurPostToggle ~= nil and _G.FacteurPostUndercut ~= nil
+            and _G.FacteurPostDuration ~= nil and _G.FacteurPostVendor ~= nil,
+            tostring(built))
+        if _G.FacteurPostUndercut then
+            check("[5] the chips read the saved values",
+                _G.FacteurPostUndercut.text:GetText() == "Undercut 1 copper"
+                    and _G.FacteurPostDuration.text:GetText() == "Duration 24 h",
+                ("%s | %s"):format(tostring(_G.FacteurPostUndercut.text:GetText()),
+                    tostring(_G.FacteurPostDuration.text:GetText())))
+            -- QM-038's rule, one page along: the settings page draws no purse
+            -- value, and "1c" reads as one to any scanner of this page (qm014 [5]
+            -- and tabs [8] both grep for %d+c). The chip says the words instead.
+            check("[5] ...and the undercut prints words, not a money amount",
+                not _G.FacteurPostUndercut.text:GetText():find("%d+c"),
+                _G.FacteurPostUndercut.text:GetText())
+            check("[5] the master switch starts hollow (OFF)",
+                _G.FacteurPostToggle.fill:IsShown() == false)
+            -- Clicking the master switch writes and repaints.
+            _G.FacteurPostToggle.__scripts.OnClick(_G.FacteurPostToggle)
+            check("[5] clicking the master switch turns it on for this toon",
+                pageNs.Posting.On() == true, tostring(pageNs.Posting.On()))
+            check("[5] ...and the fill follows it", _G.FacteurPostToggle.fill:IsShown() == true)
+            -- The undercut chip cycles the ladder and writes it.
+            _G.FacteurPostUndercut.__scripts.OnClick(_G.FacteurPostUndercut)
+            check("[5] clicking the undercut chip moves down the ladder",
+                pageNs.Posting.Settings().undercut == "2c"
+                    and _G.FacteurPostUndercut.text:GetText() == "Undercut 2 copper",
+                pageNs.Posting.Settings().undercut)
+            -- The duration chip stays inside the client's own set.
+            _G.FacteurPostDuration.__scripts.OnClick(_G.FacteurPostDuration)
+            check("[5] clicking the duration chip moves to the next hour of the set",
+                pageNs.Posting.Settings().duration == 2,
+                tostring(pageNs.Posting.Settings().duration))
+            -- The vendor floor starts ON and toggles OFF.
+            check("[5] the vendor floor starts filled (ON)",
+                _G.FacteurPostVendor.fill:IsShown() == true)
+            _G.FacteurPostVendor.__scripts.OnClick(_G.FacteurPostVendor)
+            check("[5] ...and its click turns it off", pageNs.Posting.Settings().minVendor == false
+                and _G.FacteurPostVendor.fill:IsShown() == false,
+                tostring(pageNs.Posting.Settings().minVendor))
+        end
+
+        -- NOTHING ELSE in src/ draws a Post button: the master switch OFF is the
+        -- default, and this card ships no posting control outside the settings.
+        local auctionCode = srcCode("UI/Auction.lua") or ""
+        check("[5] the AH panel carries no Post button in this build",
+            not auctionCode:find("Post", 1, true), "UI/Auction.lua mentions Post")
+        local settingsCode = srcCode("UI/Settings.lua") or ""
+        check("[5] ...and the settings page is the ONLY place the group is built",
+            settingsCode:find("BuildPostingGroup", 1, true) ~= nil, "no group in Settings.lua")
+    end
+
+    -- ------------------------------------------------------------------ [6] Dump
+    do
+        local db = { post = { amelia = { on = true, undercut = "0.5%" } } }
+        local ns = world({ db = db, open = true })
+        AH.d1, AH.d3 = 100, 1200
+
+        -- The `posting` block of a dump, as printed: from its label to the next
+        -- section. (The FULL dump is not byte-identical on this stub -- other
+        -- sections ask APIs the stub lacks and their counter moves -- so the
+        -- claim under test is exactly the one the card makes: THIS section.)
+        local function block(text)
+            local out, on = {}, false
+            for line in (tostring(text) .. "\n"):gmatch("([^\n]*)\n") do
+                if line:find("^posting    :", 1) then on = true end
+                if on and line:find("^tooltip    :", 1) then break end
+                if on then out[#out + 1] = line end
+            end
+            return table.concat(out, "\n")
+        end
+
+        local first = block(ns.Debug.Build())
+        local second = block(ns.Debug.Build())
+        check("[6] the dump carries a `posting` section", first ~= "", "<missing>")
+        check("[6] ...with the switch, the set and the undercut",
+            has(first, "switch=ON") and has(first, "set=2/8/24")
+                and has(first, "undercut=0.5%"), first)
+        check("[6] the section is idempotent: two dumps carry the SAME block",
+            first ~= "" and first == second, first == second and "-" or first .. " | " .. second)
+
+        -- It adds no counter: the duration memo is the only client question, and
+        -- it was asked before either dump.
+        local calls = AH.calls.commodity or 0
+        local before = ns.CallStats()
+        ns.Debug.Build()
+        local asked = (AH.calls.commodity or 0) - calls
+        check("[6] ...and a dump asks the client nothing", asked == 0, tostring(asked))
+        check("[6] ...and the read-only block adds no ns.Call miss",
+            (ns.CallStats().missing or 0) == (before.missing or 0),
+            ("%s -> %s"):format(tostring(before.missing), tostring(ns.CallStats().missing)))
+
+        -- Read-only: the Dump creates no saved table.
+        local empty = world({})
+        empty.Debug.Build()
+        check("[6] a dump on an empty save leaves it empty",
+            _G.FacteurDB.post == nil, tostring(_G.FacteurDB.post))
+    end
+
+    -- ------------------------------------------------------------ [7] guardrail
+    do
+        -- The rule itself: a call in Market.lua is a HIT.
+        local synt = { { name = "Logic/Market.lua",
+            code = "local x = C_AuctionHouse.PostItem(1, 3, 1)\n" } }
+        check("[7] a posting call in Logic/Market.lua is a hit (the recorder stays read-only)",
+            #PostingGuard(synt) == 1, table.concat(PostingGuard(synt), ", "))
+        -- ...and the allowed file is allowed.
+        local ok = { { name = "Logic/Posting.lua",
+            code = "C_AuctionHouse.PostCommodity(1, 2, 3, 4)\n" } }
+        check("[7] the same call in Logic/Posting.lua is not a hit", #PostingGuard(ok) == 0,
+            table.concat(PostingGuard(ok), ", "))
+        -- ...and a comment is not a call.
+        local prose = { { name = "UI/Auction.lua",
+            code = "-- no PostItem( here, ever\nlocal a = 1\n" } }
+        check("[7] prose about the API is not a call", #PostingGuard(prose) == 0,
+            table.concat(PostingGuard(prose), ", "))
+        -- ...and BOTH call shapes are hits: pcall(C_AuctionHouse.PostItem, ...)
+        -- is a call site even without the parenthesis.
+        local indirect = { { name = "Logic/Market.lua",
+            code = "pcall(C_AuctionHouse.PostCommodity, 1, 2, 3, 4)\n" } }
+        check("[7] a call handed to pcall is a hit too", #PostingGuard(indirect) == 1,
+            table.concat(PostingGuard(indirect), ", "))
+
+        -- The SHIPPED tree: no file but Logic/Posting.lua may call one, and
+        -- Logic/Posting.lua makes none in this build.
+        local hits = PostingGuard(SRC_TEXT)
+        check("[7] no file but Logic/Posting.lua calls a posting API in src/",
+            #hits == 0, table.concat(hits, ", "))
+        local postingCode = srcCode(POSTING_FILE) or ""
+        check("[7] Posting.lua made no posting call in this build (QM-133 adds it)",
+            #PostingGuard({ { name = POSTING_FILE, code = postingCode } }, true) == 0,
+            "Posting.lua calls one today")
+        check("[7] ...and Market.lua is scanned, not exempt (it is in src/)",
+            srcCode("Logic/Market.lua") ~= nil, "Market.lua missing from src")
+    end
+
+    out(("\n%d passed, %d failure(s)"):format(passes, failures))
+    if failures > 0 then error("posting: " .. failures .. " failure(s)", 0) end
+end
+
+RUN = run

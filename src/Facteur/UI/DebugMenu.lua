@@ -45,9 +45,10 @@ local ROW_GAP = 4
 local LINE_H = 13
 -- QM-125: the actions are two rows now. Both rows are LAYOUT, not literals in
 -- the draw calls: the list starts under the last row, so a third button row
--- cannot land on top of the text.
+-- cannot land on top of the text. QM-132: four rows -- the posting probe sits
+-- under the own-auction log's.
 local ROW_STEP = ROW_H + ROW_GAP
-local ROWS = 3
+local ROWS = 4
 local LIST_TOP = HEAD_H + 6 + ROWS * ROW_STEP + 6
 
 -- ------------------------------------------------------------------ helpers
@@ -302,6 +303,23 @@ local function ActPostsProbe()
     Report("posts probe - the line is in the box")
 end
 
+--- QM-132: the posting probe -- ONE chat line, nothing posted. The client
+--- answers the three questions a real post needs (the duration set, the
+--- commodity status, whether the AH is ready); Logic/Posting.lua owns the line
+--- and prints it, so this button cannot format a second one.
+local function ActPostProbe()
+    local post = ns.Posting
+    if type(post) ~= "table" or type(post.Probe) ~= "function" then
+        return Report("the posting module is not loaded (Logic/Posting.lua)")
+    end
+    local ok, line = Quiet(post.Probe)
+    if not ok then return Report("the post probe failed: " .. tostring(line)) end
+    Render({ tostring(line or "post probe: nothing to read") }, "postprobe")
+    -- The status strip, NOT a second chat line: the probe's own line is the
+    -- answer, and one click must read as one answer.
+    if state.status then state.status:SetText("post probe - the line is in the box") end
+end
+
 local function MakeButton(parent, label, width, x, onClick, y)
     local btn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     btn:SetSize(width, ROW_H)
@@ -373,6 +391,8 @@ local function Build()
     -- QM-128: the tooltip block's switch, right of the posts probe (96 + 6 gap).
     state.markettip = MakeButton(f, MarketTipLabel(), 118, PAD + 102, ActMarketTip,
         -(HEAD_H + 6) - 2 * ROW_STEP)
+    -- QM-132: the posting probe, on its own fourth row (LIST_TOP follows ROWS).
+    MakeButton(f, "Post probe", 96, PAD, ActPostProbe, -(HEAD_H + 6) - 3 * ROW_STEP)
 
     -- The list: a multi-line, read-only EditBox inside a scroll frame -- the
     -- same pair Logic/Debug.lua's copy window uses, proven on this client.
