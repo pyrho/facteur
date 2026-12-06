@@ -47,7 +47,11 @@ BAR_X = 'bar:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT", (i - 1) * (BAR_W + 
 STEP = "    local step = (tonumber(v) or lo) - lo"
 FLAT = "    if not lo or not hi or hi <= lo then return BAR_MAX / 2 end"
 STALE = '        return text .. (" - stale %d h"):format(math.floor(age / 3600))'
-NO_DATA = '        else\n            row.market:SetText("")'
+NO_DATA = '            rawset(row, "__markettext", nil)\n            row.market:SetText("")'
+NO_DATA_MUT = ('            rawset(row, "__markettext", nil)\n'
+               '            row.market:SetText("min - - 0 in 0 lots - 1 scan")')
+HIDE_MARKET = "        row.strip:Hide()\n        row.market:Hide()"
+HIDE_MARKET_MUT = "        row.strip:Hide()\n        row.market:Show()   -- MUTANT ME"
 GATE = "    return flags.recorder == true and flags.panelmarket ~= false"
 LINE_H = "    if mk then rowH = rowH + hintBox + lineGap end"
 WINDOW = "    for i = math.max(1, n - BAR_BARS + 1), n do"
@@ -66,10 +70,10 @@ MUTANTS = [
     ("MD", "the `stale N h` suffix is dropped past 24 h", STALE,
      "        return text",
      "[10] (c) past 24 h the trend is replaced by `stale N h`"),
-    ("ME", "the third line is drawn on a row with NO scan", NO_DATA,
-     '        else\n            row.market:SetText("min - - 0 in 0 lots - 1 scan")\n'
-     "            row.market:Show()",
-     "[10] (d) the item with no scan has no strip and no third line"),
+    ("ME", "the third line is drawn on a row with NO scan", [
+        (AUCTION, NO_DATA, NO_DATA_MUT),
+        (AUCTION, HIDE_MARKET, HIDE_MARKET_MUT),
+    ], "[10] (d) the item with no scan has no strip and no third line"),
     ("MF", "the panelmarket switch is ignored: the recorder alone turns the view on", GATE,
      "    return flags.recorder == true",
      "[10] (h) the OFF switch draws the recorder-OFF panel"),
@@ -123,13 +127,22 @@ def main():
     if not os.path.isdir(MUT):
         os.makedirs(MUT)
     caught = survived = invalid = total = 0
-    for tag, what, old, new, needle in MUTANTS:
+    for tag, what, *rest in MUTANTS:
+        needle = rest[-1]
+        ctx = rest[:-1]
+        # Both shapes: (what, old, new, needle) and (what, [(file, old, new), ...], needle).
+        edits = [(AUCTION, ctx[0], ctx[1])] if len(ctx) == 2 else ctx[0]
         if only and tag not in only:
             continue
         total += 1
         root = fresh_copy(tag)
-        if not apply(root, AUCTION, old, new):
-            print("INVALID  %-3s APPLY FAILED: %r is not in %s exactly once" % (tag, old[:60], AUCTION))
+        ok = True
+        for rel, old, new in edits:
+            if not apply(root, rel, old, new):
+                print("INVALID  %-3s APPLY FAILED: %r is not in %s exactly once" % (tag, old[:60], rel))
+                ok = False
+                break
+        if not ok:
             invalid += 1
             continue
         out = run_node(root, "ahpanel.lua")

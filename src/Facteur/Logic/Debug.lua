@@ -937,10 +937,11 @@ local function AuctionPanel()
     if not ok or type(info) ~= "table" then
         return { "panel state unreadable" }, "unreadable"
     end
-    local line = ("shown=%s side=%s rows=%d picked=%d recat=%d blocked=%s ahOpen=%s market=%s bars=%d lines=%d"):format(
+    local line = ("shown=%s side=%s rows=%d picked=%d recat=%d blocked=%s ahOpen=%s market=%s bars=%d lines=%d w=%d need=%d cap=%d clipped=%d"):format(
         B(info.shown), T(info.side or "none"), Floor(info.rows), Floor(info.picked),
         Floor(info.recat), T(info.lastBlock or "-", 60), B(info.ahOpen),
-        info.market and "on" or "off", Floor(info.bars), Floor(info.lines))
+        info.market and "on" or "off", Floor(info.bars), Floor(info.lines),
+        Floor(info.w), Floor(info.need), Floor(info.cap), Floor(info.clipped))
     local chat = ("shown=%s rows=%d picked=%d recat=%d"):format(
         B(info.shown), Floor(info.rows), Floor(info.picked), Floor(info.recat))
     return { line }, chat

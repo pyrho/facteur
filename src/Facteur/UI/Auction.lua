@@ -66,7 +66,16 @@ local VERDICT_HEX = {
     look       = "ff7a7d82",
 }
 
-local PANEL_W = 300
+-- QM-139: the panel's width follows its text. PANEL_MIN is the pre-0.29.16
+-- literal and the floor; the cap is BOTH a constant and a share of the screen,
+-- so a wide monitor never gets a 560 UI-unit slab and a narrow one keeps the
+-- panel usable. Past the cap a line ends in ELLIPSIS and the row's hover
+-- carries the full sentence (never wrap, never overdraw the chip).
+local PANEL_MIN = 300          -- the panel's width before QM-139, and its floor
+local PANEL_WIDE = 560         -- the widest it may grow on a wide screen
+local PANEL_SHARE = 0.30       -- ...and never more than 30% of the screen
+local ELLIPSIS = "..."         -- ASCII: the client font may lack U+2026
+local VALUE_MIN = 20           -- the room "-> toon" keeps when hint and value share
 local ROW_H = 30               -- name line + the price line (same as /fac)
 local ROW_GAP = 2
 local HEAD_H = 30
@@ -88,10 +97,16 @@ local BAR_W, BAR_GAP, BAR_MAX, BAR_BARS = 3, 1, 12, 7
 local STRIP_GAP = 6            -- between the strip and the chip
 local STALE_SECS = 24 * 3600   -- the same 24 h rule the market tooltip uses
 
+-- QM-139: the LIVE width. Every layout and placement site reads THIS (ListW,
+-- SetSize, the placement, emptyFS) -- never a constant -- so a measured need
+-- moves the whole panel with it. PANEL_MIN stays the floor.
+local panelW = PANEL_MIN
+local needW, capW = PANEL_MIN, PANEL_MIN
+
 -- A row's box is EDGE + PAD from the panel's border on both sides (QM-078): the
 -- content is inset by PAD inside the scroll, which sits EDGE inside the panel.
 local function ListW()
-    return PANEL_W - 2 * EDGE - 2 * PAD
+    return panelW - 2 * EDGE - 2 * PAD
 end
 
 --- QM-120: a row's height is CONTENT (QM-095's Main.RowBox), read at DRAW time
@@ -115,6 +130,15 @@ local function RowBox()
     -- The old literal, and a two-line block that fits inside it (body 8 px /
     -- meta 7 px at uiScale 1: 13 + 1 + 11 with 2.5 of air on both sides).
     return ROW_H, 13, 1, 11, 2.5
+end
+
+--- QM-139: the ONE row height, with (mk) or without the market line -- QM-120's
+--- content height plus QM-134's own hint line. Both the measure pass and
+--- LayoutRow call this, so the width decision and the drawn box cannot drift.
+local function RowH(mk)
+    local rowH, _, lineGap, hintBox = RowBox()
+    if mk then rowH = rowH + hintBox + lineGap end
+    return rowH
 end
 
 -- ------------------------------------------------- the market view (QM-134)
@@ -142,6 +166,23 @@ local function Px(n)
         if ok and type(v) == "number" and v > 0 then return v end
     end
     return n
+end
+
+--- QM-139: the strip's width in UI units -- the same number LayoutRow sizes it
+--- with, so the measure pass and the drawn strip can never disagree.
+local function StripW(mk)
+    local n = mk and #mk.shown or 0
+    if n < 1 then return 0 end
+    return (n * BAR_W + (n - 1) * BAR_GAP) * Px(1)
+end
+
+--- QM-139: the ink width of what a FontString currently holds, in UI units, or
+--- 0 when the client cannot measure it. GetStringWidth is the client's own
+--- answer (QM-042); measuring is not guessing at a size.
+local function Ink(fs)
+    if type(fs) ~= "table" or type(fs.GetStringWidth) ~= "function" then return 0 end
+    local ok, w = pcall(fs.GetStringWidth, fs)
+    return ok and tonumber(w) or 0
 end
 
 --- The house the recorder files under, through the SAME reader the tooltip's
@@ -297,6 +338,61 @@ local function ScanSizes(house)
 end
 Panel.ScanSizes = ScanSizes
 
+--- QM-139: fit `text` into `avail` UI units on `fs`'s own face, cutting at a
+--- byte boundary and ending in ELLIPSIS. Returns the text now drawn and whether
+--- it was cut. A string that already fits is left alone.
+local function FitText(fs, text, avail)
+    if type(text) ~= "string" or text == "" then return text, false end
+    fs:SetText(text)
+    if Ink(fs) <= avail + 0.01 then return text, false end
+    local lo, hi = 0, #text
+    while lo < hi do
+        local mid = math.floor((lo + hi) / 2) + 1
+        fs:SetText(text:sub(1, mid) .. ELLIPSIS)
+        if Ink(fs) <= avail + 0.01 then lo = mid else hi = mid - 1 end
+    end
+    -- never split a UTF-8 sequence in half (an item name may carry accents)
+    while lo > 0 do
+        local b = text:byte(lo + 1)
+        if b and b >= 0x80 and b < 0xC0 then lo = lo - 1 else break end
+    end
+    local out = text:sub(1, lo) .. ELLIPSIS
+    fs:SetText(out)
+    return out, true
+end
+
+--- QM-139: the same fit for a name that carries the stack count. The count is
+--- never cut (it is a number the player needs) and the colour codes around it
+--- are never split, so only the NAME is shortened.
+local function FitName(fs, name, count, avail)
+    fs:SetText(name .. count)
+    if Ink(fs) <= avail + 0.01 then return false end
+    local best = 0
+    local lo, hi = 0, #name
+    while lo <= hi do
+        local mid = math.floor((lo + hi) / 2)
+        fs:SetText(name:sub(1, mid) .. ELLIPSIS .. count)
+        if Ink(fs) <= avail + 0.01 then best = mid; lo = mid + 1 else hi = mid - 1 end
+    end
+    fs:SetText(name:sub(1, best) .. ELLIPSIS .. count)
+    return true
+end
+
+--- QM-139: the panel width this row needs with all of its text shown. The three
+--- lines are measured on the row's OWN FontStrings after SetText; the constants
+--- are the ones LayoutRow anchors with (icon column 33, the chip's 2-unit inset
+--- and 40-unit box, 6-unit gaps, then 2*EDGE + 2*PAD for the list's pads).
+local function RowNeed(row, mk)
+    local label = 33 + Ink(row.label) + 6 + CHIP_W + 2
+    if mk then label = label + STRIP_GAP + StripW(mk) end
+    local hint = 33 + Ink(row.hint) + 6 + Ink(row.value) + 2
+    local market = mk and (33 + Ink(row.market) + 2) or 0
+    local need = label
+    if hint > need then need = hint end
+    if market > need then need = market end
+    return need + 2 * EDGE + 2 * PAD
+end
+
 --- QM-120: a row's geometry, applied on EVERY call -- the pool outlives a
 --- uiScale change, and the height is content. The shape is Main.lua's QM-095
 --- layout: the two-line block hangs from the row's TOP (topPad), so nothing
@@ -308,9 +404,9 @@ Panel.ScanSizes = ScanSizes
 --- against the chip; the label then ends before the strip. Returns the height
 --- the caller must stack the next row after.
 local function LayoutRow(row)
-    local rowH, labelBox, lineGap, hintBox, topPad = RowBox()
     local mk = rawget(row, "__market")
-    if mk then rowH = rowH + hintBox + lineGap end
+    local rowH = RowH(mk)
+    local _, labelBox, lineGap, hintBox, topPad = RowBox()
     row:SetSize(ListW(), rowH)
     local nameY = rowH / 2 - topPad - labelBox / 2   -- name line centre, above the row's middle
     row.iconBorder:ClearAllPoints()
@@ -335,7 +431,7 @@ local function LayoutRow(row)
         -- shrinks with it instead of poking through the row's top edge.
         local cap = math.floor((topPad + labelBox) / px + 0.5)
         if cap > BAR_MAX then cap = BAR_MAX elseif cap < 1 then cap = 1 end
-        row.strip:SetSize((n * BAR_W + (n - 1) * BAR_GAP) * px, cap * px)
+        row.strip:SetSize(StripW(mk), cap * px)
         row.strip:ClearAllPoints()
         row.strip:SetPoint("RIGHT", row.chip, "LEFT", -STRIP_GAP, 0)
         for i = 1, BAR_BARS do
@@ -463,6 +559,37 @@ local function ScreenRect()
     return Rect(rawget(_G, "UIParent"))
 end
 
+--- QM-139: the widest this screen allows. The 560 constant is the design's
+--- ceiling, the share keeps a 30%-wide panel on a narrow client, and the floor
+--- wins when a screen is too small for even 30% (a 240-wide panel could not
+--- show one price sentence, so it is not a width worth honouring).
+local function CapWidth()
+    local screen = ScreenRect()
+    local cap = PANEL_WIDE
+    if screen and type(screen.width) == "number" then
+        cap = math.min(cap, screen.width * PANEL_SHARE)
+    end
+    if cap < PANEL_MIN then cap = PANEL_MIN end
+    return cap
+end
+
+--- QM-139: after a drag, anchor the panel on the corner NEAREST the screen edge
+--- it ended up against, so a wider draw grows INWARD instead of off screen. The
+--- client's StopMovingOrSizing leaves whichever point it likes; this makes the
+--- growth direction follow the player's placement. Reads the rect it holds now.
+local function ParkCorner(f)
+    local r, s = Rect(f), ScreenRect()
+    if not r or not s then return end
+    local right = (s.right - r.right) < (r.left - s.left)
+    local top = (s.top - r.top) < (r.bottom - s.bottom)
+    local hx = right and (r.right - s.right) or (r.left - s.left)
+    local vy = top and (r.top - s.top) or (r.bottom - s.bottom)
+    local v = top and "TOP" or "BOTTOM"
+    local h = right and "RIGHT" or "LEFT"
+    f:ClearAllPoints()
+    f:SetPoint(v .. h, UIParent, v .. h, hx, vy)
+end
+
 --- Is a muted verdict hiding its rows? Mute is display state in /fac and it wins
 --- everywhere; an older Main without the reader simply mutes nothing here.
 local function Muted(verdict)
@@ -518,7 +645,7 @@ end
 local function Build()
     if frame then return frame end
     frame = CreateFrame("Frame", "FacteurAuctionPanel", UIParent)
-    frame:SetSize(PANEL_W, panelH)
+    frame:SetSize(panelW, panelH)
     frame:SetFrameStrata("DIALOG")
     frame:SetToplevel(true)
     frame:SetClampedToScreen(true)
@@ -532,6 +659,7 @@ local function Build()
     end)
     frame:SetScript("OnDragStop", function(this)
         this:StopMovingOrSizing()
+        ParkCorner(this)          -- QM-139: grow inward from the near edge
     end)
 
     -- A dedicated header hit-area: dragging by the title band moves the panel.
@@ -548,6 +676,7 @@ local function Build()
     end)
     hdr:SetScript("OnDragStop", function()
         frame:StopMovingOrSizing()
+        ParkCorner(frame)         -- QM-139: same corner rule as the body drag
     end)
 
     if ns.Skin then
@@ -778,6 +907,14 @@ local function RowAt(i)
             ns.Shade(C.textDim))
         GameTooltip:AddLine("Right-click: not for the AH (keep it)", ns.Shade(C.textDim))
         GameTooltip:AddLine("Disabled in combat", ns.Shade(C.textMuted))
+        -- QM-139: whatever the panel had to cut for its width is shown in FULL
+        -- here -- the row still tells the player the whole sentence.
+        local cut = rawget(self, "__cut")
+        if type(cut) == "table" then
+            for i = 1, #cut do
+                GameTooltip:AddLine(tostring(cut[i]), ns.Shade(C.textDim), true)
+            end
+        end
         GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function()
@@ -810,60 +947,84 @@ local function QualityColor(quality)
     return nil
 end
 
---- Where the panel goes, right now: RIGHT of the auction window when that fits on
---- screen, else LEFT, else (the window is doublewide: neither side fits) parked
---- above the screen's bottom edge. A side that does not fit is never used, so the
---- panel is never anchored over the window's own controls. Idempotent and cheap.
-local function PlaceNow()
-    if not frame then return nil end
+--- QM-139: the room a side has for the panel, in UI units (negative = none).
+local function SideRoom(ah, screen, side)
+    if side == "RIGHT" then return (screen.right - 2) - (ah.right + GAP) end
+    return (ah.left - GAP) - (screen.left + 2)
+end
 
-    -- Once the player has dragged the panel somewhere, keep the parked spot.
-    if state.moved then
-        state.anchored = "player"
-        return state.side
-    end
-
-    frame:ClearAllPoints()
-    local ah = Rect(AuctionFrame())
-    local screen = ScreenRect()
+--- QM-139: where the panel goes and how wide it may be there, decided BEFORE
+--- the rows are laid out so a shrink cannot leave rows wider than the panel.
+--- RIGHT of the auction window when the wanted width fits; else LEFT; else the
+--- roomier side shrunk to its free space (never below PANEL_MIN); else the
+--- bottom spot at the wanted width. A side that does not fit is never used, so
+--- the panel is never anchored over the window's own controls. Pure.
+local function Decide(wantW, ph)
+    local ah, screen = Rect(AuctionFrame()), ScreenRect()
     if not ah or not screen then
         -- No rectangle to read yet (the window is not laid out, or the lazy
         -- global is still nil): park at the right edge; the retry re-asks.
+        return { side = "RIGHT", width = wantW, spot = "screen" }
+    end
+    local right, left = SideRoom(ah, screen, "RIGHT"), SideRoom(ah, screen, "LEFT")
+    if right >= wantW then return { side = "RIGHT", width = wantW, spot = "ah", ah = ah } end
+    if left >= wantW then return { side = "LEFT", width = wantW, spot = "ah", ah = ah } end
+    local side, room = "RIGHT", right
+    if left > right then side, room = "LEFT", left end
+    if room >= PANEL_MIN then
+        return { side = side, width = math.min(wantW, room), spot = "ah", ah = ah }
+    end
+    return { side = "BOTTOM", width = wantW, spot = "bottom", ah = ah, screen = screen }
+end
+
+--- Apply a decision: anchor only (the caller owns the size), then clamp.
+local function ApplyPlace(dec, ph)
+    frame:ClearAllPoints()
+    if dec.spot == "screen" then
         frame:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -4, -140)
-        state.side = "RIGHT"
-        state.anchored = "screen"
-        return state.side
-    end
-
-    local function fits(side)
-        local left
-        if side == "RIGHT" then left = ah.right + GAP else left = ah.left - GAP - PANEL_W end
-        return left >= screen.left + 2 and left + PANEL_W <= screen.right - 2
-    end
-
-    local side = fits("RIGHT") and "RIGHT" or (fits("LEFT") and "LEFT" or "BOTTOM")
-    if side == "RIGHT" then
-        frame:SetPoint("TOPLEFT", ah.frame, "TOPRIGHT", GAP, 0)
-    elseif side == "LEFT" then
-        frame:SetPoint("TOPRIGHT", ah.frame, "TOPLEFT", -GAP, 0)
+    elseif dec.side == "RIGHT" then
+        frame:SetPoint("TOPLEFT", dec.ah.frame, "TOPRIGHT", GAP, 0)
+    elseif dec.side == "LEFT" then
+        frame:SetPoint("TOPRIGHT", dec.ah.frame, "TOPLEFT", -GAP, 0)
     else
         -- Centred, BOTTOM_LIFT above the screen's bottom edge. When a low window
         -- would put that spot on top of its own controls, drop the panel to sit
         -- flush under the window instead (never below the edge).
+        local screen = dec.screen or ScreenRect()
         local lift = BOTTOM_LIFT
         local mid = screen.left + screen.width / 2
-        local spot = { left = mid - PANEL_W / 2, right = mid + PANEL_W / 2,
-            bottom = screen.bottom + lift, top = screen.bottom + lift + panelH }
-        if Overlaps(spot, ah) then
-            local under = ah.bottom - GAP - panelH - screen.bottom
+        local spot = { left = mid - dec.width / 2, right = mid + dec.width / 2,
+            bottom = screen.bottom + lift, top = screen.bottom + lift + ph }
+        if Overlaps(spot, dec.ah) then
+            local under = dec.ah.bottom - GAP - ph - screen.bottom
             if under >= 2 then lift = under end
         end
         frame:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, lift)
     end
     frame:SetClampedToScreen(true)
-    state.side = side
-    state.anchored = (side == "BOTTOM") and "bottom" or "ah"
-    return side
+    state.side = dec.side
+    state.anchored = (dec.spot == "bottom") and "bottom"
+        or (dec.spot == "screen") and "screen" or "ah"
+end
+
+--- Place the panel at its current width (the OPEN path and the retry; Draw
+--- decides its own width first and then applies that same decision).
+local function PlaceNow()
+    if not frame then return nil end
+
+    -- Once the player has dragged the panel somewhere, keep the parked spot and
+    -- the corner StopMovingOrSizing/ParkCorner gave it: only the width moves.
+    if state.moved then
+        state.anchored = "player"
+        frame:SetClampedToScreen(true)
+        return state.side
+    end
+
+    local dec = Decide(panelW, panelH)
+    local narrowed = dec.width ~= panelW
+    panelW = dec.width
+    ApplyPlace(dec, panelH)
+    return dec.side, narrowed
 end
 
 -- The retry. AUCTION_HOUSE_SHOW can beat the client's layout of the window (and
@@ -881,7 +1042,10 @@ end
 local function RetryTick()
     if not frame then return StopRetry() end
     retryTicks = (retryTicks or 0) - 1
-    PlaceNow()
+    local _, narrowed = PlaceNow()
+    -- QM-139: settling onto the real AH rect can shrink the panel; the rows were
+    -- laid out at the old width, so re-lay them at the new one.
+    if narrowed then Panel.Draw() end
     if state.anchored ~= "screen" or (retryTicks or 0) <= 0 then StopRetry() end
 end
 
@@ -898,36 +1062,41 @@ function Panel.Place()
     return side
 end
 
---- Re-scan, then draw. Display + drag + recategorize only: nothing here posts.
-function Panel.Draw()
-    Build()
-    local list = Panel.Collect()
-    local n = #list
-    state.rows = list
-
-    -- QM-134: the switch is read ONCE per draw. Off means no reader is touched at
-    -- all (not even the house key), so the panel is the pre-0.29.8 one.
-    local market = MarketOn()
-    local house, sizes
-    if market then
-        house = HouseOf()
-        sizes = ScanSizes(house)
-    end
-    local now = Now()
-    local bars, lines, y = 0, 0, 0
-
-    local baseH = RowBox()          -- QM-120: content-derived height
-    local shownCount = 0
+--- QM-139 PASS 2: cut each row's text to the live width (the hover keeps the
+--- full sentence) and lay the rows out at that width. Returns the number of
+--- rows that had to be cut. Split out of Draw so its upvalue count stays low.
+local function Lay(list, n, Wr)
+    local clipped, y = 0, 0
     for i = 1, n do
-        local d = list[i]
-        local row = RowAt(i)
-        -- The history is read BEFORE the layout: a row with data is one hint
-        -- line taller than one without it, and the pool has to be re-stacked
-        -- with the height it actually got (QM-134).
-        local mk
-        if market then mk = MarketOf(d.itemID, house) end
-        rawset(row, "__market", mk)
-        rawset(row, "__auctions", sizes)
+        local d, row = list[i], pool[i]
+        local mk = rawget(row, "__market")
+        local cut = {}
+        local labelAvail = Wr - 81
+        if mk then labelAvail = Wr - 87 - StripW(mk) end
+        if FitName(row.label, rawget(row, "__name") or "", rawget(row, "__count") or "", labelAvail) then
+            cut[#cut + 1] = (rawget(row, "__name") or "") .. (rawget(row, "__count") or "")
+        end
+        local valueW = Ink(row.value)
+        if Wr - 41 - valueW < VALUE_MIN then
+            local _, cv = FitText(row.value, rawget(row, "__valuetext") or "", math.max(VALUE_MIN, Wr * 0.5))
+            if cv then
+                cut[#cut + 1] = rawget(row, "__valuetext")
+                valueW = Ink(row.value)
+            end
+        end
+        local _, ch = FitText(row.hint, rawget(row, "__hinttext") or "", Wr - 41 - valueW)
+        if ch then
+            cut[#cut + 1] = rawget(row, "__hinttext")
+        end
+        if mk then
+            local _, cm = FitText(row.market, rawget(row, "__markettext") or "", Wr - 35)
+            if cm then
+                cut[#cut + 1] = rawget(row, "__markettext")
+            end
+        end
+        if #cut > 0 then clipped = clipped + 1 end
+        rawset(row, "__cut", (#cut > 0) and cut or nil)
+
         local rowH = LayoutRow(row)
         row:Show()
         -- The strict stub never re-shows a hidden parent's children; on the
@@ -943,7 +1112,6 @@ function Panel.Draw()
         y = y + rowH + ROW_GAP
         row.__itemID = d.itemID
         row.__entry = d.entry
-        row.__name = d.name
         row.__bag = d.bag
         row.__slot = d.slot
         row.__stacks = d.stacks
@@ -957,38 +1125,104 @@ function Panel.Draw()
         else
             row.icon:SetTexture(tonumber(d.entry.icon) or 134400)
         end
-        local count = (d.total > 1) and (" " .. COUNT_HEX .. "x" .. d.total .. "|r") or ""
-        row.label:SetText(d.name .. count)
-        row.value:SetText(d.to and ("-> " .. d.to) or "")
-        -- The judged sentence, as is: the same text the /fac window shows.
-        row.hint:SetText(tostring(d.reason or ""))
-        if mk then
-            row.market:SetText(MarketLine(mk, now))
-            bars, lines = bars + #mk.shown, lines + 1
-        else
-            row.market:SetText("")
-        end
         PaintChip(row.chip, "auction")
         if ns.Skin then ns.Skin.RowStripe(row, i) end
+    end
+    return clipped
+end
+
+--- Re-scan, then draw. Display + drag + recategorize only: nothing here posts.
+--- QM-139: ONE measure pass over the WHOLE list (so scrolling never changes the
+--- width), then the placement decides how wide the screen lets the panel be,
+--- then the rows are cut to that width and laid out. Same input -> same width.
+function Panel.Draw()
+    Build()
+    local list = Panel.Collect()
+    local n = #list
+    state.rows = list
+
+    -- QM-134: the switch is read ONCE per draw. Off means no reader is touched at
+    -- all (not even the house key), so the panel is the pre-0.29.8 one.
+    local market = MarketOn()
+    local house, sizes
+    if market then
+        house = HouseOf()
+        sizes = ScanSizes(house)
+    end
+    local now = Now()
+    local bars, lines = 0, 0
+    local baseH = RowBox()          -- QM-120: content-derived height
+
+    -- PASS 1: bind every row, write its FULL text, measure the need. Row heights
+    -- are content and do not depend on the width, so the placement can be
+    -- decided before anything is laid out at it.
+    local blocks, shownCount, need = 0, 0, 0
+    for i = 1, n do
+        local d = list[i]
+        local row = RowAt(i)
+        local mk
+        if market then mk = MarketOf(d.itemID, house) end
+        rawset(row, "__market", mk)
+        rawset(row, "__auctions", sizes)
+        rawset(row, "__name", d.name)
+        rawset(row, "__valuetext", d.to and ("-> " .. d.to) or "")
+        rawset(row, "__hinttext", tostring(d.reason or ""))
+        local count = (d.total > 1) and (" " .. COUNT_HEX .. "x" .. d.total .. "|r") or ""
+        rawset(row, "__count", count)
+        row.label:SetText(d.name .. count)
+        row.value:SetText(rawget(row, "__valuetext"))
+        -- The judged sentence, as is: the same text the /fac window shows.
+        row.hint:SetText(rawget(row, "__hinttext"))
+        if mk then
+            local text = MarketLine(mk, now)
+            rawset(row, "__markettext", text)
+            row.market:SetText(text)
+            bars, lines = bars + #mk.shown, lines + 1
+        else
+            rawset(row, "__markettext", nil)
+            row.market:SetText("")
+        end
+        local rn = RowNeed(row, mk)
+        if rn > need then need = rn end
+        blocks = blocks + RowH(mk) + ROW_GAP
         shownCount = shownCount + 1
     end
     for i = n + 1, #pool do pool[i]:Hide() end
+    if shownCount > 0 then blocks = blocks - ROW_GAP end   -- the last row needs no gap
     state.bars, state.lines = bars, lines
+
+    needW = need
+    capW = CapWidth()
+    local wanted = need
+    if wanted < PANEL_MIN then wanted = PANEL_MIN elseif wanted > capW then wanted = capW end
 
     -- The window height carries the list's pads too (QM-078): the viewport is
     -- panelH - HEAD_H - FOOT_H - 2 * EDGE and the content's own footprint is
     -- PAD + blocks + PAD. LIST_MAX still caps the visible window.
-    local blocks = 0
-    if shownCount > 0 then blocks = y - ROW_GAP end
     local viewH = math.min(math.max(blocks, baseH), LIST_MAX)
-    content:SetHeight(math.max(blocks + PAD, 1))
     panelH = HEAD_H + FOOT_H + 2 * EDGE + 2 * PAD + viewH
-    frame:SetHeight(panelH)
+
+    -- QM-139: how wide the screen lets it be, decided BEFORE the rows are laid
+    -- out (a shrink here must not leave rows wider than their panel).
+    local dec
+    if not state.moved then dec = Decide(wanted, panelH) end
+    panelW = dec and dec.width or wanted
+
+    -- PASS 2: cut what the live width cannot show (the hover keeps the full
+    -- text), then lay the rows out at that width.
+    local Wr = ListW()
+    local clipped = Lay(list, n, Wr)
+
+    content:SetSize(Wr, math.max(blocks + PAD, 1))
+    emptyFS:SetWidth(Wr)
+    frame:SetSize(panelW, panelH)
+    if dec then ApplyPlace(dec, panelH) end
+    if state.anchored == "screen" and not state.moved then ArmRetry() end
+    state.width, state.need, state.cap, state.clipped = panelW, needW, capW, clipped
 
     titleFS:SetText("AUCTION HOUSE")
     subFS:SetText(("%d %s"):format(n, n == 1 and "item" or "items"))
     emptyFS:SetShown(n == 0)
-    Panel.Place()
     return n
 end
 Panel.Refresh = Panel.Draw
@@ -1190,6 +1424,11 @@ function Panel.Info()
         market = MarketOn(),
         bars = state.bars or 0,
         lines = state.lines or 0,
+        -- QM-139: the width the last draw settled on, and what asked for it.
+        w = panelW,
+        need = needW,
+        cap = capW,
+        clipped = state.clipped or 0,
     }
 end
 
