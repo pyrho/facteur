@@ -79,7 +79,7 @@ MUTANTS = [
     ("MB-read-first-event", [
         (MARKET, UPDATE_ARM,
          "    s.count = count\n    Check(s)   -- MUTANT MB: the first batch is read at once\nend\n"),
-    ], [(SUITE, "[2] ONE record, and it holds the FINAL count")]),
+    ], [(SUITE, "[2] the session is waiting, not reading, on the first batch")]),
     ("MC-no-ladder-cut", [
         (MARKET, LADDER_CUT,
          "        if #lots >= K.ladderMax then break end   -- MUTANT MC: no 1.5x cut\n"),
