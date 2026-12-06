@@ -73,6 +73,12 @@ local K = {
     maxPosts = 2000,
     -- An auction cannot outlive 48 h, so an open record this old is dead data.
     openDays = 60,
+    -- QM-131: evidence that named no record yet waits in a small queue; 20
+    -- entries over 10 minutes is a burst of sales on one bank-alt visit, and
+    -- `floor` is the clock slop before which evidence cannot be about a record.
+    qmax = 20,
+    qwin = 600,
+    floor = 60,
 }
 
 --- What is going on right now. One table, so a chunk-local read is one upvalue
@@ -100,6 +106,11 @@ local state = {
     olast = nil,        -- epoch of the last usable read
     cancelled = {},     -- [auctionID] = epoch, from AUCTION_CANCELED
     mailSeen = {},      -- [mail signature] = how many were already attached
+    -- QM-131: a record can be real while its NAME is unknown (no link on the
+    -- owned row and the item not yet in the client's cache). These two hold the
+    -- repair: the ids already asked for, and the evidence that arrived early.
+    loaded = {},        -- [itemID] = true once RequestLoadItemDataByID was asked
+    qev = {},           -- [{ name, kind, src, t }] unmatched evidence, oldest first
 }
 
 --- The events the recorder needs. Registered only while the flag is on; the
@@ -113,6 +124,9 @@ local EVENTS = { "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "REPLICATE_ITEM_L
 local POSTS_EVENTS = {
     "OWNED_AUCTIONS_UPDATED", "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_CANCELED",
     "CHAT_MSG_SYSTEM", "MAIL_SHOW", "MAIL_INBOX_UPDATE",
+    -- QM-131: the client finished caching an item we asked about -- the moment
+    -- a nameless record can learn its name.
+    "ITEM_DATA_LOAD_RESULT",
 }
 
 -- ------------------------------------------------------------------ small helpers
@@ -696,6 +710,38 @@ local function NameOf(link, itemID)
     return nil
 end
 
+--- QM-131: ask the client to load one item's data, ONCE per id per session.
+--- C_Item.GetItemInfo answers nil for an id it has never cached, and the cache
+--- fills asynchronously (ITEM_DATA_LOAD_RESULT); asking again on every owned
+--- read would be hundreds of identical requests on a busy auction house.
+local function AskLoad(itemID)
+    local id = tonumber(itemID)
+    if not id or state.loaded[id] then return false end
+    state.loaded[id] = true
+    local item = rawget(_G, "C_Item")
+    local fn = type(item) == "table" and rawget(item, "RequestLoadItemDataByID")
+    if type(fn) ~= "function" then return false end
+    pcall(fn, id)
+    return true
+end
+
+--- QM-131: evidence that named no record YET. The sale/expiry line for an
+--- auction whose name the client had not cached arrives anyway, and it must not
+--- be thrown away: the queue holds it until the name is learned, bounded both
+--- by count and by age so it can never grow into a second log.
+local function Queue(name, kind, src, t)
+    local now = tonumber(t) or 0
+    local q, keep = state.qev, {}
+    for i = 1, #(type(q) == "table" and q or {}) do
+        local ev = q[i]
+        local et = type(ev) == "table" and tonumber(ev.t) or 0
+        if et and et > 0 and now > 0 and (now - et) <= K.qwin then keep[#keep + 1] = ev end
+    end
+    keep[#keep + 1] = { name = name, kind = kind, src = src, t = t }
+    while #keep > K.qmax do table.remove(keep, 1) end
+    state.qev = keep
+end
+
 --- Stamp the newest open record with this item name. ONE piece of evidence
 --- closes ONE record (two stacks of the same item sold is two chat lines), and
 --- a record already proven is left alone.
@@ -707,15 +753,87 @@ local function Attach(name, kind, src, t)
     local list = Posts(Market())
     if not list then return false end
     local ev = { kind = kind, src = src, t = t }
+    local any = false
     for i = 1, #list do
         local rec = list[i]
-        if type(rec) == "table" and type(rec.name) == "string"
-            and rec.name:lower() == want
-            and (rec.outcome == nil or rec.outSrc == "inferred") then
-            if Apply(rec, ev, t) then return true end
+        if type(rec) == "table" and type(rec.name) == "string" and rec.name:lower() == want then
+            any = true
+            if (rec.outcome == nil or rec.outSrc == "inferred") and Apply(rec, ev, t) then
+                return true
+            end
         end
     end
+    -- QM-131: no record carries this name AT ALL (yet) -- the item was posted
+    -- before the client could name it, so keep the evidence for when the name
+    -- lands. A line that named a record already settled is not early evidence.
+    if not any then Queue(name, kind, src, t) end
     return false
+end
+
+--- QM-131: give queued evidence its chance the moment records have names. ONE
+--- entry closes ONE record and is then GONE. An entry older than the record's
+--- own creation minus a minute of slop is about an earlier listing of the same
+--- item, not this one, and is dropped rather than applied.
+local function Replay()
+    local q = state.qev
+    if type(q) ~= "table" or #q == 0 then return 0 end
+    local list = Posts(Market())
+    if not list then return 0 end
+    local used, left, applied = {}, {}, 0
+    for i = 1, #q do
+        local ev = q[i]
+        local hit = false
+        if type(ev) == "table" and type(ev.name) == "string" then
+            local want = ev.name:lower():match("^%s*(.-)%s*$")
+            local et = tonumber(ev.t) or 0
+            for j = 1, #list do
+                local rec = list[j]
+                if not used[j] and type(rec) == "table" and rec.outcome == nil
+                    and type(rec.name) == "string" and rec.name:lower() == want then
+                    -- This entry WAS for this record, whatever it turns out to
+                    -- say: it is consumed either way, so an entry that predates
+                    -- the post (by more than the slop) is DROPPED, not retried
+                    -- against a later record of the same item.
+                    hit = true
+                    if et >= (tonumber(rec.t) or 0) - K.floor then
+                        used[j] = true
+                        if Apply(rec, { kind = ev.kind, src = ev.src, t = ev.t }, et) then
+                            applied = applied + 1
+                        end
+                    end
+                    break
+                end
+            end
+        end
+        if not hit then left[#left + 1] = ev end
+    end
+    state.qev = left
+    return applied
+end
+
+--- QM-131: retry the name of every OPEN record that still lacks one, ask the
+--- client to load the item where it cannot answer, and replay the evidence the
+--- new names unlock. Driven by an owned-list read and by ITEM_DATA_LOAD_RESULT
+--- -- never by drawing the Dump, which only reports.
+local function RetryNames()
+    if not M.Enabled() then return 0 end
+    local list = Posts(Market())
+    if not list then return 0 end
+    local learned = 0
+    for i = 1, #list do
+        local rec = list[i]
+        if type(rec) == "table" and rec.outcome == nil and type(rec.name) ~= "string" then
+            local name = NameOf(rec.link, rec.item)
+            if name then
+                rec.name = name
+                learned = learned + 1
+            else
+                AskLoad(rec.item)
+            end
+        end
+    end
+    if learned > 0 then Replay() end
+    return learned
 end
 
 --- The market state at post time, from the recorder: the NEWEST scan that saw
@@ -876,6 +994,12 @@ ReadOwned = function()
                         byId[id] = rec
                         posts[#posts + 1] = rec
                     end
+                elseif type(byId[id]) == "table" and byId[id].link == nil then
+                    -- QM-131: a record made while the row carried no link takes
+                    -- one the client hands over later. Never a name yet -- the
+                    -- retry below is what turns a link into one.
+                    local l = rawget(a, "itemLink")
+                    if type(l) == "string" and l ~= "" and not Secret(l) then byId[id].link = l end
                 end
                 if type(s) ~= "table" then s = {}; snap.ids[id] = s end
                 s.b, s.s, s.t = band, secs, now
@@ -896,6 +1020,9 @@ ReadOwned = function()
     state.oreads = (state.oreads or 0) + 1
     state.olast = now
     state.oerr = nil
+    -- QM-131: every read is a chance to name an older record and to replay the
+    -- evidence its new name unlocks.
+    RetryNames()
     PrunePosts(m, now)
 end
 
@@ -1450,6 +1577,13 @@ local function OnEvent(_, event, a1)
         OnChat(a1)
     elseif event == "MAIL_SHOW" or event == "MAIL_INBOX_UPDATE" then
         OnMail()
+    elseif event == "ITEM_DATA_LOAD_RESULT" then
+        -- QM-131: the payload is (itemID, success) and names no auction -- it
+        -- only says "the cache moved", so the retry asks the records again. The
+        -- id filter keeps an unrelated item load (the scan loads thousands)
+        -- from walking the whole log.
+        local id = tonumber(a1)
+        if id and state.loaded[id] then RetryNames() end
     end
 end
 
@@ -1611,7 +1745,7 @@ end
 function M.PostsStatus()
     local m = Market()
     local list = Posts(m) or {}
-    local open, closed, bytes = 0, 0, 0
+    local open, closed, bytes, unnamed = 0, 0, 0, 0
     local out = { sold = 0, expired = 0, cancelled = 0, gone = 0 }
     local src = { inferred = 0, chat = 0, mail = 0, event = 0 }
     for i = 1, #list do
@@ -1620,11 +1754,24 @@ function M.PostsStatus()
             bytes = bytes + RecBytes(rec)
             if rec.outcome == nil then
                 open = open + 1
+                -- QM-131: an open record with no name is CLOSEABLE by the clock
+                -- only until the cache answers; count it so the player can see it.
+                if type(rec.name) ~= "string" or rec.name == "" then unnamed = unnamed + 1 end
             else
                 closed = closed + 1
                 if out[rec.outcome] then out[rec.outcome] = out[rec.outcome] + 1 end
                 if src[rec.outSrc] then src[rec.outSrc] = src[rec.outSrc] + 1 end
             end
+        end
+    end
+    -- The evidence queue, counted live: an entry ages out of the window, and the
+    -- dump must not prune it (a read that changes what it prints is not a read).
+    local queued, q, now = 0, state.qev, Epoch()
+    if type(q) == "table" then
+        for i = 1, #q do
+            local ev = q[i]
+            local et = type(ev) == "table" and tonumber(ev.t) or 0
+            if et and et > 0 and (now <= 0 or (now - et) <= K.qwin) then queued = queued + 1 end
         end
     end
     local bands, owned = 0, 0
@@ -1645,6 +1792,7 @@ function M.PostsStatus()
         sold = out.sold, expired = out.expired, cancelled = out.cancelled, gone = out.gone,
         inferred = src.inferred, chat = src.chat, mail = src.mail, event = src.event,
         bands = bands, owned = owned, last = list[#list],
+        unnamed = unnamed, queued = queued,
         reads = state.oreads, lastRead = state.olast, err = state.oerr,
         pending = state.oread,
         chatPattern = Pattern("ERR_AUCTION_SOLD_S") ~= nil,

@@ -31,6 +31,12 @@
 --   [10] flag off: nothing registered, nothing read, ns.db byte-identical.
 --   [11] the status is read-only and idempotent; the probe prints ONE line and
 --        stores nothing.
+--   [13] QM-131: a record created while the item was not cached is NAMELESS,
+--        learns its name on a later owned read (cache or a link), can then be
+--        closed by the sale line that arrived before the name (queued and
+--        replayed once), and a record that STAYS nameless is counted and named
+--        by its id in the dump. The load request is one per item id and never
+--        comes from drawing.
 --   [12] guardrail: no AH action, no mailbox action, no scan request.
 
 unpack = unpack or table.unpack
@@ -789,6 +795,229 @@ local function run(files)
             okA and okB and tostring(one):sub(1, 80) or "the dump itself failed")
         check("[11] building the dump twice writes nothing to the market store",
             ser(db.market) == beforeM, "ns.db.market moved")
+    end
+
+    -- -------------------------------- [13] a name learned AFTER the record exists
+    do
+        -- The client's item cache, as this client has it: C_Item.GetItemInfo
+        -- answers nil for an id it has never loaded, and RequestLoadItemDataByID
+        -- asks for the load. `asks` is what proves "one request per item id".
+        local CACHE = { names = {}, unknown = {}, asks = 0 }
+        local function installItemCache()
+            CACHE.names, CACHE.unknown, CACHE.asks = {}, {}, 0
+            local real = rawget(_G.C_Item, "GetItemInfo")
+            override("C_Item.GetItemInfo", function(id, ...)
+                local n = tonumber(id)
+                if CACHE.names[n] ~= nil then return CACHE.names[n] end
+                if CACHE.unknown[n] then return nil end
+                if type(real) == "function" then return real(id, ...) end
+                return nil
+            end)
+            override("C_Item.RequestLoadItemDataByID", function(id)
+                CACHE.asks = CACHE.asks + 1
+                return true
+            end)
+        end
+
+        -- (a) no link on the row + an uncached item -> a RECORD with no name,
+        -- which the next read names once the cache answers.
+        local ns = world({})
+        installItemCache()
+        CACHE.unknown[2589] = true
+        addOwned(row(900, 2592, 1, 5000, 2, 100000))
+        openAH()
+        addOwned(row(5201, 2589, 1, 5000, 1, 40000, 0, nil))
+        ownedUpdate()
+        local rec = recOf(ns, 5201)
+        check("[13] a row with no link and an uncached item is recorded NAMELESS",
+            rec ~= nil and rec.name == nil and rec.item == 2589,
+            rec and ("name=" .. tostring(rec.name)) or "no record")
+        check("[13] the nameless record still carries its own numbers",
+            rec and rec.qty == 1 and rec.unit == 5000,
+            rec and ("qty=" .. tostring(rec.qty) .. " unit=" .. tostring(rec.unit)))
+        check("[13] (g) an uncached item is asked for ONCE, from the read",
+            CACHE.asks == 1, "asks=" .. tostring(CACHE.asks))
+        check("[13] (f) the nameless record is COUNTED, not hidden",
+            ns.Market.PostsStatus().unnamed == 1,
+            "unnamed=" .. tostring(ns.Market.PostsStatus().unnamed))
+        CACHE.names[2589] = "Linen Cloth"
+        ownedUpdate()
+        check("[13] (a) the next owned read fills the name in",
+            rec.name == "Linen Cloth", tostring(rec.name))
+        check("[13] (f) unnamed drops back to 0 once the name lands",
+            ns.Market.PostsStatus().unnamed == 0,
+            "unnamed=" .. tostring(ns.Market.PostsStatus().unnamed))
+
+        -- (b) the sale line arrives while the record is still nameless: queued,
+        -- then replayed against it once the name lands.
+        local ns2 = world({})
+        installItemCache()
+        CACHE.unknown[2589] = true
+        addOwned(row(900, 2592, 1, 5000, 2, 100000))
+        openAH()
+        addOwned(row(5202, 2589, 1, 5000, 1, 40000, 0, nil))
+        ownedUpdate()
+        local r2 = recOf(ns2, 5202)
+        local soldAt = CLOCK.epoch
+        fire("CHAT_MSG_SYSTEM", SOLD_FMT:format("Linen Cloth"))
+        check("[13] (b) evidence for a name no record carries is QUEUED, not lost",
+            r2.name == nil and r2.outcome == nil and ns2.Market.PostsStatus().queued == 1,
+            "queued=" .. tostring(ns2.Market.PostsStatus().queued))
+        CACHE.names[2589] = "Linen Cloth"
+        ownedUpdate()
+        check("[13] (b) the queued sale closes the record once its name lands",
+            r2.outcome == "sold" and r2.outSrc == "chat" and r2.outT == soldAt,
+            tostring(r2.outcome) .. "/" .. tostring(r2.outSrc) .. " t=" .. tostring(r2.outT)
+                .. " want " .. tostring(soldAt))
+        check("[13] (b) the queue is empty after the replay",
+            ns2.Market.PostsStatus().queued == 0,
+            "queued=" .. tostring(ns2.Market.PostsStatus().queued))
+
+        -- (c) evidence that PREDATES the record (by more than the 60 s slop) is
+        -- about an earlier listing: dropped, never applied.
+        local ns3 = world({})
+        installItemCache()
+        CACHE.unknown[2589] = true
+        addOwned(row(900, 2592, 1, 5000, 2, 100000))
+        openAH()
+        fire("CHAT_MSG_SYSTEM", SOLD_FMT:format("Linen Cloth"))
+        CLOCK.epoch = CLOCK.epoch + 120
+        addOwned(row(5203, 2589, 1, 5000, 1, 40000, 0, nil))
+        ownedUpdate()
+        local r3 = recOf(ns3, 5203)
+        CACHE.names[2589] = "Linen Cloth"
+        ownedUpdate()
+        check("[13] (c) evidence older than the record's creation minus 60 s is DROPPED",
+            r3.name == "Linen Cloth" and r3.outcome == nil
+                and ns3.Market.PostsStatus().queued == 0,
+            "name=" .. tostring(r3.name) .. " outcome=" .. tostring(r3.outcome)
+                .. " queued=" .. tostring(ns3.Market.PostsStatus().queued))
+
+        -- (d) both bounds: 20 entries, 10 minutes.
+        local ns4 = world({})
+        installItemCache()
+        addOwned(row(900, 2592, 1, 5000, 2, 100000))
+        openAH()
+        for i = 1, 25 do fire("CHAT_MSG_SYSTEM", SOLD_FMT:format("Ghost " .. i)) end
+        check("[13] (d) the queue is capped at 20 entries",
+            ns4.Market.PostsStatus().queued == 20,
+            "queued=" .. tostring(ns4.Market.PostsStatus().queued))
+        CLOCK.epoch = CLOCK.epoch + 700
+        fire("CHAT_MSG_SYSTEM", SOLD_FMT:format("Ghost fresh"))
+        check("[13] (d) entries older than 10 minutes are dropped",
+            ns4.Market.PostsStatus().queued == 1,
+            "queued=" .. tostring(ns4.Market.PostsStatus().queued))
+
+        -- (e) two open records of ONE item: one sale line closes exactly one,
+        -- the oldest, and is then gone.
+        local ns5 = world({})
+        installItemCache()
+        CACHE.unknown[2589] = true
+        addOwned(row(900, 2592, 1, 5000, 2, 100000))
+        openAH()
+        addOwned(row(5205, 2589, 1, 4000, 1, 40000, 0, nil))
+        ownedUpdate()
+        addOwned(row(5206, 2589, 1, 4000, 1, 40000, 0, nil))
+        ownedUpdate()
+        fire("CHAT_MSG_SYSTEM", SOLD_FMT:format("Linen Cloth"))
+        CACHE.names[2589] = "Linen Cloth"
+        ownedUpdate()
+        local a5, a6 = recOf(ns5, 5205), recOf(ns5, 5206)
+        local closed = 0
+        if a5 and a5.outcome ~= nil then closed = closed + 1 end
+        if a6 and a6.outcome ~= nil then closed = closed + 1 end
+        check("[13] (e) two open records of one item: ONE sale line closes exactly one",
+            closed == 1 and a5 and a5.outcome == "sold",
+            "closed=" .. closed .. " (a=" .. tostring(a5 and a5.outcome)
+                .. " b=" .. tostring(a6 and a6.outcome) .. ")")
+        check("[13] (e) ... and the evidence is gone from the queue",
+            ns5.Market.PostsStatus().queued == 0,
+            "queued=" .. tostring(ns5.Market.PostsStatus().queued))
+
+        -- (f) a record that STAYS nameless: unnamed=1, and the dump names the
+        -- item id instead of printing "?".
+        local ns6 = world({})
+        installItemCache()
+        CACHE.unknown[2589] = true
+        addOwned(row(900, 2592, 1, 5000, 2, 100000))
+        openAH()
+        addOwned(row(5207, 2589, 1, 4000, 1, 40000, 0, nil))
+        ownedUpdate()
+        ownedUpdate()
+        check("[13] (f) a record that stays nameless is reported as unnamed=1",
+            ns6.Market.PostsStatus().unnamed == 1,
+            "unnamed=" .. tostring(ns6.Market.PostsStatus().unnamed))
+        local ok6, dump6 = pcall(ns6.Debug.Build)
+        check("[13] (f) its `last` line names the ITEM ID, never `?`",
+            ok6 and has(dump6, "last  #5207 amelia item 2589 x1"),
+            ok6 and (tostring(dump6):match("last  #[^\r\n]*") or "no last line")
+                or ("Build failed: " .. tostring(dump6)))
+
+        -- (g) one load request per item id, never from drawing; and the event
+        -- alone names the record (no owned read needed).
+        local ns7 = world({})
+        installItemCache()
+        CACHE.unknown[2589] = true
+        addOwned(row(900, 2592, 1, 5000, 2, 100000))
+        openAH()
+        addOwned(row(5208, 2589, 1, 4000, 1, 40000, 0, nil))
+        ownedUpdate()
+        local firstAsks = CACHE.asks
+        ownedUpdate()
+        ownedUpdate()
+        check("[13] (g) RequestLoadItemDataByID is asked ONCE per item id",
+            firstAsks == 1 and CACHE.asks == 1,
+            "after the first read=" .. tostring(firstAsks) .. " now=" .. tostring(CACHE.asks))
+        local beforeAsks = CACHE.asks
+        ns7.Market.PostsStatus()
+        pcall(ns7.Debug.Build)
+        check("[13] (g) ... and never by drawing the Dump",
+            CACHE.asks == beforeAsks,
+            "asks moved " .. tostring(beforeAsks) .. " -> " .. tostring(CACHE.asks))
+        CACHE.names[2589] = "Linen Cloth"
+        fire("ITEM_DATA_LOAD_RESULT", 2589, true)
+        local n7 = recOf(ns7, 5208)
+        check("[13] (g) ITEM_DATA_LOAD_RESULT names the record without an owned read",
+            n7 ~= nil and n7.name == "Linen Cloth",
+            n7 and tostring(n7.name) or "no record")
+
+        -- (h) the retry changes no VERDICT rule: a nameless record still closes
+        -- by the clock when it leaves the owned list.
+        local ns8 = world({})
+        installItemCache()
+        CACHE.unknown[2589] = true
+        addOwned(row(900, 2592, 1, 5000, 2, 100000))
+        openAH()
+        addOwned(row(5209, 2589, 1, 4000, 1, 120, 0, nil))
+        ownedUpdate()
+        CLOCK.epoch = CLOCK.epoch + 1800
+        dropOwned(5209)
+        ownedUpdate()
+        local r9 = recOf(ns8, 5209)
+        check("[13] (h) a nameless record still closes by the clock (expired/inferred)",
+            r9 and r9.outcome == "expired" and r9.outSrc == "inferred",
+            r9 and (tostring(r9.outcome) .. "/" .. tostring(r9.outSrc)) or "no record")
+
+        -- A link the client hands over on a LATER sighting names the record on
+        -- that same read (no cache request needed).
+        local ns9 = world({})
+        installItemCache()
+        CACHE.unknown[2589] = true
+        addOwned(row(900, 2592, 1, 5000, 2, 100000))
+        openAH()
+        addOwned(row(5210, 2589, 1, 4000, 1, 40000, 0, nil))
+        ownedUpdate()
+        setOwned({ row(900, 2592, 1, 5000, 2, 100000),
+            row(5210, 2589, 1, 4000, 1, 39000, 0, "Linen Cloth") })
+        ownedUpdate()
+        local n9 = recOf(ns9, 5210)
+        check("[13] a link handed over later names the record on the same read",
+            n9 ~= nil and n9.name == "Linen Cloth",
+            n9 and tostring(n9.name) or "no record")
+
+        -- Leave no stub behind: a dotted override of a field the client does
+        -- not have cannot be undone by this suite's reset() bookkeeping.
+        if type(_G.C_Item) == "table" then _G.C_Item.RequestLoadItemDataByID = nil end
     end
 
     -- ------------------------------------------------------------ [12] guardrail

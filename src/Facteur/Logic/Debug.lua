@@ -1145,9 +1145,9 @@ local function PostsLine()
         return { "unreadable (" .. T(st, 80) .. ")" }
     end
     local lines = {}
-    lines[1] = ("log=%s  records=%s/%s  (%s open, %s closed)  bytes=%s  in the owned list=%s  reads=%s"):format(
+    lines[1] = ("log=%s  records=%s/%s  (%s open, %s closed)  unnamed=%s  queued=%s  bytes=%s  in the owned list=%s  reads=%s"):format(
         st.on and "ON" or "OFF", T(st.records), T(st.cap), T(st.open), T(st.closed),
-        T(st.bytes), T(st.owned), T(st.reads))
+        T(st.unnamed), T(st.queued), T(st.bytes), T(st.owned), T(st.reads))
     lines[2] = ("ended  sold=%s  expired=%s  cancelled=%s  gone=%s  (proven: chat=%s mail=%s event=%s, inferred=%s)"):format(
         T(st.sold), T(st.expired), T(st.cancelled), T(st.gone),
         T(st.chat), T(st.mail), T(st.event), T(st.inferred))
@@ -1169,8 +1169,16 @@ local function PostsLine()
     lines[4] = "bands  " .. (#parts > 0 and table.concat(parts, "  ") or "none measured yet")
     local last = st.last
     if type(last) == "table" then
+        -- QM-131: a record can be real (an id, a quantity, a price) while its
+        -- NAME is not yet known -- the owned row carried no link and the item
+        -- was not cached at post time. Name it by its id. (`LinkName(nil)`
+        -- answers "?" and used to stop the fallback dead, even when a name WAS
+        -- stored, so this reads the link's bracket itself.)
+        local what = type(last.link) == "string" and last.link:match("%[(.-)%]") or nil
+        if not what then what = last.name end
+        if type(what) ~= "string" or what == "" then what = "item " .. T(last.item) end
         lines[5] = ("last  #%s %s %s x%s @%s  -> %s%s"):format(
-            T(last.id), T(last.char), T(LinkName(last.link) or last.name, 40), T(last.qty),
+            T(last.id), T(last.char), T(what, 40), T(last.qty),
             last.unit and (T(last.unit) .. "c/unit") or "?",
             T(last.outcome or "open"), last.outSrc and ("/" .. T(last.outSrc)) or "")
     else
