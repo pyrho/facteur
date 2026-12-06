@@ -149,6 +149,8 @@ verdict "VERDICT: GO"
 
 # --- publish (user rule 2026-12-06): a GO verdict pushes branch + tags -------
 # Never flips the verdict: a push failure is a WARNING, the release still stands.
+# main is also fast-forwarded to this commit when possible (user rule 2026-12-06):
+# main tracks the latest GO state; a diverged main fails the ff and WARNs instead.
 PUB_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
 if [ -n "$PUB_BRANCH" ] && [ "$PUB_BRANCH" != "HEAD" ]; then
     if git push origin "$PUB_BRANCH" 2>>"$REPORT"; then
@@ -157,4 +159,7 @@ if [ -n "$PUB_BRANCH" ] && [ "$PUB_BRANCH" != "HEAD" ]; then
     else
         say "- WARNING: push to origin failed (network/auth) - push manually"
     fi
+    git push origin "HEAD:main" 2>>"$REPORT" \
+        && say "- main fast-forwarded to $HEAD_SHORT on origin" \
+        || say "- WARNING: main is diverged from this branch - merge manually"
 fi
