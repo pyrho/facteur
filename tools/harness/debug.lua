@@ -150,7 +150,7 @@ end
 local SECTION_HEADERS = {
     "client     :", "player     :", "zone       :", "roles      :", "keep       :",
     "minimums   :", "stock      :", "scan       :", "verdicts   :", "de         :", "wear       :", "upgrade    :", "sections   :", "header     :", "orders     :", "prices     :", "mail       :",
-    "vendor     :", "ahpanel    :", "money      :", "gold       :", "goldgraph  :", "market     :", "posts      :", "posting    :", "tooltip    :",
+    "vendor     :", "ahpanel    :", "money      :", "gold       :", "goldgraph  :", "market     :", "posts      :", "posting    :", "itemindex  :", "tooltip    :",
     "frames     :", "overrides  :", "errors     :",
 }
 
