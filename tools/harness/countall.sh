@@ -13,6 +13,9 @@ export NODE_PATH="$NM"
 H="$(cd "$(dirname "$0")" && pwd)"
 R="${1:-C:/Users/black/wow-addons/quartermaster/src/Facteur}"
 OUT="${2:-/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/gate.txt}"
+# merge-gate/qa-release pass a RELATIVE out prefix; this script cd's into the
+# harness dir below, so OUT must be resolved against the CALLER's cwd first.
+case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
 : > "$OUT"
 cd "$H" || exit 2
 total_p=0; total_f=0
