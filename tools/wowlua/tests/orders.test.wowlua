@@ -51,6 +51,11 @@ local function closed()
     if f and f:IsShown() then f:Hide() end
     local pop = _G["FacteurOrderCopy"]
     if pop and pop:IsShown() then pop:Hide() end
+    -- QM-140: the + ORDER popup is a child of the page and survives a hidden
+    -- window; a test that leaves it open puts a modal over the NEXT test's page
+    -- (it hid half of the QM-140 layout golden on the first bless).
+    local add = _G["FacteurOrderAdd"]
+    if add and add:IsShown() then add:Hide() end
 end
 
 @test("the ORDERS tab exists when the flag is on, and its page builds with no Lua error")
@@ -225,7 +230,10 @@ local function suggestedRow()
     end)
     expect(row).toBeTruthy()
     expect(row.fsName:GetText()).toBe("Linen Cloth")
-    expect(row.fsTag:GetText()).toBe("suggested 24")
+    -- QM-140: the pill is the QUANTITY alone (the sentence under it already says
+    -- what the number is; `suggested 24` repeated it and read as a different unit
+    -- from the block's `+N` row count)
+    expect(row.fsTag:GetText()).toBe("24")
     expect(row.fsReason:GetText()).toBe("short 24 across the account (Brinwen 20, Demetrius 4)")
     expect(Facteur.OrdersUI.Info().suggestCount).toBe(1)
     expect(Facteur.OrdersUI.Info().suggestChip).toBe("+1 suggested")
@@ -263,5 +271,116 @@ local function suggestedRow()
     local said = table.concat(texts(_G["FacteurOrderAdd"]), "|")
     expect("fields=" .. said .. "|EOF").toBe("fields=2589|24||||EOF")  -- item + qty prefilled
     expect(Facteur.Orders.Row("Nocturne", LINEN) == nil).toBe(true)   -- nothing saved yet
+    expect(#mock.errors()).toBe(0)
+end
+
+-- QM-140: the page the player photographed at 0.65 -- THREE open orders and THREE
+-- suggested rows at once. The header is two tiers over a two-line row (a row's
+-- line 1 is ITEM/NEED/STATE, line 2 HAVE/BUY/PRICE/COST), ACTIONS labels the
+-- buttons it names, and BUY never prints an empty pair of parentheses.
+@test("the Orders page's header and rows, as drawn (3 orders + 3 suggested)")
+local function ordersPageLayout()
+    mock.defineItem(LINEN, { name = "Linen Cloth" })
+    mock.defineItem(2770, { name = "Copper Ore" })
+    mock.defineItem(6451, { name = "Heavy Silk Bandage" })
+    _G["Auctionator"] = _G["Auctionator"] or {}
+    local function p(name, bags)
+        return { character = name, realmNormalized = "Test", className = "PALADIN",
+            race = "Human", sex = 2, bags = bags or 0, bank = 0, mail = 0,
+            equipped = 0, auctions = 0, void = 0 }
+    end
+    local HELD = { [2589] = 2, [2770] = 1, [6451] = 4 }
+    _G["Syndicator"] = { API = {
+        IsReady = function() return true end,
+        GetAllCharacters = function() return { "Brinwen-Test", "Demetrius-Test" } end,
+        GetInventoryInfoByItemID = function(id)
+            return { characters = { p("Brinwen", 0), p("Demetrius", HELD[tonumber(id)] or 0) },
+                guilds = {} }
+        end,
+    } }
+    Facteur.db.known = nil
+    Facteur.Synd.Invalidate()
+    for _, id in ipairs({ 2589, 2770, 6451 }) do
+        Facteur.Orders.Add("Brinwen", id, 20)
+    end
+    mock.slash("/facteur")
+    mock.click(buttonWhere(FacteurFrame, function(t) return t == "ORDERS" end))
+    -- floors set AFTER the page exists: three suggested rows with no HOLD rows
+    Facteur.Judge:SetMinimum(2589, 5)
+    Facteur.Judge:SetMinimum(2770, 10)
+    Facteur.Judge:SetMinimum(6451, 20)
+    Facteur.OrdersUI.Draw()
+    local info = Facteur.OrdersUI.Info()
+    expect(#info.shown).toBe(3)
+    expect(info.suggestCount).toBe(3)
+    expect(#mock.errors()).toBe(0)
+
+    -- (a) no two header labels' rects intersect (the photographed overprint)
+    local COLS = { "name", "need", "state", "have", "buy", "price", "cost" }
+    local labels = {}
+    for _, key in ipairs(COLS) do
+        local fs = info.headFs[key]
+        expect(fs).toBeTruthy()
+        local l, b, w, h = fs:GetRect()
+        labels[#labels + 1] = { key = key, l = l, r = l + w, bb = b, t = b + h }
+    end
+    local hits = {}
+    for i = 1, #labels do
+        for j = i + 1, #labels do
+            local a, c = labels[i], labels[j]
+            if a.l < c.r - 0.01 and c.l < a.r - 0.01 and a.bb < c.t - 0.01 and c.bb < a.t - 0.01 then
+                hits[#hits + 1] = a.key .. "/" .. c.key
+            end
+        end
+    end
+    expect(table.concat(hits, ",")).toBe("")
+
+    -- (b) each label starts on its own column's left edge (the row's fonts)
+    local row = walk(_G["FacteurOrders"], function(f)
+        return f:GetObjectType() == "Button" and f.fsBuy and f.fsName and f:IsShown()
+    end)
+    expect(row).toBeTruthy()
+    local ROWFS = { name = "fsName", need = "fsNeed", state = "fsState",
+        have = "fsHave", buy = "fsBuy", price = "fsPrice", cost = "fsCost" }
+    local off = {}
+    for _, key in ipairs(COLS) do
+        local hl = info.headFs[key]:GetRect()
+        local vl = row[ROWFS[key]]:GetRect()
+        if math.abs(hl - vl) > 4 then off[#off + 1] = key end
+    end
+    expect(table.concat(off, ",")).toBe("")
+
+    -- (d) BUY: no empty parentheses, and the three shapes
+    expect(row.fsBuy:GetText():find("()", 1, true) == nil).toBe(true)
+    expect(Facteur.OrdersUI.BuyText(0, nil)).toBe("0")
+    expect(Facteur.OrdersUI.BuyText(3, nil)).toBe("3")
+    expect(Facteur.OrdersUI.BuyText(3, "1 stack")).toBe("3 (1 stack)")
+
+    -- (e) ACTIONS sits on the buttons that are drawn, never wider than them
+    local act = info.actionsHead
+    expect(act).toBeVisible()
+    local gl, gr
+    for _, b in ipairs({ row.buy, row.send, row.cancel }) do
+        if b:IsShown() then
+            local bl, _, bw = b:GetRect()
+            gl = gl and math.min(gl, bl) or bl
+            gr = gr and math.max(gr, bl + bw) or (bl + bw)
+        end
+    end
+    local al, _, aw = act:GetRect()
+    expect(math.abs((al + aw / 2) - (gl + gr) / 2) < 0.6).toBe(true)
+    expect(aw <= (gr - gl) + 0.01).toBe(true)
+
+    -- (f) the title already says ORDERS
+    expect(info.header:find("ORDERS", 1, true) == nil).toBe(true)
+
+    -- (g) the pill is a number on its own plate, not the word again
+    local srow = walk(_G["FacteurOrders"], function(f)
+        return f:GetObjectType() == "Button" and f.fsReason and f:IsShown()
+    end)
+    expect(srow).toBeTruthy()
+    expect(srow.fsTag:GetText():match("^%d+$") ~= nil).toBe(true)
+
+    expect(_G["FacteurOrders"]).toMatchScreenshot("orders-layout")
     expect(#mock.errors()).toBe(0)
 end

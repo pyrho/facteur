@@ -51,6 +51,16 @@
 --        Fixtures run through Judge.StockPass's OWN path (Syndicator's API is
 --        planted, the floors are set in FacteurDB): never a hand-written pass.
 --
+--  [19]  QM-140: the page's own geometry. The header is TWO tiers over the
+--        two-line row (no two labels' rects intersect, each starts on its own
+--        column); the `+N suggested` chip clears the header by >= 6 px and the
+--        row table starts one ROW_GAP under it (0/3/8 rows x with/without the
+--        block, plus the player's uiScale 0.64); BUY never prints `()`; ACTIONS
+--        is centred on the buttons that are drawn (and hidden with none); the
+--        subtitle does not repeat ORDERS; the suggested block's names wear the
+--        text ink and its pill measures >= 4.5:1 from the painted tokens; the
+--        order row ground is panelAlt, never black; row heights/pitch unchanged.
+--
 -- Mutants this suite is written to kill (tools/harness/mutate-orders.py):
 --   A  `have` counted twice (bags + credit as one number)
 --   B  a guessed price entering the cost total
@@ -60,6 +70,7 @@
 --   F  the migration rewriting `hold`
 --   G  the flag read but not honoured (the tab built anyway)
 -- QM-130's six live in tools/harness/mutate-qm130.py (MA-MF), scored by block [17].
+-- QM-140's seven live in tools/harness/mutate-qm140.py (MA-MG), scored by block [19].
 
 unpack = unpack or table.unpack
 
@@ -135,6 +146,17 @@ local function instrument()
                 rawset(s, "__col", { tonumber(r) or 1, tonumber(g) or 1, tonumber(b) or 1, tonumber(a) or 1 })
             end
             return fs
+        end
+        -- QM-140: what a GROUND is painted is a measurement too (the base stub
+        -- answers SetVertexColor with a no-op, so "the row is not black" would be
+        -- unobservable). Recorded, never changed.
+        local ctex = w.CreateTexture
+        w.CreateTexture = function(self, ...)
+            local t = ctex(self, ...)
+            t.SetVertexColor = function(s, r, g, b, a)
+                rawset(s, "__col", { tonumber(r) or 1, tonumber(g) or 1, tonumber(b) or 1, tonumber(a) or 1 })
+            end
+            return t
         end
         w.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
         w.SetPoint = function(s, ...)
@@ -1600,7 +1622,9 @@ local function run(files)
             info.suggestCount == 3 and info.suggested[1] and info.suggested[2]
                 and info.suggested[3]
                 and info.suggested[3].name == "Heavy Silk Bandage"
-                and info.suggested[3].tag == "suggested 24"
+                -- QM-140: the DRAWn pill is the quantity alone (`24`), while the
+                -- model still carries its sentence (`suggested 24`, asserted above)
+                and info.suggested[3].tag == "24"
                 and info.suggested[3].reason
                     == "short 24 across the account (Brinwen 20, Demetrius 4)",
             tostring(info.suggestCount))
@@ -1823,6 +1847,363 @@ local function run(files)
         -- the read is idempotent: two dumps of the same state are byte-identical
         check("[17i] ...and reading it twice moves nothing",
             nsF.Debug.Build() == dumpF)
+    end
+
+    -- ============================ [19] QM-140: the Orders page's own layout
+    do
+        -- The player's 0.29.14 screenshot: ITEM/HAVE overprinted at x=0, STATE
+        -- running into PRICE, the `+N suggested` chip touching the header, `0 ()`
+        -- in BUY, ACTIONS hanging over empty space, and a grey suggested block on
+        -- black slabs. Every assertion below MEASURES what the page drew -- the
+        -- anchor it set, the ink its face lays out, the colour it painted -- so a
+        -- re-derived constant cannot satisfy it. Six modes: 0 / 3 / 8 rows, with
+        -- and without the SUGGESTED block, plus the player's own uiScale 0.64.
+        local PAD = 12
+        local ROW_H_WANT, ROW_PITCH = 40, 42      -- the 0.29.14 values (no change)
+        local HDR_GAP_MIN, ROW_GAP_WANT = 6, 2
+        local COLS = { "name", "need", "state", "have", "buy", "price", "cost" }
+        local ROWFS = { name = "fsName", need = "fsNeed", state = "fsState",
+            have = "fsHave", buy = "fsBuy", price = "fsPrice", cost = "fsCost" }
+
+        -- The first anchor a widget set, in ONE shape: the suite's instrument()
+        -- records an ARRAY on the frames it wraps ([pt, rel, rpt, x, y]) while the
+        -- base stub records a NAMED table on a FontString ({pt, rel, rpt, x, y}).
+        -- Reading only one shape silently found no point at all (a header label
+        -- looked anchorless and every rect check went vacuous).
+        local function point1(w)
+            local p = (rawget(w, "__pts") or {})[1]
+            if p then return p[1], p[4] or 0, p[5] or 0 end
+            local q = (rawget(w, "__points") or {})[1]
+            if q then return q.pt, q.x or 0, q.y or 0 end
+            return nil
+        end
+        -- A label's rect from the anchor the page SET plus the ink its own face
+        -- lays out: [x, x + GetStringWidth] against [y, y + GetStringHeight].
+        local function inkRect(fs)
+            local pt, px, py = point1(fs)
+            if not pt then return nil end
+            local x, y = px, -py
+            local w, h = fs:GetStringWidth(), fs:GetStringHeight()
+            return { l = x, r = x + w, t = y, b = y + h, w = w, h = h, x = x, y = y }
+        end
+        -- A BOX (the ACTIONS label is a centred box, not its ink), resolved from
+        -- the page's own right edge for a TOPRIGHT anchor.
+        local function boxRect(fs, pageW)
+            local pt, px, py = point1(fs)
+            if not pt then return nil end
+            local w = fs:GetWidth() or fs:GetStringWidth()
+            local h = fs:GetStringHeight()
+            local y = -py
+            local x = px
+            if pt == "TOPRIGHT" then x = pageW + x - w end
+            return { l = x, r = x + w, t = y, b = y + h, w = w, h = h }
+        end
+        local function rowTop(w)
+            local _, _, py = point1(w)
+            return -(py or 0)
+        end
+        local function orderRowsOf(page)
+            local out = {}
+            walk(page, function(w)
+                if rawget(w, "__kind") == "Button" and w.fsBuy and w.fsName and w:IsShown() then
+                    out[#out + 1] = w
+                end
+            end)
+            table.sort(out, function(a, b) return rowTop(a) < rowTop(b) end)
+            return out
+        end
+        local function suggestRowOf(page)
+            local found
+            walk(page, function(w)
+                if not found and rawget(w, "__kind") == "Button" and w.fsReason
+                    and w.fsName and w:IsShown() then found = w end
+            end)
+            return found
+        end
+        -- WCAG 2.x relative luminance, from the colours the page PAINTED (the
+        -- recorded vertex colours are the skin's own token values).
+        local function lin(c)
+            c = tonumber(c) or 0
+            if c <= 0.04045 then return c / 12.92 end
+            return ((c + 0.055) / 1.055) ^ 2.4
+        end
+        local function lum(col)
+            return 0.2126 * lin(col[1]) + 0.7152 * lin(col[2]) + 0.0722 * lin(col[3])
+        end
+        local function over(ink, ground)
+            local a = tonumber(ink[4]) or 1
+            return { (ink[1] or 0) * a + (ground[1] or 0) * (1 - a),
+                (ink[2] or 0) * a + (ground[2] or 0) * (1 - a),
+                (ink[3] or 0) * a + (ground[3] or 0) * (1 - a) }
+        end
+
+        local SUG3 = {
+            { id = 2589, name = "Linen Cloth", floor = 5, held = 2 },
+            { id = 2770, name = "Copper Ore", floor = 10, held = 1 },
+            { id = 6451, name = "Heavy Silk Bandage", floor = 20, held = 4 },
+        }
+        local function suggestOpts()
+            local items, floors, held = {}, {}, {}
+            for _, it in ipairs(SUG3) do
+                items[it.id] = it.name
+                floors[it.id] = it.floor
+                held[it.id] = it.held
+            end
+            return {
+                minPerToon = floors,
+                items = items,
+                synd = {
+                    chars = { "Brinwen-Test", "Demetrius-Test" },
+                    rows = function(id)
+                        return { person("Brinwen", 0), person("Demetrius", held[tonumber(id)] or 0) }
+                    end,
+                },
+            }
+        end
+
+        local function layoutChecks(ns, tag, nRows, withSug)
+            local info = ns.OrdersUI.Info()
+            local page = info.page
+            local pageW = page:GetWidth() or 618
+            local rows = orderRowsOf(page)
+            check("[19] " .. tag .. " the page drew the rows it was given",
+                #rows == nRows, ("drawn=%d want=%d"):format(#rows, nRows))
+
+            -- (a) no two header labels' rects intersect
+            local labels = {}
+            for _, key in ipairs(COLS) do
+                local fs = info.headFs and info.headFs[key]
+                local r = fs and inkRect(fs)
+                if r then labels[#labels + 1] = { key = key, r = r } end
+            end
+            local actFs = info.actionsHead
+            local actR
+            if actFs and actFs:IsShown() then
+                actR = boxRect(actFs, pageW)
+                labels[#labels + 1] = { key = "actions", r = actR }
+            end
+            local hits = {}
+            for i = 1, #labels do
+                for j = i + 1, #labels do
+                    local a, b = labels[i].r, labels[j].r
+                    if a.l < b.r - 0.01 and b.l < a.r - 0.01
+                        and a.t < b.b - 0.01 and b.t < a.b - 0.01 then
+                        hits[#hits + 1] = labels[i].key .. "/" .. labels[j].key
+                    end
+                end
+            end
+            check("[19] " .. tag .. " no two header labels' rects intersect",
+                #hits == 0, table.concat(hits, " "))
+
+            -- (b) every label starts on its own column's left edge
+            local row = rows[1]
+            local wrong = {}
+            if row then
+                local rowLeft = tonumber((rawget(row, "__pts") or {})[1][4]) or PAD
+                for _, key in ipairs(COLS) do
+                    local hr = info.headFs and info.headFs[key] and inkRect(info.headFs[key])
+                    local v = row[ROWFS[key]]
+                    local vr = v and inkRect(v)
+                    if hr and vr then
+                        local vx = rowLeft + vr.x
+                        if math.abs(hr.x - vx) > 4 then
+                            wrong[#wrong + 1] = ("%s %g/%g"):format(key, hr.x, vx)
+                        end
+                    end
+                end
+            end
+            check("[19] " .. tag .. " every label starts within 4 px of its column",
+                #rows == 0 or #wrong == 0, table.concat(wrong, " "))
+
+            -- (c) the chip clears the header; the row table starts one ROW_GAP under it
+            local h1 = info.headFs and info.headFs.name and inkRect(info.headFs.name)
+            local tier2 = info.headFs and info.headFs.have and inkRect(info.headFs.have)
+            local chip = info.suggestChipFrame
+            if withSug and chip and chip:IsShown() then
+                local cr = inkRect(chip)
+                local gap = (cr and h1) and (h1.t - (cr.y + cr.h)) or -1
+                check("[19] " .. tag .. " the suggested chip clears the header by >= 6 px",
+                    gap >= HDR_GAP_MIN, ("gap=%.2f chipBottom=%.2f hdrTop=%.2f")
+                        :format(gap, cr and (cr.y + cr.h) or -1, h1 and h1.t or -1))
+            else
+                check("[19] " .. tag .. " with nothing suggested the chip draws nothing",
+                    chip ~= nil and not chip:IsShown() and (chip:GetText() or "") == "",
+                    chip and tostring(chip:GetText()))
+            end
+            local wantTop = tier2 and (tier2.t + tier2.h + ROW_GAP_WANT)
+            local seenTop = row and rowTop(row) or info.rowsTop
+            check("[19] " .. tag .. " the row table starts one ROW_GAP under the header",
+                wantTop ~= nil and seenTop ~= nil
+                    and math.abs(seenTop - wantTop) < 0.01,
+                ("seen=%s want=%s"):format(tostring(seenTop), tostring(wantTop)))
+
+            -- (e) ACTIONS over the buttons that are really drawn, hidden with none
+            check("[19] " .. tag .. " ACTIONS is hidden when no row draws actions",
+                nRows > 0 or (actFs ~= nil and not actFs:IsShown()))
+            check("[19] " .. tag .. " ACTIONS is drawn while rows are",
+                nRows == 0 or (actFs ~= nil and actFs:IsShown()))
+            if row and actR then
+                local rowRight = pageW + (tonumber((rawget(row, "__pts") or {})[2][4]) or -PAD)
+                local gl, gr, nBtn = nil, nil, 0
+                for _, k in ipairs({ "buy", "send", "cancel" }) do
+                    local b = row[k]
+                    local p = b and (rawget(b, "__pts") or {})[1]
+                    if b and b:IsShown() and p then
+                        local sz = rawget(b, "__size")
+                        local bw = (sz and sz[1]) or 38
+                        local br = rowRight + (tonumber(p[4]) or 0)
+                        gl = gl and math.min(gl, br - bw) or (br - bw)
+                        gr = gr and math.max(gr, br) or br
+                        nBtn = nBtn + 1
+                    end
+                end
+                local gc, ac = (gl + gr) / 2, (actR.l + actR.r) / 2
+                check("[19] " .. tag .. " ACTIONS is centred over the buttons that are drawn",
+                    math.abs(ac - gc) < 0.6,
+                    ("act=%.1f group=%.1f buttons=%d"):format(ac, gc, nBtn))
+                check("[19] " .. tag .. " ...and never wider than the group",
+                    actR.w <= (gr - gl) + 0.01,
+                    ("label=%.1f group=%.1f"):format(actR.w, gr - gl))
+            end
+
+            -- (f) the subtitle does not repeat the title
+            check("[19] " .. tag .. " the subtitle does not say ORDERS twice",
+                type(info.header) == "string" and not has(info.header, "ORDERS")
+                    and has(info.header, "open"), tostring(info.header))
+
+            -- (d) the BUY cell as drawn
+            if row then
+                local bt = row.fsBuy:GetText() or ""
+                check("[19] " .. tag .. " the drawn BUY cell carries no empty parentheses",
+                    not has(bt, "()"), bt)
+            end
+
+            -- (g) the suggested block reads as clickable
+            if withSug then
+                local srow = suggestRowOf(page)
+                check("[19] " .. tag .. " a suggested row is drawn", srow ~= nil)
+                if srow then
+                    local nameCol = rawget(srow.fsName, "__col")
+                    local wantInk = ns.Ink("text")
+                    check("[19] " .. tag .. " suggested names wear the normal text ink",
+                        nameCol ~= nil and wantInk ~= nil
+                            and math.abs((nameCol[1] or 0) - (wantInk[1] or 0)) < 1e-6
+                            and math.abs((nameCol[2] or 0) - (wantInk[2] or 0)) < 1e-6
+                            and math.abs((nameCol[4] or 1) - (wantInk[4] or 1)) < 1e-6,
+                        nameCol and ("%g/%g/%g"):format(nameCol[1], nameCol[2], nameCol[4]) or "no ink")
+                    local ground = rawget(srow.tagGround, "__col")
+                    local ink = rawget(srow.fsTag, "__col")
+                    local ratio = 0
+                    if ground and ink then
+                        local g = { ground[1], ground[2], ground[3] }
+                        local i = over(ink, g)
+                        local l1, l2 = lum(i), lum(g)
+                        ratio = (math.max(l1, l2) + 0.05) / (math.min(l1, l2) + 0.05)
+                    end
+                    check("[19] " .. tag .. " the pill's contrast is >= 4.5:1 (painted tokens)",
+                        ratio >= 4.5, ("ratio=%.2f"):format(ratio))
+                    local pill = srow.fsTag:GetText() or ""
+                    check("[19] " .. tag .. " the pill carries the quantity alone",
+                        pill:match("^%d+$") ~= nil and not has(pill, "suggested"), pill)
+                end
+            end
+
+            -- (h) the order row's ground is the page's panelAlt, never black
+            if row then
+                local col = row.wash and rawget(row.wash, "__col")
+                local black = col ~= nil and (col[1] or 0) < 0.005
+                    and (col[2] or 0) < 0.005 and (col[3] or 0) < 0.005
+                check("[19] " .. tag .. " the order row ground is not pure black",
+                    col ~= nil and not black,
+                    col and ("%g/%g/%g"):format(col[1], col[2], col[3]) or "no ground")
+            end
+
+            -- (i) row heights and pitch are the 0.29.14 values (no regression)
+            if #rows > 0 then
+                local bad = {}
+                for i, w in ipairs(rows) do
+                    local h = w:GetHeight()
+                    if h ~= ROW_H_WANT then bad[#bad + 1] = ("h%d=%s"):format(i, tostring(h)) end
+                    if i > 1 then
+                        local pitch = rowTop(w) - rowTop(rows[i - 1])
+                        if math.abs(pitch - ROW_PITCH) > 0.01 then
+                            bad[#bad + 1] = ("p%d=%s"):format(i, tostring(pitch))
+                        end
+                    end
+                end
+                check("[19] " .. tag .. " row heights and pitch are the 0.29.14 values",
+                    #bad == 0, table.concat(bad, " "))
+            end
+        end
+
+        for _, nRows in ipairs({ 0, 3, 8 }) do
+            for _, withSug in ipairs({ false, true }) do
+                local opts = { flag = true,
+                    -- the bank alt holds 10 arrows, so the arrow row is `ready`
+                    counts = { coppegate = { [tostring(ARROW)] = { count = 10, at = 1000 } } } }
+                if withSug then
+                    -- QM-140: the floors are set AFTER the tab exists, so the page
+                    -- draws a SUGGESTED row with NO mirrored HOLD row (the case a
+                    -- player gets from Settings): the mode is about the block,
+                    -- not about the hold rows it would otherwise add.
+                    local extra = suggestOpts()
+                    opts.items, opts.synd = extra.items, extra.synd
+                end
+                local ns = world(files, opts)
+                ns.Main:Toggle()
+                ns.Tabs.Select("orders")
+                if withSug then
+                    for _, it in ipairs(SUG3) do ns.Judge:SetMinimum(it.id, it.floor) end
+                end
+                for i = 1, nRows do newOrder(ns, "Nocturne", ARROW + i - 1, 10) end
+                -- 8 rows + the block need more than the window's 490 to coexist;
+                -- the fixture makes the page tall enough so BOTH are drawn and the
+                -- header/row geometry is measurable in the same mode.
+                if nRows == 8 then ns.OrdersUI.Frame():SetHeight(700) end
+                ns.OrdersUI.Draw()
+                local tag = ("%d rows%s"):format(nRows, withSug and " + suggested" or "")
+                layoutChecks(ns, tag, nRows, withSug)
+                if nRows == 3 then
+                    local drew = orderRowsOf(ns.OrdersUI.Info().page)
+                    local shown = ns.OrdersUI.Info().shown or {}
+                    local ready
+                    for i, sh in ipairs(shown) do
+                        if sh.state == "ready" then ready = drew[i] end
+                    end
+                    check("[19] a ready row's BUY cell reads `0`, not `0 ()`",
+                        ready ~= nil and ready.fsBuy:GetText() == "0",
+                        ready and tostring(ready.fsBuy:GetText()) or "no ready row")
+                end
+            end
+        end
+
+        -- the player's own uiScale: the old literal header (56) was 1-3 px short
+        -- of the chip's line box there, which is the smear he photographed.
+        local extraS = suggestOpts()
+        local nsS = world(files, { flag = true, scale = 0.64,
+            items = extraS.items, synd = extraS.synd })
+        nsS.Main:Toggle()
+        nsS.Tabs.Select("orders")
+        for _, it in ipairs(SUG3) do nsS.Judge:SetMinimum(it.id, it.floor) end
+        for i = 1, 3 do newOrder(nsS, "Nocturne", ARROW + i - 1, 10) end
+        nsS.OrdersUI.Draw()
+        layoutChecks(nsS, "@0.64 3 rows + suggested", 3, true)
+
+        -- (d) the three shapes of the BUY column, through the one helper
+        local nsD = world(files, { flag = true })
+        local BuyText = nsD.OrdersUI.BuyText
+        check("[19] the BUY column says `0` when there is nothing to buy",
+            BuyText and BuyText(0, nil) == "0",
+            (BuyText and tostring(BuyText(0, nil))) or "no helper")
+        check("[19] ...`3` when there is no stack plan",
+            BuyText and BuyText(3, nil) == "3",
+            (BuyText and tostring(BuyText(3, nil))) or "no helper")
+        check("[19] ...`3 (1 stack)` when the plan is there",
+            BuyText and BuyText(3, "1 stack") == "3 (1 stack)",
+            (BuyText and tostring(BuyText(3, "1 stack"))) or "no helper")
+        check("[19] ...and never an empty pair of parentheses",
+            BuyText and not has(BuyText(0, ""), "()") and not has(BuyText(3, ""), "()"),
+            (BuyText and (tostring(BuyText(0, "")) .. " / " .. tostring(BuyText(3, "")))) or "no helper")
     end
 
     print((("\norders: %d passed, %d failed"):format(passes, failures)))

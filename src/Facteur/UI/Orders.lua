@@ -16,8 +16,11 @@
 --   cost               "4g 20s"  | "-"  (never a guessed number)
 --   actions            BUY (stage only) / SEND (mail what is ready) / X (cancel)
 --
--- Header: `ORDERS · N open · M units · est. Xg Ys` plus "· 1 item unpriced" /
--- "· 1 item over cap", a `+ ORDER` button and `ORDERS · FILL`.
+-- Header: the title `ORDERS`, then the subtitle with its numbers only --
+-- `N open · M units · est. Xg Ys` (QM-140: the page drops the leading
+-- `ORDERS · ` that repeated the title; Logic/Orders owns the sentence) plus
+-- "· 1 item unpriced" / "· 1 item over cap", a `+ ORDER` button and
+-- `ORDERS · FILL`. The column header is TWO tiers, one per row line.
 --
 -- Primitives are Vendor.lua's and GoldGraph.lua's: the skin palette
 -- (ns.Skin.T), PHYSICAL-pixel text (ns.Skin.TextPx over Skin.PX), pooled rows
@@ -45,6 +48,13 @@ local HEAD_TOP = 8
 local LINE1 = -4
 local LINE2 = -20
 local POOL = 10
+-- QM-140: the header's bands, measured from the live font metrics at draw time
+-- (see LayoutHeader). The chip keeps 0.29.14's y; the two header tiers clear it
+-- by a stated gap, and the row table starts one ROW_GAP under tier 2 -- the same
+-- gap that separates two rows, so the dead band above the first row is gone.
+local CHIP_TOP = HEAD_TOP + 40
+local HDR_GAP = 8          -- chip bottom -> tier 1 (the spec asks >= 6 px)
+local HDR_TIER_GAP = 2     -- tier 1 bottom -> tier 2
 -- QM-082: a recipe group is a header band above its reagent rows, and a tracked
 -- recipe that has no order yet is one line in the TRACKED RECIPES section.
 local GROUP_H = 28
@@ -167,8 +177,10 @@ local function MakeRow(page, i)
     row:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -(HEAD_TOP + 92 + (i - 1) * (ROW_H + ROW_GAP)))
     row:EnableMouse(true)
     row.__index = i
-    -- the stripe: every row is legible over the page ground without a border
-    row.wash = Solid(row, "BACKGROUND", -6, C.stripeOdd or C.panelAlt, 0.5)
+    -- QM-140: the row is the page's own `panelAlt` rung, never the black stripe
+    -- (`stripeOdd` is black + alpha): three black slabs were the heaviest thing
+    -- on the page, and an order row is the LEAST important data on it.
+    row.wash = Solid(row, "BACKGROUND", -6, C.panelAlt or C.panel, 0.5)
     row.wash:SetAllPoints(row)
 
     row.fsName = FS(row, "GameFontNormal", "body")
@@ -240,6 +252,17 @@ local function Bind(row, i)
     row.__row = i
 end
 
+--- QM-140: the BUY column's words. `N` when there is no stack plan, `N (plan)`
+--- when there is -- never an empty pair of parentheses (`0 ()` was what the
+--- player saw). One function so the suite can drive the three shapes without
+--- inventing a row: a real row always carries a plan from O.Stacks when buy > 0.
+function UI.BuyText(buy, stackText)
+    local n = tostring(math.floor(tonumber(buy) or 0))
+    local plan = tostring(stackText or "")
+    if plan == "" then return n end
+    return n .. " (" .. plan .. ")"
+end
+
 --- Paint one row from one order row. Every string is set through SetText so a
 --- pooled row never keeps the previous order's number.
 local function PaintRow(row, r)
@@ -251,7 +274,7 @@ local function PaintRow(row, r)
     ns.PaintText(row.fsState, Ink(r.state == "requested" and "textMuted" or "textDim"))
 
     row.fsHave:SetText(r.haveText or "-")
-    row.fsBuy:SetText(("%d (%s)"):format(r.buy or 0, r.stackText or ""))
+    row.fsBuy:SetText(UI.BuyText(r.buy, r.stackText))
     row.fsPrice:SetText(r.priceText or "-")
     row.fsCost:SetText(r.cost and ns.Orders.Money(r.cost) or "-")
     ns.PaintText(row.fsHave, Ink(r.missing and "textMuted" or "textDim"))
@@ -461,13 +484,20 @@ local function MakeSuggestRow(page, i)
     host.__index = i
     host.wash = Solid(host, "BACKGROUND", -6, C.panelAlt or C.panel, 0.35)
     host.wash:SetAllPoints(host)
+    -- QM-140: a hairline between rows. The ground stays the block's (a suggestion
+    -- is not an order), but two rows of the same wash read as one slab without a
+    -- separator; `divider` is the skin's existing rule token -- no new colour.
+    host.sep = Solid(host, "BACKGROUND", -5, C.divider or C.rowLine, 1)
     host.fsName = FS(host, "GameFontNormal", "body")
     host.fsName:SetJustifyH("LEFT")
     host.fsTag = FS(host, "GameFontNormalSmall", "meta")
     host.fsTag:SetJustifyH("RIGHT")
-    -- the tag's own pill: a "suggested" chip is a WORD on a ground, never a
-    -- second button (one control, one glyph)
-    host.tagGround = Solid(host, "BACKGROUND", -2, C.badge or C.panelAlt, 1)
+    -- the tag's own pill: a quantity is a NUMBER on a plate, never a second
+    -- button (one control, one glyph). QM-140: the plate is the block's own warn
+    -- token and the ink is the derived onAccent (near-black built for a coloured
+    -- plate), so the pair measures 10.6:1 instead of the 1.3:1 `badge` grey the
+    -- player read as disabled. The suite computes that ratio from these tokens.
+    host.tagGround = Solid(host, "BACKGROUND", -2, Ink("warn"), 1)
     host.fsReason = FS(host, "GameFontNormalSmall", "meta")
     host.fsReason:SetJustifyH("LEFT")
     host:SetScript("OnClick", function(self)
@@ -502,6 +532,12 @@ local function LayoutSuggest(host)
     host.fsReason:ClearAllPoints()
     host.fsReason:SetPoint("TOPLEFT", host, "TOPLEFT", 10, -(topPad + labelBox + lineGap))
     host.fsReason:SetPoint("RIGHT", host, "RIGHT", -10, 0)
+    -- QM-140: the separator rides the row's own bottom edge, so it never changes
+    -- the content height QM-120/QM-127 derive (it is 1 px inside the row).
+    host.sep:ClearAllPoints()
+    host.sep:SetPoint("BOTTOMLEFT", host, "BOTTOMLEFT", 0, 0)
+    host.sep:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", 0, 0)
+    host.sep:SetHeight(1)
     return rowH
 end
 
@@ -509,11 +545,74 @@ end
 --- this only decides where each string is drawn.
 local function PaintSuggest(host, r)
     host.fsName:SetText(r.name or "?")
-    host.fsTag:SetText(r.tag or "")
+    local units = tonumber(r.units)
+    -- QM-140: the pill is the QUANTITY only. `suggested 24` repeated the block's
+    -- sentence and read as a different unit from the `+3` chip (rows, not units).
+    host.fsTag:SetText(units and tostring(math.floor(units)) or "")
     host.fsReason:SetText(r.reason or "")
-    ns.PaintText(host.fsName, Ink("textDim"))
-    ns.PaintText(host.fsTag, Ink("textMuted"))
+    -- QM-140: a readable name, not the disabled-looking dim ink; the sentence
+    -- under it stays dim (it is the reason, the name is the item).
+    ns.PaintText(host.fsName, Ink("text"))
+    ns.PaintText(host.fsTag, Ink("onAccent"))
     ns.PaintText(host.fsReason, Ink("textDim"))
+end
+
+--- QM-140: the line box a `meta` string will occupy at the LIVE ui scale, in UI
+--- units -- the same measurement Skin.TextBox makes for its own bands. The page
+--- used to place its header with literals (56, 74, 92) that only fitted a scale
+--- of 1: at the player's 0.64 the chip's 11-unit line box reached the header and
+--- the two read as one smeared row. Everything below is derived from this.
+local function LineBoxOf(fs)
+    local Skin = ns.Skin
+    local PXs = type(Skin) == "table" and Skin.PX or nil
+    local px = (PXs and PXs.meta) or 7
+    if type(Skin) == "table" and type(Skin.TextBox) == "function" then
+        local ok, h = pcall(Skin.TextBox, fs, px)
+        if ok and type(h) == "number" and h > 0 then return h end
+    end
+    return math.ceil(px)
+end
+
+--- QM-140: the title already says ORDERS, so the line under it starts with its
+--- numbers. O.Total still composes the whole sentence (the model owns the
+--- words); the PAGE drops only the repeated leading `ORDERS · `.
+local function Subtitle(text)
+    local t = tostring(text or "")
+    t = t:gsub("^ORDERS%s*\194\183%s*", "", 1)
+    return t
+end
+
+--- QM-140: place the header tiers and every band that hangs off them. Tier 1 is
+--- over the row's first line, tier 2 over the second; the chip clears tier 1 by
+--- HDR_GAP and the row table starts one ROW_GAP under tier 2. Called from Build
+--- and on every Draw, so a scale change lands on the next draw instead of leaving
+--- literals behind.
+local function LayoutHeader()
+    local page = S.frame
+    if not page or not S.headTier1 or not S.headTier1[1] then return end
+    local line = LineBoxOf(S.headTier1[1].fs)
+    local chipBox = (S.suggestChip and LineBoxOf(S.suggestChip)) or line
+    local top1 = CHIP_TOP + chipBox + HDR_GAP
+    local top2 = top1 + line + HDR_TIER_GAP
+    for _, h in ipairs(S.headTier1) do
+        h.fs:ClearAllPoints()
+        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top1)
+    end
+    for _, h in ipairs(S.headTier2) do
+        h.fs:ClearAllPoints()
+        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top2)
+    end
+    local hdr2Bottom = top2 + line
+    if S.actionsHead then
+        S.actionsHead:ClearAllPoints()
+        S.actionsHead:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -top1)
+    end
+    if S.banner then
+        S.banner:ClearAllPoints()
+        S.banner:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -(hdr2Bottom + 2))
+    end
+    S.hdr1Top, S.hdr2Top, S.hdrLine = top1, top2, line
+    S.chipBottom, S.bannerTop = CHIP_TOP + chipBox, hdr2Bottom + 2
 end
 
 --- Re-draw the page from the model. No second scan, no second ledger.
@@ -521,6 +620,7 @@ function UI.Draw()
     local page = S.frame
     if not page then return 0 end
     S.draws = S.draws + 1
+    LayoutHeader()
     -- QM-082: the page is `O.Page`'s ordered entries (each recipe group's header
     -- above its reagent rows, then every manual order). Plain manual orders give
     -- the same order and the same positions QM-080 drew; a group only adds a
@@ -546,7 +646,9 @@ function UI.Draw()
 
     -- header: `ORDERS · N open · M units · est. Xg Ys` (+ the honesty counters)
     if S.header then
-        S.header:SetText(total and total.text or "ORDERS \194\183 0 open \194\183 0 units \194\183 est. 0c")
+        local text = total and total.text
+            or "ORDERS \194\183 0 open \194\183 0 units \194\183 est. 0c"
+        S.header:SetText(Subtitle(text))
         ns.PaintText(S.header, Ink("textDim"))
     end
 
@@ -572,7 +674,14 @@ function UI.Draw()
     end
 
     local shown, headers = {}, {}
-    local y = HEAD_TOP + 92
+    -- QM-140: the row table starts one ROW_GAP under the header's LAST tier (or
+    -- under the incoming banner when it is up, which owns its own band between
+    -- the header and the rows). Same number in every mode: rows or none,
+    -- suggestions or none.
+    local rowsTop = S.hdr2Top + S.hdrLine + ROW_GAP
+    if S.banner and S.banner:IsShown() then rowsTop = S.bannerTop + S.hdrLine + ROW_GAP end
+    S.rowsTop = rowsTop
+    local y = rowsTop
     local rn, gn = 0, 0
     for _, e in ipairs(entries) do
         if e.kind == "group" then
@@ -619,6 +728,24 @@ function UI.Draw()
     end
     for i = gn + 1, GROUP_POOL do
         if S.groupPool and S.groupPool[i] then S.groupPool[i]:Hide() end
+    end
+    -- QM-140: ACTIONS follows the buttons that are really drawn on the rows: X
+    -- always, SEND when a row is ready, BUY when there is something to buy. A
+    -- fixed `SEND + X` box would hang over empty space again on a page whose
+    -- rows are all `requested`.
+    local groupW = ACT_W
+    for _, r in ipairs(shown) do
+        if r.send then groupW = math.max(groupW, ACT_W * 2 + ACT_GAP) end
+        if r.buyButton then groupW = math.max(groupW, ACT_W * 3 + ACT_GAP * 2) end
+    end
+    -- QM-140: ACTIONS labels buttons, so it is hidden while no row draws them.
+    if S.actionsHead then
+        if rn > 0 then
+            S.actionsHead:SetWidth(groupW)
+            S.actionsHead:Show()
+        else
+            S.actionsHead:Hide()
+        end
     end
     S.shown = shown
     S.headers = headers
@@ -845,25 +972,31 @@ function UI.BuildPage(parent, width, height, pageLevel)
     auc:SetScript("OnClick", function() UI.AuctionatorClick() end)
     S.buttons.auc = auc
 
-    -- the column headers, one per spec column
+    -- QM-140: the column header. A row is TWO lines, so the header is two tiers:
+    -- tier 1 labels the first line (ITEM / NEED / STATE), tier 2 the second
+    -- (HAVE / BUY / PRICE / COST). Seven labels on one line overprinted each
+    -- other -- HAVE landed on ITEM (both x = 0) and PRICE ran into STATE. Each
+    -- label starts on its own column's left edge; the two tiers differ in Y, so
+    -- no two rects can meet. Positions are set by LayoutHeader, not here.
+    S.headTier1, S.headTier2, S.headFs = {}, {}, {}
     local heads = {
-        { "ITEM", COL.name, COL.nameW }, { "NEED", COL.need, COL.needW },
-        { "STATE", COL.state, COL.stateW },
-        { "HAVE", COL.have, COL.haveW }, { "BUY", COL.buy, COL.buyW },
-        { "PRICE", COL.price, COL.priceW }, { "COST", COL.cost, COL.costW },
-        { "ACTIONS", -1, 0 },
+        { "ITEM", "name", 1 }, { "NEED", "need", 1 }, { "STATE", "state", 1 },
+        { "HAVE", "have", 2 }, { "BUY", "buy", 2 },
+        { "PRICE", "price", 2 }, { "COST", "cost", 2 },
     }
     for _, h in ipairs(heads) do
         local fs = FS(page, "GameFontNormalSmall", "meta", h[1])
-        if h[2] >= 0 then
-            fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h[2], -(HEAD_TOP + 56))
-            fs:SetWidth(h[3])
-        else
-            fs:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -(HEAD_TOP + 56))
-            fs:SetJustifyH("RIGHT")
-        end
+        S.headFs[h[2]] = fs
+        local tier = (h[3] == 1) and S.headTier1 or S.headTier2
+        tier[#tier + 1] = { fs = fs, col = COL[h[2]] }
         ns.PaintText(fs, Ink("textMuted"))
     end
+    -- ACTIONS labels the row's buttons (SEND + gap + X), so it is a box exactly
+    -- that wide, centred on them -- not a right-justified word over empty space.
+    S.actionsHead = FS(page, "GameFontNormalSmall", "meta", "ACTIONS")
+    S.actionsHead:SetJustifyH("CENTER")
+    S.actionsHead:SetWidth(ACT_W * 2 + ACT_GAP)
+    ns.PaintText(S.actionsHead, Ink("textMuted"))
 
     S.banner = FS(page, "GameFontNormalSmall", "meta")
     S.banner:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -(HEAD_TOP + 74))
@@ -1801,6 +1934,11 @@ function UI.Info()
         suggestTitleFrame = S.suggestTitle,
         suggestChip = S.suggestChip and (S.suggestChip:IsShown()
             and S.suggestChip:GetText() or "") or nil,
+        -- QM-140: the header's own frames and the geometry it derived, so a suite
+        -- measures what the page drew instead of re-deriving the constants
+        headFs = S.headFs, actionsHead = S.actionsHead, suggestChipFrame = S.suggestChip,
+        rowsTop = S.rowsTop, hdr1Top = S.hdr1Top, hdr2Top = S.hdr2Top,
+        hdrLine = S.hdrLine, chipBottom = S.chipBottom, bannerTop = S.bannerTop,
     }
 end
 
