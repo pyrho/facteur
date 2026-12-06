@@ -39,6 +39,7 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 HERE_W="$(cygpath -m "$HERE")"        # python3 is a native exe: no /c/... paths
 REPO="$(cd "$HERE/../.." && pwd)"
+REPO_W="$(cygpath -m "$REPO")"   # native git cannot open an MSYS /c/... path
 # QM-105: ONE tree for the whole sweep. QM_SRC / QM_HARNESS let a caller point the
 # sweep at a frozen export (a copy no worker can write to); without them the tree
 # next to this script is it. They are EXPORTED, so the per-script mutants and the
@@ -151,12 +152,58 @@ SCRIPTS=(
     mutate-qm136.py
 )
 
+# 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
+SELECT_REF=""
+if [ "${1:-}" = "--changed" ]; then
+    SELECT_REF="${2:?--changed needs a git ref}"
+    shift 2
+fi
+
 if [ "${1:-}" = "--list" ]; then
     printf '%s\n' "${SCRIPTS[@]}"
     exit 0
 fi
 
-if [ $# -gt 0 ]; then
+# FAST tier. Every script already declares the code it patches (`-- anchors: <file>: <symbols>`), so a change set
+# selects its own mutants for free. A script runs when (1) it changed itself, (2) it anchors a src/Facteur file that
+# differs from <ref>, or (3) it runs a harness suite (.lua) that differs from <ref> -- renaming a check is exactly how a
+# needle goes stale, and a changed shared fixture (harness.lua) selects everything. Six NO-GOs in one week (stale
+# needles, bad anchor headers) were all in scripts this rule selects. The summary line says SUBSET: a fast run is never
+# mistaken for the full sweep, which still runs in full, async (qa-full.sh).
+select_changed() {
+    local ch_src ch_h script base f hit
+    ch_src="$( { git -C "$REPO_W" diff --name-only "$SELECT_REF" -- src/Facteur
+                 git -C "$REPO_W" ls-files --others --exclude-standard -- src/Facteur; } \
+               | sed 's|^src/Facteur/||' | sort -u)"
+    ch_h="$( { git -C "$REPO_W" diff --name-only "$SELECT_REF" -- tools/harness
+               git -C "$REPO_W" ls-files --others --exclude-standard -- tools/harness; } \
+             | sed 's|^tools/harness/||' | sort -u)"
+    RUN=()
+    for script in "${SCRIPTS[@]}"; do
+        hit=0
+        printf '%s\n' "$ch_h" | grep -qFx "$script" && hit=1
+        if [ "$hit" = 0 ]; then
+            while IFS= read -r f; do
+                f="$(printf '%s' "${f%%:*}" | tr -d ' \t')"
+                if [ -n "$f" ] && printf '%s\n' "$ch_src" | grep -qFx "$f"; then hit=1; break; fi
+            done < <(sed -n 's/^-- anchors:[[:space:]]*//p' "$HERE/$script")
+        fi
+        if [ "$hit" = 0 ]; then
+            for base in $(printf '%s\n' "$ch_h" | grep -E '\.lua$' || true); do
+                if grep -qF "$base" "$HERE/$script"; then hit=1; break; fi
+            done
+        fi
+        [ "$hit" = 1 ] && RUN+=("$script")
+    done
+    printf 'fast tier: %s of %s scripts selected by files changed since %s\n' \
+        "${#RUN[@]}" "${#SCRIPTS[@]}" "$SELECT_REF"
+}
+
+if [ -n "$SELECT_REF" ]; then
+    select_changed
+    # MUTATIONS_DRY=1: print the selection and stop (how to see what a change set would run).
+    if [ -n "${MUTATIONS_DRY:-}" ]; then printf '  %s\n' "${RUN[@]}"; exit 0; fi
+elif [ $# -gt 0 ]; then
     RUN=("$@")
 elif [ -n "${MUTATIONS_SCRIPTS:-}" ]; then
     # Debug/iteration only: a narrowed sweep says so in its last line, so it can
@@ -298,8 +345,10 @@ for idx in "${!QUEUE[@]}"; do
     (
         export QM_MUT="$SWEEP_ROOT/j$idx"
         mkdir -p "$QM_MUT"
+        t0=$SECONDS
         python3 "$HERE_W/${QUEUE[$idx]}" > "$SWEEP_ROOT/out.$idx" 2>&1
         echo $? > "$SWEEP_ROOT/rc.$idx"
+        echo $((SECONDS - t0)) > "$SWEEP_ROOT/t.$idx"
     ) &
     while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
 done
@@ -328,7 +377,8 @@ for idx in "${!QUEUE[@]}"; do
     set -- $nums
     c="$1"; s="$2"; i="$3"; t="$4"
     tcaught=$((tcaught + c)); tsurv=$((tsurv + s)); tinvalid=$((tinvalid + i))
-    printf 'ok    %-26s caught=%s survived=%s invalid=%s of %s\n' "$script" "$c" "$s" "$i" "$t"
+    printf 'ok    %-26s caught=%s survived=%s invalid=%s of %s  (%ss)\n' "$script" "$c" "$s" "$i" "$t" \
+        "$(cat "$SWEEP_ROOT/t.$idx" 2>/dev/null || echo ?)"
 
     if [ "$i" -gt 0 ]; then
         fail=1
@@ -364,6 +414,7 @@ fi
 # A run of a subset is not the release gate, and it says so on its last line.
 subset=""
 [ "$nscripts" = "${#SCRIPTS[@]}" ] || subset=" (SUBSET of ${#SCRIPTS[@]}: not the release gate)"
+[ -z "$SELECT_REF" ] || subset=" (FAST tier, SUBSET of ${#SCRIPTS[@]} selected by changes since $SELECT_REF: the full sweep runs async)"
 printf 'note: swept %s scripts, %s at a time, in %ss\n' "${#QUEUE[@]}" "$JOBS" "$((SECONDS - SWEEP_T0))"
 printf 'mutations: %s scripts%s, caught=%s, survived=0, invalid=0\n' "$nscripts" "$subset" "$tcaught"
 exit 0

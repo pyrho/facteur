@@ -10,8 +10,26 @@ OUT="${2:-/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/gate
 : > "$OUT"
 cd "$H" || exit 2
 total_p=0; total_f=0
+# 2026-12-06: PARALLEL. The suites are independent (each writes only its own $OUT.<suite> file), and the
+# machine has 16 cores: running ~60 of them one after another was ~4 minutes of an idle CPU. Phase 1 runs them
+# COUNTALL_JOBS at a time (default 8; =1 is the old serial gate) and records each one's seconds in $OUT.times;
+# phase 2 scores them in the ORIGINAL order with the unchanged scoring code, so the output reads the same.
+SUITES="autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 ahpanel qm020a qm020b ux4 api16001 qm021 qm022 qm029 disenchant prices market marketposts posting goldgraph goldcontrast goldprojection goldgraphgeom goldaxis goldfoot goldcarry goldcredit goldledger tabs font euitheme ctafit tooltip identity refresh pricesgate upgrade upgrade_pawn media vendorpad orders orders-auctionator orders-recipe qm102 qm119"
+JOBS="${COUNTALL_JOBS:-8}"
+case "$JOBS" in ''|*[!0-9]*|0) JOBS=1 ;; esac
+: > "$OUT.times"
+run_suite() {
+  local s="$1" t0; t0=$(date +%s)
+  if [ "$s" = harness ]; then node run.js "$R" harness.lua > "$OUT.harness" 2>&1
+  else node run.js "$R" harness.lua "$s.lua" > "$OUT.$s" 2>&1; fi
+  echo "$s $(( $(date +%s) - t0 ))" >> "$OUT.times"
+}
+for s in $SUITES harness; do
+  run_suite "$s" &
+  while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
+done
+wait
 for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 ahpanel qm020a qm020b ux4 api16001 qm021 qm022 qm029 disenchant prices market marketposts posting goldgraph goldcontrast goldprojection goldgraphgeom goldaxis goldfoot goldcarry goldcredit goldledger tabs font euitheme ctafit tooltip identity refresh pricesgate upgrade upgrade_pawn media vendorpad orders orders-auctionator orders-recipe qm102 qm119; do
-  node run.js "$R" harness.lua "$s.lua" > "$OUT.$s" 2>&1
   p=$(grep -c '^PASS' "$OUT.$s"); f=$(grep -c '^FAIL' "$OUT.$s")
   # QM-085: a module that threw at load, or a suite that died, prints a
   # LOAD/RUN error line and few or no checks. Counting only PASS/FAIL left
@@ -24,7 +42,6 @@ for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm
   fi
   total_p=$((total_p+p)); total_f=$((total_f+f+b))
 done
-node run.js "$R" harness.lua > "$OUT.harness" 2>&1
 p=$(grep -c '^PASS' "$OUT.harness"); f=$(grep -c '^FAIL' "$OUT.harness")
 b=$(grep -c -E '^(LOAD error|RUN error)' "$OUT.harness" || true)
 if [ "${b:-0}" -gt 0 ]; then
