@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""mutate-qm134.py -- prove the AH panel's market view (the strip and the third line).
+
+QM-134 draws, per AH row with a recorded scan: up to 7 bars on the name line,
+oldest left / newest right, height = that scan's min scaled across the window's
+own min..max; and a third muted line of numbers. Every mutant is ONE literal
+replacement in a copy of src; tools/harness/ahpanel.lua must print a real
+`FAIL  <check name>` line naming the check below (a LOAD/RUN error is INVALID).
+
+  MA  the bars are drawn newest-LEFT (the window is reversed on screen)
+  MB  the scale uses 0 as its floor instead of the window's min
+  MC  the flat-series path divides by zero (hi - lo) instead of halving
+  MD  the `stale N h` suffix is dropped past 24 h
+  ME  the third line is written on a row with NO scan
+  MF  the panelmarket switch is ignored (recorder alone turns the view on)
+  MG  the third line's row height is the literal 11 instead of the shim's line
+
+Run:  python tools/harness/mutate-qm134.py [tag ...]
+CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
+SURVIVED = PASS lines and no FAIL naming it.
+INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
+           EXACTLY ONCE. An unappliable mutant is a RED (the sweep fails on
+           invalid > 0), never a skip.
+-- anchors: UI/Auction.lua: LayoutRow
+-- anchors: UI/Auction.lua: BarH
+-- anchors: UI/Auction.lua: MarketLine
+-- anchors: UI/Auction.lua: MarketOf
+-- anchors: UI/Auction.lua: MarketOn
+-- anchors: UI/Auction.lua: Panel.Draw
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+REPO = os.environ.get("QM_REPO", "C:/Users/black/wow-addons/quartermaster")
+HARNESS = os.environ.get("QM_HARNESS", REPO + "/tools/harness")
+SRC = os.environ.get("QM_SRC", REPO + "/src/Facteur")
+MUT = os.path.join(os.environ.get("QM_MUT", REPO + "/scratch/qm-mut-qm134"), "qm134")
+NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
+NODE_PATH = "C:/Users/black/.local/facteur-tooling/node_modules"
+
+AUCTION = "UI/Auction.lua"
+
+# The literals. Each must occur exactly once in its file.
+BAR_X = 'bar:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT", (i - 1) * (BAR_W + BAR_GAP) * px, 0)'
+STEP = "    local step = (tonumber(v) or lo) - lo"
+FLAT = "    if not lo or not hi or hi <= lo then return BAR_MAX / 2 end"
+STALE = '        return text .. (" - stale %d h"):format(math.floor(age / 3600))'
+NO_DATA = '        else\n            row.market:SetText("")'
+GATE = "    return flags.recorder == true and flags.panelmarket ~= false"
+LINE_H = "    if mk then rowH = rowH + hintBox + lineGap end"
+WINDOW = "    for i = math.max(1, n - BAR_BARS + 1), n do"
+
+# (tag, what, old, new, needle that must appear in an ahpanel FAIL line)
+MUTANTS = [
+    ("MA", "the bars are drawn newest-LEFT (the window reversed on screen)", BAR_X,
+     'bar:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT", (n - i) * (BAR_W + BAR_GAP) * px, 0)',
+     "[10] (a) ...bar i sits (i-1) * 4 px right of the strip's left edge"),
+    ("MB", "the scale uses 0 as its floor, not the window's min", STEP,
+     "    local step = (tonumber(v) or lo) - 0",
+     "[10] (b) rising series: heights are the hand computation"),
+    ("MC", "a flat series divides by (hi - lo) and divides by zero", FLAT,
+     "    if not lo or not hi or hi <= lo then return BAR_MAX / 2 / (hi - lo) end",
+     "[10] (b) a flat series draws flat HALF-height bars"),
+    ("MD", "the `stale N h` suffix is dropped past 24 h", STALE,
+     "        return text",
+     "[10] (c) past 24 h the trend is replaced by `stale N h`"),
+    ("ME", "the third line is drawn on a row with NO scan", NO_DATA,
+     '        else\n            row.market:SetText("min - - 0 in 0 lots - 1 scan")\n'
+     "            row.market:Show()",
+     "[10] (d) the item with no scan has no strip and no third line"),
+    ("MF", "the panelmarket switch is ignored: the recorder alone turns the view on", GATE,
+     "    return flags.recorder == true",
+     "[10] (h) the OFF switch draws the recorder-OFF panel"),
+    ("MG", "the third line's row height is the literal 11, not the shim's line", LINE_H,
+     "    if mk then rowH = rowH + 11 end",
+     "[10] (e) the row WITH the line is RowBox + one hint line"),
+    ("MH", "the strip plots the OLDEST 7 scans instead of the newest 7", WINDOW,
+     "    for i = 1, math.min(n, BAR_BARS) do",
+     "[10] (a) ...oldest on the LEFT, newest on the right"),
+    ("MI", "a scan that arrives while the panel is open never redraws it",
+     "    if event == \"REPLICATE_ITEM_LIST_UPDATE\" then\n        return ArmScanRefresh()",
+     "    if event == \"REPLICATE_ITEM_LIST_UPDATE\" then\n        return nil",
+     "[10] (m) a scan that lands while the panel is open redraws it once"),
+]
+
+
+def fresh_copy(tag):
+    dst = os.path.join(MUT, tag)
+    if os.path.isdir(dst):
+        shutil.rmtree(dst)
+    os.makedirs(dst)
+    shutil.copytree(SRC, dst + "/src")
+    return dst + "/src"
+
+
+def apply(root, rel, old, new):
+    """Replace `old` by `new` ONCE; False when `old` is not there exactly once."""
+    path = os.path.join(root, rel)
+    with open(path, encoding="utf-8", newline="") as fh:
+        text = fh.read()
+    if text.count(old) != 1:
+        return False
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text.replace(old, new, 1))
+    return True
+
+
+def run_node(addon_dir, suite):
+    env = dict(os.environ)
+    env["NODE_PATH"] = NODE_PATH
+    proc = subprocess.run(
+        [NODE, HARNESS + "/run.js", addon_dir, HARNESS + "/harness.lua", HARNESS + "/" + suite],
+        cwd=HARNESS, env=env, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=900,
+    )
+    return proc.stdout + proc.stderr
+
+
+def main():
+    only = set(sys.argv[1:])
+    if not os.path.isdir(MUT):
+        os.makedirs(MUT)
+    caught = survived = invalid = total = 0
+    for tag, what, old, new, needle in MUTANTS:
+        if only and tag not in only:
+            continue
+        total += 1
+        root = fresh_copy(tag)
+        if not apply(root, AUCTION, old, new):
+            print("INVALID  %-3s APPLY FAILED: %r is not in %s exactly once" % (tag, old[:60], AUCTION))
+            invalid += 1
+            continue
+        out = run_node(root, "ahpanel.lua")
+        lines = out.splitlines()
+        passes = [l for l in lines if l.startswith("PASS")]
+        fails = [l for l in lines if l.startswith("FAIL")]
+        run_error = [l for l in lines
+                     if l.startswith("RUN error") or "LOAD error" in l or l.startswith("SYNTAX")]
+        named = [l for l in fails if needle in l]
+        if not passes and not fails:
+            print("INVALID  %-3s %s -- the suite did not run (SUITE-DID-NOT-RUN)" % (tag, what))
+            for l in run_error[:1]:
+                print("         " + l[:170])
+            invalid += 1
+        elif named:
+            print("CAUGHT   %-3s %s\n         %d PASS / %d FAIL -- %s"
+                  % (tag, what, len(passes), len(fails), named[0][:140]))
+            caught += 1
+        else:
+            print("SURVIVED %-3s %s\n         %d PASS / %d FAIL (no FAIL naming %r)"
+                  % (tag, what, len(passes), len(fails), needle))
+            if fails:
+                print("         " + fails[0][:170])
+            survived += 1
+    print("\ncaught=%d survived=%d invalid=%d of %d" % (caught, survived, invalid, total))
+    return 0 if (survived == 0 and invalid == 0) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

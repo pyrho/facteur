@@ -355,6 +355,15 @@ local function SpanText(secs)
     return ("%d %s"):format(n, unit)
 end
 
+--- QM-134: the market text builders, EXPORTED so the AH panel's strip tooltip and
+--- its third line compose with the same money / age / percent rules this block
+--- uses (a second formatter that disagrees with the tooltip is a bug). Export
+--- only: nothing here changes what this block draws.
+Tooltip.MarketText = {
+    Money = Money, OneDecimal = OneDecimal, AgeText = AgeText,
+    SpanText = SpanText, SplitTime = SplitTime,
+}
+
 --- Does the block run at all? Both flags are read from the saved table, never
 --- from the market module, so "off" costs zero reader calls (and a hover pays
 --- nothing for a feature the player did not ask for).
