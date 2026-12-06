@@ -52,6 +52,13 @@ local GROUP_POOL = 6
 local TRACK_H = 22
 local TRACK_POOL = 4
 
+-- QM-130: the SUGGESTED block -- a floor shortfall the player may turn into an
+-- order. Its rows sit BELOW his own rows and above TRACKED RECIPES, in a band
+-- of their own: muted ink, no BUY/SEND/X, and a click that only PREFILLS the one
+-- + ORDER popup. A pool like every other list here, and the block needs no
+-- storage: it is derived on every draw from Judge's stock pass.
+local SUGGEST_POOL = 4
+
 -- Column x offsets from the row's left edge (the row is the padded box). The
 -- order is the spec's: item · need · have · buy · price · cost · actions.
 local COL = {
@@ -104,6 +111,27 @@ local function Solid(parent, layer, sub, col, alpha)
 end
 
 -- ------------------------------------------------------------------- the state
+--- QM-130: a suggestion row's height is CONTENT (QM-095's Main.RowBox -- the
+--- path UI/Auction.lua and UI/Vendor.lua take), read at DRAW time through
+--- ns.Main: this file loads BEFORE UI/Main.lua in Facteur.toc, so ns.Main does
+--- not exist at file scope. A Main without RowBox (or none at all) keeps the
+--- old literal as the floor. Same five returns: height, labelBox, gap, hintBox,
+--- topPad. DEFINED ABOVE ITS CALLERS -- a local named below them would be a
+--- GLOBAL (nil) inside their closures.
+local function RowBox()
+    local Main = ns.Main
+    if type(Main) == "table" and type(Main.RowBox) == "function" then
+        local ok, h, label, gap, hint, topPad = pcall(Main.RowBox)
+        if ok and type(h) == "number" and h > 0 and type(label) == "number"
+            and type(gap) == "number" and type(hint) == "number"
+            and type(topPad) == "number" then
+            return h, label, gap, hint, topPad
+        end
+    end
+    -- the old literal, and a two-line block that fits inside it
+    return ROW_H, 13, 1, 11, 2.5
+end
+
 local S = {
     frame = nil, rows = {}, header = nil, empty = nil, banner = nil,
     add = nil, buttons = {}, built = 0, draws = 0,
@@ -112,6 +140,10 @@ local S = {
     tracked = {},                    -- last drawn TRACKED RECIPES lines
     groupPool = nil, trackPool = nil, trackTitle = nil,
     fills = 0,
+    -- QM-130: what the last draw put in the SUGGESTED block, and how many the
+    -- pass asked for (the suite and /fac debug read these).
+    suggestPool = nil, suggestTitle = nil, suggestChip = nil,
+    suggested = {}, suggestCount = 0, suggestSkipped = 0, suggestModel = {},
 }
 
 --- Re-read everything the page shows. Cheap: the model is a table walk.
@@ -419,6 +451,71 @@ local function PaintTrack(host, t)
     ns.PaintText(host.fsName, t.readable and Ink("text") or Ink("textMuted"))
 end
 
+-- ------------------------------------------- QM-130: the SUGGESTED block
+--- One suggestion row: the item, `suggested N`, and the account sentence. It is
+--- a Button so the click is the player's own gesture -- and that click opens the
+--- SAME + ORDER popup, prefilled (UI.AddOpen). No inline edit, no drag, no
+--- delete, no keybind: the block is a reading, not a list to manage.
+local function MakeSuggestRow(page, i)
+    local host = CreateFrame("Button", nil, page)
+    host.__index = i
+    host.wash = Solid(host, "BACKGROUND", -6, C.panelAlt or C.panel, 0.35)
+    host.wash:SetAllPoints(host)
+    host.fsName = FS(host, "GameFontNormal", "body")
+    host.fsName:SetJustifyH("LEFT")
+    host.fsTag = FS(host, "GameFontNormalSmall", "meta")
+    host.fsTag:SetJustifyH("RIGHT")
+    -- the tag's own pill: a "suggested" chip is a WORD on a ground, never a
+    -- second button (one control, one glyph)
+    host.tagGround = Solid(host, "BACKGROUND", -2, C.badge or C.panelAlt, 1)
+    host.fsReason = FS(host, "GameFontNormalSmall", "meta")
+    host.fsReason:SetJustifyH("LEFT")
+    host:SetScript("OnClick", function(self)
+        local row = S.suggestModel and S.suggestModel[self.__index or 0]
+        if type(row) ~= "table" or not row.itemID then return end
+        -- the SAME popup the player's own rows use. Nothing is saved until ADD.
+        UI.AddOpen({ itemID = row.itemID, qty = row.units })
+    end)
+    return host
+end
+
+local function BindSuggest(host, i)
+    host.__index = i
+end
+
+--- The row's geometry from its own content (the QM-120/127 rule): the two-line
+--- block hangs from the row's TOP by topPad, so nothing can drop below the row,
+--- and the row is as tall as the strings inside it -- never a literal 30.
+local function LayoutSuggest(host)
+    local rowH, labelBox, lineGap, _, topPad = RowBox()
+    host:SetHeight(rowH)
+    host.fsName:ClearAllPoints()
+    host.fsName:SetPoint("TOPLEFT", host, "TOPLEFT", 10, -topPad)
+    host.fsTag:ClearAllPoints()
+    host.fsTag:SetPoint("TOPRIGHT", host, "TOPRIGHT", -10, -topPad)
+    -- the name's right bound is the tag, so a long item name cannot run under it
+    host.fsName:SetPoint("RIGHT", host.fsTag, "LEFT", -10, 0)
+    host.tagGround:ClearAllPoints()
+    host.tagGround:SetPoint("LEFT", host.fsTag, "LEFT", -6, 0)
+    host.tagGround:SetPoint("RIGHT", host.fsTag, "RIGHT", 6, 0)
+    host.tagGround:SetHeight(14)
+    host.fsReason:ClearAllPoints()
+    host.fsReason:SetPoint("TOPLEFT", host, "TOPLEFT", 10, -(topPad + labelBox + lineGap))
+    host.fsReason:SetPoint("RIGHT", host, "RIGHT", -10, 0)
+    return rowH
+end
+
+--- The WORDS come from the model (Orders.Suggest composes the sentence once);
+--- this only decides where each string is drawn.
+local function PaintSuggest(host, r)
+    host.fsName:SetText(r.name or "?")
+    host.fsTag:SetText(r.tag or "")
+    host.fsReason:SetText(r.reason or "")
+    ns.PaintText(host.fsName, Ink("textDim"))
+    ns.PaintText(host.fsTag, Ink("textMuted"))
+    ns.PaintText(host.fsReason, Ink("textDim"))
+end
+
 --- Re-draw the page from the model. No second scan, no second ledger.
 function UI.Draw()
     local page = S.frame
@@ -526,6 +623,74 @@ function UI.Draw()
     S.shown = shown
     S.headers = headers
 
+    -- QM-130: the SUGGESTED block. Derived, never stored: `ns.Orders.Suggest`
+    -- reads Judge's stock pass, so the block appears while a floor is short of
+    -- ROUTABLE stock and disappears by itself when it is not. The player's own
+    -- rows are drawn above and are not re-ordered; this block only takes room
+    -- AFTER them, and only while there is room for it.
+    local sug = { rows = {}, low = 0, skipped = 0 }
+    if type(ns.Orders) == "table" and type(ns.Orders.Suggest) == "function" then
+        local okS, got = pcall(ns.Orders.Suggest)
+        if okS and type(got) == "table" then sug = got end
+    end
+    local sugRows = type(sug.rows) == "table" and sug.rows or {}
+    -- the count is the block's own: `N open` above NEVER includes it
+    if S.suggestChip then
+        if #sugRows > 0 then
+            S.suggestChip:SetText(("+%d suggested"):format(#sugRows))
+            ns.PaintText(S.suggestChip, Ink("warn"))
+            S.suggestChip:Show()
+        else
+            S.suggestChip:SetText("")
+            S.suggestChip:Hide()
+        end
+    end
+    local shownSug = {}
+    local sugMaxY = (page:GetHeight() or 490) - 22
+    -- when the player has no rows of his own the empty line owns the first band
+    -- (it hangs at HEAD_TOP+120), so the block starts UNDER it -- read from that
+    -- anchor, never a magic number
+    local room = 0
+    if #S.rows == 0 then room = (HEAD_TOP + 120 + 16) - y end
+    local sy = y
+    local drewBand = false
+    if S.suggestTitle and #sugRows > 0 and (y + room + 6 + 16) <= sugMaxY then
+        sy = y + room + 6
+        Place(S.suggestTitle, page, sy)
+        S.suggestTitle:Show()
+        sy = sy + 16
+        drewBand = true
+        for i = 1, SUGGEST_POOL do
+            local host = S.suggestPool and S.suggestPool[i]
+            local r = sugRows[i]
+            local rowH = RowBox()
+            if host and r and (sy + rowH) <= sugMaxY then
+                BindSuggest(host, i)
+                PaintSuggest(host, r)
+                local placed = LayoutSuggest(host)
+                Place(host, page, sy)
+                host:Show()
+                shownSug[i] = {
+                    name = host.fsName:GetText(), tag = host.fsTag:GetText(),
+                    reason = host.fsReason:GetText(),
+                    itemID = r.itemID, units = r.units, height = placed,
+                }
+                sy = sy + placed + 2
+            elseif host then
+                host:Hide()
+            end
+        end
+    else
+        for i = 1, SUGGEST_POOL do
+            if S.suggestPool and S.suggestPool[i] then S.suggestPool[i]:Hide() end
+        end
+    end
+    if S.suggestTitle and not drewBand then S.suggestTitle:Hide() end
+    S.suggested = shownSug
+    S.suggestCount = #sugRows
+    S.suggestSkipped = math.max(0, math.floor(tonumber(sug.skipped) or 0))
+    S.suggestModel = sugRows
+
     -- TRACKED RECIPES: the client tracks it, no order exists yet. One line each,
     -- with a crafts box and `+ ORDER` -- the player sets the count, never us.
     local want = {}
@@ -538,7 +703,9 @@ function UI.Draw()
     local trackedShown = {}
     if S.trackTitle and S.trackPool then
         local maxY = (page:GetHeight() or 490) - 22
-        local ty = y + 8
+        -- QM-130: the suggested block drew above this section, so TRACKED starts
+        -- below IT when it is up -- never over it.
+        local ty = (drewBand and sy or y) + 8
         local n = 0
         if #want > 0 and ty <= maxY then
             S.trackTitle:ClearAllPoints()
@@ -733,6 +900,32 @@ function UI.BuildPage(parent, width, height, pageLevel)
         S.trackPool[i] = host
     end
 
+    -- QM-130: the SUGGESTED block's own header band and its row pool. The chip
+    -- under the header is the block's COUNT (`+N suggested`), separate from the
+    -- header's `N open`: a suggestion is not an order until the player confirms
+    -- it. Hidden at 0 -- nothing to count is drawn as nothing.
+    S.suggestChip = FS(page, "GameFontNormalSmall", "meta")
+    S.suggestChip:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -(HEAD_TOP + 40))
+    S.suggestChip:SetWidth(260)
+    ns.PaintText(S.suggestChip, Ink("warn"))
+    S.suggestChip:Hide()
+    S.suggestTitle = CreateFrame("Frame", nil, page)
+    S.suggestTitle:SetHeight(16)
+    S.suggestTitle.wash = Solid(S.suggestTitle, "BACKGROUND", -6, C.panelAlt or C.panel, 0.55)
+    S.suggestTitle.wash:SetAllPoints(S.suggestTitle)
+    S.suggestTitle.fs = FS(S.suggestTitle, "GameFontNormalSmall", "meta",
+        "SUGGESTED \194\183 short of a floor \194\183 click one to order")
+    S.suggestTitle.fs:SetPoint("LEFT", S.suggestTitle, "LEFT", 10, 0)
+    S.suggestTitle.fs:SetWidth(560)
+    ns.PaintText(S.suggestTitle.fs, Ink("textMuted"))
+    S.suggestTitle:Hide()
+    S.suggestPool = {}
+    for i = 1, SUGGEST_POOL do
+        local host = MakeSuggestRow(page, i)
+        host:Hide()
+        S.suggestPool[i] = host
+    end
+
     -- QM-121: the character select's sizes are physical-px derivations, so a
     -- scale change re-paints the open select (Skin's own watcher has already
     -- refreshed the scale and the fonts when this event fires).
@@ -771,20 +964,30 @@ local function CoinOf(text)
 end
 UI.CoinOf = CoinOf
 
-function UI.AddOpen()
+--- Open the + ORDER popup. `prefill` (optional) is { itemID = n, qty = n }: the
+--- SUGGESTED block's click hands its row to THIS popup, so there is one popup
+--- path and nothing is written until ADD (UI.AddSubmit -> O.Add).
+function UI.AddOpen(prefill)
     if not S.add then return false end
-    if S.add:IsShown() then return true end
-    if S.copy and S.copy:IsShown() then UI.CopyClose() end   -- both sit at the page's top right
-    S.add:Show()
-    -- QM-121: the character select resets on EVERY open -- button mode, the
-    -- playing toon selected, any open list closed. The old blank-means-me rule
-    -- is gone (there is no blank), and a stale pick must not survive into the
-    -- next order.
-    UI.ToonReset()
+    if not S.add:IsShown() then
+        if S.copy and S.copy:IsShown() then UI.CopyClose() end   -- both sit at the page's top right
+        S.add:Show()
+        -- QM-121: the character select resets on EVERY open -- button mode, the
+        -- playing toon selected, any open list closed. The old blank-means-me rule
+        -- is gone (there is no blank), and a stale pick must not survive into the
+        -- next order.
+        UI.ToonReset()
+    end
+    -- QM-130: the prefill is an EDIT of the fields, not a second popup: the
+    -- player still presses ADD, so a suggestion can never write an order.
+    local boxes = S.add.boxes
+    if type(prefill) == "table" and type(boxes) == "table" then
+        if prefill.itemID and boxes.item then boxes.item:SetText(tostring(prefill.itemID)) end
+        if prefill.qty and boxes.qty then boxes.qty:SetText(tostring(prefill.qty)) end
+    end
     -- QM-116: a hidden popup takes its children's shown flags with it, so the
     -- placeholders are re-synced on open -- an empty field must say what it
     -- wants the moment the box appears.
-    local boxes = S.add.boxes
     if type(boxes) == "table" then
         for _, key in ipairs({ "toon", "item", "qty", "cap" }) do
             local box = boxes[key]
@@ -1590,6 +1793,14 @@ function UI.Info()
         aucEnabled = S.buttons.auc and S.buttons.auc:IsEnabled() or false,
         page = S.frame,
         headers = S.headers, tracked = S.tracked,
+        -- QM-130: the SUGGESTED block as drawn, its count, and how many floored
+        -- items the pass could not break down (named in /fac debug too)
+        suggested = S.suggested, suggestCount = S.suggestCount,
+        suggestSkipped = S.suggestSkipped, suggestModel = S.suggestModel,
+        suggestBand = S.suggestTitle and S.suggestTitle:IsShown() == true or false,
+        suggestTitleFrame = S.suggestTitle,
+        suggestChip = S.suggestChip and (S.suggestChip:IsShown()
+            and S.suggestChip:GetText() or "") or nil,
     }
 end
 

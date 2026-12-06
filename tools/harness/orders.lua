@@ -40,6 +40,16 @@
 --        ink) and the player's path is driven -- click, TYPE via Insert, Enter
 --        submits; Escape closes the popup only; Enter on an empty item field
 --        answers once.
+--  [17]  QM-130: the SUGGESTED block -- one row per floored item the account
+--        cannot ROUTE (a): the row's words, the per-toon breakdown, floor-id
+--        order; (b) `missing` 0 draws nothing; (c) the header count never
+--        includes them, `+N suggested` is its own chip; (d) the click PREFILLS
+--        the one + ORDER popup and ADD is the only write; (e) drawing writes
+--        nothing into db.stock; (f) an unreadable roster is skipped, not drawn,
+--        not thrown; (g) the player's own rows are unchanged; (h) the row height
+--        is QM-095's content height, not a literal; (i) /fac debug's numbers.
+--        Fixtures run through Judge.StockPass's OWN path (Syndicator's API is
+--        planted, the floors are set in FacteurDB): never a hand-written pass.
 --
 -- Mutants this suite is written to kill (tools/harness/mutate-orders.py):
 --   A  `have` counted twice (bags + credit as one number)
@@ -49,6 +59,7 @@
 --   E  a transaction call in the source (the guardrail)
 --   F  the migration rewriting `hold`
 --   G  the flag read but not honoured (the tab built anyway)
+-- QM-130's six live in tools/harness/mutate-qm130.py (MA-MF), scored by block [17].
 
 unpack = unpack or table.unpack
 
@@ -167,6 +178,14 @@ end
 local ARROW = 2515           -- Sharp Arrow, a 200 stack (the fixture below)
 local CLOTH = 2589           -- Linen Cloth, a 20 stack (harness fixture)
 
+-- QM-130: one Syndicator character record, in the shape its API answers with
+-- (the same helper ux4's stock fixtures use).
+local function person(name, bags)
+    return { character = name, realmNormalized = "Test", className = "PALADIN",
+        race = "Human", sex = 2, bags = bags or 0, bank = 0, mail = 0,
+        equipped = 0, auctions = 0, void = 0 }
+end
+
 --- The item cache the world reads: the harness's own items plus Sharp Arrow at
 --- a 200 cap. Written to the client's own shape (the 18 returns of
 --- C_Item.GetItemInfo on 16001).
@@ -199,6 +218,32 @@ local function world(files, opts)
     instrument()
     override("C_ChatInfo", { Print = function(t) chat[#chat + 1] = tostring(t) end })
     withArrows()
+    -- QM-130: item names for the fixture's own ids (the 18 returns of
+    -- C_Item.GetItemInfo, quality 3rd / sellPrice 11th / classID 12th).
+    if opts.items then
+        local real = _G.C_Item.GetItemInfo
+        override("C_Item.GetItemInfo", function(id)
+            local name = opts.items[tonumber(id)]
+            if name then
+                return name, "|cff9d9d9d|Hitem:" .. tostring(math.floor(tonumber(id)))
+                    .. "::::::::::|h[" .. name .. "]|h|r",
+                    1, 1, 1, "Trade Goods", "Cloth", 20, "", "icon", 1, 6, 3, 0, 0, 0, false, ""
+            end
+            return real(id)
+        end)
+    end
+    -- QM-130: Judge.StockPass's own inputs (QM-129's shape): Syndicator's answer
+    -- for ONE item, its character roster and each toon's record. Planted BEFORE
+    -- the load, the way the real addon is there at load.
+    if opts.synd then
+        override("Syndicator", { API = {
+            GetInventoryInfoByItemID = function(itemID)
+                return { characters = opts.synd.rows(itemID), guilds = {} }
+            end,
+            GetAllCharacters = function() return opts.synd.chars end,
+            IsReady = function() return true end,
+        } })
+    end
     if opts.scale then
         override("C_CVar", { GetCVar = function(name)
             if name == "uiScale" then return tostring(opts.scale) end
@@ -1489,6 +1534,288 @@ local function run(files)
             #tE == 1 and tE[1].name == "Nocturne" and tE[1].me == true
                 and tE[1].bank == false and tE[1].orders == 0,
             tE[1] and tostring(tE[1].name) .. "/" .. tostring(#tE))
+    end
+
+    -- ====================== QM-130: the SUGGESTED block (a floor shortfall)
+    do
+        -- Driven through Judge.StockPass's OWN path: Syndicator's API is planted
+        -- before the load and the floors are set in FacteurDB, so no fixture ever
+        -- hands the page a hand-written pass table. The roster is Brinwen and
+        -- Demetrius (Nocturne is the playing toon and Coppegate the bank alt, so
+        -- both are skipped by QM-096's rule, exactly as in game).
+        local BANDAGE = 6451
+        local CHARS = { "Brinwen-Test", "Demetrius-Test", "Nocturne-Test", "Coppegate-Test" }
+        local ITEMS = { [BANDAGE] = "Heavy Silk Bandage" }
+        -- Demetrius' bags per item; Brinwen holds none anywhere. A floor of 20 on
+        -- the bandage therefore asks 24 (Brinwen 20 + Demetrius 4) and nothing is
+        -- above anyone's floor, so NOTHING can be routed: the player's own case.
+        local function rowsHolding(held)
+            return function(id)
+                return { person("Brinwen", 0), person("Demetrius", (held or {})[id] or 0),
+                    person("Nocturne", 0), person("Coppegate", 0) }
+            end
+        end
+        local HELD = { [BANDAGE] = 16, [2589] = 2 }
+
+        local ns = world(files, { flag = true,
+            minPerToon = { [BANDAGE] = 20, [2589] = 5, [2770] = 10 },
+            items = ITEMS,
+            synd = { chars = CHARS, rows = rowsHolding(HELD) } })
+        ns.Main:Toggle()
+        ns.Tabs.Select("orders")
+        -- the world's OWN popup, captured now: each world() resets _G, so
+        -- reading the global after a later world would hand us its frame instead
+        local pop = _G.FacteurOrderAdd
+        local sug = ns.Orders.Suggest()
+        local pass = ns.Judge.StockPass()
+        check("[17a] three floored items short -> three suggested rows",
+            #sug.rows == 3 and sug.low == 3 and pass.low == 3,
+            ("rows=%d low=%d passlow=%d"):format(#sug.rows, sug.low, pass.low))
+        check("[17a] ...in FLOOR-ID order (2589, 2770, 6451)",
+            sug.rows[1].itemID == 2589 and sug.rows[2].itemID == 2770
+                and sug.rows[3].itemID == BANDAGE,
+            ("%s, %s, %s"):format(tostring(sug.rows[1].itemID), tostring(sug.rows[2].itemID),
+                tostring(sug.rows[3].itemID)))
+        check("[17a] the bandage row is the player's case: 24 units, Brinwen 20 + Demetrius 4",
+            sug.rows[3].units == 24 and sug.rows[3].tag == "suggested 24"
+                and sug.rows[3].name == "Heavy Silk Bandage"
+                and sug.rows[3].reason
+                    == "short 24 across the account (Brinwen 20, Demetrius 4)",
+            tostring(sug.rows[3].name) .. " / " .. tostring(sug.rows[3].tag)
+                .. " / " .. tostring(sug.rows[3].reason))
+        check("[17a] ...and the other two carry their own units (8 and 20)",
+            sug.rows[1].units == 8 and sug.rows[2].units == 20,
+            tostring(sug.rows[1].units) .. "/" .. tostring(sug.rows[2].units))
+
+        -- the page, as drawn
+        local info = ns.OrdersUI.Info()
+        check("[17a] the page drew the three rows with those very words",
+            info.suggestCount == 3 and info.suggested[1] and info.suggested[2]
+                and info.suggested[3]
+                and info.suggested[3].name == "Heavy Silk Bandage"
+                and info.suggested[3].tag == "suggested 24"
+                and info.suggested[3].reason
+                    == "short 24 across the account (Brinwen 20, Demetrius 4)",
+            tostring(info.suggestCount))
+        check("[17a] ...and the band carries its own header",
+            type(ns.OrdersUI.Info().page) == "table" and ns.OrdersUI.Info().suggestBand == true)
+
+        -- (c) the header counts ORDERS ONLY; the block has its own chip. The tab
+        -- also lists the account's mirrored HOLD rows (QM-080's model: one row per
+        -- floored item), so the honest assertion is the arithmetic: the header
+        -- says what `O.Total` says about the PLAYER's rows, and the three
+        -- suggestions are not in it.
+        ns.Orders.Add("Brinwen", 2770, 40)
+        ns.OrdersUI.Draw()
+        info = ns.OrdersUI.Info()
+        check("[17c] the header counts the player's rows only -- never the suggestions",
+            has(info.header, ("%d open"):format(#info.shown))
+                and not has(info.header, ("%d open"):format(#info.shown + info.suggestCount)),
+            ("header %q vs shown=%d suggested=%d"):format(tostring(info.header),
+                #info.shown, info.suggestCount))
+        check("[17c] ...and `+3 suggested` is its own chip",
+            info.suggestChip == "+3 suggested", tostring(info.suggestChip))
+
+        -- (g) the player's own rows are untouched and still come first
+        local function playerRows(inf)
+            local out = {}
+            for i, r in ipairs(inf.shown or {}) do
+                out[i] = ("%s|%s|%s|%s|%s"):format(tostring(r.name), tostring(r.need),
+                    tostring(r.stateText), tostring(r.buy), tostring(r.have))
+            end
+            return table.concat(out, " / ")
+        end
+        -- the same floors and the same order, but enough spare stock on the bank
+        -- alt that NOTHING is short -- so no block, and the rows must be identical
+        local nsQ = world(files, { flag = true,
+            minPerToon = { [BANDAGE] = 20, [2589] = 5, [2770] = 10 },
+            items = ITEMS,
+            synd = { chars = CHARS, rows = function()
+                return { person("Brinwen", 0), person("Demetrius", 16),
+                    person("Nocturne", 0), person("Coppegate", 400) }
+            end } })
+        nsQ.Main:Toggle()
+        nsQ.Tabs.Select("orders")
+        nsQ.Orders.Add("Brinwen", 2770, 40)
+        nsQ.OrdersUI.Draw()
+        local quiet = nsQ.OrdersUI.Info()
+        check("[17g] with the block up the player's rows are byte-identical",
+            playerRows(info) == playerRows(quiet) and quiet.suggestCount == 0,
+            playerRows(info) .. "  vs  " .. playerRows(quiet))
+        check("[17g] ...and the player's own order is still drawn with its own numbers",
+            (function()
+                for _, r in ipairs(info.shown or {}) do
+                    if r.name == "Copper Ore" and r.need == "40" then return true end
+                end
+                return false
+            end)(),
+            playerRows(info))
+
+        -- (e) drawing the page writes NOTHING (the block is derived)
+        local function ser(v)
+            if type(v) ~= "table" then return tostring(v) end
+            local keys = {}
+            for k in pairs(v) do keys[#keys + 1] = k end
+            table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+            local out = {}
+            for _, k in ipairs(keys) do
+                out[#out + 1] = tostring(k) .. "=" .. ser(v[k])
+            end
+            return "{" .. table.concat(out, ",") .. "}"
+        end
+        local before = ser(ns.db.stock)
+        ns.OrdersUI.Draw()
+        ns.Orders.Suggest()
+        check("[17e] db.stock is byte-identical after a page draw",
+            ser(ns.db.stock) == before, "stock changed: " .. ser(ns.db.stock):sub(1, 120))
+        check("[17e] ...and nothing suggested is stored on the account row",
+            type(ns.db.stock["*"]) == "table" and ns.db.stock["*"][tostring(BANDAGE)] ~= nil
+                and ns.db.stock["*"][tostring(BANDAGE)].order == nil,
+            ser(ns.db.stock["*"] and ns.db.stock["*"][tostring(BANDAGE)]))
+
+        -- (d) a click PREFILLS the one popup and saves nothing until ADD
+        local page = ns.OrdersUI.Frame()
+        local bandageRow
+        walk(page, function(w)
+            if not bandageRow and rawget(w, "__kind") == "Button" and w.fsReason
+                and w.fsName and w.fsName:GetText() == "Heavy Silk Bandage" then
+                bandageRow = w
+            end
+        end)
+        check("[17d] the suggested row is a real Button (the player's own click)",
+            type(bandageRow) == "table",
+            "index=" .. tostring(bandageRow and bandageRow.__index)
+                .. " model=" .. tostring(#(ns.OrdersUI.Info().suggestModel or {})))
+        local okClick = click(bandageRow)
+        check("[17d] clicking it opens the SAME + ORDER popup",
+            okClick and ns.OrdersUI.Info().add == true and pop ~= nil and pop:IsShown() == true,
+            ("click=%s add=%s pop=%s shown=%s"):format(tostring(okClick),
+                tostring(ns.OrdersUI.Info().add), tostring(pop ~= nil),
+                tostring(pop and pop:IsShown())))
+        check("[17d] ...prefilled with the item and the missing units",
+            pop and pop.boxes.item:GetText() == tostring(BANDAGE)
+                and pop.boxes.qty:GetText() == "24",
+            pop and (tostring(pop.boxes.item:GetText()) .. " x " .. tostring(pop.boxes.qty:GetText())))
+        check("[17d] ...and NOTHING is saved until ADD",
+            ns.Orders.Row("Nocturne", BANDAGE) == nil,
+            tostring(ns.Orders.Row("Nocturne", BANDAGE)))
+        local addBtn = findButton(pop, function(w)
+            local t = w.label and w.label.GetText and w.label:GetText()
+            return t == "ADD"
+        end)
+        click(addBtn)
+        local saved = ns.Orders.Row("Nocturne", BANDAGE)
+        check("[17d] ...ADD writes the order the player confirmed",
+            type(saved) == "table" and saved.order == 24,
+            saved and tostring(saved.order))
+
+        -- (b) `missing` 0 -> no row, no chip, no band
+        local nsB = world(files, { flag = true, minPerToon = { [BANDAGE] = 20 },
+            items = ITEMS,
+            synd = { chars = CHARS, rows = function(id)
+                -- 44 on the bank alt: 24 of it is above its own floor of 20, which
+                -- is exactly the 24 the short toons need -- nothing missing.
+                return { person("Brinwen", 0), person("Demetrius", 16),
+                    person("Nocturne", 0), person("Coppegate", id == BANDAGE and 44 or 0) }
+            end } })
+        nsB.Main:Toggle()
+        nsB.Tabs.Select("orders")
+        local sugB = nsB.Orders.Suggest()
+        local infoB = nsB.OrdersUI.Info()
+        check("[17b] missing 0 -> no suggested row",
+            #sugB.rows == 0 and sugB.low == 0 and infoB.suggestCount == 0,
+            ("rows=%d low=%d"):format(#sugB.rows, sugB.low))
+        check("[17b] ...and `0 suggested` shows nothing at all",
+            infoB.suggestChip == "" and infoB.suggestBand == false,
+            tostring(infoB.suggestChip))
+
+        -- (f) a low item whose roster cannot be read: skipped, no row, no error
+        local nsF = world(files, { flag = true,
+            minPerToon = { [BANDAGE] = 20, [2589] = 5 }, items = ITEMS,
+            synd = { chars = CHARS, rows = function(id)
+                if id == 2589 then error("syndicator blew up") end
+                return { person("Brinwen", 0), person("Demetrius", HELD[id] or 0),
+                    person("Nocturne", 0), person("Coppegate", 0) }
+            end } })
+        nsF.Main:Toggle()
+        nsF.Tabs.Select("orders")
+        local okDraw, errDraw = pcall(nsF.OrdersUI.Draw)
+        local sugF = nsF.Orders.Suggest()
+        local infoF = nsF.OrdersUI.Info()
+        check("[17f] an unreadable roster -> 1 skipped, 1 row, no error",
+            okDraw and sugF.skipped == 1 and #sugF.rows == 1
+                and infoF.suggestCount == 1 and nsF.Judge.StockPass().unknown == 1,
+            ("draw=%s skipped=%d rows=%d unknown=%s"):format(tostring(okDraw),
+                sugF.skipped, #sugF.rows, tostring(nsF.Judge.StockPass().unknown)))
+        check("[17f] ...and the page never draws a row for it",
+            infoF.suggested[1] and infoF.suggested[1].itemID == BANDAGE
+                and infoF.suggested[2] == nil,
+            tostring(infoF.suggested[1] and infoF.suggested[1].name))
+
+        -- (h) the row height is CONTENT (Main.RowBox's path), never a literal 30
+        local SCALE = 0.5
+        local nsH = world(files, { flag = true, scale = SCALE,
+            minPerToon = { [BANDAGE] = 20 }, items = ITEMS,
+            synd = { chars = CHARS, rows = rowsHolding(HELD) } })
+        nsH.Main:Toggle()
+        nsH.Tabs.Select("orders")
+        local drawnH = nsH.OrdersUI.Info().suggested[1]
+            and nsH.OrdersUI.Info().suggested[1].height
+        local PX = (type(nsH.Skin) == "table" and nsH.Skin.PX) or {}
+        -- independent derivation: body line box + 1 + meta line box + 2 physical
+        -- px of air, each stated in UI units at this scale
+        local want = math.ceil((PX.body or 8) / SCALE) + 1 + math.ceil((PX.meta or 7) / SCALE)
+            + 2 * (1 / SCALE)
+        check("[17h] at 0.5 the row is the content height (35), not 30",
+            drawnH == want and drawnH ~= 30,
+            ("drawn=%s want=%s"):format(tostring(drawnH), tostring(want)))
+        local nsH1 = world(files, { flag = true, scale = 1,
+            minPerToon = { [BANDAGE] = 20 }, items = ITEMS,
+            synd = { chars = CHARS, rows = rowsHolding(HELD) } })
+        nsH1.Main:Toggle()
+        nsH1.Tabs.Select("orders")
+        local drawn1 = nsH1.OrdersUI.Info().suggested[1]
+            and nsH1.OrdersUI.Info().suggested[1].height
+        local content1 = math.ceil((PX.body or 8) / 1) + 1 + math.ceil((PX.meta or 7) / 1) + 2
+        -- Main.RowBox's floor is ROW_H (30 UI units); at 1.0 the content is 18, so
+        -- the FLOOR wins there and the content wins at 0.5 -- a constant does neither.
+        check("[17h] ...and at 1.0 the content fits, so the QM-095 floor (30) applies",
+            drawn1 == math.max(content1, 30) and drawn1 ~= drawnH,
+            ("drawn=%s content=%s at0.5=%s"):format(tostring(drawn1),
+                tostring(content1), tostring(drawnH)))
+
+        -- (a2) a floor the player sets from Settings, with no mirrored hold row
+        -- yet: the block still appears, and it starts BELOW the empty line
+        local nsZ = world(files, { flag = true, items = ITEMS,
+            synd = { chars = CHARS, rows = rowsHolding(HELD) } })
+        nsZ.Main:Toggle()
+        nsZ.Tabs.Select("orders")
+        check("[17a2] with no floors there is nothing to suggest",
+            nsZ.OrdersUI.Info().suggestCount == 0 and #nsZ.OrdersUI.Info().shown == 0)
+        nsZ.Judge:SetMinimum(BANDAGE, 20)
+        nsZ.OrdersUI.Draw()
+        local infoZ = nsZ.OrdersUI.Info()
+        local bandY
+        for _, p in ipairs(rawget(infoZ.suggestTitleFrame, "__pts") or {}) do
+            if p[1] == "TOPLEFT" then bandY = -(tonumber(p[5]) or 0) end
+        end
+        check("[17a2] the floor alone raises a row, with the empty line still above it",
+            #infoZ.shown == 0 and infoZ.suggestCount == 1
+                and has(infoZ.empty, "No orders") and bandY and bandY >= 144,
+            ("shown=%d suggested=%d empty=%q bandY=%s"):format(#infoZ.shown,
+                infoZ.suggestCount, tostring(infoZ.empty), tostring(bandY)))
+
+        -- (i) /fac debug's orders line carries the block's numbers
+        local dump = ns.Debug.Build()
+        check("[17i] /fac debug says suggested=3 low=3 skipped=0",
+            has(dump, "suggested=3 low=3 skipped=0"), (dump:match("orders     : ([^\n]*)") or "?"))
+        local dumpF = nsF.Debug.Build()
+        check("[17i] ...and names what it skipped (suggested=1 low=1 skipped=1)",
+            has(dumpF, "suggested=1 low=1 skipped=1"),
+            (dumpF:match("orders     : ([^\n]*)") or "?"))
+        -- the read is idempotent: two dumps of the same state are byte-identical
+        check("[17i] ...and reading it twice moves nothing",
+            nsF.Debug.Build() == dumpF)
     end
 
     print((("\norders: %d passed, %d failed"):format(passes, failures)))
