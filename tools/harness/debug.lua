@@ -295,6 +295,162 @@ local function run(files)
         check("[2] Run (chat + window) does not throw either", ok4)
     end
 
+    -- ================================================================== 8
+    -- QM-138: every line a Diagnostics button prints to chat starts with the
+    -- loaded version, and the Dump says which Lua is running next to the toc the
+    -- client read (a hot file swap without /reload makes them differ).
+    -- It runs BEFORE [3]-[7] on purpose: those sections read a healthy Dump's
+    -- sections, so a mutant that makes the Dump fail whole crashes them -- and a
+    -- suite that dies before this block cannot judge the guard it exists for.
+    reset()
+    override("GetTime", function() return clock end)
+    override("InCombatLockdown", function() return false end)
+    local function tocStub()
+        return function(addon, field)
+            if addon == "Facteur" and field == "Version" then return _G.__tocVersion end
+        end
+    end
+    override("C_AddOns", { GetAddOnMetadata = tocStub() })
+    _G.FacteurDB = {}
+    do
+        local ns = loadFresh(files)
+        _G.__tocVersion = ns.version
+        local realPrint = ns.Print
+        local said = {}
+        local function capture() ns.Print = function(t) said[#said + 1] = tostring(t) end end
+        local V = ns.version
+        local SHAPE = "Facteur " .. V .. " | "
+
+        -- (2) ONE choke point, and it reads the version, it does not bake it in.
+        check("[8] ONE formatter owns the Diagnostics shape (ns.DebugLine)",
+            type(ns.DebugLine) == "function")
+        said = {}; capture()
+        local full = ns.DebugLine("post probe: x")
+        check("[8] the helper returns `Facteur <version> | <text>`",
+            full == SHAPE .. "post probe: x", full)
+        check("[8] ...and hands ns.Print the version (ns.Print's brand is the word)",
+            said[1] == V .. " | post probe: x", said[1])
+        local savedVersion = ns.version
+        ns.version = "9.9.9-sentinel"
+        said = {}; capture()
+        full = ns.DebugLine("x")
+        check("[8] the prefix follows ns.version, no hard-coded string",
+            full == "Facteur 9.9.9-sentinel | x" and said[1] == "9.9.9-sentinel | x", full)
+        -- (c) a missing version reads `?` and never throws.
+        ns.version = nil
+        said = {}; capture()
+        local okv, linev = pcall(ns.DebugLine, "x")
+        check("[8] a missing ns.version reads `Facteur ? |` and does not throw",
+            okv and linev == "Facteur ? | x" and said[1] == "? | x", linev)
+        ns.version = ""
+        check("[8] ...an empty one reads `?` too", ns.DebugLine("x") == "Facteur ? | x")
+        ns.version = savedVersion
+
+        -- (3) the Dump's loaded line: the RUNNING version, the toc, the client.
+        local dump = ns.Debug.Build()
+        local LOADED = "\nloaded     : " .. V .. "  toc=" .. V .. "  build=1.60.1"
+        check("[8] the Dump has a `loaded` line under the header (version, toc, build)",
+            has(dump, LOADED), dump:match("\nloaded[^\n]*"))
+        check("[8] ...and it is the SECOND line, right under the header",
+            dump:find("\n", 1, true) and dump:sub(1, dump:find("\n", 1, true))
+                and dump:match("^[^\n]*\n(loaded[^\n]*)") ~= nil,
+            dump:sub(1, 120))
+        check("[8] the loaded line is idempotent (two dumps, same bytes)",
+            ns.Debug.Build() == dump)
+        _G.__tocVersion = "9.9.9"
+        local mism = ns.Debug.Build()
+        check("[8] the loaded line shows the RUNNING version and the toc separately",
+            has(mism, "\nloaded     : " .. V .. "  toc=9.9.9  build=1.60.1"),
+            mism:match("\nloaded[^\n]*"))
+        check("[8] ...while the header still names the toc mismatch",
+            has(mism, "=== Facteur 9.9.9 (core " .. V .. ") debug ==="))
+        _G.__tocVersion = V
+        -- (ME) the toc read throws: still a loaded line, toc=? and no error.
+        override("C_AddOns", { GetAddOnMetadata = function() error("the toc read threw") end })
+        local okT, thrown = pcall(ns.Debug.Build)
+        check("[8] a throwing toc read still prints loaded ... toc=? ... and never throws",
+            okT and has(thrown, "\nloaded     : " .. V .. "  toc=?  build=1.60.1"),
+            okT and thrown:match("\nloaded[^\n]*") or thrown)
+        override("C_AddOns", { GetAddOnMetadata = tocStub() })
+
+        -- (a) the three probes: their chat line carries the version.
+        local function probeOk(name, line)
+            return type(line) == "string" and line:sub(1, #SHAPE) == SHAPE
+                and has(line, name .. " probe:")
+        end
+        said = {}; capture()
+        local scanLine = ns.Market.Probe()
+        check("[8] the Scan probe line starts with `Facteur <version> |`",
+            probeOk("scan", scanLine), scanLine)
+        check("[8] ...and its chat copy is that line without ns.Print's brand",
+            said[1] ~= nil and ("Facteur " .. said[1]) == scanLine, said[1])
+        said = {}; capture()
+        local postsLine = ns.Market.PostsProbe()
+        check("[8] the Posts probe line starts with `Facteur <version> |`",
+            probeOk("posts", postsLine), postsLine)
+        check("[8] ...and its chat copy matches", ("Facteur " .. tostring(said[1])) == postsLine, said[1])
+        said = {}; capture()
+        local postLine = ns.Posting.Probe()
+        check("[8] the Post probe line starts with `Facteur <version> |`",
+            probeOk("post", postLine), postLine)
+        check("[8] ...and its chat copy matches", ("Facteur " .. tostring(said[1])) == postLine, said[1])
+
+        -- (b)+(e) EVERY Diagnostics button: the hand list IS the set on the popup,
+        -- and every line those clicks print wears the prefix. A new button with an
+        -- unprefixed print, or a button missing from this list, fails here.
+        local HAND = { "Dump", "Mail", "Self-test", "Recorder: ", "Scan probe",
+            "Posts probe", "Market tip: ", "Post probe", "Panel market: ", "Copy" }
+        local popped = ns.DebugMenu.Popup()
+        local buttons = {}
+        for _, child in ipairs(rawget(popped, "__children") or {}) do
+            if child.__kind == "Button" and rawget(child, "__qmClose") == nil then
+                buttons[#buttons + 1] = child
+            end
+        end
+        check("[8] the popup's button count equals the hand list",
+            #buttons == #HAND, ("%d buttons, %d listed"):format(#buttons, #HAND))
+        local matched = 0
+        for _, child in ipairs(buttons) do
+            local label = tostring(child.__text or "")
+            for _, want in ipairs(HAND) do
+                if label == want or (#want > 0 and want:sub(-1) == " "
+                    and label:sub(1, #want) == want) then matched = matched + 1 end
+            end
+        end
+        check("[8] every button on the popup is one the hand list names", matched == #HAND,
+            ("%d of %d matched"):format(matched, #HAND))
+        said = {}; capture()
+        local allClicked = true
+        for _, child in ipairs(buttons) do
+            if type(child.__scripts.OnClick) ~= "function" then allClicked = false end
+            local okClick = pcall(child.__scripts.OnClick, child)
+            if not okClick then allClicked = false end
+        end
+        ns.Print = realPrint
+        check("[8] every Diagnostics button clicks without error", allClicked)
+        check("[8] every line they printed starts with `Facteur <version> |`",
+            #said > 0 and (function()
+                for _, line in ipairs(said) do
+                    if ("Facteur " .. tostring(line)):sub(1, #SHAPE) ~= SHAPE then return false end
+                end
+                return true
+            end)(), table.concat(said, " || "))
+
+        -- (f) the ordinary (non-debug) ns.Print prefix is untouched.
+        local printed = {}
+        local savedOut = _G.print
+        _G.print = function(...)
+            local parts = {}
+            for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
+            printed[#printed + 1] = table.concat(parts, " ")
+        end
+        ns.Print("ordinary line")
+        _G.print = savedOut
+        check("[8] ordinary ns.Print keeps its own prefix and gains no version",
+            #printed == 1 and has(printed[1], "Facteur") and not has(printed[1], V),
+            printed[1])
+    end
+
     -- ================================================================== 3
     -- A fake bag of three items: one keepable, one mail, one the client has not cached.
     reset()
@@ -576,7 +732,11 @@ local function run(files)
         local textB = ns.Debug.Build()
         check("[6] no setter: method=inputframe and the boxes are read back",
             has(textB, "prepared=10203 method=inputframe") and has(textB, "boxes=1g 2s 3c"),
-            textB:match("money      : ([^\n]*)") .. " || " .. tostring(textB:match("live: ([^\n]*)")))
+            -- tostring: a Dump that failed whole has no money line, and a detail
+            -- string must never abort the suite before the card's own block runs
+            -- (QM-138's toc-throw mutant died here).
+            tostring(textB:match("money      : ([^\n]*)")) .. " || "
+                .. tostring(textB:match("live: ([^\n]*)")))
         inCombat = true
         local okC, whyC = ns.Mail:FillMoney("Brigid", 5)
         local textC = ns.Debug.Build("mail")
@@ -639,7 +799,10 @@ local function run(files)
         -- FontString child, tagged __qmClose by Core's ns.CloseButton -- matched
         -- by that tag, not by GetText() on the button.
         local xBtn
-        for _, kid in ipairs(rawget(win, "__children")) do
+        -- `win or {}`: a Dump that failed whole never opened the copy window, and
+        -- a suite must report that (the check above) instead of dying on it --
+        -- QM-138's toc-throw mutant reached [8] only after this guard.
+        for _, kid in ipairs(rawget(win or {}, "__children") or {}) do
             if rawget(kid, "__qmClose") then xBtn = kid end
         end
         check("[7] ...positive control: it has its own Close button", xBtn ~= nil)

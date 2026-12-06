@@ -545,6 +545,10 @@ local function run(files)
         local line = ns.Posting.Probe(row({ itemID = 2589, qty = 6 }))
         check("[4] the line names the set and the rule",
             has(line, "post probe: set=2/8/24 (rule=ratio)"), line)
+        -- QM-138: every Diagnostics line starts with the loaded version, so a
+        -- stale build pasted into a report is visible on the first line.
+        check("[4] ...and it wears the loaded version prefix",
+            line:sub(1, #("Facteur " .. ns.version .. " | ")) == "Facteur " .. ns.version .. " | ", line)
         check("[4] ...the two deposits it read",
             has(line, "deposit(1)=100 deposit(3)=1200"), line)
         check("[4] ...the commodity status, the AH and the throttle",

@@ -793,6 +793,9 @@ local function run(files)
         ns.Print = realPrint
         check("[11] the probe answers ONE line", type(line) == "string" and not has(line, "\n"),
             tostring(line))
+        -- QM-138: the line the player pastes starts with the loaded version.
+        check("[11] ...and it wears the loaded version prefix",
+            line:sub(1, #("Facteur " .. ns.version .. " | ")) == "Facteur " .. ns.version .. " | ", line)
         check("[11] the probe reports the live status values and the seconds field",
             has(line, "status=0:") and has(line, "secs=2/2") and has(line, "invoice="),
             tostring(line))

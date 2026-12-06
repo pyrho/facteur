@@ -196,6 +196,9 @@ local function probe()
     mock.click(btn)
     local said = chatSince(since)
     expect(said:find("scan probe:", 1, true) ~= nil).toBe(true)
+    -- QM-138: the line starts with the loaded version (the colour brand sits
+    -- between the word and the number, so match the number+divider).
+    expect(said:find("%d+%.%d+%.%d+ | scan probe:", 1) ~= nil).toBe(true)
     expect(said:find("owner=nil", 1, true) ~= nil).toBe(true)
     expect(said:find("band=1", 1, true) ~= nil).toBe(true)
     expect(#mock.errors()).toBe(0)

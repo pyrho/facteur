@@ -727,6 +727,14 @@ function P.Probe(row)
     local line = ("post probe: set=%s (rule=%s) %s commodity=%s ahOpen=%s ready=%s combat=%s"):format(
         dur.set, dur.rule, deposits, commodityText,
         AHText(AHOpen()), Yes(ready), InCombat() and "yes" or "no")
+    -- QM-138: every Diagnostics line wears the loaded version. ONE helper
+    -- (Logic/Debug.lua) owns the shape; without it the line still prints as
+    -- before, so this module never depends on a sibling being loaded.
+    local dl = ns.DebugLine
+    if type(dl) == "function" then
+        local okp, full = pcall(dl, line)
+        if okp and type(full) == "string" then return full end
+    end
     if type(ns.Print) == "function" then pcall(ns.Print, line) end
     return line
 end

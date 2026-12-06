@@ -2134,6 +2134,14 @@ function M.PostsProbe()
                 sold, expired, type(rawget(_G, "GetInboxInvoiceInfo")) == "function" and "yes" or "no")
         end
     end
+    -- QM-138: every Diagnostics line wears the loaded version. ONE helper
+    -- (Logic/Debug.lua) owns the shape; without it the line still prints as
+    -- before, so this module never depends on a sibling being loaded.
+    local dl = ns.DebugLine
+    if type(dl) == "function" then
+        local okp, full = pcall(dl, line)
+        if okp and type(full) == "string" then return full end
+    end
     if type(ns.Print) == "function" then pcall(ns.Print, line) end
     return line
 end
@@ -2233,6 +2241,14 @@ function M.Probe()
     local stored = type(sc) == "table" and tonumber(sc.auctions)
     line = line .. ("  stored=%s"):format(
         stored and tostring(math.floor(stored)) or "none")
+    -- QM-138: every Diagnostics line wears the loaded version. ONE helper
+    -- (Logic/Debug.lua) owns the shape; without it the line still prints as
+    -- before, so this module never depends on a sibling being loaded.
+    local dl = ns.DebugLine
+    if type(dl) == "function" then
+        local okp, full = pcall(dl, line)
+        if okp and type(full) == "string" then return full end
+    end
     if type(ns.Print) == "function" then pcall(ns.Print, line) end
     return line
 end

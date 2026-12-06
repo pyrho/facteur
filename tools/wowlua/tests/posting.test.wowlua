@@ -176,6 +176,9 @@ local function postProbe()
     -- ONE chat line: the probe's own. The status strip is not a second line.
     expect(countLines(said)).toBe(1)
     expect(said:find("post probe: set=", 1, true)).toBeTruthy()
+    -- QM-138: the first thing the player reads is the loaded version (the colour
+    -- brand sits between the word and the number, so match the number+divider).
+    expect(said:find("%d+%.%d+%.%d+ | post probe: set=", 1) ~= nil).toBe(true)
     expect(said:find("ready=", 1, true)).toBeTruthy()
     expect(said:find("commodity=", 1, true)).toBeTruthy()
     -- ...and the same line is in the popup's read-only box, so it can be selected.

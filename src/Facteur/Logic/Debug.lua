@@ -93,6 +93,22 @@ local function Quiet(fn, ...)
     return pcall(fn, ...)
 end
 
+--- QM-138: THE shape every Diagnostics line wears -- "Facteur <version> | <text>".
+--- ns.Print already brands every chat line with the styled word "Facteur", so the
+--- text handed to it starts at the version (the player reads the shape above, not
+--- "Facteur Facteur ..."); the RETURNED line carries the whole shape, which is
+--- what the popup box shows and what the suites read. The version is the same
+--- ns.version the dump header prints; a missing one reads "?" and never throws.
+function ns.DebugLine(text)
+    text = type(text) == "string" and text or tostring(text)
+    local v = ns.version
+    if type(v) ~= "string" or v == "" then v = "?" end
+    local body = v .. " | " .. text
+    local say = ns.Print
+    if type(say) == "function" then pcall(say, body) end
+    return "Facteur " .. body
+end
+
 --- Count the keys of a table (0 for anything else).
 local function Count(t)
     local n = 0
@@ -1353,6 +1369,15 @@ local function Collect(arg)
     end
 
     local out = { header = ("=== Facteur %s debug ==="):format(T(version)), sections = {} }
+    -- QM-138: the Lua that is RUNNING next to the toc the client READ -- the two
+    -- differ after a hot file swap without /reload, which is how a stale build
+    -- looked like a fresh bug. `build` is the client build, so a paste says which
+    -- client it came from. Try() is counter-free, so the dump stays idempotent.
+    local build = Try("GetBuildInfo")
+    out.loaded = Label("loaded") .. ("%s  toc=%s  build=%s"):format(
+        T(ns.version),
+        (type(fromToc) == "string" and fromToc ~= "") and fromToc or "?",
+        T(build))
     for _, def in ipairs(SECTIONS) do
         local ok, lines, chat = pcall(def[2], ctx)
         if not ok or type(lines) ~= "table" then
@@ -1369,6 +1394,7 @@ end
 
 local function Join(dump)
     local lines = { dump.header }
+    if type(dump.loaded) == "string" then lines[#lines + 1] = dump.loaded end
     for _, s in ipairs(dump.sections) do
         for i, line in ipairs(s.lines) do
             lines[#lines + 1] = (i == 1 and Label(s.name) or CONT) .. tostring(line)

@@ -1032,6 +1032,10 @@ local function run(files)
             local line = said[1] or ""
             check("[13] Scan probe prints its line through ns.Print first",
                 okp and #said >= 1 and has(line, "scan probe:"), err or ("%d line(s): %s"):format(#said, line))
+            -- QM-138: the printed text starts at the version; ns.Print's own
+            -- brand supplies the word `Facteur` in chat.
+            check("[13] ...and the version prefix is on it",
+                ("Facteur " .. line):sub(1, #("Facteur " .. ns.version .. " | ")) == "Facteur " .. ns.version .. " | ", line)
             check("[13] ... and it says owner=nil when the client has no owner name",
                 has(line, "owner=nil"), line)
             check("[13] ... and the band and hasAllInfo", has(line, "band=2") and has(line, "hasAllInfo=true"), line)

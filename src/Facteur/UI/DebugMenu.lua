@@ -80,12 +80,20 @@ local function Lines(text)
 end
 
 --- The popup's status line, plus one chat line: the status strip can be cut
---- short by a long message, the chat line never is.
+--- short by a long message, the chat line never is. QM-138: the chat line goes
+--- through the ONE Diagnostics formatter (Logic/Debug.lua), so every button's
+--- confirmation -- toggles included -- wears the loaded version.
 local function Report(msg)
     msg = tostring(msg or "")
     if state.status then state.status:SetText(msg) end
-    local say = ns.Print
-    if type(say) == "function" then pcall(say, "diagnostics: " .. msg) end
+    local line = "diagnostics: " .. msg
+    local dl = ns.DebugLine
+    if type(dl) == "function" then
+        pcall(dl, line)
+    else
+        local say = ns.Print
+        if type(say) == "function" then pcall(say, line) end
+    end
     return msg
 end
 
