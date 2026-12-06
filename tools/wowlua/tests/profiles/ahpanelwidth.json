@@ -1,0 +1,23 @@
+{
+  "screen": { "width": 2560, "height": 1440, "uiScale": 0.65 },
+  "character": { "name": "Amelia", "class": "PALADIN", "race": "Human", "level": 60 },
+  "items": {
+    "2770": { "name": "Iron Ore", "classID": 7, "subclassID": 7, "quality": 1, "itemLevel": 1, "sellPrice": 1 },
+    "4461": { "name": "Raptor Hide", "classID": 7, "subclassID": 6, "quality": 1, "itemLevel": 1, "sellPrice": 2 },
+    "2592": { "name": "Wool Cloth", "classID": 7, "subclassID": 5, "quality": 1, "itemLevel": 1, "sellPrice": 1 },
+    "12731": { "name": "Pristine Hide", "classID": 7, "subclassID": 6, "quality": 1, "itemLevel": 1, "sellPrice": 4 },
+    "4338": { "name": "Mageweave Cloth", "classID": 7, "subclassID": 5, "quality": 1, "itemLevel": 1, "sellPrice": 3 }
+  },
+  "bags": {
+    "0": { "slots": 16, "items": {
+      "1": { "id": 2770, "count": 20 },
+      "2": { "id": 4461, "count": 10 },
+      "3": { "id": 2592, "count": 20 },
+      "4": { "id": 12731, "count": 8 },
+      "5": { "id": 4338, "count": 20 }
+    } }
+  },
+  "savedVariables": {
+    "FacteurDB": { "flags": { "recorder": true, "panelmarket": true } }
+  }
+}

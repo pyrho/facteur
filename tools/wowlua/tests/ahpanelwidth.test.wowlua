@@ -1,0 +1,122 @@
+-- QM-139, in the emulated WoW Forever client: the AH panel's width follows its
+-- text. The player's screenshot (0.29.12) showed the third market line cut
+-- mid-sentence at the fixed 300 -- "min 3s 0c - median 4s 14c - 5th unit 3s 0c..."
+-- -- with five trade goods in the bag. This file plants those five rows with
+-- recorder scans that make LONG market lines and asks the drawn panel for the
+-- whole sentence, at the emulator's lowest uiScale (0.65; the game's slider
+-- starts there, so 0.65 stands in for the player's 0.64).
+--
+-- The scans are written in the recorder's OWN record shape (`agg` =
+-- ";id:min:n:units:median:d5;") under the house key Prices.HouseKey() resolves,
+-- computed here with the same rule so it cannot disagree with the addon.
+--
+-- One client per file: the panel is opened by the first test and stays open.
+import test, expect, config from "wowlua:test"
+import * as mock from "wowlua:mock"
+
+config({ profile = "ahpanelwidth" })
+
+local function panel()
+    return _G.FacteurAuctionPanel
+end
+
+local function content()
+    return _G.FacteurAuctionContent
+end
+
+local function rows()
+    local list = {}
+    local c = content()
+    if not c then return list end
+    for _, k in ipairs({ c:GetChildren() }) do
+        if k.IsShown and k:IsShown() and k.icon then list[#list + 1] = k end
+    end
+    table.sort(list, function(a, b) return a:GetTop() > b:GetTop() end)
+    return list
+end
+
+-- The house key the addon files under, by the addon's own rule
+-- (Data/Prices.lua: "gm<mode>-<faction>", else the recorder's "unknown").
+local function houseKey()
+    local mode = C_GameRules and C_GameRules.GetCurrentGameModeRecordID
+        and C_GameRules.GetCurrentGameModeRecordID()
+    local faction = UnitFactionGroup and UnitFactionGroup("player")
+    if type(mode) == "number" and mode > 0 and type(faction) == "string" and faction ~= "" then
+        return "gm" .. mode .. "-" .. faction
+    end
+    return "unknown"
+end
+
+-- The five rows of the player's screenshot, each with one scan whose numbers
+-- make a long market line (~80 characters): ;id:min:n:units:median:d5;
+local SCANS = {
+    { 2770, 1234567, 6, 40, 1300000, 1250000 },   -- Iron Ore
+    { 4461, 987654, 9, 25, 999999, 990000 },      -- Raptor Hide
+    { 2592, 4321, 4, 60, 4500, 4400 },            -- Wool Cloth
+    { 12731, 2345678, 12, 8, 2400000, 2350000 },  -- Pristine Hide
+    { 4338, 5555, 3, 40, 6000, 5900 },            -- Mageweave Cloth
+}
+
+local function seedMarket()
+    local db = _G.FacteurDB
+    if type(db) ~= "table" then return end
+    local agg = {}
+    for i, s in ipairs(SCANS) do
+        agg[i] = ("%d:%d:%d:%d:%d:%d"):format(s[1], s[2], s[3], s[4], s[5], s[6])
+    end
+    local now = time()
+    db.market = { v = 1, houses = { [houseKey()] = { scans = {
+        { t = now - 600, auctions = 1200, items = #SCANS, watch = 0, ms = 1,
+          wf = 1, secret = 0, skipped = 0, pass = 1,
+          agg = ";" .. table.concat(agg, ";") .. ";", lad = "" },
+    } } }, watch = {} }
+    db.flags = db.flags or {}
+    db.flags.recorder = true
+    db.flags.panelmarket = true
+end
+
+@test("the five market rows open and every third line is drawn WHOLE")
+local function wholeLines()
+    seedMarket()
+    mock.fireEvent("AUCTION_HOUSE_SHOW")
+    expect(panel()).toBeShown()
+    local list = rows()
+    expect(#list).toBe(5)
+    -- Every row carries the whole sentence: no three-dot ellipsis, and the text
+    -- is longer than the old fixed panel could ever have shown.
+    local longest = 0
+    for _, r in ipairs(list) do
+        local text = r.market and r.market:GetText() or ""
+        expect(text ~= "").toBe(true)
+        expect(text:sub(-3) ~= "...").toBe(true)
+        expect(text:find("min ", 1, true) == 1).toBe(true)
+        if #text > longest then longest = #text end
+    end
+    expect(longest > 70).toBe(true)
+    -- The panel grew past the old 300 slab, and stays under the 560 cap.
+    local w = panel():GetWidth()
+    expect(w > 300).toBe(true)
+    expect(w <= 560 + 0.01).toBe(true)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("the five rows are the player's own items, in bag order")
+local function names()
+    local seen = {}
+    for _, r in ipairs(rows()) do
+        local name = r.label and r.label:GetText() or ""
+        for _, want in ipairs({ "Iron Ore", "Raptor Hide", "Wool Cloth", "Pristine Hide", "Mageweave Cloth" }) do
+            if name:find(want, 1, true) then seen[want] = true end
+        end
+    end
+    for _, want in ipairs({ "Iron Ore", "Raptor Hide", "Wool Cloth", "Pristine Hide", "Mageweave Cloth" }) do
+        expect(seen[want] == true).toBe(true)
+    end
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("the wide panel is drawn right (golden)")
+local function golden()
+    expect(panel()).toMatchScreenshot("ahpanel wide market lines")
+    expect(#mock.errors()).toBe(0)
+end

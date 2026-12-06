@@ -509,8 +509,11 @@ local function rectIn(w)
     if w == nil then return nil end
     if GM[w] ~= nil then return GM[w] or nil end
     if w == _G.FacteurAuctionPanel then
-        local ph = select(2, sizeAs(w)) or 240
-        GM[w] = { left = 0, top = 0, right = 300, bottom = -ph, w = 300, h = ph }
+        -- QM-139: the panel's width is LIVE now (it follows its text), so the
+        -- panel-local origin is read off the frame's own size, never a 300.
+        local pw, ph = sizeAs(w)
+        pw, ph = pw or 300, ph or 240
+        GM[w] = { left = 0, top = 0, right = pw, bottom = -ph, w = pw, h = ph }
         return GM[w]
     end
     local pts = rawget(w, "__pts") or rawget(w, "__points") or {}
@@ -1554,7 +1557,10 @@ local function run(files)
             rowD and ("row %.3f vs base %.3f + hint %d + gap %d"):format(
                 select(2, sizeAs(rowD)) or -1, baseH, hintE, gapE))
 
-        -- (f) the line is clipped to the row width, never wrapped ------------
+        -- (f) a long third line WIDENS the panel; it never overdraws ----------
+        -- QM-139: this block used to assert "longer than its box and is clipped
+        -- to the row" -- the defect itself, frozen as a rule. The width now
+        -- follows the text, so the line FITS its own box and the panel grew.
         local nsL = openAH(files, { bags = { [0] = { 2770 } } })
         plant(nsL, { { t = NOW - 600, items = { [2770] = at(2770, 987654321, 4321, 123, 900000000, 800000000) } } })
         nsL.AuctionPanel.Draw()
@@ -1562,11 +1568,12 @@ local function run(files)
         local rowL = rowFor(2770)
         local rrL, mrL = rectIn(rowL), rectIn(rowL.market)
         local ink = rowL.market:GetStringWidth()
-        check("[10] (f) a long third line is longer than its box and is clipped to the row",
-            rrL and mrL and mrL.right <= rrL.right + 0.01 and mrL.left >= rrL.left + 33 - 0.01
-                and ink > mrL.w + 0.01,
-            ("ink %.1f box %.1f right %.1f row.right %.1f"):format(
-                ink, mrL and mrL.w or -1, mrL and mrL.right or -1, rrL and rrL.right or -1))
+        local infoL = nsL.AuctionPanel.Info()
+        check("[10] (f) a long third line widens the panel until it fits its box",
+            rrL and mrL and mrL.right <= rrL.right + 0.01 and ink <= mrL.w + 0.01
+                and infoL.w > 300 and math.abs(infoL.w - infoL.need) < 0.01,
+            ("ink %.1f box %.1f w %.1f need %.1f"):format(ink, mrL and mrL.w or -1,
+                infoL.w or -1, infoL.need or -1))
         check("[10] (f) ...and it stays a SINGLE line (the box is the line box, not two)",
             math.abs((select(2, sizeAs(rowL.market)) or -1) - 7) < 0.01,
             select(2, sizeAs(rowL.market)))
@@ -1753,6 +1760,269 @@ local function run(files)
         check("[10] (m) a scan that lands while the panel is open redraws it once, with the strip",
             #shownBars(rowFor(2770)) == 3 and (marketTextOf(rowFor(2770)) or "") ~= "",
             #shownBars(rowFor(2770)))
+    end
+
+    -- ============ 11 QM-139: the panel's width follows its text (variable, capped)
+    -- The player's report: the third market line was cut mid-sentence at the
+    -- fixed 300. Every check here reads the panel's OWN numbers (Info.w/need/cap)
+    -- and the RESOLVED rects the rows were drawn in, at the width it settled on.
+    do
+        local NOW = 11800            -- openAH's planted clock (plantPrices)
+        local MIN, WIDE, ELL = 300, 560, "..."
+
+        --- Plant `series` as the recorder's own scans for the live house.
+        local function plant(ns, series, opts)
+            opts = opts or {}
+            local key = ns.Prices.HouseKey() or "unknown"
+            if type(ns.db.flags) ~= "table" then ns.db.flags = {} end
+            ns.db.flags.recorder = true
+            if opts.panelmarket ~= nil then ns.db.flags.panelmarket = opts.panelmarket end
+            local scans = {}
+            for i = 1, #series do
+                local sc = series[i]
+                local agg = {}
+                for id, v in pairs(sc.items) do
+                    agg[#agg + 1] = { id = tonumber(id), min = v.min, n = v.n,
+                        units = v.units, median = v.median, d5 = v.d5 }
+                end
+                table.sort(agg, function(a, b) return a.id < b.id end)
+                scans[#scans + 1] = { t = sc.t, auctions = sc.auctions or 1000,
+                    items = #agg, watch = 0, ms = 1, wf = 1, secret = 0, skipped = 0,
+                    pass = 1, agg = ns.Market.AggPack(agg), lad = "" }
+            end
+            ns.db.market = { v = 1, houses = { [key] = { scans = scans } }, watch = {} }
+            return key
+        end
+        local function at(id, min, units, lots, median, d5)
+            return { min = min, n = lots, units = units, median = median or min, d5 = d5 or min }
+        end
+        local function info(ns) return ns.AuctionPanel.Info() end
+        local function marketOf(row)
+            return row and row.market and row.market:GetText() or ""
+        end
+        local function clearPts(rows)
+            for _, r in ipairs(rows) do
+                for _, c in ipairs({ r.icon, r.iconBorder, r.chip, r.chip.label,
+                    r.label, r.value, r.hint, r.market, r.strip }) do
+                    rawset(c, "__points", nil)
+                end
+                for _, b in ipairs(r.bars or {}) do rawset(b, "__points", nil) end
+            end
+        end
+        --- The inks of the three text lines against the boxes they were drawn in.
+        local function overflow(rows)
+            local bad = {}
+            for i, r in ipairs(rows) do
+                local tests = { { "label", r.label }, { "hint", r.hint }, { "market", r.market } }
+                for _, t in ipairs(tests) do
+                    local fs = t[2]
+                    if fs and (fs:IsShown() or t[1] == "label") then
+                        local box = rectIn(fs)
+                        local ink = fs:GetStringWidth()
+                        if box and ink > box.w + 0.02 then
+                            bad[#bad + 1] = ("row %d %s ink %.1f > box %.1f"):format(i, t[1], ink, box.w)
+                        end
+                    end
+                end
+            end
+            return bad
+        end
+        local HUGE = at(2770, 987654321, 4321, 123, 900000000, 800000000)
+        local MEDIUM = at(2770, 14700, 33, 5, 15200, 14900)
+
+        -- (a) short text -> PANEL_MIN -------------------------------------
+        local nsA = openAH(files, { bags = { [0] = { 8888 } } })
+        nsA.AuctionPanel.Draw()
+        check("[11] (a) short text stays at PANEL_MIN",
+            math.abs(info(nsA).w - MIN) < 0.01 and info(nsA).need <= MIN + 0.01,
+            ("w %.2f need %.2f"):format(info(nsA).w, info(nsA).need))
+
+        -- (b) a longer market line widens to EXACTLY its need, no overdraw ---
+        local nsB = openAH(files, { bags = { [0] = { 2770 } } })
+        plant(nsB, { { t = NOW - 600, items = { [2770] = MEDIUM } } })
+        nsB.AuctionPanel.Draw()
+        local ib = info(nsB)
+        check("[11] (b) a longer market line widens the panel to exactly its need",
+            ib.w > MIN and ib.w < ib.cap and math.abs(ib.w - ib.need) < 0.01,
+            ("w %.2f need %.2f cap %.2f"):format(ib.w, ib.need, ib.cap))
+        clearPts(ahRows())
+        geoReset()
+        local spill = overflow(ahRows())
+        check("[11] (b) ...and no line's measured width exceeds the box it was drawn in",
+            #spill == 0, table.concat(spill, "; "))
+
+        -- (c) past the cap: width == PANEL_MAX, "..." on screen, full on hover --
+        -- At uiScale 0.5 the same sentence is ~2x the UI units, so it exceeds
+        -- the 560 cap -- the cap is in UI units, not characters.
+        local nsC = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } } })
+        plant(nsC, { { t = NOW - 600, items = { [2770] = HUGE } } })
+        nsC.AuctionPanel.Draw()
+        local ic = info(nsC)
+        local rowC = rowFor(2770)
+        local shown = marketOf(rowC)
+        check("[11] (c) text past the cap holds the width at PANEL_MAX",
+            math.abs(ic.w - WIDE) < 0.01 and ic.w == ic.cap, ("w %.2f cap %.2f"):format(ic.w, ic.cap))
+        check("[11] (c) ...the drawn line ends in three dots", shown:sub(-3) == ELL and #shown > 20, shown)
+        local full = nsC.AuctionPanel.MarketLine(
+            { n = 1, last = HUGE, first = HUGE, lastT = NOW }, NOW)
+        local tip = {}
+        local savedAdd = rawget(_G.GameTooltip, "AddLine")
+        _G.GameTooltip.AddLine = function(_, text) tip[#tip + 1] = tostring(text) end
+        local enter = scriptOf(rowC, "OnEnter")
+        local okE = enter and pcall(enter, rowC)
+        if savedAdd then rawset(_G.GameTooltip, "AddLine", savedAdd)
+        else rawset(_G.GameTooltip, "AddLine", nil) end
+        local carried = false
+        for _, line in ipairs(tip) do if line == full then carried = true end end
+        check("[11] (c) ...and the row's hover carries the FULL sentence",
+            okE and carried and #full > #shown, ("%d tip lines; full %s"):format(#tip, full:sub(1, 40)))
+
+        -- (d) the cap is 560 on a wide screen, 30% on a narrow one -----------
+        local nsD = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } }, noShow = true })
+        rect(_G.UIParent, 0, 0, 2560, 1440)
+        plant(nsD, { { t = NOW - 600, items = { [2770] = HUGE } } })
+        fireEvent("AUCTION_HOUSE_SHOW")
+        check("[11] (d) a 2560 screen caps at 560",
+            math.abs(info(nsD).cap - WIDE) < 0.01 and math.abs(info(nsD).w - WIDE) < 0.01,
+            ("cap %.1f w %.1f"):format(info(nsD).cap, info(nsD).w))
+
+        local nsN = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } },
+            ah = { l = 100, b = 200, w = 600, h = 500 }, noShow = true })
+        rect(_G.UIParent, 0, 0, 1280, 720)
+        plant(nsN, { { t = NOW - 600, items = { [2770] = HUGE } } })
+        fireEvent("AUCTION_HOUSE_SHOW")
+        check("[11] (d) a 1280 screen caps at 30% = 384",
+            math.abs(info(nsN).cap - 384) < 0.01 and math.abs(info(nsN).w - 384) < 0.01
+                and info(nsN).side == "RIGHT",
+            ("cap %.1f w %.1f side %s"):format(info(nsN).cap, info(nsN).w, tostring(info(nsN).side)))
+
+        -- (e) placement uses the REAL width --------------------------------
+        rect(_G.UIParent, 0, 0, 1920, 1080)
+        local nsR = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } } })
+        plant(nsR, { { t = NOW - 600, items = { [2770] = HUGE } } })
+        nsR.AuctionPanel.Draw()
+        check("[11] (e) the wanted width fits RIGHT -> RIGHT at the full width",
+            info(nsR).side == "RIGHT" and math.abs(info(nsR).w - WIDE) < 0.01,
+            ("side %s w %.1f"):format(tostring(info(nsR).side), info(nsR).w))
+
+        local nsL = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } }, ah = { l = 1000, b = 200, w = 700, h = 600 } })
+        plant(nsL, { { t = NOW - 600, items = { [2770] = HUGE } } })
+        nsL.AuctionPanel.Draw()
+        check("[11] (e) only LEFT fits -> LEFT at the full width",
+            info(nsL).side == "LEFT" and math.abs(info(nsL).w - WIDE) < 0.01,
+            ("side %s w %.1f"):format(tostring(info(nsL).side), info(nsL).w))
+
+        local nsS = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } }, ah = { l = 400, b = 200, w = 1200, h = 600 } })
+        plant(nsS, { { t = NOW - 600, items = { [2770] = HUGE } } })
+        nsS.AuctionPanel.Draw()
+        -- left room = 400 - 8 - 2 = 390; right room = 1918 - (400+1200+8) = 310.
+        check("[11] (e) neither side takes it: shrink to the free space on the roomier side",
+            info(nsS).side == "LEFT" and math.abs(info(nsS).w - 390) < 0.01 and info(nsS).w >= MIN,
+            ("side %s w %.1f"):format(tostring(info(nsS).side), info(nsS).w))
+
+        local nsU = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } }, ah = { l = 100, b = 200, w = 1700, h = 600 } })
+        plant(nsU, { { t = NOW - 600, items = { [2770] = HUGE } } })
+        nsU.AuctionPanel.Draw()
+        check("[11] (e) no side fits even PANEL_MIN -> BOTTOM at the wanted width",
+            info(nsU).side == "BOTTOM" and math.abs(info(nsU).w - WIDE) < 0.01,
+            ("side %s w %.1f"):format(tostring(info(nsU).side), info(nsU).w))
+
+        -- (f) a dragged panel keeps its corner and grows inward -------------
+        local nsF = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } } })
+        local pF = panel()
+        rawset(pF, "StopMovingOrSizing", function() end)   -- the strict stub has none
+        rect(pF, 1500, 300, 300, 240)                     -- where the player dropped it
+        local dragS, stopS = scriptOf(pF, "OnDragStart"), scriptOf(pF, "OnDragStop")
+        if dragS then pcall(dragS, pF) end
+        if stopS then pcall(stopS, pF) end
+        plant(nsF, { { t = NOW - 600, items = { [2770] = HUGE } } })
+        nsF.AuctionPanel.Draw()
+        local prF = panelRect()
+        check("[11] (f) a dragged panel keeps its near corner and grows away from that edge",
+            info(nsF).moved == true and has(anchor(), "BOTTOMRIGHT")
+                and #(rawget(pF, "__pts") or {}) == 1,
+            anchor())
+        check("[11] (f) ...and it stays on the screen",
+            prF and prF.left >= -0.01 and prF.right <= 1920.01
+                and prF.bottom >= -0.01 and prF.top <= 1080.01,
+            prF and ("%.1f..%.1f"):format(prF.left, prF.right))
+
+        -- (g) a uiScale change recomputes from the new ink ------------------
+        local nsG = openAH(files, { scale = 1.0, bags = { [0] = { 2770 } } })
+        plant(nsG, { { t = NOW - 600, items = { [2770] = MEDIUM } } })
+        nsG.AuctionPanel.Draw()
+        local w1 = info(nsG).w
+        override("C_CVar", { GetCVar = function(k)
+            if k == "uiScale" then return "0.64" end
+            return nil
+        end })
+        clearPts(ahRows())
+        fireEvent("UI_SCALE_CHANGED")
+        local w2 = info(nsG).w
+        check("[11] (g) a uiScale change recomputes the width from the new ink",
+            w2 > w1 + 1 and math.abs(w2 - info(nsG).need) < 0.01 and w2 <= info(nsG).cap + 0.01,
+            ("w1 %.1f w2 %.1f need %.1f cap %.1f"):format(w1, w2, info(nsG).need, info(nsG).cap))
+
+        -- (h) the width is the WHOLE list's need, never the viewport's ------
+        local many = { [0] = { 2589, 7001, 2770, 1234 }, [1] = { 2589, 8888, 4444, 3322 } }
+        for i = 1, 10 do many[0][#many[0] + 1] = 2600 + i end
+        local nsH = openAH(files, { bags = many })
+        plant(nsH, { { t = NOW - 600, items = { [8888] = HUGE } } })
+        nsH.AuctionPanel.Draw()
+        local wide1 = info(nsH).w
+        local scroll = _G.FacteurAuctionScroll
+        local range = (scroll and scroll.GetVerticalScrollRange and scroll:GetVerticalScrollRange()) or 0
+        if scroll and scroll.SetVerticalScroll then scroll:SetVerticalScroll(range) end
+        nsH.AuctionPanel.Draw()
+        check("[11] (h) a long line on the LAST row still widens the panel",
+            #ahRows() >= 12 and wide1 > MIN + 50,
+            ("%d rows, w %.1f"):format(#ahRows(), wide1))
+        check("[11] (h) ...and scrolling to the bottom never changes the width",
+            math.abs(info(nsH).w - wide1) < 0.01, ("%.2f vs %.2f"):format(info(nsH).w, wide1))
+
+        -- (i) the same data twice -> the same width and text ----------------
+        local nsI = openAH(files, { bags = { [0] = { 2770 } } })
+        plant(nsI, { { t = NOW - 600, items = { [2770] = MEDIUM } } })
+        nsI.AuctionPanel.Draw()
+        local iw1, it1 = info(nsI).w, marketOf(rowFor(2770))
+        nsI.AuctionPanel.Draw()
+        check("[11] (i) the same data draws the same width and the same text",
+            math.abs(info(nsI).w - iw1) < 0.001 and marketOf(rowFor(2770)) == it1,
+            ("%.2f vs %.2f"):format(info(nsI).w, iw1))
+
+        -- (j) row heights unchanged (the QM-120/QM-134 path) ----------------
+        local nsJ = openAH(files, { scale = 0.5, bags = { [0] = { 2770, 8888 } } })
+        plant(nsJ, { { t = NOW - 600, items = { [2770] = HUGE } } })
+        nsJ.AuctionPanel.Draw()
+        local baseJ, _, gapJ, hintJ = nsJ.Main.RowBox()
+        local rJ, sJ = rowFor(2770), rowFor(8888)
+        check("[11] (j) row heights are still content-derived at the wide width",
+            rJ and sJ and math.abs((select(2, sizeAs(rJ)) or -1) - (baseJ + hintJ + gapJ)) < 0.01
+                and math.abs((select(2, sizeAs(sJ)) or -1) - baseJ) < 0.01,
+            rJ and ("market row %.3f vs %.3f"):format(select(2, sizeAs(rJ)) or -1,
+                baseJ + hintJ + gapJ))
+
+        -- (k) the ahpanel debug line carries the width numbers, idempotently -
+        local lineA = nsJ.Debug.Build()
+        local lineB = nsJ.Debug.Build()
+        local mline = lineA:match("ahpanel%s+:[^\n]*") or ""
+        check("[11] (k) the ahpanel line reports w= need= cap= clipped= and is idempotent",
+            lineA == lineB and has(mline, ("w=%d"):format(math.floor(info(nsJ).w + 0.5)))
+                and has(mline, "need=") and has(mline, "cap=") and has(mline, "clipped=1"),
+            mline)
+
+        -- (l) recorder OFF / switch OFF: today's panel and today's width ----
+        local nsK = openAH(files, { bags = { [0] = { 8888 } } })
+        nsK.AuctionPanel.Draw()
+        local nsK2 = openAH(files, { bags = { [0] = { 8888 } } })
+        plant(nsK2, { { t = NOW - 600, items = { [8888] = HUGE } } }, { panelmarket = false })
+        nsK2.AuctionPanel.Draw()
+        check("[11] (l) recorder OFF / switch OFF keeps today's panel at width 300",
+            math.abs(info(nsK).w - MIN) < 0.01 and info(nsK).clipped == 0 and info(nsK).lines == 0
+                and math.abs(info(nsK2).w - MIN) < 0.01 and info(nsK2).lines == 0,
+            ("off %.1f clipped %d lines %d; switch-off %.1f lines %d"):format(
+                info(nsK).w, info(nsK).clipped, info(nsK).lines,
+                info(nsK2).w, info(nsK2).lines))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

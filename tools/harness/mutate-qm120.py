@@ -55,7 +55,7 @@ CHIP_Y = ('    row.chip:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2,'
 
 SUBFS = '    subFS:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, -10)\n'
 
-BLOCKS = '    if shownCount > 0 then blocks = y - ROW_GAP end\n'
+BLOCKS = '    if shownCount > 0 then blocks = blocks - ROW_GAP end   -- the last row needs no gap\n'
 
 G_HEIGHT = "[9] row height == RowBox"
 G_BLOCK = "[9] block fits the row"

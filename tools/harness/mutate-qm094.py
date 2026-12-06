@@ -44,7 +44,9 @@ KEEP = '    return Recategorize(row, itemID, "keep", nil)\n'
 
 PICKUP = '    local ok, err = ns.PCall({ "C_Container.PickupContainerItem" }, bag, slot)\n'
 
-FITS = '        return left >= screen.left + 2 and left + PANEL_W <= screen.right - 2\n'
+# QM-139 moved the side choice out of a local fits() into Decide(wantW): the RIGHT side is taken when its room
+# covers the wanted width. The mutant makes that test always true (every side "fits" -> never flips LEFT).
+FITS = '    if right >= wantW then return { side = "RIGHT", width = wantW, spot = "ah", ah = ah } end\n'
 
 G_LOGIN = "[1] nothing is built at login (no FacteurAuctionPanel before the event)"
 G_ROWS = "[2] rows are exactly the verdict-auction rows, in bag order"
@@ -72,7 +74,7 @@ MUTANTS = [
     ], [(SUITE, G_DRAG)]),
     ("ME-places-over-the-AH-frame", [
         (AUCTION, FITS,
-         '        return true   -- MUTANT ME: every side "fits"\n'),
+         '    if true then return { side = "RIGHT", width = wantW, spot = "ah", ah = ah } end   -- MUTANT ME: every side "fits"\n'),
     ], [(SUITE, G_SIDE)]),
 ]
 
