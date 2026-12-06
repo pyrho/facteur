@@ -87,8 +87,8 @@ MUTANTS = [
         (ORD, "function UI.CopyClose()\n    if S.copy then S.copy:Hide() end\n", "function UI.CopyClose()\n"),
     ], "CLOSE hides it"),
     ("M9 + ORDER leaves the copy popup over it", [
-        (ORD, "        if S.copy and S.copy:IsShown() then UI.CopyClose() end   -- both sit at the page's top right\n        S.add:Show()\n",
-         "        S.add:Show()\n"),
+        (ORD, "        if S.copy and S.copy:IsShown() then UI.CopyClose() end   -- both sit at the page's top right\n        pop:Show()\n",
+         "        pop:Show()\n"),
     ], "opening + ORDER closes it"),
     ("M10 no open order: Export still answers true", [
         (AUC, '    if text == "" then return false, "no open orders" end\n    return true, text\n', "    return true, text\n"),

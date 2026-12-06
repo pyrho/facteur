@@ -48,8 +48,10 @@ L = "Logic/Orders.lua"
 SUITE = "orders"
 
 # MA: the list must sit ABOVE its popup.
-LEVEL = '    list:SetFrameLevel(popLevel + 20)\n'
-LEVEL_LOW = '    list:SetFrameLevel(popLevel)\n'
+# QM-123 added a second `list:SetFrameLevel(popLevel + 20)` (the search list), so the needle carries the TOON
+# list's own next line to stay unique.
+LEVEL = '    list:SetFrameLevel(popLevel + 20)\n    -- directly under the TOON button'
+LEVEL_LOW = '    list:SetFrameLevel(popLevel)\n    -- directly under the TOON button'
 
 # MB: the pick writes the selection.
 PICK = '        pop.toonValue = entry.name\n'
@@ -64,8 +66,9 @@ DEFAULT = '        if e.me then meName = e.name break end\n'
 DEFAULT_BANK = '        if e.bank then meName = e.name break end\n'
 
 # ME: the popup's OnHide backstop.
-ONHIDE = 'pop:SetScript("OnHide", function() UI.ToonListClose() end)'
-ONHIDE_OFF = 'pop:SetScript("OnHide", function() end)'
+# QM-123 grew the OnHide body (search list + drop poll): the mutant drops only the TOON-list close.
+ONHIDE = 'pop:SetScript("OnHide", function()\n        UI.ToonListClose()\n        -- QM-123'
+ONHIDE_OFF = 'pop:SetScript("OnHide", function()\n        -- QM-123'
 
 # MF: the ESC sink's close target (anchored on the two lines that only the
 # sink has, so the other UI.ToonListClose() call sites cannot match).
