@@ -213,58 +213,111 @@ function P.NextUndercut(token)
     return DEFAULT_UNDERCUT
 end
 
+-- ------------------------------------------------------------------ location
+
+--- An ItemLocation for the row's own stack, or nil. ItemLocation is a client
+--- table with a constructor field, not a plain global function: looked up, pcall'd.
+--- Lives ABOVE the duration answer because that answer now asks the LOCATION
+--- form too (QM-137: a gear row refuses the itemID form and answers this one).
+local function Location(row)
+    if type(row) ~= "table" then return nil end
+    if row.location ~= nil then return row.location end
+    local bag, slot = Num(row.bag), Num(row.slot)
+    local api = rawget(_G, "ItemLocation")
+    if bag == nil or slot == nil or type(api) ~= "table"
+        or type(api.CreateFromBagAndSlot) ~= "function" then
+        return nil
+    end
+    local ok, loc = pcall(api.CreateFromBagAndSlot, bag, slot)
+    return ok and loc or nil
+end
+
 -- --------------------------------------------------------------------- duration
 
+--- ONE deposit question through ONE client function, at both indices: the
+--- commodity form takes an itemID, the item form an ItemLocation. A refusal is
+--- nil, never 0 (0 is a real deposit for a free item).
+local function AskBoth(fn, arg, qty)
+    local ok1, d1 = pcall(fn, arg, 1, qty)
+    local ok3, d3 = pcall(fn, arg, 3, qty)
+    return ok1 and Num(d1) or nil, ok3 and Num(d3) or nil
+end
+
 --- The client's duration answer, asked ONCE a session:
----   { hours = SET_A|SET_B, rule = "ratio"|"fallback", d1 = copper, d3 = copper }
+---   { hours = SET_A|SET_B, rule = "ratio"|"fallback", d1 = copper, d3 = copper,
+---     why = nil|string }
+--- `why` names the input whose absence made a deposit a dash (the probe and the
+--- Dump print it): "no C_AuctionHouse", "no item or location", "no item
+--- location", "no deposit call", "the client refused". It is never a stand-in
+--- for a number.
 --- `probe` is what to ask the client WITH ({ itemID = n, qty = n, location = ? }):
 --- the deposit ratio is a property of the set, not of the item, so the first
 --- row that can answer answers for the session. Nothing is a hard requirement:
 --- no C_AuctionHouse, a nil return, a refusal or a secret all read "fallback".
 local function Resolve(probe)
     if state.resolved then return state.resolved end
-    local out = { hours = SET_A, rule = "fallback", d1 = nil, d3 = nil }
+    local out = { hours = SET_A, rule = "fallback", d1 = nil, d3 = nil, why = nil }
     local ah = rawget(_G, "C_AuctionHouse")
     probe = type(probe) == "table" and probe or {}
-    local asked = false
-    if type(ah) == "table" then
+    local asked, why = false, nil
+    if type(ah) ~= "table" then
+        why = "no C_AuctionHouse"
+    else
         local qty = Num(probe.qty) or 1
         local id = Num(probe.itemID)
-        local fn, arg
-        if id and type(ah.CalculateCommodityDeposit) == "function" then
-            fn, arg = ah.CalculateCommodityDeposit, id
-        elseif probe.location ~= nil and type(ah.CalculateItemDeposit) == "function" then
-            fn, arg = ah.CalculateItemDeposit, probe.location
-        end
-        if fn and arg ~= nil then
+        local loc = probe.location
+        local commodity = (id ~= nil and type(ah.CalculateCommodityDeposit) == "function")
+            and ah.CalculateCommodityDeposit or nil
+        local item = (loc ~= nil and type(ah.CalculateItemDeposit) == "function")
+            and ah.CalculateItemDeposit or nil
+        local d1, d3
+        if commodity then
             asked = true
-            local ok1, d1 = pcall(fn, arg, 1, qty)
-            local ok3, d3 = pcall(fn, arg, 3, qty)
-            d1, d3 = ok1 and Num(d1) or nil, ok3 and Num(d3) or nil
-            if d1 and d3 and d1 > 0 and d3 > 0 then
-                out.d1, out.d3 = d1, d3
-                -- 2/8/24 h make the deposit 12x from index 1 to 3; 12/24/48 make
-                -- it 4x. The minimum deposit can flatten both to the same number,
-                -- which is why anything between reads as the fallback set.
-                local ratio = d3 / d1
-                if ratio > 8 then
-                    out.hours, out.rule = SET_A, "ratio"
-                elseif ratio > 2.5 then
-                    out.hours, out.rule = SET_B, "ratio"
-                end
+            d1, d3 = AskBoth(commodity, id, qty)
+        end
+        -- ASK THE SECOND FORM when the first did not answer: a GEAR row is not a
+        -- commodity, so the itemID form refuses it and the location form is the
+        -- one that knows. Asking only the itemID form is why every real auction
+        -- row read `deposit(1)=-` (QM-137).
+        if item and (d1 == nil or d3 == nil) then
+            asked = true
+            local i1, i3 = AskBoth(item, loc, qty)
+            d1, d3 = d1 or i1, d3 or i3
+        end
+        if d1 and d3 and d1 > 0 and d3 > 0 then
+            out.d1, out.d3 = d1, d3
+            -- 2/8/24 h make the deposit 12x from index 1 to 3; 12/24/48 make
+            -- it 4x. The minimum deposit can flatten both to the same number,
+            -- which is why anything between reads as the fallback set.
+            local ratio = d3 / d1
+            if ratio > 8 then
+                out.hours, out.rule = SET_A, "ratio"
+            elseif ratio > 2.5 then
+                out.hours, out.rule = SET_B, "ratio"
             end
+        elseif not asked then
+            why = (id == nil and loc == nil) and "no item or location" or "no deposit call"
+        elseif item == nil then
+            why = "no item location"
+        else
+            why = "the client refused"
         end
     end
+    out.why = why
     -- NEVER memoise an answer the client was not asked for: a caller with no
     -- item to ask about (a dump, a price before the panel drew a row) must not
     -- freeze `fallback` for the session -- the first real probe still asks.
-    if asked then state.resolved = out end
+    -- QM-137: only a REAL PAIR is memoised. A refusal is not an answer: it can
+    -- mean the wrong form was asked (no bag slot yet) or the window was shut,
+    -- and freezing it for the session is how a dash becomes permanent.
+    if out.d1 and out.d3 then state.resolved = out end
     return out
 end
 
 --- The duration this toon would post at, against the client's set:
 ---   { index = 1..3, hours = 2|8|12|24|48, set = "2/8/24"|"12/24/48",
----     rule = "ratio"|"fallback", d1 = copper|nil, d3 = copper|nil }
+---     rule = "ratio"|"fallback", d1 = copper|nil, d3 = copper|nil,
+---     why = nil|string }
 --- The client is asked once; the SETTING is read every call, so changing the
 --- hours on the settings page changes the index without a second probe.
 function P.Duration(probe)
@@ -284,6 +337,9 @@ function P.Duration(probe)
         rule = answer.rule,
         d1 = answer.d1,
         d3 = answer.d3,
+        -- QM-137: WHY a deposit is a dash rides with the answer, so the probe
+        -- can print the missing input instead of a bare `-`.
+        why = answer.why,
     }
 end
 
@@ -296,21 +352,6 @@ function P.Reset()
 end
 
 -- --------------------------------------------------------------------- deposits
-
---- An ItemLocation for the row's own stack, or nil. ItemLocation is a client
---- table with a constructor field, not a plain global function: looked up, pcall'd.
-local function Location(row)
-    if type(row) ~= "table" then return nil end
-    if row.location ~= nil then return row.location end
-    local bag, slot = Num(row.bag), Num(row.slot)
-    local api = rawget(_G, "ItemLocation")
-    if bag == nil or slot == nil or type(api) ~= "table"
-        or type(api.CreateFromBagAndSlot) ~= "function" then
-        return nil
-    end
-    local ok, loc = pcall(api.CreateFromBagAndSlot, bag, slot)
-    return ok and loc or nil
-end
 
 --- What posting this row would cost in deposit, at `index`, for the row's units:
 --- copper or nil (never 0 for "unknown"). Commodity first -- that is the call
@@ -448,23 +489,50 @@ local function SlotLocked(row)
     return item.isLocked == true
 end
 
---- Is the auction house's window open? AUCTION_HOUSE_SHOW/CLOSED is what the
---- recorder tracks; the frame is the client's own truth.
-local function AHOpen()
-    local frame = rawget(_G, "AuctionFrame")
-    if type(frame) == "table" and type(frame.IsShown) == "function" then
-        local ok, shown = pcall(frame.IsShown, frame)
-        if ok then return shown and true or false end
-    end
+-- ------------------------------------------------------------------- AH window
+
+--- What ONE window frame says: true (shown), false (hidden), or nil when it
+--- cannot answer. A frame without IsShown is "unknown", never "closed", and so
+--- is one that THROWS -- a client refusing to answer is not the player closing
+--- the window. Every call is a pcall for that reason.
+local function FrameShown(frame)
+    if type(frame) ~= "table" or type(frame.IsShown) ~= "function" then return nil end
+    local ok, shown = pcall(frame.IsShown, frame)
+    if not ok then return nil end
+    return shown and true or false
+end
+
+--- What the RECORDER says, through its public reader (never its locals): a scan
+--- cannot run outside the auction house, so a live session IS "the AH is open".
+--- Everything else -- no reader, a throwing one, the idle "none" -- is no answer
+--- at all, which is how "unknown" stays distinct from "closed".
+local function RecorderOpen()
     local market = ns.Market
-    if type(market) == "table" and type(market.Status) == "function" then
-        local ok, st = pcall(market.Status)
-        if ok and type(st) == "table" and type(st.session) == "string"
-            and st.session ~= "none" then
-            return true
-        end
-    end
+    if type(market) ~= "table" or type(market.Status) ~= "function" then return nil end
+    local ok, st = pcall(market.Status)
+    if not ok or type(st) ~= "table" or type(st.session) ~= "string" then return nil end
+    if st.session ~= "none" then return true end
     return nil
+end
+
+--- Is the auction house's window open? TRI-STATE -- true / false / nil ("cannot
+--- tell") -- from the recorder's own sources, in the recorder's order
+--- (Logic/Market.lua's AHOpen, one file along):
+---   1. AuctionHouseFrame -- THIS client's window. A LAZY global (nil until the
+---      AH UI first loads), so it is read here, never at load time.
+---   2. AuctionFrame -- the Classic-era name, a LEGACY fallback only (another
+---      client, or a stub). This read is the one place in src/ that spells it;
+---      `tools/harness/posting.lua` pins that.
+---   3. the recorder's reader (RecorderOpen).
+--- nil is the answer when no source can speak: the probe prints it `unknown` and
+--- the pre-flight refuses in its OWN sentence, because "the client could not
+--- tell" is not the same fact as "the player closed the window".
+local function AHOpen()
+    local real = FrameShown(rawget(_G, "AuctionHouseFrame"))
+    if real ~= nil then return real end
+    local legacy = FrameShown(rawget(_G, "AuctionFrame"))
+    if legacy ~= nil then return legacy end
+    return RecorderOpen()
 end
 
 --- Is a market scan in flight? Market.Status().session is "none" when idle and
@@ -517,8 +585,23 @@ local function Commodity(row)
     return v == commodity
 end
 
+--- WHY `Commodity` answered `unknown`: the input the client never got. Asked
+--- only when the answer IS unknown, so a paste explains itself (`commodity=
+--- unknown (no row)`) instead of a bare word that reads as a bug.
+local function CommodityWhy(row)
+    local ah = rawget(_G, "C_AuctionHouse")
+    if type(ah) ~= "table" then return "no C_AuctionHouse" end
+    if Location(row) == nil then
+        return type(row) == "table" and "no item location" or "no row"
+    end
+    if type(ah.GetItemCommodityStatus) ~= "function" then return "no commodity call" end
+    return "the client refused"
+end
+
 --- Everything the eight gates look at, gathered once. `row` is the drawn row
 --- (it decides the units and the slot); `units` is re-read from the bags.
+--- `ahOpen` is the TRI-STATE answer (true / false / nil), never a coerced boolean:
+--- Preflight has a different sentence for nil.
 function P.Context(row)
     local s = P.Settings()
     local id = Num(row and (row.itemID or row.id))
@@ -554,7 +637,12 @@ function P.Preflight(ctx)
     local why
     if not ctx.enabled then
         why = "posting is off"
-    elseif not ctx.ahOpen then
+    elseif ctx.ahOpen == nil then
+        -- A client that cannot say is NOT a closed window: this sentence exists
+        -- so the player can tell "the frame global never loaded" (a bug worth
+        -- reporting) from "I closed the AH" (his own act). QM-137.
+        why = "cannot tell whether the auction house is open"
+    elseif ctx.ahOpen == false then
         why = "the auction house is not open"
     elseif ctx.combat then
         why = "in combat"
@@ -601,6 +689,14 @@ local function Yes(v, unknownText)
     return v and "yes" or "no"
 end
 
+--- true -> "yes", false -> "no", nil -> "unknown". The AH flag's OWN words:
+--- nil is the client not answering, and a probe that printed `no` for it is
+--- exactly the defect this card exists for.
+local function AHText(v)
+    if v == nil then return "unknown" end
+    return v and "yes" or "no"
+end
+
 --- ONE chat line, nothing posted: the client's own answers to the three
 --- questions a real post needs (spec §6). Returns the line as well, so the
 --- Diagnostics menu (and the suite) read exactly what was said.
@@ -614,15 +710,23 @@ function P.Probe(row)
     local dur = P.Duration(probed)
     local commodity = Commodity(row)
     local ready = Ready()
-    local line = ("post probe: set=%s (rule=%s) deposit(1)=%s deposit(3)=%s"
-        .. " commodity=%s ahOpen=%s ready=%s combat=%s"):format(
-        dur.set, dur.rule,
+    -- The deposit pair, and -- when it is a dash -- WHICH input was missing. The
+    -- probe asks the client whatever its own open flag says: a line that skipped
+    -- its own questions because it thought the window was shut would explain
+    -- nothing, which is how `deposit(1)=-` went unanswered for two Dumps.
+    local deposits = ("deposit(1)=%s deposit(3)=%s"):format(
         -- A dash, never "nil": the probe's answer is pasted into a report, and
         -- /fac debug has the same rule (a dump that says `nil` reads as a bug).
         dur.d1 and tostring(math.floor(dur.d1)) or "-",
-        dur.d3 and tostring(math.floor(dur.d3)) or "-",
-        type(commodity) == "boolean" and tostring(commodity) or "unknown",
-        Yes(AHOpen(), "no"), Yes(ready), InCombat() and "yes" or "no")
+        dur.d3 and tostring(math.floor(dur.d3)) or "-")
+    if (dur.d1 == nil or dur.d3 == nil) and dur.why then
+        deposits = deposits .. " (" .. dur.why .. ")"
+    end
+    local commodityText = type(commodity) == "boolean" and tostring(commodity)
+        or ("unknown (" .. CommodityWhy(row) .. ")")
+    local line = ("post probe: set=%s (rule=%s) %s commodity=%s ahOpen=%s ready=%s combat=%s"):format(
+        dur.set, dur.rule, deposits, commodityText,
+        AHText(AHOpen()), Yes(ready), InCombat() and "yes" or "no")
     if type(ns.Print) == "function" then pcall(ns.Print, line) end
     return line
 end
@@ -638,6 +742,12 @@ function P.Status()
     return {
         on = s.on,
         key = s.key,
+        -- The tri-state window answer (true/false/nil): a surface can print it
+        -- without asking the client again. (The deposit `why` is NOT carried
+        -- here: this call asks with NO row, so its reason would describe the
+        -- dump's own emptiness, not the probe's -- Logic/Debug.lua's line 2
+        -- wants the probe's fields, not a reason without inputs.)
+        ahOpen = AHOpen(),
         set = dur.set,
         rule = dur.rule,
         hours = dur.hours,

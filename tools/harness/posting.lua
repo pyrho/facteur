@@ -174,7 +174,20 @@ local function world(opts)
     override("ItemLocation", {
         CreateFromBagAndSlot = function(bag, slot) return { bag = bag, slot = slot } end,
     })
-    override("AuctionFrame", { IsShown = function() return AH.open end })
+    -- QM-137: the AH window is the REAL global on this client
+    -- (`AuctionHouseFrame` -- a LAZY one, nil until the AH UI first loads). The
+    -- Classic-era `AuctionFrame` is planted by NO fixture unless it asks for it:
+    -- a stub that fakes the Classic name certifies an addon that reads a global
+    -- the client does not have, and that is exactly how 0.29.14 shipped
+    -- `ahOpen=no` with the window up.
+    if opts.throwingFrame then
+        override("AuctionHouseFrame", { IsShown = function() error("the frame refused", 0) end })
+    elseif opts.noFrame then
+        override("AuctionHouseFrame", nil)
+    else
+        override("AuctionHouseFrame", { IsShown = function() return AH.open end })
+    end
+    override("AuctionFrame", opts.legacy or nil)
     override("InCombatLockdown", function() return opts.combat == true end)
     override("issecretvalue", function(v) return v == SECRET end)
     override("print", function() end)
@@ -759,6 +772,139 @@ local function run(files)
             "Posting.lua calls one today")
         check("[7] ...and Market.lua is scanned, not exempt (it is in src/)",
             srcCode("Logic/Market.lua") ~= nil, "Market.lua missing from src")
+    end
+
+    -- ------------------------------------------------------- [8] the AH window
+    -- QM-137: the probe and the pre-flight ask the client's OWN window. The
+    -- fixtures plant ONLY `AuctionHouseFrame`; the Classic-era name is planted
+    -- by the one block that proves the legacy ORDER.
+    do
+        -- The fixture itself is honest: the real global, and no Classic-era one.
+        local probeNs = world({ open = true })
+        check("[8] a fixture plants the REAL window global and not the Classic name",
+            type(rawget(_G, "AuctionHouseFrame")) == "table"
+                and rawget(_G, "AuctionFrame") == nil,
+            tostring(rawget(_G, "AuctionFrame")))
+
+        -- (a) the real frame SHOWN -> yes, and the pre-flight passes the AH gate.
+        AH.ready = true
+        local line = probeNs.Posting.Probe(row({ itemID = 2589, qty = 1 }))
+        check("[8] AuctionHouseFrame shown: the probe says ahOpen=yes",
+            has(line, "ahOpen=yes"), line)
+        local ctx = probeNs.Posting.Context(row({ itemID = 2589, qty = 1 }))
+        ctx.enabled = true
+        check("[8] ...the Context carries ahOpen=true", ctx.ahOpen == true, tostring(ctx.ahOpen))
+        check("[8] ...and Preflight passes the AH gate",
+            select(1, probeNs.Posting.Preflight(ctx)) == true,
+            tostring(select(2, probeNs.Posting.Preflight(ctx))))
+
+        -- (b) the real frame HIDDEN -> no.
+        local ns = world({ open = false })
+        line = ns.Posting.Probe(row({ itemID = 2589, qty = 1 }))
+        check("[8] AuctionHouseFrame hidden: the probe says ahOpen=no",
+            has(line, "ahOpen=no"), line)
+
+        -- (c) no frame at all (the AH UI never loaded), the recorder mid-scan.
+        ns = world({ noFrame = true })
+        ns.Market.Status = function() return { session = "reading" } end
+        line = ns.Posting.Probe(row({ itemID = 2589, qty = 1 }))
+        check("[8] no frame, the recorder scanning: ahOpen=yes", has(line, "ahOpen=yes"), line)
+
+        -- (d) no source can speak -> unknown, and the pre-flight says SO.
+        ns = world({ noFrame = true })
+        ns.Market.Status = function() return { session = "none" } end
+        line = ns.Posting.Probe(row({ itemID = 2589, qty = 1 }))
+        check("[8] no source answers: ahOpen=unknown, never `no`",
+            has(line, "ahOpen=unknown") and not has(line, "ahOpen=no "), line)
+        ctx = ns.Posting.Context(row({ itemID = 2589, qty = 1 }))
+        ctx.enabled = true
+        local pass, why = ns.Posting.Preflight(ctx)
+        check("[8] ...and the pre-flight refuses in its OWN words",
+            pass == false and why == "cannot tell whether the auction house is open",
+            tostring(why))
+        check("[8] ...which is a different sentence from the closed window",
+            ns.Posting.Preflight({ enabled = true, ahOpen = false }) == false
+                and select(2, ns.Posting.Preflight({ enabled = true, ahOpen = false }))
+                    == "the auction house is not open",
+            tostring(select(2, ns.Posting.Preflight({ enabled = true, ahOpen = false }))))
+
+        -- (e) the LEGACY frame shown, the real one hidden: the real one wins.
+        ns = world({ open = false, legacy = { IsShown = function() return true end } })
+        line = ns.Posting.Probe(row({ itemID = 2589, qty = 1 }))
+        check("[8] AuctionFrame shown but AuctionHouseFrame hidden: ahOpen=no",
+            has(line, "ahOpen=no"), line)
+        -- ...and the legacy name is not dead: with the real global absent it answers.
+        ns = world({ noFrame = true, legacy = { IsShown = function() return true end } })
+        line = ns.Posting.Probe(row({ itemID = 2589, qty = 1 }))
+        check("[8] the Classic-era frame still answers when the real one is absent",
+            has(line, "ahOpen=yes"), line)
+
+        -- (f) a frame that THROWS is unknown, and the line still prints.
+        ns = world({ throwingFrame = true })
+        local okp, thrown = pcall(ns.Posting.Probe, row({ itemID = 2589, qty = 1 }))
+        check("[8] a throwing IsShown is `unknown`, not an error",
+            okp == true and has(thrown, "ahOpen=unknown"), tostring(thrown))
+
+        -- (g) the deposits and the commodity are ASKED whatever the flag says:
+        --     here the window is closed, and the client still answers.
+        ns = world({ open = false })
+        AH.commodity = true
+        local before = (AH.calls.commodity or 0) + (AH.calls.item or 0) + (AH.calls.status or 0)
+        line = ns.Posting.Probe(row({ itemID = 2589, qty = 1 }))
+        local after = (AH.calls.commodity or 0) + (AH.calls.item or 0) + (AH.calls.status or 0)
+        check("[8] with the window CLOSED the probe still asks the client",
+            after > before and has(line, "ahOpen=no") and has(line, "commodity=true"), line)
+        check("[8] ...and a deposit dash names the input it did not get",
+            has(line, "deposit(1)=- deposit(3)=- (the client refused)"), line)
+
+        -- A row with an itemID but no bag slot: the commodity call needs the
+        -- LOCATION, so the line says which half is missing.
+        line = ns.Posting.Probe({ itemID = 2589, qty = 1 })
+        check("[8] a row with no bag slot says so, in both fields",
+            has(line, "commodity=unknown (no item location)")
+                and has(line, "deposit(1)=- deposit(3)=- (no item location)"), line)
+        -- No row drawn at all: both fields say `no row` / `no item or location`.
+        line = ns.Posting.Probe(nil)
+        check("[8] with no row drawn the line names what the probe never had",
+            has(line, "commodity=unknown (no row)")
+                and has(line, "deposit(1)=- deposit(3)=- (no item or location)"), line)
+
+        -- A deposit that only the LOCATION form can answer is a number, not a
+        -- dash: the gear row the player actually posts.
+        ns = world({ open = true })
+        AH.itemDeposit = 40            -- index 1 = 40c, index 3 = 120c (12x)
+        line = ns.Posting.Probe(row({ itemID = 2589, qty = 1 }))
+        check("[8] the item-location deposit form answers when the itemID one does not",
+            has(line, "deposit(1)=40 deposit(3)=120") and has(line, "rule=ratio"), line)
+        check("[8] ...and that dash carries no explanation",
+            has(line, "deposit(1)=40 deposit(3)=120 commodity="), line)
+
+        -- (h) the NAME guard: one legacy read, in Posting.lua, and the other two
+        --     AH-window readers use the real name.
+        local legacy = {}
+        for _, f in ipairs(type(SRC_TEXT) == "table" and SRC_TEXT or {}) do
+            local n = 0
+            for ln in (tostring(f.code or "") .. "\n"):gmatch("([^\n]*)\n") do
+                n = n + 1
+                local code = (ln:gsub("%-%-.*$", ""))
+                if code:find('"AuctionFrame"', 1, true) then
+                    legacy[#legacy + 1] = ("%s:%d"):format(tostring(f.name), n)
+                end
+            end
+        end
+        check("[8] the Classic-era global is READ in exactly one place, in Posting.lua",
+            #legacy == 1 and has(legacy[1], "Logic/Posting.lua"), table.concat(legacy, ", "))
+        for _, name in ipairs({ "Logic/Market.lua", "UI/Auction.lua" }) do
+            local code = srcCode(name) or ""
+            check("[8] " .. name .. " reads AuctionHouseFrame, not the Classic-era name",
+                code:find('"AuctionHouseFrame"', 1, true) ~= nil
+                    and code:find('"AuctionFrame"', 1, true) == nil,
+                ("real=%s legacy=%s"):format(
+                    tostring(code:find('"AuctionHouseFrame"', 1, true)),
+                    tostring(code:find('"AuctionFrame"', 1, true))))
+        end
+        check("[8] ...and Posting.lua reads the real name too, with one legacy fallback",
+            tostring(srcCode("Logic/Posting.lua")):find('"AuctionHouseFrame"', 1, true) ~= nil)
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
