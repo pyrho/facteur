@@ -118,6 +118,9 @@ bash tools/harness/mutations.sh > "$SW_LOG" 2>&1
 SW="$(tail -1 "$SW_LOG")"
 say "- $SW"
 echo "$SW" | grep -qE 'survived=0' || nogo "sweep: $SW"
+# A script SKIPPED by the anchor guard leaves survived=0 invalid=0 but the sweep's own
+# last line ends `-- FAIL`: that is a RED, never a GO (0.29.9 shipped with mutate-qm131.py not run).
+echo "$SW" | grep -q -- '-- FAIL' && nogo "sweep: $SW"
 echo "$SW" | grep -qE 'invalid=0'  || {
     { echo; echo "### the mutants that could not be applied or run"; \
       grep -E "INVALID MUTANT|APPLY FAILED|INVALID  \(" "$SW_LOG" | sed 's/^ */  /'; } >> "$REPORT"

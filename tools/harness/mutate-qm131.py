@@ -22,10 +22,7 @@ SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
            EXACTLY ONCE. An unappliable mutant is a RED (the sweep fails on
            invalid > 0), never a skip.
--- anchors: Logic/Market.lua: Market.RetryNames
--- anchors: Logic/Market.lua: Market.Replay
--- anchors: Logic/Market.lua: Market.AskLoad
--- anchors: Logic/Market.lua: Market.PostsStatus
+-- anchors: Logic/Market.lua: RetryNames, Replay, AskLoad, PostsStatus
 """
 import os
 import shutil
