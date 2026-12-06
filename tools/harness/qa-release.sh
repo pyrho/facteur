@@ -146,3 +146,15 @@ if [ -n "$FAST_REF" ]; then
     verdict "VERDICT: GO (FAST tier: mutants selected by changes since $FAST_REF; the full sweep must still run async)"
 fi
 verdict "VERDICT: GO"
+
+# --- publish (user rule 2026-12-06): a GO verdict pushes branch + tags -------
+# Never flips the verdict: a push failure is a WARNING, the release still stands.
+PUB_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
+if [ -n "$PUB_BRANCH" ] && [ "$PUB_BRANCH" != "HEAD" ]; then
+    if git push origin "$PUB_BRANCH" 2>>"$REPORT"; then
+        git push origin --tags 2>>"$REPORT" || say "- WARNING: tag push to origin failed - push manually"
+        say "- pushed $PUB_BRANCH + tags to origin"
+    else
+        say "- WARNING: push to origin failed (network/auth) - push manually"
+    fi
+fi
