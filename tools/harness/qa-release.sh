@@ -39,7 +39,9 @@ done
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 cd "$REPO" || exit 2
-[ -n "$SRC" ] || SRC="$(cygpath -m "$REPO/src/Facteur")"
+[ -n "$SRC" ] || {
+    if command -v cygpath >/dev/null 2>&1; then SRC="$(cygpath -m "$REPO/src/Facteur")"; else SRC="$REPO/src/Facteur"; fi
+}
 mkdir -p scratch
 [ -n "$PREFIX" ] || PREFIX="scratch/qa-$(date +%H%M%S)"
 REPORT="$PREFIX.md"
@@ -82,7 +84,11 @@ say ""
 # them at the tree it is checking -- otherwise the gate reads one tree and the
 # sweep another, and the verdict is about neither.
 export QM_SRC="$SRC"
-export QM_HARNESS="$(cygpath -m "$HERE")"
+if command -v cygpath >/dev/null 2>&1; then
+    export QM_HARNESS="$(cygpath -m "$HERE")"
+else
+    export QM_HARNESS="$HERE"
+fi
 say "## gate (every suite, whole tree)"
 if ! bash tools/harness/countall.sh "$SRC" "$PREFIX.gate.txt" > "$PREFIX.gate.log" 2>&1; then
     GATE_RC=$?

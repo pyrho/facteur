@@ -19,7 +19,7 @@ set -u
 
 TASK="${1:-}"
 BASE="main"
-DIR="C:/Users/black/wow-addons/qm-worktrees"
+DIR=""
 if [ -z "$TASK" ]; then
     sed -n '2,20p' "$0"; exit 2
 fi
@@ -35,6 +35,12 @@ done
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 cd "$REPO" || exit 2
+
+# Worktree root: OUTSIDE the tracked tree. Linux gateway uses the gitignored
+# .worktrees/ inside the clone; git-bash keeps the historical Windows dir.
+if [ -z "$DIR" ]; then
+    if [ "$(uname -s)" = "Linux" ]; then DIR="$REPO/.worktrees"; else DIR="C:/Users/black/wow-addons/qm-worktrees"; fi
+fi
 
 BRANCH="wt/$TASK"
 WT="$DIR/$TASK"

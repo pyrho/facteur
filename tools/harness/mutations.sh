@@ -37,9 +37,19 @@
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-HERE_W="$(cygpath -m "$HERE")"        # python3 is a native exe: no /c/... paths
+# Linux gateway: no cygpath -- POSIX paths are already what python3 and git
+# want there; only git-bash needs the /c/ -> C:/ conversion.
+if command -v cygpath >/dev/null 2>&1; then
+    HERE_W="$(cygpath -m "$HERE")"        # python3 is a native exe: no /c/... paths
+else
+    HERE_W="$HERE"
+fi
 REPO="$(cd "$HERE/../.." && pwd)"
-REPO_W="$(cygpath -m "$REPO")"   # native git cannot open an MSYS /c/... path
+if command -v cygpath >/dev/null 2>&1; then
+    REPO_W="$(cygpath -m "$REPO")"   # native git cannot open an MSYS /c/... path
+else
+    REPO_W="$REPO"
+fi
 # QM-105: ONE tree for the whole sweep. QM_SRC / QM_HARNESS let a caller point the
 # sweep at a frozen export (a copy no worker can write to); without them the tree
 # next to this script is it. They are EXPORTED, so the per-script mutants and the
@@ -50,7 +60,11 @@ HARNESS="${QM_HARNESS:-$HERE}"
 # python3 / node are NATIVE exes: they cannot open an MSYS /c/... path, and a
 # native path in QM_MUT is the same trap one level down (a mutant copied to
 # C:\c\Users\... reads as SURVIVED, not INVALID). Convert once, here.
-export QM_SRC="$(cygpath -m "$SRC")" QM_HARNESS="$(cygpath -m "$HARNESS")"
+if command -v cygpath >/dev/null 2>&1; then
+    export QM_SRC="$(cygpath -m "$SRC")" QM_HARNESS="$(cygpath -m "$HARNESS")"
+else
+    export QM_SRC="$SRC" QM_HARNESS="$HARNESS"
+fi
 
 # The sweep. Every mutation script that guards shipped behaviour goes here; the
 # UNREGISTERED check below fails a canonical-summary script that is missing.

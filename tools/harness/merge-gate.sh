@@ -69,7 +69,12 @@ for b in "${BRANCHES[@]}"; do
         break
     fi
     GATE="${OUT_PREFIX:-scratch/merge-gate}-$SAFE_B.txt"
-    MERGED_SRC="$(cygpath -m "$REPO/src/Facteur")"
+    # Linux gateway: no cygpath; countall takes a POSIX path.
+    if command -v cygpath >/dev/null 2>&1; then
+        MERGED_SRC="$(cygpath -m "$REPO/src/Facteur")"
+    else
+        MERGED_SRC="$REPO/src/Facteur"
+    fi
     bash tools/harness/countall.sh "$MERGED_SRC" "$GATE" > "scratch/merge-$SAFE_B.gate.log" 2>&1
     TOTAL_LINE="$(grep '^TOTAL' "$GATE" 2>/dev/null | tail -1)"
     FAILS="$(printf '%s' "$TOTAL_LINE" | sed -n 's/.*fail=\([0-9]*\).*/\1/p')"
