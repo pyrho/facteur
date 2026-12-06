@@ -421,14 +421,27 @@ local STOCK_CHARS = { "Amelia-Test", "Brinwen-Test", "Demetrius-Test", "Nocturne
     "Thessaly-Test" }
 local function stockWorld(files, held, opts)
     opts = opts or {}
+    held = held or {}
+    -- QM-129: `opts.rows` (a function(itemID) -> character records) replaces the
+    -- default "every short toon at 0, the bank alt holds `held[id]`" answer, for
+    -- a fixture whose toons are stocked differently from one another.
+    local rows = opts.rows or function(id)
+        return { person("Brinwen", 0), person("Amelia", 0), person("Demetrius", 0),
+            person("Thessaly", held[id] or 0) }
+    end
     local ns = openWindow(files, BAGS, { roles = { bank = "Thessaly" }, scale = opts.scale,
-        synd = { chars = STOCK_CHARS, rows = function(id)
-            return { person("Brinwen", 0), person("Amelia", 0), person("Demetrius", 0),
-                person("Thessaly", held[id] or 0) }
-        end } })
+        synd = { chars = STOCK_CHARS, rows = rows } })
     for id, n in pairs(opts.floors or {}) do ns.Judge:SetMinimum(id, n) end
     ns.Main.Refresh()
     return ns
+end
+--- QM-129: a Syndicator answer where every short toon already holds `n` units
+--- and the bank alt holds none -- nothing to route, nothing missing.
+local function evenlyHeld(n)
+    return function()
+        return { person("Brinwen", n), person("Amelia", n), person("Demetrius", n),
+            person("Thessaly", n) }
+    end
 end
 
 --- The settings row of this item name (the page redrawn from saved state first).
@@ -1128,10 +1141,13 @@ local function run(files)
     -- footer, the shortfall column in Settings, the /fac debug `stock` line --
     -- and every check below reads the SAME fixture through all three.
     do
-        local LOW1 = "LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 34 short"
-        local LOW2 = "LOW STOCK " .. DOT .. " 2 items " .. DOT .. " 42 short"
-        -- Light Leather: floor 20 x three short toons = demand 60; the bank
-        -- alt holds 26, so the account is 34 short.
+        local LOW1 = "LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 54 short"
+        local LOW2 = "LOW STOCK " .. DOT .. " 2 items " .. DOT .. " 82 short"
+        -- Light Leather: floor 20 x three short toons = demand 60. The bank alt
+        -- holds 26, but 20 of them are its own floor: only the 6 above it can be
+        -- mailed, so the account can route 6 of the 60 -> 54 short (QM-129: the
+        -- whole-account 26 used to be compared with the demand, which said
+        -- "none low" while the short toons had nothing to receive).
         local held = { [2318] = 26 }
         local ns = stockWorld(files, held, { floors = { [2318] = 20 } })
         local pass = ns.Judge.StockPass()
@@ -1140,47 +1156,49 @@ local function run(files)
         check("[13] 1: ...and the strip draws that very sentence",
             ns.Main.lowText:GetText() == LOW1 and ns.Main.lowStrip:IsShown() == true,
             tostring(ns.Main.lowText:GetText()))
-        check("[13] 1: the pass answers missing == 34 (UNITS, one computation)",
-            pass.missing == 34 and pass.low == 1 and pass.unknown == 0 and pass.total == 1,
+        check("[13] 1: the pass answers missing == 54 (UNITS, one computation)",
+            pass.missing == 54 and pass.low == 1 and pass.unknown == 0 and pass.total == 1,
             ("missing=%s low=%s unknown=%s total=%s"):format(tostring(pass.missing),
                 tostring(pass.low), tostring(pass.unknown), tostring(pass.total)))
         local item = pass.byID[2318]
-        check("[13] 1: ...the item: floor 20, on hand 26, demand 60, missing 34",
-            item and item.floor == 20 and item.onHand == 26 and item.demand == 60
-            and item.missing == 34 and item.low == true,
-            item and ("%s/%s/%s/%s"):format(tostring(item.floor), tostring(item.onHand),
-                tostring(item.demand), tostring(item.missing)))
+        check("[13] 1: ...the item: floor 20, on hand 26, 6 routable, demand 60, missing 54",
+            item and item.floor == 20 and item.onHand == 26 and item.routable == 6
+            and item.demand == 60 and item.missing == 54 and item.low == true,
+            item and ("%s/%s/%s/%s/%s"):format(tostring(item.floor), tostring(item.onHand),
+                tostring(item.routable), tostring(item.demand), tostring(item.missing)))
         check("[13] 1: Judge.Stock(2318) is that same entry", ns.Judge.Stock(2318) == item)
         check("[13] 1: the window hands its pass to the layout record (no second one)",
             win.stock == pass)
         local row = floorRow(ns, "Light Leather")
-        check("[13] 1: the settings row shows -34", shortOf(row) == "-34", tostring(shortOf(row)))
+        check("[13] 1: the settings row shows -54", shortOf(row) == "-54", tostring(shortOf(row)))
         local tips = hoverTip(row)
-        check("[13] 1: ...and its tooltip says on hand 26 " .. DOT .. " everyone needs 60",
-            tips[2] == "on hand 26 " .. DOT .. " everyone needs 60", table.concat(tips, " / "))
+        check("[13] 1: ...and its tooltip says on hand 26 " .. DOT .. " 6 spare " .. DOT .. " everyone needs 60",
+            tips[2] == "on hand 26 " .. DOT .. " 6 spare " .. DOT .. " everyone needs 60",
+            table.concat(tips, " / "))
         local dump = ns.Debug.Build()
-        check("[13] 1: /fac debug says stock      : 1 low (2318 -34)",
-            has(dump, "\nstock      : 1 low (2318 -34)\n"), (dump:match("stock      : ([^\n]*)") or "?"))
+        check("[13] 1: /fac debug says stock      : 1 low (2318 -54)",
+            has(dump, "\nstock      : 1 low (2318 -54)\n"), (dump:match("stock      : ([^\n]*)") or "?"))
         check("[13] 1: ...right after the minimums line, before scan",
             (dump:find("\nminimums   :", 1, true) or 0) < (dump:find("\nstock      :", 1, true) or 0)
             and (dump:find("\nstock      :", 1, true) or 0) < (dump:find("\nscan       :", 1, true) or 1))
 
-        -- 2: a second item that is in NO bag (the floor is the point).
+        -- 2: a second item that is in NO bag (the floor is the point). 52 on the
+        -- bank alt routes 32 over its own floor -> 28 short.
         held[2592] = 52
         ns.Judge:SetMinimum(2592, 20)
         ns.Main.Refresh()
         win = ns.Main.LayoutInfo()
         check("[13] 2: two low items -> " .. LOW2, win.lowStock == LOW2, tostring(win.lowStock))
         check("[13] 2: the 'items' count is the number of low ITEMS and the next number UNITS",
-            ns.Judge.StockPass().low == 2 and ns.Judge.StockPass().missing == 42,
+            ns.Judge.StockPass().low == 2 and ns.Judge.StockPass().missing == 82,
             ("low=%s missing=%s"):format(tostring(ns.Judge.StockPass().low),
                 tostring(ns.Judge.StockPass().missing)))
         dump = ns.Debug.Build()
-        check("[13] 2: /fac debug says stock      : 2 low (2318 -34, 2592 -8)",
-            has(dump, "\nstock      : 2 low (2318 -34, 2592 -8)\n"),
+        check("[13] 2: /fac debug says stock      : 2 low (2318 -54, 2592 -28)",
+            has(dump, "\nstock      : 2 low (2318 -54, 2592 -28)\n"),
             (dump:match("stock      : ([^\n]*)") or "?"))
-        check("[13] 2: the second row shows -8 (item 2592 is in no bag)",
-            shortOf(floorRow(ns, "item 2592")) == "-8", tostring(shortOf(floorRow(ns, "item 2592"))))
+        check("[13] 2: the second row shows -28 (item 2592 is in no bag)",
+            shortOf(floorRow(ns, "item 2592")) == "-28", tostring(shortOf(floorRow(ns, "item 2592"))))
 
         -- 5: an item with NO floor never appears, whatever it holds in the bags
         -- (Copper Ore is in the bags) or nowhere (5555).
@@ -1196,33 +1214,35 @@ local function run(files)
             and not has(dump:match("stock      : ([^\n]*)") or "", "5555"),
             table.concat(drawn, "|"))
 
-        -- 3: exactly enough is NOT low (onHand 60 against demand 60).
-        held[2318], held[2592] = 60, 60
-        ns.Main.Refresh()
-        win = ns.Main.LayoutInfo()
-        check("[13] 3: onHand exactly equal to demand -> no window line", win.lowStock == nil,
+        -- 3: every short toon holding its own floor is NOT low: there is nothing
+        -- left to route, so nothing is missing (QM-129 -- the old rule called
+        -- this fine only because 60 sat somewhere on the account).
+        local stocked = stockWorld(files, nil, { floors = { [2318] = 20, [2592] = 20 },
+            rows = evenlyHeld(20) })
+        win = stocked.Main.LayoutInfo()
+        check("[13] 3: every short toon at its own floor -> no window line", win.lowStock == nil,
             tostring(win.lowStock))
         check("[13] 3: ...the strip is hidden and says nothing",
-            ns.Main.lowStrip:IsShown() == false and ns.Main.lowText:GetText() == "")
-        check("[13] 3: ...no settings column", shortOf(floorRow(ns, "Light Leather")) == nil
-            and shortOf(floorRow(ns, "item 2592")) == nil)
+            stocked.Main.lowStrip:IsShown() == false and stocked.Main.lowText:GetText() == "")
+        check("[13] 3: ...no settings column", shortOf(floorRow(stocked, "Light Leather")) == nil
+            and shortOf(floorRow(stocked, "item 2592")) == nil)
         check("[13] 3: ...and the debug line says none low",
-            has(ns.Debug.Build(), "\nstock      : none low\n"),
-            (ns.Debug.Build():match("stock      : ([^\n]*)") or "?"))
+            has(stocked.Debug.Build(), "\nstock      : none low\n"),
+            (stocked.Debug.Build():match("stock      : ([^\n]*)") or "?"))
         check("[13] 3: ...the pass still KNOWS both items (fine is not unknown)",
-            ns.Judge.Stock(2318) ~= nil and ns.Judge.Stock(2318).low == false
-            and ns.Judge.StockPass().unknown == 0)
+            stocked.Judge.Stock(2318) ~= nil and stocked.Judge.Stock(2318).low == false
+            and stocked.Judge.Stock(2318).routable == 0
+            and stocked.Judge.StockPass().unknown == 0)
 
         -- 4: Syndicator off. "Don't know" is `unknown`, never `0 short`.
-        held[2318], held[2592] = 10, 10
         override("Syndicator", nil)
-        ns.Synd.Invalidate()
-        ns.Main.Refresh()
-        win = ns.Main.LayoutInfo()
+        stocked.Synd.Invalidate()
+        stocked.Main.Refresh()
+        win = stocked.Main.LayoutInfo()
         check("[13] 4: Syndicator off -> no window line", win.lowStock == nil, tostring(win.lowStock))
-        check("[13] 4: ...no settings column", shortOf(floorRow(ns, "Light Leather")) == nil
-            and shortOf(floorRow(ns, "item 2592")) == nil)
-        dump = ns.Debug.Build()
+        check("[13] 4: ...no settings column", shortOf(floorRow(stocked, "Light Leather")) == nil
+            and shortOf(floorRow(stocked, "item 2592")) == nil)
+        dump = stocked.Debug.Build()
         -- (the stock LINE is what is read for "0 short": the verdict lines of the
         -- dump legitimately say "N short of what's needed" for other reasons)
         check("[13] 4: ...the dump says unknown, never 0 short",
@@ -1230,13 +1250,13 @@ local function run(files)
             and not has(dump:match("stock      : ([^\n]*)") or "", "0 short")
             and not has(dump:match("stock      : ([^\n]*)") or "", " low"),
             (dump:match("stock      : ([^\n]*)") or "?"))
-        local offPass = ns.Judge.StockPass()
+        local offPass = stocked.Judge.StockPass()
         check("[13] 4: ...the pass counts the two floors it could not answer",
             offPass.unknown == 2 and offPass.total == 2 and offPass.low == 0
-            and offPass.why == "syndicator off" and ns.Judge.Stock(2318) == nil,
+            and offPass.why == "syndicator off" and stocked.Judge.Stock(2318) == nil,
             ("unknown=%s total=%s low=%s why=%s"):format(tostring(offPass.unknown),
                 tostring(offPass.total), tostring(offPass.low), tostring(offPass.why)))
-        tips = hoverTip(floorRow(ns, "Light Leather"))
+        tips = hoverTip(floorRow(stocked, "Light Leather"))
         check("[13] 4: ...and the row's tooltip says on hand unknown (syndicator off)",
             tips[2] == "on hand unknown (syndicator off)", table.concat(tips, " / "))
     end
@@ -1258,7 +1278,7 @@ local function run(files)
         -- 7: clearing the floor (the Settings row's own Clear) removes the line.
         local row = floorRow(ns, "Light Leather")
         check("[13] 7: before the clear: the line and the column are there",
-            ns.Main.LayoutInfo().lowStock ~= nil and shortOf(row) == "-34")
+            ns.Main.LayoutInfo().lowStock ~= nil and shortOf(row) == "-54")
         row.clear.__scripts.OnClick(row.clear)
         check("[13] 7: clearing the floor removes the window line",
             ns.Main.LayoutInfo().lowStock == nil and ns.Main.lowStrip:IsShown() == false,
@@ -1280,7 +1300,7 @@ local function run(files)
         local ns2 = stockWorld(bare, { [2318] = 26 }, { floors = { [2318] = 20 } })
         check("[13] 8: without UI/Skin.lua the notice still says it (and ns.Ink answers warn)",
             ns2.Skin == nil and ns2.Main.LayoutInfo().lowStock
-            == "LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 34 short"
+            == "LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 54 short"
             and ns2.Ink("warn")[1] == 0.94, tostring(ns2.Main.LayoutInfo().lowStock))
         check("[13] 8: ...with a real height from its own box (no skin: ceil(7/scale) + 2 + the pads)",
             (rawget(ns2.Main.lowStrip, "__h") or 0) > 9, tostring(rawget(ns2.Main.lowStrip, "__h")))
@@ -1294,8 +1314,8 @@ local function run(files)
     for _, scale in ipairs({ 0.5, 0.64, 0.75, 1.0 }) do
         local tag = ("[14] scale %s"):format(scale)
         local bareWin = measure(stockWorld(files, {}, { scale = scale }))            -- no floors at all
-        local fineWin = measure(stockWorld(files, { [2318] = 60 }, { scale = scale,   -- a floor, fully stocked
-            floors = { [2318] = 20 } }))
+        local fineWin = measure(stockWorld(files, nil, { scale = scale,   -- a floor, fully stocked:
+            floors = { [2318] = 20 }, rows = evenlyHeld(20) }))            -- every toon at its floor
         local m = measure(stockWorld(files, { [2318] = 26 }, { scale = scale, floors = { [2318] = 20 } }))
         local px = m.fb                                  -- the footer's own inset from the window edge
         local H = rawget(m.strip, "__h")
@@ -1404,8 +1424,9 @@ local function run(files)
         -- A: a short toon already holds some. Floor 20: Brinwen holds 13 (needs
         -- 7), Amelia 0 (20), Demetrius 0 (20) -> demand 7 + 20 + 20 = 47. The
         -- account holds 13 (Brinwen) + 4 (Thessaly) = 17 -- Brinwen's 13 is a
-        -- unit on hand like any other -- so it is 30 short. (Summing the FLOOR
-        -- instead of the shortfall would say 60 - 17 = 43.)
+        -- unit on hand like any other -- but QM-129: none of them can be ROUTED
+        -- (Brinwen is short, Thessaly's 4 are under its floor), so all 47 are
+        -- missing. (Summing the FLOOR instead of the shortfall would demand 60.)
         local ns = rowsWorld(function()
             return { holds("Brinwen", 13, 0, 0), holds("Amelia", 0, 0, 0),
                 holds("Demetrius", 0, 0, 0), holds("Thessaly", 4, 0, 0) }
@@ -1414,27 +1435,31 @@ local function run(files)
         local item = pass.items[1]
         check("[15] A: partially held: demand is the sum of SHORTFALLS (47), not of floors (60)",
             item ~= nil and item.demand == 47, item and tostring(item.demand))
-        check("[15] A: ...on hand 17 (every record counts), missing 30 (and not 43)",
-            item ~= nil and item.onHand == 17 and item.missing == 30 and item.low == true
-            and pass.missing == 30 and pass.low == 1,
-            item and ("onHand=%s missing=%s pass.missing=%s"):format(tostring(item.onHand),
-                tostring(item.missing), tostring(pass.missing)))
-        check("[15] A: the window says LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 30 short",
-            ns.Main.LayoutInfo().lowStock == "LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 30 short",
+        check("[15] A: ...on hand 17 (every record counts), 0 routable, missing 47",
+            item ~= nil and item.onHand == 17 and item.routable == 0 and item.missing == 47
+            and item.low == true and pass.missing == 47 and pass.low == 1,
+            item and ("onHand=%s routable=%s missing=%s pass.missing=%s"):format(
+                tostring(item.onHand), tostring(item.routable), tostring(item.missing),
+                tostring(pass.missing)))
+        check("[15] A: the window says LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 47 short",
+            ns.Main.LayoutInfo().lowStock == "LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 47 short",
             tostring(ns.Main.LayoutInfo().lowStock))
         local row = floorRow(ns, "Light Leather")
-        check("[15] A: the settings row shows -30", shortOf(row) == "-30", tostring(shortOf(row)))
+        check("[15] A: the settings row shows -47", shortOf(row) == "-47", tostring(shortOf(row)))
         local tips = hoverTip(row)
-        check("[15] A: ...its tooltip says on hand 17 " .. DOT .. " everyone needs 47",
-            tips[2] == "on hand 17 " .. DOT .. " everyone needs 47", table.concat(tips, " / "))
-        check("[15] A: /fac debug says stock      : 1 low (2318 -30)",
-            has(ns.Debug.Build(), "\nstock      : 1 low (2318 -30)\n"),
+        check("[15] A: ...its tooltip says on hand 17 " .. DOT .. " 0 spare " .. DOT .. " everyone needs 47",
+            tips[2] == "on hand 17 " .. DOT .. " 0 spare " .. DOT .. " everyone needs 47",
+            table.concat(tips, " / "))
+        check("[15] A: /fac debug says stock      : 1 low (2318 -47)",
+            has(ns.Debug.Build(), "\nstock      : 1 low (2318 -47)\n"),
             (ns.Debug.Build():match("stock      : ([^\n]*)") or "?"))
 
         -- B: the bank alt's units are in the bank, and mail on the way counts.
         -- Thessaly holds 26 in the BANK (bags 0), the toon you are on has 8 in
         -- MAIL (it is not on the short roster, so demand stays 3 x 20 = 60):
-        -- on hand 26 + 8 = 34, 26 short.
+        -- on hand 26 + 8 = 34. QM-129: only 6 of them can be ROUTED (the bank
+        -- keeps its own 20, the 8 in mail are under the player's floor too), so
+        -- the account is 54 short.
         ns = rowsWorld(function()
             return { holds("Brinwen", 0, 0, 0), holds("Amelia", 0, 0, 0),
                 holds("Demetrius", 0, 0, 0), holds("Thessaly", 0, 26, 0),
@@ -1444,17 +1469,182 @@ local function run(files)
         item = pass.byID[2318]
         check("[15] B: units in the bank and in mail are on hand (26 + 8 = 34)",
             item ~= nil and item.onHand == 34, item and tostring(item.onHand))
-        check("[15] B: ...against a demand of 60: missing 26",
-            item ~= nil and item.demand == 60 and item.missing == 26 and pass.missing == 26,
-            item and ("demand=%s missing=%s"):format(tostring(item.demand), tostring(item.missing)))
-        check("[15] B: the window says LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 26 short",
-            ns.Main.LayoutInfo().lowStock == "LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 26 short",
+        check("[15] B: ...against a demand of 60: 6 routable, missing 54",
+            item ~= nil and item.demand == 60 and item.routable == 6 and item.missing == 54
+            and pass.missing == 54,
+            item and ("demand=%s routable=%s missing=%s"):format(tostring(item.demand),
+                tostring(item.routable), tostring(item.missing)))
+        check("[15] B: the window says LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 54 short",
+            ns.Main.LayoutInfo().lowStock == "LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 54 short",
             tostring(ns.Main.LayoutInfo().lowStock))
         row = floorRow(ns, "Light Leather")
-        check("[15] B: the settings row shows -26", shortOf(row) == "-26", tostring(shortOf(row)))
-        check("[15] B: /fac debug says stock      : 1 low (2318 -26)",
-            has(ns.Debug.Build(), "\nstock      : 1 low (2318 -26)\n"),
+        check("[15] B: the settings row shows -54", shortOf(row) == "-54", tostring(shortOf(row)))
+        check("[15] B: /fac debug says stock      : 1 low (2318 -54)",
+            has(ns.Debug.Build(), "\nstock      : 1 low (2318 -54)\n"),
             (ns.Debug.Build():match("stock      : ([^\n]*)") or "?"))
+    end
+
+    -- ================ 19 QM-129: the pass counts what can be ROUTED, not what
+    -- the account happens to hold. The player's report (0.29.4, on the bank alt):
+    -- "the bank alt only has 10, but Brinwen requires 20", and the Dump said
+    -- `stock : none low`. The pass compared the WHOLE account (26: Nocturne 16 +
+    -- the bank 10) with the short toons' demand (24) and called it stocked. A
+    -- unit in Nocturne's own bags cannot fill Brinwen's floor, and the bank alt's
+    -- units under its OWN floor are not spare either. Every number below is
+    -- written out by hand; none of it is read back off the addon's own helper.
+    do
+        local LEATHER = 2318
+        local function holds(name, bags, bank, mail)
+            return { character = name, realmNormalized = "Test", className = "PALADIN",
+                race = "Human", sex = 2, bags = bags or 0, bank = bank or 0,
+                mail = mail or 0, equipped = 0, auctions = 0, void = 0 }
+        end
+        --- A world with ONE floored item (LEATHER) unless `floors` says otherwise.
+        local function routed(chars, rows, me, bankAlt, floors)
+            local ns = openWindow(files, BAGS, {
+                me = me, roles = { bank = bankAlt },
+                synd = { chars = chars, rows = rows } })
+            if type(floors) == "number" then floors = { [LEATHER] = floors } end
+            for id, n in pairs(floors or { [LEATHER] = 20 }) do ns.Judge:SetMinimum(id, n) end
+            ns.Main.Refresh()
+            return ns
+        end
+        local row
+
+        -- 1: the player's own case, seen from the bank alt. Brinwen 0 of 20
+        -- (needs 20), Nocturne 16 (needs 4) -> demand 24; the bank alt holds 10,
+        -- all of it under the bank's own 20-floor -> routable 0.
+        local ns = routed({ "Amelia-Test", "Brinwen-Test", "Nocturne-Test" }, function()
+            return { holds("Amelia", 10), holds("Brinwen", 0), holds("Nocturne", 16) }
+        end, "Amelia", "Amelia", 20)
+        local pass = ns.Judge.StockPass()
+        local item = pass.byID[LEATHER]
+        check("[19] 1: the player's case is LOW: Brinwen +20 and Nocturne +4 = demand 24",
+            item ~= nil and item.demand == 24 and item.low == true,
+            item and ("demand=%s low=%s"):format(tostring(item.demand), tostring(item.low)))
+        check("[19] 1: ...on hand stays 26 (the whole account, the Dump's number)",
+            item ~= nil and item.onHand == 26, item and tostring(item.onHand))
+        check("[19] 1: ...but 0 routable: nobody's surplus can reach a short toon",
+            item ~= nil and item.routable == 0, item and tostring(item.routable))
+        check("[19] 1: ...so missing is 24 units (not the door-to-door 26 - 24 - 2)",
+            item ~= nil and item.missing == 24 and pass.missing == 24 and pass.low == 1
+            and pass.unknown == 0,
+            ("missing=%s pass.missing=%s low=%s unknown=%s"):format(tostring(item and item.missing),
+                tostring(pass.missing), tostring(pass.low), tostring(pass.unknown)))
+        check("[19] 1: the window says LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 24 short",
+            ns.Main.LayoutInfo().lowStock == "LOW STOCK " .. DOT .. " 1 item " .. DOT .. " 24 short",
+            tostring(ns.Main.LayoutInfo().lowStock))
+        row = floorRow(ns, "Light Leather")
+        check("[19] 1: ...the settings column shows -24", shortOf(row) == "-24", tostring(shortOf(row)))
+        check("[19] 1: /fac debug says stock      : 1 low (2318 -24)",
+            has(ns.Debug.Build(), "\nstock      : 1 low (2318 -24)\n"),
+            (ns.Debug.Build():match("stock      : ([^\n]*)") or "?"))
+
+        -- 2: the same bags at floor 5. Brinwen 0 of 5 (needs 5), Nocturne 16 is
+        -- stocked and is therefore a SOURCE: 16 - 5 = 11, plus the bank's 10 - 5
+        -- = 5 -> 16 routable against a demand of 5 -> not low.
+        ns.Judge:SetMinimum(LEATHER, 5)
+        ns.Main.Refresh()
+        pass = ns.Judge.StockPass()
+        item = pass.byID[LEATHER]
+        check("[19] 2: floor 5: demand 5, 11 + 5 = 16 routable -> not low",
+            item ~= nil and item.demand == 5 and item.routable == 16 and item.low == false
+            and item.missing == 0,
+            item and ("demand=%s routable=%s missing=%s low=%s"):format(
+                tostring(item.demand), tostring(item.routable), tostring(item.missing),
+                tostring(item.low)))
+        check("[19] 2: ...and the Dump says none low",
+            has(ns.Debug.Build(), "\nstock      : none low\n"),
+            (ns.Debug.Build():match("stock      : ([^\n]*)") or "?"))
+
+        -- 3: the bank alt itself short (10 of 20) while Brinwen holds 0: the
+        -- bank is the sink, never a recipient, so its own 10 are NOT routable
+        -- and the account is 20 short.
+        local bankShort = routed({ "Amelia-Test", "Brinwen-Test" }, function()
+            return { holds("Amelia", 10), holds("Brinwen", 0) }
+        end, "Amelia", "Amelia", 20)
+        item = bankShort.Judge.StockPass().byID[LEATHER]
+        check("[19] 3: the bank alt short of its own floor: routable 0, missing 20, low",
+            item ~= nil and item.routable == 0 and item.demand == 20 and item.missing == 20
+            and item.low == true,
+            item and ("routable=%s demand=%s missing=%s"):format(tostring(item.routable),
+                tostring(item.demand), tostring(item.missing)))
+
+        -- 4: the boundary. 40 on the bank alt vs one toon needing 20: the 20
+        -- above the bank's floor fill the floor EXACTLY (not low); 60 leaves 20
+        -- spare, which is `missing == 0`, never a negative hole.
+        local pot = { [LEATHER] = 40 }
+        local exact = routed({ "Amelia-Test", "Brinwen-Test" }, function()
+            return { holds("Amelia", pot[LEATHER]), holds("Brinwen", 0) }
+        end, "Amelia", "Amelia", 20)
+        item = exact.Judge.StockPass().byID[LEATHER]
+        check("[19] 4: routable exactly equal to the demand is NOT low",
+            item ~= nil and item.routable == 20 and item.demand == 20 and item.missing == 0
+            and item.low == false,
+            item and ("routable=%s demand=%s low=%s"):format(tostring(item.routable),
+                tostring(item.demand), tostring(item.low)))
+        pot[LEATHER] = 60
+        exact.Judge:SetMinimum(LEATHER, 20)
+        exact.Main.Refresh()
+        item = exact.Judge.StockPass().byID[LEATHER]
+        check("[19] 4: ...and a surplus never makes `missing` negative (40 spare, still 0)",
+            item ~= nil and item.routable == 40 and item.missing == 0 and item.low == false,
+            item and ("routable=%s missing=%s"):format(tostring(item.routable),
+                tostring(item.missing)))
+
+        -- 5: mail counts, for the holder that receives it. Demetrius is the
+        -- toon you are on, Nocturne has 28 in MAIL and is therefore above its
+        -- floor: 28 - 20 = 8 routable against Brinwen's 20 -> 12 short.
+        local mailed = routed({ "Amelia-Test", "Brinwen-Test", "Nocturne-Test" }, function()
+            return { holds("Amelia", 0), holds("Brinwen", 0), holds("Nocturne", 0, 0, 28) }
+        end, "Demetrius", "Amelia", 20)
+        item = mailed.Judge.StockPass().byID[LEATHER]
+        check("[19] 5: an incoming mail pile is stock like any other: 28 on hand, 8 routable",
+            item ~= nil and item.onHand == 28 and item.routable == 8 and item.demand == 20
+            and item.missing == 12,
+            item and ("onHand=%s routable=%s missing=%s"):format(tostring(item.onHand),
+                tostring(item.routable), tostring(item.missing)))
+
+        -- 6: a holder Syndicator has no record for contributes 0 and does NOT
+        -- make the item unknown (the ITEM was answered; one toon was not seen).
+        local blind = routed({ "Brinwen-Test", "Thessaly-Test" }, function()
+            return { holds("Brinwen", 0) }             -- no Thessaly record at all
+        end, "Demetrius", "Thessaly", 20)
+        pass = blind.Judge.StockPass()
+        item = pass.byID[LEATHER]
+        check("[19] 6: an unknown record contributes 0 and the item stays KNOWN",
+            item ~= nil and item.routable == 0 and item.missing == 20 and pass.unknown == 0,
+            item and ("routable=%s unknown=%s"):format(tostring(item.routable),
+                tostring(pass.unknown)))
+
+        -- 7: one floored item answered low, one nobody could answer: the Dump's
+        -- third shape, `N low (...) unknown=N`.
+        local partial = routed({ "Amelia-Test", "Brinwen-Test" }, function(id)
+            if id == 2592 then return nil end
+            return { holds("Amelia", 10), holds("Brinwen", 0) }
+        end, "Amelia", "Amelia", { [2318] = 20, [2592] = 20 })
+        pass = partial.Judge.StockPass()
+        check("[19] 7: an unanswerable floor is unknown, the answered one is low",
+            pass.unknown == 1 and pass.total == 2 and pass.low == 1 and pass.missing == 20,
+            ("unknown=%s total=%s low=%s missing=%s"):format(tostring(pass.unknown),
+                tostring(pass.total), tostring(pass.low), tostring(pass.missing)))
+        check("[19] 7: /fac debug says stock      : 1 low (2318 -20) unknown=1",
+            has(partial.Debug.Build(), "\nstock      : 1 low (2318 -20) unknown=1\n"),
+            (partial.Debug.Build():match("stock      : ([^\n]*)") or "?"))
+
+        -- 8: the rule itself, on the helper -- including the no-floor branch,
+        -- which no StockPass fixture can reach (an item in the pass always has
+        -- a floor > 0): a holder with no floor routes everything it holds.
+        local share = partial.Judge.RoutableShare
+        check("[19] 8: a surplus above the floor is routable, a shortfall is 0 (never negative)",
+            share(26, 20) == 6 and share(20, 20) == 0 and share(4, 20) == 0,
+            ("%s/%s/%s"):format(tostring(share(26, 20)), tostring(share(20, 20)),
+                tostring(share(4, 20))))
+        check("[19] 8: no floor (or a floor of 0) routes everything held; nothing held routes 0",
+            share(7, nil) == 7 and share(7, 0) == 7 and share(0, 20) == 0
+            and share(nil, 20) == 0,
+            ("%s/%s/%s"):format(tostring(share(7, nil)), tostring(share(7, 0)),
+                tostring(share(0, 20))))
     end
 
     -- ================ 16 QM-101: a floor nobody can fill is not a shortfall
@@ -1771,12 +1961,19 @@ local function run(files)
         check("[17] clear: the new bottom holds (one more notch stays at 6)", (ns.Settings.FloorView()) == 6)
 
         -- 4: the shortfall column on a scrolled row. Eleven floors are fully
-        -- stocked (held 60 = 3 toons x 20), the twelfth, Light Leather, sorts
-        -- last ("item ..." < "light leather") and is the [13] fixture: 26 of 60.
+        -- stocked (every short toon at its own 20-floor, QM-129), the twelfth,
+        -- Light Leather, sorts last ("item ..." < "light leather") and is the
+        -- [13] fixture: 26 on the bank alt -> 6 routable of 60 demanded.
         do
-            local held, floors = { [2318] = 26 }, { [2318] = 20 }
-            for i = 1, 11 do held[3000 + i] = 60; floors[3000 + i] = 20 end
-            local sw = stockWorld(files, held, { floors = floors })
+            local floors = { [2318] = 20 }
+            for i = 1, 11 do floors[3000 + i] = 20 end
+            local sw = stockWorld(files, nil, { floors = floors, rows = function(id)
+                if id == 2318 then
+                    return { person("Brinwen", 0), person("Amelia", 0),
+                        person("Demetrius", 0), person("Thessaly", 26) }
+                end
+                return evenlyHeld(20)()
+            end })
             sw.Settings:Open()
             for _ = 1, 20 do wheel(-1) end
             local _, srows = drawn()
@@ -1784,7 +1981,7 @@ local function run(files)
             local sp = row and ptsOf(row.short)[1]
             check("[17] shortfall: the scrolled-in last row is Light Leather", row and text(row.name) == "Light Leather",
                 row and tostring(text(row.name)))
-            check("[17] shortfall: that row shows -34 after the scroll", shortOf(row) == "-34", tostring(shortOf(row)))
+            check("[17] shortfall: that row shows -54 after the scroll", shortOf(row) == "-54", tostring(shortOf(row)))
             check("[17] shortfall: its box is the 34-wide right-aligned one at x=194",
                 sp ~= nil and sp[1] == "LEFT" and sp[2] == 194 and sp[3] == 0
                 and rawget(row.short, "__w") == 34 and rawget(row.short, "__justifyH") == "RIGHT",

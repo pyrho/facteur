@@ -1317,14 +1317,45 @@ local function FloorRoster(st, id, floor)
     return short
 end
 
+--- QM-129: how many of ONE holder's units can actually be ROUTED to a short
+--- character: the surplus above that holder's own floor. `held` is bags + bank
+--- + mail (Synd.Held), so an incoming mail pile counts like any other unit --
+--- for the toon that will RECEIVE it, never as a unit the sender can move.
+--- A toon under its own floor offers nothing; it does not owe. A holder with no
+--- floor (or a floor of 0) routes everything it holds.
+function Judge.RoutableShare(held, floor)
+    local n = tonumber(held) or 0
+    if n <= 0 then return 0 end
+    local f = tonumber(floor)
+    if not f or f <= 0 then return n end
+    return math.max(0, n - f)
+end
+
+--- QM-129: is this character one of the short ones the roster already answered
+--- for? A short toon's bags are below its floor by definition, so `RoutableShare`
+--- would score it 0 anyway -- it is skipped so the pass never reads its record
+--- twice. Names compare on the first word (`ns.SameToon`), like every other
+--- roster in the addon.
+local function InRoster(roster, name)
+    for _, who in ipairs(roster) do
+        if ns.SameToon(who.name, name) then return true end
+    end
+    return false
+end
+
 --- QM-098: is the ACCOUNT short of the stock its floors ask for? One pass over
 --- the floors (ns.db.minPerToon, NOT the scan rows: an item floored with none in
 --- the bags is exactly the one worth reporting), memoised until the next scan /
 --- floor edit. Per floored item:
----   demand  = what the short characters need, summed off the SAME roster the
----             allocator uses (FloorRoster -- no second "who is short" rule)
----   onHand  = what the whole account holds (Synd.Stock: bank alt included)
----   missing = demand - onHand, low = onHand < demand
+---   demand   = what the short characters need, summed off the SAME roster the
+---              allocator uses (FloorRoster -- no second "who is short" rule)
+---   onHand   = what the whole account holds (Synd.Stock: bank alt included)
+---   routable = QM-129: the units that can actually REACH the short toons --
+---              every holder's surplus above its own floor, plus mail. The short
+---              toons' own bags never count (they are under that floor) and the
+---              bank alt's stock under ITS floor is not spare either. It is the
+---              sink: its units leave one mailed bag at a time.
+---   missing  = max(0, demand - routable), low = routable < demand
 --- An item Syndicator cannot answer for is `unknown`, never "fine" and never
 --- "0 short". `missing` on the pass is UNITS (the sum over the low items), so
 --- the window, the settings list and /fac debug say one number.
@@ -1347,20 +1378,59 @@ function Judge.StockPass()
         rosters = {} }
     -- Dot-declared on purpose: Synd.Stock(itemID) takes no self.
     local ask = ns.Synd and ns.Synd.Stock
+    -- QM-129: the per-holder reads. Synd.Names is the roster every other reader
+    -- uses; Synd.Held is the only reader that answers ONE toon (bags + bank +
+    -- mail), so the routable sum costs one call per (item, toon). Both are
+    -- memoised with the pass, so the cost is paid once per scan or floor edit.
+    -- Without them the honest answer is `unknown`, never "0 routable".
+    local holds = ns.Synd and ns.Synd.Held
+    if type(holds) ~= "function" then holds = nil end
+    local holders
+    if ns.Synd and type(ns.Synd.Names) == "function" then
+        local okNames, list = pcall(ns.Synd.Names)
+        if okNames and type(list) == "table" then holders = list end
+    end
     for _, id in ipairs(ids) do
         local floor = Judge:Minimum(id)
         pass.total = pass.total + 1
         local ok, stock = false, nil
         if type(ask) == "function" then ok, stock = pcall(ask, id) end
         local roster = ok and type(stock) == "table" and FloorRoster(st, id, floor) or nil
-        if roster == nil then
-            pass.unknown = pass.unknown + 1
-        else
+        local item
+        if roster ~= nil and holds ~= nil and holders ~= nil then
             local demand = 0
             for _, who in ipairs(roster) do demand = demand + who.need end
-            local onHand = tonumber(stock.onHand) or 0
-            local item = { id = id, floor = floor, onHand = onHand, demand = demand,
-                missing = math.max(0, demand - onHand), low = onHand < demand }
+            -- QM-129: only the units ABOVE each holder's own floor can be sent.
+            -- The short toons are skipped (their share is 0 by construction);
+            -- the bank alt's surplus over its OWN floor does count, it is a
+            -- source. A record Syndicator cannot see contributes 0 (`held` nil).
+            local routable, broke = 0, false
+            for _, name in ipairs(holders) do
+                if not InRoster(roster, name) then
+                    local okHeld, held = pcall(holds, name, id)
+                    if okHeld then
+                        routable = routable + Judge.RoutableShare(held, floor)
+                    else
+                        broke = true
+                    end
+                end
+            end
+            -- A holder that could not be READ is "don't know", not 0: counting
+            -- it as spare would invent stock, counting it as none would invent a
+            -- shortfall. The item goes to `unknown` like an unreadable roster.
+            if not broke then
+                item = { id = id, floor = floor,
+                    -- onHand stays "the whole account holds" (the Dump's number);
+                    -- `routable` is what can reach the short toons, and it is
+                    -- what `missing` and `low` are measured against.
+                    onHand = tonumber(stock.onHand) or 0, routable = routable,
+                    demand = demand, missing = math.max(0, demand - routable),
+                    low = routable < demand }
+            end
+        end
+        if item == nil then
+            pass.unknown = pass.unknown + 1
+        else
             pass.items[#pass.items + 1] = item
             pass.byID[id] = item
             if item.low then

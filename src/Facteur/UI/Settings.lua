@@ -595,9 +595,12 @@ local function StockPassNow()
     return ok and type(pass) == "table" and pass or nil
 end
 
---- QM-098: the row's tooltip, "on hand 26 . everyone needs 60", from the item's
---- entry in the stock pass; "on hand unknown (syndicator off)" when the pass
---- could not answer for it. Built here at hover time and written nowhere:
+--- QM-098: the row's tooltip, "on hand 26 . 6 spare . everyone needs 60", from
+--- the item's entry in the stock pass; "on hand unknown (syndicator off)" when
+--- the pass could not answer for it. QM-129: `spare` is the pass's `routable` --
+--- the units that can actually reach the short toons (each holder's surplus over
+--- its own floor) -- and it is the number the column's "-N" is measured against,
+--- so the two cannot disagree. Built here at hover time and written nowhere:
 --- RefreshFloors stays the only place that writes row text.
 local function FloorTip(row)
     local id = row.__id
@@ -606,7 +609,8 @@ local function FloorTip(row)
     local item = pass and pass.byID[id]
     local line
     if item then
-        line = ("on hand %d %s everyone needs %d"):format(item.onHand,
+        line = ("on hand %d %s %d spare %s everyone needs %d"):format(item.onHand,
+            (ns.Main and ns.Main.DOT) or "-", tonumber(item.routable) or 0,
             (ns.Main and ns.Main.DOT) or "-", item.demand)
     else
         line = ("on hand unknown (%s)"):format(pass and pass.why or "syndicator off")

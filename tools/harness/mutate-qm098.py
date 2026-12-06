@@ -8,9 +8,9 @@ literal replacement in a copy of src; the suite that owns the behaviour (ux4)
 must print a real `FAIL  <check name>` line that NAMES the check below.
 
   MA  "exactly enough" reads low (`<` becomes `<=`)  -> a fully stocked floor still shows the notice
-  MB  the notice counts ITEMS where it must count UNITS -> `1 short` for a 34-unit hole
+  MB  the notice counts ITEMS where it must count UNITS -> `1 short` for a 54-unit hole
   MC  Syndicator off is silently fine (no `unknown`)  -> the dump says `none low`
-  MD  the settings column prints the FLOOR            -> `-20` instead of `-34`
+  MD  the settings column prints the FLOOR            -> `-20` instead of `-54`
   ME  the strip's height never lifts what sits above   -> the hint/list/bulk bar sit UNDER the notice
   MF  demand sums the FLOOR, not each toon's shortfall  -> a toon that already holds some still "needs" 20
   MG  Synd.Stock drops the bank term                    -> the bank alt's units are not on hand
@@ -46,7 +46,7 @@ MAIN = "UI/Main.lua"
 SETTINGS = "UI/Settings.lua"
 
 # The literal each mutant replaces (must occur exactly once in its file).
-LOW_TEST = "missing = math.max(0, demand - onHand), low = onHand < demand }"
+LOW_TEST = "low = routable < demand }"
 UNITS = "pass.missing = pass.missing + item.missing"
 UNKNOWN = "pass.unknown = pass.unknown + 1"
 COLUMN = 'row.short:SetText(("-%d"):format(item.missing))'
@@ -56,18 +56,18 @@ STOCK_SUM = "onHand = onHand + (bags or 0) + (bank or 0) + (mail or 0)"
 
 # (tag, what, file, old, new, needle that must appear in a FAIL line of ux4)
 MUTANTS = [
-    ("MA", "exactly enough reads LOW (onHand <= demand)", JUDGE, LOW_TEST,
-     "missing = math.max(0, demand - onHand), low = onHand <= demand }",
-     "onHand exactly equal to demand -> no window line"),
+    ("MA", "exactly enough reads LOW (routable <= demand)", JUDGE, LOW_TEST,
+     "low = routable <= demand }",
+     "every short toon at its own floor -> no window line"),
     ("MB", "the notice counts items where it must count units", JUDGE, UNITS,
      "pass.missing = pass.missing + 1",
-     "the pass answers missing == 34"),
+     "the pass answers missing == 54"),
     ("MC", "Syndicator off is silently fine: no unknown is ever counted", JUDGE, UNKNOWN,
      "pass.unknown = pass.unknown + 0",
      "the dump says unknown, never 0 short"),
     ("MD", "the settings column prints the floor, not the shortfall", SETTINGS, COLUMN,
      'row.short:SetText(("-%d"):format(item.floor))',
-     "the settings row shows -34"),
+     "the settings row shows -54"),
     ("ME", "Main.Lift ignores the strip: nothing above the footer moves up", MAIN, LIFT,
      "    return FOOT_H\n",
      "the hint line and the list end at or above the strip's top"),
