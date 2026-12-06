@@ -26,19 +26,37 @@ LUPA="$ROOT/lupa51"
 SCRATCH="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch"
 SCRATCH_U="/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch"
 
+# Linux gateway: no MSYS /c mount and no win32 node bundle. POSIX paths, the
+# node on PATH, and this profile's Hermes scratch as the copy-from cache.
+if [ "$(uname -s)" = "Linux" ]; then
+    ROOT_U="$ROOT"
+    SCRATCH="/home/pyrho/.hermes/profiles/van-cleef/cache/scratch"
+    SCRATCH_U="$SCRATCH"
+fi
+
 missing=0
 say() { printf '%-8s %s\n' "$1" "$2"; }
 
 # --- newest node the Hermes install bundles (the dir is version-stamped) ------
 node_bin=""
-for d in /c/Users/black/AppData/Local/hermes/tools/node-*-win32-x64; do
-    [ -x "$d/node.exe" ] && node_bin="$d"
-done
-if [ -z "$node_bin" ]; then
-    say "FAIL" "no node in the Hermes tools dir -- run.js cannot start"
-    missing=1
+if [ "$(uname -s)" = "Linux" ]; then
+    if command -v node >/dev/null 2>&1; then
+        node_bin="$(dirname "$(command -v node)")"
+        say "ok" "node $(node -v) at $node_bin"
+    else
+        say "FAIL" "no node on PATH -- run.js cannot start"
+        missing=1
+    fi
 else
-    say "ok" "node $("$node_bin/node.exe" -v) at $node_bin"
+    for d in /c/Users/black/AppData/Local/hermes/tools/node-*-win32-x64; do
+        [ -x "$d/node.exe" ] && node_bin="$d"
+    done
+    if [ -z "$node_bin" ]; then
+        say "FAIL" "no node in the Hermes tools dir -- run.js cannot start"
+        missing=1
+    else
+        say "ok" "node $("$node_bin/node.exe" -v) at $node_bin"
+    fi
 fi
 
 # --- fengari + luaparse -------------------------------------------------------

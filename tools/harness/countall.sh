@@ -2,7 +2,13 @@
 set -u
 export PATH="/c/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64:$PATH"
 NM="C:/Users/black/.local/facteur-tooling/node_modules"
-[ -d "$NM/fengari" ] || NM="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
+if [ "$(uname -s)" = "Linux" ]; then
+    # Linux gateway: FACTEUR_TOOLING root (see ensure-tooling.sh), scratch fallback.
+    NM="${FACTEUR_TOOLING:-/home/pyrho/.local/facteur-tooling}/node_modules"
+    [ -d "$NM/fengari" ] || NM="/home/pyrho/.hermes/profiles/van-cleef/cache/scratch/luacheck/node_modules"
+else
+    [ -d "$NM/fengari" ] || NM="C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/luacheck/node_modules"
+fi
 export NODE_PATH="$NM"
 H="$(cd "$(dirname "$0")" && pwd)"
 R="${1:-C:/Users/black/wow-addons/quartermaster/src/Facteur}"
