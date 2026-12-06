@@ -6,9 +6,10 @@
 --
 -- The world (tests/profiles/ahpanel.json): Copper Ore with the player's own
 -- auction override ("You set this") and Light Leather, an unpriced trade good
--- (the reagent rule routes it: "reagent -> AH (no price yet)"). No Crafters
--- Journal data exists in the emulator, so nothing has a price -- exactly the
--- two reason shapes the player's screenshot showed.
+-- (the reagent rule routes it; QM-124: no Auctionator exists in the emulator,
+-- so the row names THAT blocker -- "reagent -> AH (Auctionator not loaded)",
+-- cut by the row's 36-character reason column). Nothing has a price -- exactly
+-- the two reason shapes the player's screenshot showed.
 --
 -- Blizzard's auction frame is a LAZY global the emulator never loads, so the
 -- panel opens PARKED at the screen edge (the same fallback the retry covers);
@@ -72,7 +73,7 @@ end
 @test("row 1 is the player's own override, row 2 the unpriced reagent")
 local function rowTexts()
     local mine = rowByText("You set this")
-    local reagent = rowByText("reagent -> AH (no price yet)")
+    local reagent = rowByText("reagent -> AH (Auctionator not")
     expect(mine).never.toBe(nil)
     expect(reagent).never.toBe(nil)
     expect(#mock.errors()).toBe(0)

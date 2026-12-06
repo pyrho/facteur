@@ -172,9 +172,7 @@ local function buildWorld(w, chat)
         if not d then return nil end
         return id, d.class, d.subclass, d.equipLoc or "", "icon", d.classID, d.subclassID
     end)
-    override("CraftersJournalDB", { track = {
-        ["gm1-Alliance"] = { time = 1000, packed = (";%d:1:%d:sig="):format(AH_ITEM, UNIT) },
-    } })
+    override("Auctionator", InstallAuctionator({ prices = { [tostring(AH_ITEM)] = UNIT } }))
 end
 
 --- Every row for one item id.

@@ -240,7 +240,8 @@ local function run(files)
         check("[1] never scanned says so instead of guessing",
             has(text, "scan       : bags=? slots=?/? items=? unclassified=? unknownItemInfo=?")
             and has(text, "no scan yet"), text:match("scan       : ([^\n]*)"))
-        check("[1] cold price source prints", has(text, "prices     : source=none"))
+        check("[1] cold price coverage prints", has(text,
+            "prices     : auc=0 none=0 seen=0 priced=0 via=link:0 id:0 auctionator=no"))
         check("[1] mailbox closed: canFill=false with a reason",
             has(text, "canFill=false reason=open a mailbox first"), text:match("mail       : ([^\n]*)"))
         check("[1] money prints method=none", has(text, "prepared=0 method=none"))
@@ -302,10 +303,11 @@ local function run(files)
     override("GetRealmName", function() return "Forever-Test" end)
     override("InCombatLockdown", function() return inCombat end)
     local reads = installBags({ [0] = { 1234, 2770, 99999 }, [1] = {}, [2] = {}, [3] = {}, [4] = {} })
-    -- Crafter's Journal's last scan, 36 hours old (time() is the client's unix clock).
+    -- QM-124: Auctionator's price table: one ore at 50c (the only entry the
+    -- bag could be priced from; the quest item and the uncached one never are).
+    -- time() is the client's unix clock.
     override("time", function() return 1795821523 + 36 * 3600 end)
-    override("CraftersJournalDB", { track = { ["gm14-Alliance"] = {
-        v = 3, time = 1795821523, packed = ";2770:2:100:?=1;" } } })
+    override("Auctionator", InstallAuctionator({ prices = { ["2770"] = 50 } }))
     local nsBag
     do
         local ns = loadFresh(files)
@@ -318,10 +320,10 @@ local function run(files)
         -- below would test the wrong refusal.
         ns.Judge:SetOverride(2770, "mail", "Brigid")
         local cold = ns.Debug.Build()
-        check("[3] cold price cache: reported cold with the scan's age",
-            has(cold, "prices     : source=CraftersJournal entries=? cj=0 auc=0 none=0 via=link:0 id:0 auctionator=no cache=cold (scan 1.5d old, not parsed yet)"),
+        check("[3] cold price tally: nothing asked yet, and the addon is readable",
+            has(cold, "prices     : auc=0 none=0 seen=0 priced=0 via=link:0 id:0 auctionator=yes"),
             cold:match("prices     : ([^\n]*)"))
-        check("[3] READ-ONLY: building the dump did not parse the price scan", ns.Prices.Status().parsed == false)
+        check("[3] READ-ONLY: building the dump asked no price", ns.Prices.Status().seen == 0)
         clock = 2000
         ns.Judge:Verdicts()                 -- the window's Rescan
         clock = 2034
@@ -340,13 +342,13 @@ local function run(files)
             has(text, "bags=1 slots=3/3 items=3 unclassified=1 unknownItemInfo=1  age=34s"),
             text:match("scan       : ([^\n]*)"))
         check("[3] verdicts header says how many were judged", has(text, "(first 40, one line each)  judged=3"))
-        -- QM-041 re-pin: the prices line now carries the per-source counts of the
-        -- last judged pass (cj/auc/none) and whether Auctionator's database is
-        -- readable. The bag here holds one unbound unpriced item (99999), so the
-        -- pass priced nothing from either source; the ore row is the player's
-        -- own override and never reaches Compare.
-        check("[3] warm price cache: entry count, per-source counts and the scan's age",
-            has(text, "prices     : source=CraftersJournal entries=1 cj=0 auc=0 none=1 via=link:0 id:0 auctionator=no cache=1.5d"),
+        -- QM-124 re-pin: the prices line carries the coverage of the last judged
+        -- pass (auc/none per distinct item, seen/priced for the same pass) and
+        -- whether Auctionator is readable. The bag here holds one uncached item
+        -- (99999), so one item was asked and none was priced; the ore row is the
+        -- player's own override and never reaches Compare.
+        check("[3] warm price tally: one item asked, none priced",
+            has(text, "prices     : auc=0 none=1 seen=1 priced=0 via=link:0 id:0 auctionator=yes"),
             text:match("prices     : ([^\n]*)"))
         check("[3] roles line names the bank alt (QM-031: the only role left)",
             has(text, "roles      : bank=Brigid"), text:match("roles      : (%S+)"))
@@ -390,10 +392,6 @@ local function run(files)
     -- ns.Call failures are recorded and surface in errors:.
     reset()
     override("GetTime", function() return clock end)
-    -- A price scan present, so the dump's price section runs the real lookup
-    -- (which asks the client for its auction-house key through ns.Call).
-    override("CraftersJournalDB", { track = { ["gm14-Alliance"] = {
-        v = 3, time = 1795821523, packed = ";2770:2:100:?=1;" } } })
     do
         local ns = loadFresh(files)
         local stats = ns.CallStats()

@@ -200,12 +200,10 @@ local function buildWorld(slots, opts)
     return bags
 end
 
---- The auction house price CraftersJournal would have left behind: one listing
---- of `unit` copper for `id`.
+--- The auction house price Auctionator has left behind: one unit price of
+--- `unit` copper for `id`.
 local function plantAH(id, unit)
-    override("CraftersJournalDB", { track = {
-        ["gm1-Alliance"] = { time = 1000, packed = (";%d:1:%d:sig="):format(id, unit) },
-    } })
+    override("Auctionator", InstallAuctionator({ prices = { [tostring(id)] = unit } }))
 end
 
 --- Stand-in for Disenchant Buddy being loaded: its own load-time global.
@@ -527,7 +525,7 @@ local function run(files)
 
         -- no AH price at all: DE above the vendor still routes nowhere -- the
         -- vendor verdict stands with the number as a hint.
-        _G.CraftersJournalDB = nil
+        _G.Auctionator = nil
         ns.DE.Ingest(2, 4, 30, 500)
         local v3, _, to3, h3 = ns.Judge:Verdict(entry)
         check("[3] with no AH price DE above the vendor routes nothing either",

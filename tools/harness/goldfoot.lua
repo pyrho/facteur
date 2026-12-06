@@ -631,7 +631,7 @@ do
                     if row.verdict ~= "auction" then
                         bad[#bad + 1] = name .. " -> " .. tostring(row.verdict)
                     end
-                    if not reason:find("reagent -> AH (no price yet)", 1, true) then
+                    if not reason:find("reagent -> AH (Auctionator not loaded)", 1, true) then
                         bad[#bad + 1] = name .. " reason: " .. reason
                     end
                     if row.to ~= "Coppergate" then
@@ -639,7 +639,7 @@ do
                     end
                 end
             end
-            check("[7] no-quote reagent -> auction to the bank alt, reason says \"reagent -> AH (no price yet)\"",
+            check("[7] no-quote reagent -> auction to the bank alt, reason names the blocker (Auctionator not loaded)",
                 #bad == 0, table.concat(bad, " | "))
             -- profession routing stays DEAD: the role cannot even be set, and no
             -- reagent's destination is anything but the bank alt.
@@ -670,29 +670,26 @@ do
                 tostring(here["Copper Ore"] and here["Copper Ore"].verdict) .. "/"
                 .. tostring(here["Copper Ore"] and here["Copper Ore"].to))
             ns.Alts:Set("bank", "Coppergate")
-            -- QM-041: the "names both sources" case cannot ride the no-quote
-            -- reason any more (it is the route now), so the source list is
-            -- asserted where it lives: Prices.TriedText, on a QUOTED reagent.
+            -- QM-124: the source list lives on Prices.TriedText, on a QUOTED
+            -- reagent. One source now, so the text names Auctionator and its
+            -- number.
             local function entryFor(id)
                 for _, e in ipairs(ns.Scan:All()) do if e.itemID == id then return e end end
             end
-            _G.CraftersJournalDB = { track = { ["gm14-Alliance"] = {
-                v = 3, time = T0, packed = ";2589:5:250000:?=1;",
-            } } }
+            _G.Auctionator = InstallAuctionator({ prices = { ["2589"] = 50000 } })
             local quoted, quotedReason = ns.Judge:Verdict(entryFor(2589))
             local tried = type(ns.Prices.TriedText) == "function" and ns.Prices.TriedText(2589) or ""
-            check("[7] QM-041: Prices.TriedText is reachable and names both sources for a quoted reagent",
+            check("[7] QM-124: Prices.TriedText is reachable and names Auctionator and its number",
                 type(ns.Prices.TriedText) == "function"
                 and type(tried) == "string"
-                and tried:find("CJ 5g 0s", 1, true) ~= nil
-                and tried:find("Auctionator -", 1, true) ~= nil,
+                and tried:find("Auctionator 5g 0s", 1, true) ~= nil,
                 tostring(tried))
             check("[7] ...and a quoted reagent keeps its number on the AH row",
                 quoted == "auction" and type(quotedReason) == "string"
                 and quotedReason:find("AH ", 1, true) == 1
                 and quotedReason:find("-> bank alt", 1, true) ~= nil,
                 tostring(quoted) .. "/" .. tostring(quotedReason))
-            _G.CraftersJournalDB = nil
+            _G.Auctionator = nil
         end
 
         -- ===== [8] QM-114: the bottom half shows NUMBERS; the sentences are tooltips

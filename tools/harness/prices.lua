@@ -1,32 +1,33 @@
--- prices.lua -- QM-041 evidence: Auctionator is a FALLBACK price source.
--- The player's report: rows said "No AH price yet" while Auctionator's tooltip
--- showed a price for the same item. CJ stays the source QM's AH maths trusts;
--- Auctionator answers only when CJ has nothing, on the public v1 API first and
--- the database read it wraps second, both pcall-guarded.
+-- prices.lua -- QM-124 evidence: Auctionator is the ONLY price source.
+--
+-- QM-041 made Crafter's Journal the trusted scan and Auctionator a fallback.
+-- The player's decision (2026-12-05) removed CJ entirely: Facteur must not read
+-- its saved variables, and the price of an item is Auctionator's -- asked by
+-- LINK first (the QM-107 suffix-aware path), the bare id as the fallback.
 --
 -- Run after harness.lua (it replaces RUN, so it runs alone):
 --   cd tools/harness && node run.js <addonDir> harness.lua prices.lua
 --
 -- Blocks:
---   [1] PRIORITY: both sources know the item -> CJ wins, CJ's number, row
---       priceSource == "CJ". The two are never blended.
---   [2] FALLBACK: CJ has nothing, Auctionator has 1234c -> verdict auction,
---       "AH 11s 72c (12s 34c ea)", row priceSource == "Auctionator".
---   [3] ACCESS PATH: the public v1 API is asked first with callerID
---       "Facteur"; the direct Database:GetPrice is the fallback when the
---       API is missing, returns nothing, or THROWS. Both throwing = no price,
---       no error.
---   [4] A price of 0, a string, or nil is NOT a price.
+--   [1] ONE SOURCE: Crafter's Journal DB present with a DIFFERENT, lower price
+--       for the same item -> the verdict uses Auctionator's number, and nothing
+--       the player can read (row, tried text, /fac debug) names CJ.
+--   [2] NO AUCTIONATOR: no quote, and the no-quote sentence names THAT blocker
+--       ("Auctionator not loaded") -- never a generic "no price".
+--   [3] ACCESS PATH: the public v1 API is asked first with callerID "Facteur";
+--       the direct Database read is the fallback when the API is missing,
+--       returns nothing, or THROWS. Throwing everywhere = no price, no error.
+--   [4] A price of 0, a string, or nil is NOT a price; with the addon present
+--       that is the OTHER sentence ("no Auctionator price yet").
 --   [5] STALENESS: an Auctionator price older than 7 days says so; a fresh one
 --       does not; an unknown age is silent.
---   [6] NO AUCTIONATOR: identical numbers and record shape to before, and the
---       "look" reason names both sources.
---   [7] /fac debug counts the pass by source (cj/auc/none), says which
---       Auctionator KEY answered each price (via=link/id, QM-107) and whether
---       Auctionator's database is readable at all.
---   [8] QM-107: a random-suffix green is priced off ITS Auctionator row
+--   [6] COVERAGE: /fac debug counts the pass per distinct item (auc/none) and
+--       says how many were asked and answered (seen/priced), and which key
+--       answered (via=link/id).
+--   [7] QM-107: a random-suffix green is priced off ITS Auctionator row
 --       ("gr:9850:4" = "of the Owl"), not the plain item's id row. Link first,
 --       the id as the fallback, and the record says which key answered.
+--   [8] SOURCE GUARDRAIL: the built src/ never reads Crafter's Journal.
 
 unpack = unpack or table.unpack
 
@@ -101,12 +102,15 @@ local function loadFresh(files)
     return ns
 end
 
--- Items. 41001 is priced by BOTH sources; the rest only by Auctionator / by
--- neither. All are trade goods (classID 7) so the no-price branch is the
--- "look" one the player reported.
+-- Items. AUC_ITEM is priced by Auctionator; NONE_ITEM by nobody; ZERO_ITEM /
+-- STR_ITEM prove the not-a-price cases; CJ_ITEM is the item a leftover CJ scan
+-- would price, at a number Facteur must IGNORE. All are trade goods (classID 7)
+-- so the no-price branch is the reagent route.
 local CJ_ITEM, AUC_ITEM, NONE_ITEM, ZERO_ITEM, STR_ITEM = 41001, 41002, 41003, 41004, 41005
 local ME = "Demetrius Ironvale"
-local CJ_UNIT = 200000          -- 20g: the number CJ reports for CJ_ITEM
+-- The number the leftover Crafter's Journal scan claims for CJ_ITEM. Deliberately
+-- far above what Auctionator says, so "which number reached the row" is visible.
+local CJ_UNIT = 200000          -- 20g in the old packed scan
 
 local INFO = {}
 for _, id in ipairs({ CJ_ITEM, AUC_ITEM, NONE_ITEM, ZERO_ITEM, STR_ITEM }) do
@@ -135,11 +139,9 @@ INFO[WORN_ITEM] = { name = "Worn Mantle", quality = 2, iLvl = 40,
     class = "Armor", subclass = "Cloth" }
 local SUFFIX_LINK = link(SUFFIX_ITEM)
 
---- One bag world with the given item ids. CraftersJournal carries ONE listing
---- for CJ_ITEM (20g, scanned 3 hours ago) unless `noCJ` is set.
---- The bag itself is installed separately so a case can change what the player
---- is carrying between two scans (QM-041 block [7]: the per-source counts must
---- follow the bags, not accumulate).
+--- The bag, installed separately so a case can change what the player carries
+--- between two passes (block [6]: the coverage numbers must follow the bags,
+--- not accumulate).
 local function installBags(ids)
     local run = ids or {}
     local size = #run
@@ -200,95 +202,17 @@ local function buildWorld(w, chat)
         if not d then return nil end
         return id, d.class, d.subclass, d.equipLoc or "", "icon", d.classID, d.subclassID
     end)
-    if not w.noCJ then
+    if w.prices then
+        override("Auctionator", InstallAuctionator(w.prices))
+    end
+    if w.legacyCJ then
+        -- QM-124 acceptance (a): a Crafter's Journal DB is still loaded in the
+        -- player's game. Facteur must not read it, so this table is bait.
         override("CraftersJournalDB", { track = {
             ["gm1-Alliance"] = { time = now - 3 * 3600,
                 packed = (";%d:1:%d:sig="):format(CJ_ITEM, CJ_UNIT) },
         } })
     end
-end
-
---- A fake Auctionator. `opts.prices` is keyed like its database keys are: the
---- bare item id ("9850") and, on Forever, the random-suffix key
---- ("gr:9850:4" -- Source/Utilities/DBKeyFromLink.lua's IsForever branch).
---- It answers BOTH public v1 readers exactly like v357 does:
----   GetAuctionPriceByItemID  -> Database:GetPrice(tostring(id))
----   GetAuctionPriceByItemLink -> the dbKeys walk (GetFirstPrice): the FIRST of
----     `opts.linkKeys[link]` (default: the bare id parsed out of the link) whose
----     `prices` entry is non-nil. 0 counts as non-nil there, as it does in
----     Auctionator (`if price then return price end`).
---- Counters prove which path was taken.
----   opts.api = false       no public API table at all
----   opts.noLinkAPI = true  the v1 table without GetAuctionPriceByItemLink
----   opts.apiThrow = true   the id API errors (ComposeError style)
----   opts.linkThrow = true  the link API errors
----   opts.dbThrow = true    Database:GetPrice errors
----   opts.ageThrow = true   Database:GetPriceAge errors
----   opts.utils = false     no Utilities.DBKeyFromLink (no age key for a link)
----   opts.deferKeys = true  DBKeyFromLink answers ASYNCHRONOUSLY (item not cached)
-local function fakeAuctionator(opts)
-    opts = opts or {}
-    local a = { calls = { api = 0, db = 0, age = 0, link = 0 } }
-    local prices = opts.prices or {}
-    local ages = opts.ages or {}
-
-    --- The dbKeys Auctionator would walk for this link, in its order.
-    local function keysFor(itemLink)
-        local explicit = opts.linkKeys and opts.linkKeys[itemLink]
-        if explicit then return explicit end
-        local id = tostring(itemLink):match("Hitem:(%d+)") or tostring(itemLink):match("^item:(%d+)")
-        return id and { id } or {}
-    end
-
-    a.Database = {
-        GetPrice = function(self, key)
-            a.calls.db = a.calls.db + 1
-            a.lastKey = key
-            if opts.dbThrow then error("db boom") end
-            return prices[key]
-        end,
-        GetPriceAge = function(self, key)
-            a.calls.age = a.calls.age + 1
-            a.lastAgeKey = key
-            if opts.ageThrow then error("age boom") end
-            return ages[key]
-        end,
-    }
-    if opts.api ~= false then
-        a.API = { v1 = {
-            GetAuctionPriceByItemID = function(callerID, itemID)
-                a.calls.api = a.calls.api + 1
-                a.lastCaller = callerID
-                if opts.apiThrow then error("api boom") end
-                if type(itemID) ~= "number" then
-                    error("Contact the maintainer of " .. tostring(callerID))
-                end
-                return prices[tostring(itemID)]
-            end,
-        } }
-        if not opts.noLinkAPI then
-            a.API.v1.GetAuctionPriceByItemLink = function(callerID, itemLink)
-                a.calls.link = a.calls.link + 1
-                a.lastCaller = callerID
-                a.lastLink = itemLink
-                if opts.linkThrow then error("link boom") end
-                if type(itemLink) ~= "string" then
-                    error("Contact the maintainer of " .. tostring(callerID))
-                end
-                for _, key in ipairs(keysFor(itemLink)) do
-                    if prices[key] ~= nil then return prices[key] end
-                end
-                return nil
-            end
-        end
-    end
-    if opts.utils ~= false then
-        a.Utilities = { DBKeyFromLink = function(itemLink, callback)
-            if opts.deferKeys then return end
-            callback(keysFor(itemLink))
-        end }
-    end
-    return a
 end
 
 local function rowsFor(rows, id)
@@ -318,57 +242,50 @@ end
 local function run(files)
 
 -- ====================================================================== 1
--- PRIORITY: CJ wins whenever it has the item, and its number is the one used.
+-- ONE SOURCE: a leftover Crafter's Journal scan must be invisible.
 do
     reset()
     local chat = {}
-    buildWorld({ items = { CJ_ITEM } }, chat)
-    local auc = fakeAuctionator({ prices = { [tostring(CJ_ITEM)] = 1234 },
-        ages = { [tostring(CJ_ITEM)] = 9 } })
-    override("Auctionator", auc)
+    buildWorld({ items = { CJ_ITEM }, legacyCJ = true,
+        prices = { prices = { [tostring(CJ_ITEM)] = 1234 } } }, chat)
     local ns = loadFresh(files)
     local rows = ns.Judge:Verdicts()
     local row = rowsFor(rows, CJ_ITEM)[1] or {}
-    check("[1] both sources know the item -> the row is auction",
-        row.verdict == "auction", tostring(row.verdict))
-    check("[1] CJ wins: the row's priceSource is CJ, not Auctionator",
-        row.priceSource == "CJ", tostring(row.priceSource))
-    -- 20g * 0.95 = 19g net, unit 20g. Auctionator's 1234c is never blended in.
-    check("[1] the value is CJ's number (AH 19g 0s, 20g 0s ea), not Auctionator's",
-        row.reason == "AH 19g 0s (20g 0s ea, 3h)", tostring(row.reason))
-    check("[1] Auctionator was never asked once CJ answered",
-        auc.calls.api == 0 and auc.calls.db == 0,
-        ("api=%d db=%d"):format(auc.calls.api, auc.calls.db))
-    check("[1] Prices.Unit still reads CJ's unit price",
-        ns.Prices.Unit(CJ_ITEM) == CJ_UNIT, tostring(ns.Prices.Unit(CJ_ITEM)))
+    check("[1] the item is auction, priced by Auctionator alone",
+        row.verdict == "auction", tostring(row.verdict) .. "/" .. tostring(row.reason))
+    check("[1] the row's priceSource is Auctionator", row.priceSource == "Auctionator",
+        tostring(row.priceSource))
+    -- 1234c * 0.95 = 1172 -> 11s 72c net, 12s 34c ea. CJ's 20g never reaches it.
+    check("[1] the value is Auctionator's number, not Crafter's Journal's",
+        row.reason == "AH 11s 72c (12s 34c ea)", tostring(row.reason))
+    check("[1] nothing on the row names Crafter's Journal",
+        not has(row.reason, "CJ") and not has(row.reason, "Journal"), tostring(row.reason))
+    local tried = ns.Prices.TriedText(CJ_ITEM)
+    check("[1] TriedText names Auctionator only", has(tried, "(Auctionator 12s 34c)"), tried)
+    local text = ns.Debug.Build()
+    local line = text:match("prices     : ([^\n]*)") or ""
+    check("[1] the /fac debug price line mentions no CJ and no scan cache",
+        not has(line, "cj=") and not has(line, "CraftersJournal") and has(line, "auc="), line)
 end
 
 -- ====================================================================== 2
--- FALLBACK: CJ has nothing, Auctionator answers, row says where it came from.
+-- NO AUCTIONATOR: no quote, and the sentence names THAT blocker.
 do
     reset()
     local chat = {}
-    buildWorld({ items = { AUC_ITEM } }, chat)   -- CJ scan has only CJ_ITEM
-    local auc = fakeAuctionator({ prices = { [tostring(AUC_ITEM)] = 1234 },
-        ages = { [tostring(AUC_ITEM)] = 3 } })
-    override("Auctionator", auc)
+    buildWorld({ items = { AUC_ITEM }, legacyCJ = true }, chat)   -- CJ present, no Auctionator
     local ns = loadFresh(files)
-    local rows = ns.Judge:Verdicts()
-    local row = rowsFor(rows, AUC_ITEM)[1] or {}
-    -- floor(1234 * 1 * 0.95) = 1172 -> 11s 72c net; the unit is shown beside it.
-    check("[2] a CJ-less item Auctionator prices becomes auction",
-        row.verdict == "auction", tostring(row.verdict) .. "/" .. tostring(row.reason))
-    check("[2] its row carries priceSource == Auctionator",
-        row.priceSource == "Auctionator", tostring(row.priceSource))
-    check("[2] reason: net first, then the unit buyout -- 'AH 11s 72c (12s 34c ea)'",
-        row.reason == "AH 11s 72c (12s 34c ea)", tostring(row.reason))
-    check("[2] the unit is exactly the number Auctionator returned",
-        ns.Prices.Unit(AUC_ITEM) == 1234, tostring(ns.Prices.Unit(AUC_ITEM)))
-    local quote = quoteOf(ns, AUC_ITEM)
-    check("[2] the price record names its source and carries the age in days",
-        type(quote) == "table" and quote.unit == 1234 and quote.source == "Auctionator"
-        and quote.ageDays == 3,
-        quote and (tostring(quote.unit) .. "/" .. tostring(quote.source) .. "/" .. tostring(quote.ageDays)))
+    local row = rowsFor(ns.Judge:Verdicts(), AUC_ITEM)[1] or {}
+    check("[2] a leftover CJ scan prices nothing: still no quote",
+        quoteOf(ns, AUC_ITEM) == nil, tostring(quoteOf(ns, AUC_ITEM)))
+    check("[2] the no-quote sentence says the addon is not loaded (not 'no price')",
+        row.reason == "reagent -> AH (Auctionator not loaded)",
+        tostring(row.reason))
+    check("[2] ...and it does NOT claim Auctionator has no price for this item",
+        not has(row.reason, "no Auctionator price yet"), tostring(row.reason))
+    local status = ns.Prices.Status()
+    check("[2] the dump says the addon is not readable", status.auctionator == false,
+        tostring(status.auctionator))
 end
 
 -- ====================================================================== 3
@@ -377,41 +294,39 @@ end
 do
     reset()
     local chat = {}
-    buildWorld({ items = { AUC_ITEM } }, chat)
-    local auc = fakeAuctionator({ prices = { [tostring(AUC_ITEM)] = 4321 } })
-    override("Auctionator", auc)
+    buildWorld({ items = { AUC_ITEM },
+        prices = { prices = { [tostring(AUC_ITEM)] = 4321 } } }, chat)
     local ns = loadFresh(files)
     local quote = quoteOf(ns, AUC_ITEM)
+    local stub = _G.Auctionator
     check("[3] the public v1 API is the path that answers",
         type(quote) == "table" and quote.unit == 4321, quote and tostring(quote.unit))
     check("[3] the API was called once, with callerID 'Facteur'",
-        auc.calls.api == 1 and auc.lastCaller == "Facteur",
-        ("api=%d caller=%s"):format(auc.calls.api, tostring(auc.lastCaller)))
+        stub.calls.api == 1 and stub.lastCaller == "Facteur",
+        ("api=%d caller=%s"):format(stub.calls.api, tostring(stub.lastCaller)))
     check("[3] the direct database read was not needed",
-        auc.calls.db == 0, tostring(auc.calls.db))
+        stub.calls.db == 0, tostring(stub.calls.db))
 end
 
 do   -- no public API (an older/shaved Auctionator): the database read answers
     reset()
     local chat = {}
-    buildWorld({ items = { AUC_ITEM } }, chat)
-    local auc = fakeAuctionator({ api = false, prices = { [tostring(AUC_ITEM)] = 4321 } })
-    override("Auctionator", auc)
+    buildWorld({ items = { AUC_ITEM },
+        prices = { api = false, prices = { [tostring(AUC_ITEM)] = 4321 } } }, chat)
     local ns = loadFresh(files)
     local quote = quoteOf(ns, AUC_ITEM)
     check("[3] without a public API the Database:GetPrice fallback answers",
         type(quote) == "table" and quote.unit == 4321 and quote.source == "Auctionator",
         quote and tostring(quote.unit))
     check("[3] it read the item under its string id (tostring(itemID))",
-        auc.lastKey == tostring(AUC_ITEM), tostring(auc.lastKey))
+        _G.Auctionator.lastKey == tostring(AUC_ITEM), tostring(_G.Auctionator.lastKey))
 end
 
 do   -- the API throws: the database read still answers, nothing propagates
     reset()
     local chat = {}
-    buildWorld({ items = { AUC_ITEM } }, chat)
-    local auc = fakeAuctionator({ apiThrow = true, prices = { [tostring(AUC_ITEM)] = 4321 } })
-    override("Auctionator", auc)
+    buildWorld({ items = { AUC_ITEM },
+        prices = { apiThrow = true, prices = { [tostring(AUC_ITEM)] = 4321 } } }, chat)
     local ns = loadFresh(files)
     local ok, quote = pcall(ns.Prices.Quote, AUC_ITEM)
     check("[3] a public API that throws is swallowed and the database answers",
@@ -424,26 +339,22 @@ end
 do   -- BOTH accessors throw: silently "no price", no partial number
     reset()
     local chat = {}
-    buildWorld({ items = { AUC_ITEM } }, chat)
-    local auc = fakeAuctionator({ apiThrow = true, dbThrow = true })
-    override("Auctionator", auc)
+    buildWorld({ items = { AUC_ITEM }, prices = { apiThrow = true, dbThrow = true } }, chat)
     local ns = loadFresh(files)
     local ok, quote = pcall(ns.Prices.Quote, AUC_ITEM)
     check("[3] both accessors throwing = no price (no partial number, no error)",
         ok and quote == nil, tostring(quote))
     local row = rowsFor(ns.Judge:Verdicts(), AUC_ITEM)[1] or {}
-    check("[3] the reagent row still routes to the AH, saying it has no price",
-        row.verdict == "auction" and row.reason == "reagent -> AH (no price yet)",
+    check("[3] the reagent row still routes to the AH, naming the blocker",
+        row.verdict == "auction" and row.reason == "reagent -> AH (no Auctionator price yet)",
         tostring(row.verdict) .. "/" .. tostring(row.reason))
 end
 
 do   -- the age read throwing only costs the age, never the price
     reset()
     local chat = {}
-    buildWorld({ items = { AUC_ITEM } }, chat)
-    local auc = fakeAuctionator({ ageThrow = true,
-        prices = { [tostring(AUC_ITEM)] = 1234 } })
-    override("Auctionator", auc)
+    buildWorld({ items = { AUC_ITEM },
+        prices = { ageThrow = true, prices = { [tostring(AUC_ITEM)] = 1234 } } }, chat)
     local ns = loadFresh(files)
     local quote = quoteOf(ns, AUC_ITEM)
     check("[3] a throwing age read leaves the price standing and says no age",
@@ -452,17 +363,17 @@ do   -- the age read throwing only costs the age, never the price
 end
 
 -- ====================================================================== 4
--- 0 / "1234" / nil are not prices.
+-- 0 / "1234" / nil are not prices; with the addon loaded that is the OTHER
+-- sentence (it HAS no price for this item), not "not loaded".
 do
     reset()
     local chat = {}
-    buildWorld({ items = { ZERO_ITEM, STR_ITEM, NONE_ITEM } }, chat)
-    local auc = fakeAuctionator({ prices = {
-        [tostring(ZERO_ITEM)] = 0,
-        [tostring(STR_ITEM)] = "1234",
-        -- NONE_ITEM: absent from both tables
-    } })
-    override("Auctionator", auc)
+    buildWorld({ items = { ZERO_ITEM, STR_ITEM, NONE_ITEM },
+        prices = { prices = {
+            [tostring(ZERO_ITEM)] = 0,
+            [tostring(STR_ITEM)] = "1234",
+            -- NONE_ITEM: absent from both tables
+        } } }, chat)
     local ns = loadFresh(files)
     for _, case in ipairs({ { ZERO_ITEM, "0" }, { STR_ITEM, '"1234"' }, { NONE_ITEM, "nil" } }) do
         local id, label = case[1], case[2]
@@ -470,8 +381,8 @@ do
         check(("[4] GetPrice returning %s is not a price"):format(label),
             ok and quote == nil, tostring(quote))
         local row = rowsFor(ns.Judge:Verdicts(), id)[1] or {}
-        check(("[4]   ... the %s item is an AH row with no AH number"):format(label),
-            row.verdict == "auction" and row.reason == "reagent -> AH (no price yet)",
+        check(("[4]   ... the %s item is an AH row, 'no Auctionator price yet'"):format(label),
+            row.verdict == "auction" and row.reason == "reagent -> AH (no Auctionator price yet)",
             tostring(row.verdict) .. "/" .. tostring(row.reason))
     end
 end
@@ -481,10 +392,8 @@ end
 do
     reset()
     local chat = {}
-    buildWorld({ items = { AUC_ITEM } }, chat)
-    local auc = fakeAuctionator({ prices = { [tostring(AUC_ITEM)] = 1234 },
-        ages = { [tostring(AUC_ITEM)] = 9 } })
-    override("Auctionator", auc)
+    buildWorld({ items = { AUC_ITEM },
+        prices = { prices = { [tostring(AUC_ITEM)] = 1234 }, ages = { [tostring(AUC_ITEM)] = 9 } } }, chat)
     local ns = loadFresh(files)
     local row = rowsFor(ns.Judge:Verdicts(), AUC_ITEM)[1] or {}
     check("[5] a 9-day-old Auctionator price shows its age",
@@ -494,10 +403,8 @@ end
 do   -- fresh: inside a week, the reason is unchanged
     reset()
     local chat = {}
-    buildWorld({ items = { AUC_ITEM } }, chat)
-    local auc = fakeAuctionator({ prices = { [tostring(AUC_ITEM)] = 1234 },
-        ages = { [tostring(AUC_ITEM)] = 3 } })
-    override("Auctionator", auc)
+    buildWorld({ items = { AUC_ITEM },
+        prices = { prices = { [tostring(AUC_ITEM)] = 1234 }, ages = { [tostring(AUC_ITEM)] = 3 } } }, chat)
     local ns = loadFresh(files)
     local row = rowsFor(ns.Judge:Verdicts(), AUC_ITEM)[1] or {}
     check("[5] a 3-day-old price reads exactly like a fresh one (no age tail)",
@@ -508,10 +415,8 @@ end
 do   -- exactly 7 days: still inside the week (only OLDER says its age)
     reset()
     local chat = {}
-    buildWorld({ items = { AUC_ITEM } }, chat)
-    local auc = fakeAuctionator({ prices = { [tostring(AUC_ITEM)] = 1234 },
-        ages = { [tostring(AUC_ITEM)] = 7 } })
-    override("Auctionator", auc)
+    buildWorld({ items = { AUC_ITEM },
+        prices = { prices = { [tostring(AUC_ITEM)] = 1234 }, ages = { [tostring(AUC_ITEM)] = 7 } } }, chat)
     local ns = loadFresh(files)
     local row = rowsFor(ns.Judge:Verdicts(), AUC_ITEM)[1] or {}
     check("[5] exactly 7 days is not yet 'old'",
@@ -521,9 +426,8 @@ end
 do   -- unknown age: no tail, no error
     reset()
     local chat = {}
-    buildWorld({ items = { AUC_ITEM } }, chat)
-    local auc = fakeAuctionator({ prices = { [tostring(AUC_ITEM)] = 1234 } })
-    override("Auctionator", auc)
+    buildWorld({ items = { AUC_ITEM },
+        prices = { prices = { [tostring(AUC_ITEM)] = 1234 } } }, chat)
     local ns = loadFresh(files)
     local row = rowsFor(ns.Judge:Verdicts(), AUC_ITEM)[1] or {}
     check("[5] an unknown age adds nothing and does not throw",
@@ -531,69 +435,47 @@ do   -- unknown age: no tail, no error
 end
 
 -- ====================================================================== 6
--- NO AUCTIONATOR: byte-identical to the pre-QM-041 behaviour.
+-- COVERAGE: the pass counted per distinct item, plus seen/priced.
 do
     reset()
     local chat = {}
-    buildWorld({ items = { CJ_ITEM, AUC_ITEM } }, chat)
-    override("Auctionator", nil)
-    local ns = loadFresh(files)
-    local rows = ns.Judge:Verdicts()
-    local cjRow = rowsFor(rows, CJ_ITEM)[1] or {}
-    check("[6] no Auctionator: the CJ row keeps its number and its source",
-        cjRow.verdict == "auction" and cjRow.reason == "AH 19g 0s (20g 0s ea, 3h)"
-        and cjRow.priceSource == "CJ",
-        tostring(cjRow.verdict) .. "/" .. tostring(cjRow.reason) .. "/" .. tostring(cjRow.priceSource))
-    local noneRow = rowsFor(rows, AUC_ITEM)[1] or {}
-    check("[6] no Auctionator: an unpriced reagent is AH, and the reason says no price yet",
-        noneRow.verdict == "auction" and noneRow.reason == "reagent -> AH (no price yet)"
-        and noneRow.to == nil,
-        tostring(noneRow.verdict) .. "/" .. tostring(noneRow.reason))
-    check("[6] no Auctionator: no price record at all",
-        quoteOf(ns, AUC_ITEM) == nil, tostring(quoteOf(ns, AUC_ITEM)))
-    local status = ns.Prices.Status()
-    check("[6] no Auctionator: the dump says it is not readable",
-        status.auctionator == false, tostring(status.auctionator))
-end
-
--- ====================================================================== 7
--- /fac debug: per-source counts over the last judged pass.
-do
-    reset()
-    local chat = {}
-    buildWorld({ items = { CJ_ITEM, AUC_ITEM, NONE_ITEM } }, chat)
-    local auc = fakeAuctionator({ prices = { [tostring(AUC_ITEM)] = 1234 },
-        ages = { [tostring(AUC_ITEM)] = 3 } })
-    override("Auctionator", auc)
+    buildWorld({ items = { AUC_ITEM, NONE_ITEM, ZERO_ITEM },
+        prices = { prices = { [tostring(AUC_ITEM)] = 1234 } } }, chat)
     local ns = loadFresh(files)
     ns.Judge:Verdicts()
     local status = ns.Prices.Status()
-    check("[7] Status counts the pass by source: cj=1 auc=1 none=1",
-        status.cj == 1 and status.auc == 1 and status.none == 1,
-        ("cj=%s auc=%s none=%s"):format(tostring(status.cj), tostring(status.auc), tostring(status.none)))
-    check("[7] the one Auctionator price answered through the LINK key",
+    check("[6] Status counts the pass by source: auc=1 none=2",
+        status.auc == 1 and status.none == 2,
+        ("auc=%s none=%s"):format(tostring(status.auc), tostring(status.none)))
+    check("[6] seen = the distinct items asked, priced = the ones answered",
+        status.seen == 3 and status.priced == 1,
+        ("seen=%s priced=%s"):format(tostring(status.seen), tostring(status.priced)))
+    check("[6] the one Auctionator price answered through the LINK key",
         status.viaLink == 1 and status.viaID == 0,
         ("via=link:%s id:%s"):format(tostring(status.viaLink), tostring(status.viaID)))
-    check("[7] Status reports Auctionator as readable", status.auctionator == true,
+    check("[6] Status reports Auctionator as readable", status.auctionator == true,
         tostring(status.auctionator))
     local ok, text = pcall(ns.Debug.Build)
-    check("[7] the debug prices line carries the counts, the key split and the auctionator flag",
-        ok and has(text, "prices     : source=CraftersJournal entries=1 cj=1 auc=1 none=1 via=link:1 id:0 auctionator=yes"),
-        ok and tostring(text:match("prices     : ([^\n]*)")) or tostring(text))
+    check("[6] the debug prices line carries the coverage and the key split",
+        ok and has(text, "prices     : auc=1 none=2 seen=3 priced=1 via=link:1 id:0 auctionator=yes"),
+        ok and (tostring(text:match("prices     : ([^\n]*)")) or tostring(text)) or tostring(text))
     -- A second pass counts the bags AS THEY ARE NOW: the tally is per pass, not a
-    -- running total, so an item that left the bag stops being counted.
-    installBags({ CJ_ITEM })
+    -- running total, so an item that left the bag stops being counted. The bag
+    -- change is what makes this a real assertion (a tally keyed by id cannot
+    -- double on its own).
+    installBags({ AUC_ITEM })
     ns.Judge:Verdicts()
     local again = ns.Prices.Status()
-    check("[7] a second pass counts the new bags only (the one item left is CJ)",
-        again.cj == 1 and again.auc == 0 and again.none == 0,
-        ("cj=%s auc=%s none=%s"):format(tostring(again.cj), tostring(again.auc), tostring(again.none)))
-    check("[7] ...and the via split resets with it (no Auctionator answer left)",
-        again.viaLink == 0 and again.viaID == 0,
+    check("[6] a second pass follows the bags (one item asked, one priced)",
+        again.seen == 1 and again.priced == 1 and again.auc == 1 and again.none == 0,
+        ("seen=%s priced=%s auc=%s none=%s"):format(tostring(again.seen),
+            tostring(again.priced), tostring(again.auc), tostring(again.none)))
+    check("[6] ...and the via split resets with it (one link answer, no id)",
+        again.viaLink == 1 and again.viaID == 0,
         ("via=link:%s id:%s"):format(tostring(again.viaLink), tostring(again.viaID)))
 end
 
--- ====================================================================== 8
+-- ====================================================================== 7
 -- QM-107: a random-suffix green is priced off ITS Auctionator row.
 -- A world a priest can actually sell from: cloth shoulders in the bag, a better
 -- shoulder worn, so the item is not an upgrade and reaches the sell rule.
@@ -608,88 +490,84 @@ end
 do   -- the row has its link: the suffix row answers (65s 99c), and it is an AH row
     reset()
     suffixWorld()
-    local auc = fakeAuctionator({
+    override("Auctionator", InstallAuctionator({
         prices = { ["9850"] = 2263, [SUFFIX_KEY] = 6599 },
         ages = { ["9850"] = 9, [SUFFIX_KEY] = 2 },
         linkKeys = { [SUFFIX_LINK] = { SUFFIX_KEY, "9850" } },
-    })
-    override("Auctionator", auc)
+    }))
     local ns = loadFresh(files)
     local rows = ns.Judge:Verdicts()
     local row = rowsFor(rows, SUFFIX_ITEM)[1] or {}
-    check("[8] the suffix green is auction, not vendor", row.verdict == "auction",
+    check("[7] the suffix green is auction, not vendor", row.verdict == "auction",
         tostring(row.verdict) .. "/" .. tostring(row.reason))
     -- floor(6599 * 0.95) = 6269 -> 62s 69c net, 65s 99c ea. The exact string also
     -- proves the AGE came off the suffix row (2d, silent) and not the plain one
     -- (9d, which would print ", 9d old").
-    check("[8] the reason names the SUFFIX net 62s 69c and the suffix unit 65s 99c ea",
+    check("[7] the reason names the SUFFIX net 62s 69c and the suffix unit 65s 99c ea",
         row.reason == "AH 62s 69c (65s 99c ea)", tostring(row.reason))
-    check("[8] the row still says priceSource Auctionator", row.priceSource == "Auctionator",
+    check("[7] the row says priceSource Auctionator", row.priceSource == "Auctionator",
         tostring(row.priceSource))
-    check("[8] the link reader is the one that was asked, with callerID 'Facteur'",
-        auc.calls.link >= 1 and auc.lastCaller == "Facteur",
-        ("link=%d caller=%s"):format(auc.calls.link, tostring(auc.lastCaller)))
+    local stub = _G.Auctionator
+    check("[7] the link reader is the one that was asked, with callerID 'Facteur'",
+        stub.calls.link >= 1 and stub.lastCaller == "Facteur",
+        ("link=%d caller=%s"):format(stub.calls.link, tostring(stub.lastCaller)))
     local quote = quoteWith(ns, SUFFIX_ITEM, SUFFIX_LINK)
-    check("[8] the price record says the LINK key answered: 65s 99c, age off the suffix row",
+    check("[7] the price record says the LINK key answered: 65s 99c, age off the suffix row",
         type(quote) == "table" and quote.unit == 6599 and quote.via == "link"
         and quote.source == "Auctionator" and quote.ageDays == 2,
         quote and ("%s/%s/age=%s"):format(tostring(quote.unit), tostring(quote.via), tostring(quote.ageDays)))
     local tried = ns.Prices.TriedText(SUFFIX_ITEM, SUFFIX_LINK)
-    check("[8] TriedText quotes the number the verdict used, not the plain item's",
+    check("[7] TriedText quotes the number the verdict used, not the plain item's",
         has(tried, "Auctionator 65s 99c") and not has(tried, "22s 63c"), tried)
 end
 
 do   -- no link at all: the bare id row still prices it (the fallback never dies)
     reset()
     buildWorld({ items = {} }, {})
-    local auc = fakeAuctionator({
+    override("Auctionator", InstallAuctionator({
         prices = { ["9850"] = 2263, [SUFFIX_KEY] = 6599 },
         linkKeys = { [SUFFIX_LINK] = { SUFFIX_KEY, "9850" } },
-    })
-    override("Auctionator", auc)
+    }))
     local ns = loadFresh(files)
     local quote = quoteOf(ns, SUFFIX_ITEM)                 -- no link passed: the id path
-    check("[8] without a link the bare id row still prices it (22s 63c)",
+    check("[7] without a link the bare id row still prices it (22s 63c)",
         type(quote) == "table" and quote.unit == 2263 and quote.source == "Auctionator",
         type(quote) == "table" and tostring(quote.unit) or tostring(quote))
-    check("[8] ...and the record says the ID key answered", type(quote) == "table" and quote.via == "id",
+    check("[7] ...and the record says the ID key answered", type(quote) == "table" and quote.via == "id",
         type(quote) == "table" and tostring(quote.via) or tostring(quote))
     local tried = ns.Prices.TriedText(SUFFIX_ITEM)
-    check("[8] no crash on the no-link path: TriedText answers with the same number",
+    check("[7] no crash on the no-link path: TriedText answers with the same number",
         has(tried, "Auctionator 22s 63c"), tried)
 end
 
 do   -- an Auctionator with no v1 link reader: the id path, i.e. the report's vendor row
     reset()
     suffixWorld()
-    local auc = fakeAuctionator({ noLinkAPI = true,
-        prices = { ["9850"] = 2263, [SUFFIX_KEY] = 6599 } })
-    override("Auctionator", auc)
+    override("Auctionator", InstallAuctionator({ noLinkAPI = true,
+        prices = { ["9850"] = 2263, [SUFFIX_KEY] = 6599 } }))
     local ns = loadFresh(files)
     local row = rowsFor(ns.Judge:Verdicts(), SUFFIX_ITEM)[1] or {}
     -- 2263 * 0.95 = 2149 net < 2 x 2394 vendor: the thin margin the player saw.
-    check("[8] no link reader -> the id row, and the report's vendor sentence is unchanged",
+    check("[7] no link reader -> the id row, and the report's vendor sentence is unchanged",
         row.verdict == "vendor" and row.reason == "Vendor 23s 94c (AH 21s 49c)",
         tostring(row.verdict) .. "/" .. tostring(row.reason))
     local status = ns.Prices.Status()
-    check("[8] the dump counts that answer as the ID key (via=link:0 id:1)",
+    check("[7] the dump counts that answer as the ID key (via=link:0 id:1)",
         status.viaLink == 0 and status.viaID == 1,
         ("via=link:%s id:%s"):format(tostring(status.viaLink), tostring(status.viaID)))
 end
 
 do   -- unsuffixed item: its link walk returns the bare key, so nothing moves
     reset()
-    buildWorld({ items = { AUC_ITEM } }, {})
-    local auc = fakeAuctionator({ prices = { [tostring(AUC_ITEM)] = 1234 } })
-    override("Auctionator", auc)
+    buildWorld({ items = { AUC_ITEM }, prices = { prices = { [tostring(AUC_ITEM)] = 1234 } } }, {})
     local ns = loadFresh(files)
     local byLink = quoteWith(ns, AUC_ITEM, link(AUC_ITEM))
     local byID = quoteOf(ns, AUC_ITEM)
-    check("[8] an unsuffixed item prices identically through the link (bare key) and the id",
+    check("[7] an unsuffixed item prices identically through the link (bare key) and the id",
         type(byLink) == "table" and type(byID) == "table"
         and byLink.unit == byID.unit and byLink.unit == 1234,
         tostring(byLink and byLink.unit) .. "/" .. tostring(byID and byID.unit))
-    check("[8] ...the link record says via=link, the id record says via=id",
+    check("[7] ...the link record says via=link, the id record says via=id",
         type(byLink) == "table" and type(byID) == "table"
         and byLink.via == "link" and byID.via == "id",
         tostring(byLink and byLink.via) .. "/" .. tostring(byID and byID.via))
@@ -698,11 +576,10 @@ end
 do   -- a link reader that throws: the id path still answers, nothing propagates
     reset()
     buildWorld({ items = {} }, {})
-    local auc = fakeAuctionator({ linkThrow = true, prices = { ["9850"] = 2263 } })
-    override("Auctionator", auc)
+    override("Auctionator", InstallAuctionator({ linkThrow = true, prices = { ["9850"] = 2263 } }))
     local ns = loadFresh(files)
     local quote = quoteWith(ns, SUFFIX_ITEM, SUFFIX_LINK)
-    check("[8] a link reader that throws falls through to the id (22s 63c, via=id)",
+    check("[7] a link reader that throws falls through to the id (22s 63c, via=id)",
         type(quote) == "table" and quote.unit == 2263 and quote.via == "id",
         type(quote) == "table" and (tostring(quote.unit) .. "/" .. tostring(quote.via)) or tostring(quote))
 end
@@ -710,15 +587,42 @@ end
 do   -- the suffix row is seeded but unscanned (0): no price, and NOT the plain row's
     reset()
     buildWorld({ items = {} }, {})
-    local auc = fakeAuctionator({
+    override("Auctionator", InstallAuctionator({
         prices = { ["9850"] = 2263, [SUFFIX_KEY] = 0 },
         linkKeys = { [SUFFIX_LINK] = { SUFFIX_KEY, "9850" } },
-    })
-    override("Auctionator", auc)
+    }))
     local ns = loadFresh(files)
     local quote = quoteWith(ns, SUFFIX_ITEM, SUFFIX_LINK)
-    check("[8] a seeded 0 on the suffix row is 'no price', never the plain item's 22s 63c",
+    check("[7] a seeded 0 on the suffix row is 'no price', never the plain item's 22s 63c",
         quote == nil, tostring(quote and quote.unit))
+end
+
+-- ====================================================================== 8
+-- SOURCE GUARDRAIL: the built src/ never reads Crafter's Journal. A line that
+-- mentions it is allowed ONLY when the same line says it is not read -- which is
+-- the one sentence the file headers now carry.
+do
+    local banned, allowed, spoken = {}, 0, 0
+    for _, file in ipairs(files or {}) do
+        local code = type(file) == "table" and file.code or ""
+        local n = 0
+        for line in (code .. "\n"):gmatch("([^\n]*)\n") do
+            n = n + 1
+            if line:find("CraftersJournal", 1, true) or line:find("ES%.db") then
+                if line:find("not read", 1, true) or line:find("never", 1, true) then
+                    allowed = allowed + 1
+                else
+                    banned[#banned + 1] = file.name .. ":" .. n .. "  " .. line
+                end
+            elseif line:find("Crafter's Journal", 1, true) then
+                spoken = spoken + 1
+            end
+        end
+    end
+    check("[8] no built file reads CraftersJournal / CraftersJournalDB / ES.db",
+        #banned == 0, table.concat(banned, " | "))
+    check("[8] the source only SPEAKS of Crafter's Journal to say it is not read",
+        allowed + spoken >= 1 and #banned == 0, ("lines=%d"):format(allowed + spoken))
 end
 
 out(("\n%d passed, %d failure(s)"):format(passes, failures))

@@ -148,8 +148,7 @@ local function installBags(contents)
 end
 
 local function installPrices()
-    override("CraftersJournalDB", { track = { ["gm14-Alliance"] = {
-        v = 3, time = 1795821523, packed = ";2589:5:250000:?=1;" } } })
+    override("Auctionator", InstallAuctionator({ prices = { ["2589"] = 50000 } }))
 end
 
 local function eight() return { [0] = { 1234, 3322, 2318, 2770, 2771, 2589, 2589, 7001 } } end

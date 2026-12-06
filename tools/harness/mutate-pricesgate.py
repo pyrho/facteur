@@ -79,7 +79,10 @@ MUTANTS = [
      "[4] RefusalText(thin_margin) = \"AH nets 18s 52c - under 2x vendor (30s)\"",
      "the row cannot say which gate refused it"),
     ("M5 (b) an unquoted reagent is parked in look again", JUDGE,
-     '        return AuctionVerdict("reagent -> AH (no price yet)", hint)\n',
+     '        if ns.Prices and ns.Prices.AuctionatorReady and not ns.Prices.AuctionatorReady() then\n'
+     '            return AuctionVerdict("reagent -> AH (Auctionator not loaded)", hint)\n'
+     '        end\n'
+     '        return AuctionVerdict("reagent -> AH (no Auctionator price yet)", hint)\n',
      '        return "look", "No AH price yet", nil, hint   -- MUTANT M5\n',
      "[1] Mageweave Cloth 1x, no quote -> auction",
      "QM-079 undone for the no-quote half: an unpriced reagent sits in Look"),

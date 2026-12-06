@@ -161,10 +161,9 @@ end
 
 local EIGHT = { [0] = { 1234, 3322, 2318, 2770, 2771, 2589, 2589, 7001 } }
 
---- Crafter's Journal scan: Linen Cloth at 5g each (see harness.lua).
+--- Auctionator's price table: Linen Cloth at 5g each (see harness.lua).
 local function installPrices()
-    override("CraftersJournalDB", { track = { ["gm14-Alliance"] = {
-        v = 3, time = 1795821523, packed = ";2589:5:250000:?=1;" } } })
+    override("Auctionator", InstallAuctionator({ prices = { ["2589"] = 50000 } }))
 end
 
 -- --------------------------------------------------------------- instrument
@@ -1224,7 +1223,7 @@ local function run(files)
         -- the blacksmith". Neither exists any more -- the materials are sold, so
         -- the same bag is 12 keep, 4 AH, 6 vendor and 36 left alone (13 ore + 18
         -- cloth with no price yet + 5 uncached).
-        local bag, nextId, packed = {}, 30000, { ";" }
+        local bag, nextId, prices = {}, 30000, {}
         local function addItems(n, proto, extra)
             for _ = 1, n do
                 nextId = nextId + 1
@@ -1244,7 +1243,7 @@ local function run(files)
         addItems(13, { name = "Rich Ore", classID = 7, sub = 7, ilvl = 1, q = 1, sell = 1 })
         addItems(18, { name = "Spare Cloth", classID = 7, sub = 5, ilvl = 1, q = 1, sell = 1 })
         addItems(4, { name = "Fine Silk", classID = 7, sub = 5, ilvl = 1, q = 2, sell = 1 },
-            function(id) packed[#packed + 1] = id .. ":1:100000:?=1;" end)
+            function(id) prices[tostring(id)] = 100000 end)
         addItems(6, { name = "Old Rag", classID = 15, sub = 0, ilvl = 1, q = 0, sell = 40 })
         addItems(5, { name = "Odd Thing", classID = 15, sub = 0, ilvl = 1, q = 1, sell = 5, uncached = true })
         check("[10] fixture: 58 stacks", #bag == 58, #bag)
@@ -1252,8 +1251,7 @@ local function run(files)
         reset()
         override("IsShiftKeyDown", function() return shift end)
         installBags({ [0] = bag })
-        override("CraftersJournalDB", { track = { ["gm14-Alliance"] = {
-            v = 3, time = 1795821523, packed = table.concat(packed) } } })
+        override("Auctionator", InstallAuctionator({ prices = prices }))
         local ns = loadFresh(files)
         for key, toon in pairs(ROLES) do ns.Alts:Set(key, toon) end
         -- QM-034: quest items are never drawn, and the fold/count cases here

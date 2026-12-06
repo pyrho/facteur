@@ -178,19 +178,15 @@ local function installBags(ids)
     })
 end
 
---- One CraftersJournal scan, 3 hours old, holding one listing per priced item;
---- the packed format is CJ's own (;"itemID:count:buyout:sig=") and the addon
---- parses it exactly as it parses an in-game scan. QM-079 removed Mageweave
---- from this list on purpose: it is the no-quote reagent now.
-local function installCJ()
-    local parts = {}
+--- The price table, one entry per priced item. QM-124: Auctionator is the only
+--- source (the ONE fixture); QM-079 removed Mageweave from this list on purpose:
+--- it is the no-quote reagent now.
+local function installPrices()
+    local prices = {}
     for _, id in ipairs({ OIL, SILK, WOOL, MILK, AXE_THIN, AXE_FAT, HEALING }) do
-        local it = ITEMS[id]
-        parts[#parts + 1] = (";%d:1:%d:sig="):format(id, it.unit)
+        prices[tostring(id)] = ITEMS[id].unit
     end
-    override("CraftersJournalDB", { track = {
-        ["gm1-Alliance"] = { v = 3, time = NOW - 3 * 3600, packed = table.concat(parts) },
-    } })
+    override("Auctionator", InstallAuctionator({ prices = prices }))
 end
 
 --- `extra` appends item ids to the default bag (QM-079's potion and campfire kit).
@@ -199,8 +195,7 @@ local function buildWorld(extra)
     for _, id in ipairs(BAG_IDS) do ids[#ids + 1] = id end
     for _, id in ipairs(extra or {}) do ids[#ids + 1] = id end
     installBags(ids)
-    installCJ()
-    override("Auctionator", nil)
+    installPrices()
     override("GetTime", function() return NOW end)
     override("time", function() return NOW end)
     override("InCombatLockdown", function() return false end)
@@ -264,14 +259,14 @@ do
     check("[1] Silk Cloth 10x @1s 95c, vendor 1s 50c: net 18s 52c -> auction (D2)",
         silk.verdict == "auction", tostring(silk.verdict) .. "/" .. tostring(silk.reason))
     check("[1] ...the value sentence, then where it goes",
-        silk.reason == "AH 18s 52c (1s 95c ea, 3h) -> bank alt", tostring(silk.reason))
+        silk.reason == "AH 18s 52c (1s 95c ea) -> bank alt", tostring(silk.reason))
     check("[1] ...and it is addressed to the bank alt", silk.to == BANK, tostring(silk.to))
 
     local oil = rowFor(rows, OIL)
     check("[1] Lesser Wizard Oil 1x @12s 50c, vendor 12s 50c: net 11s 87c -> auction (D2)",
         oil.verdict == "auction", tostring(oil.verdict) .. "/" .. tostring(oil.reason))
-    check("[1] ...\"AH 11s 87c (12s 50c ea, 3h) -> bank alt\"",
-        oil.reason == "AH 11s 87c (12s 50c ea, 3h) -> bank alt", tostring(oil.reason))
+    check("[1] ...\"AH 11s 87c (12s 50c ea) -> bank alt\"",
+        oil.reason == "AH 11s 87c (12s 50c ea) -> bank alt", tostring(oil.reason))
 
     -- QM-079 row 2: was `look`, now an auction row that keeps the gate's number
     -- AND names the override.
@@ -285,9 +280,9 @@ do
 
     -- QM-079 row 3: no quote at all. The route is the answer, not "look".
     local mage = rowFor(rows, MAGEWEAVE)
-    check("[1] Mageweave Cloth 1x, no quote -> auction, \"reagent -> AH (no price yet)\"",
+    check("[1] Mageweave Cloth 1x, no quote -> auction, \"reagent -> AH (no Auctionator price yet)\"",
         mage.verdict == "auction"
-            and mage.reason == "reagent -> AH (no price yet) -> bank alt",
+            and mage.reason == "reagent -> AH (no Auctionator price yet) -> bank alt",
         tostring(mage.verdict) .. "/" .. tostring(mage.reason))
     check("[1] ...addressed to the bank alt like any other AH row", mage.to == BANK, tostring(mage.to))
 
@@ -340,8 +335,8 @@ do
     local fat = rowFor(rows, AXE_FAT)
     check("[3] an axe netting 10s 45c vs a 5s vendor (2x = 10s) -> auction",
         fat.verdict == "auction", tostring(fat.verdict) .. "/" .. tostring(fat.reason))
-    check("[3] ...\"AH 10s 45c (11s 0c ea, 3h) -> bank alt\"",
-        fat.reason == "AH 10s 45c (11s 0c ea, 3h) -> bank alt", tostring(fat.reason))
+    check("[3] ...\"AH 10s 45c (11s 0c ea) -> bank alt\"",
+        fat.reason == "AH 10s 45c (11s 0c ea) -> bank alt", tostring(fat.reason))
 end
 
 -- ====================================================================== 4
@@ -404,9 +399,9 @@ do
     local ns = loadFresh(files)
     local rows = ns.Judge:Verdicts()
     local none = rowFor(rows, NOPRICE)
-    check("[5] an unpriced trade good -> auction, \"reagent -> AH (no price yet)\"",
+    check("[5] an unpriced trade good -> auction, \"reagent -> AH (no Auctionator price yet)\"",
         none.verdict == "auction"
-            and none.reason == "reagent -> AH (no price yet)",
+            and none.reason == "reagent -> AH (no Auctionator price yet)",
         tostring(none.verdict) .. "/" .. tostring(none.reason))
     check("[5] ...and with no bank alt set it stays local, saying so",
         none.to == nil and has(none.deHint, "no bank alt set"),
@@ -428,7 +423,7 @@ do
         has(text, "AH 6s 46c for this stack - under the 10s floor; reagent, posting anyway"),
         text:match("verdicts[^\\n]*\\n[^\\n]*") or text:sub(1, 200))
     check("[6] ...the no-quote reagent line too",
-        has(text, "reagent -> AH (no price yet)"),
+        has(text, "reagent -> AH (no Auctionator price yet)"),
         text:sub(1, 200))
     check("[6] ...and Silk Cloth is still drawn with its AH number",
         has(text, "Silk Cloth") and has(text, "AH 18s 52c"), text:sub(1, 200))
@@ -539,7 +534,7 @@ do
         tostring(wool.reason) .. "/" .. tostring(wool.to))
     local mage = rowFor(rows, MAGEWEAVE)
     check("[11] ...and the no-quote reagent reads the same way",
-        mage.verdict == "auction" and mage.reason == "reagent -> AH (no price yet)"
+        mage.verdict == "auction" and mage.reason == "reagent -> AH (no Auctionator price yet)"
             and mage.to == nil,
         tostring(mage.verdict) .. "/" .. tostring(mage.reason) .. "/" .. tostring(mage.to))
 end

@@ -193,6 +193,11 @@ local function expectedOne()
     return math.floor(rawDisenchantSum() / 100)
 end
 
+--- The AH prices the installed Auctionator knows: { [id] = unit copper }.
+--- QM-124: the addon is BOTH the price source and the DE estimator here, so the
+--- table is module-level and both stubs read it (plantAH below fills it).
+local AH_PRICES = {}
+
 --- Stand-in for Auctionator v357 as installed: the same Enchant entry point,
 --- the same probability table shape, the same /100, and the same public price
 --- API read it wraps. A fake that answers differently from the shipped code
@@ -214,7 +219,7 @@ local function auctionatorStub()
         end
         return math.floor(sum / 100)   -- Source_Classic/Enchant/Main.lua:74
     end
-    return {
+    local stub = {
         Enchant = {
             GetDisenchantAuctionPrice = function(itemLink, itemInfo)
                 local ilvl = _G.C_Item and _G.C_Item.GetDetailedItemLevelInfo
@@ -227,27 +232,36 @@ local function auctionatorStub()
             end,
         },
         Constants = { DisenchantingProbability = { [4] = { [2] = { ROW_31_35 } } } },
-        API = { v1 = {
-            GetAuctionPriceByItemID = function(callerID, itemID)
-                -- v357's InternalVerifyID only rejects a nil/empty caller.
-                if type(callerID) ~= "string" or callerID == "" then
-                    error("Auctionator API: no caller id")
-                end
-                return priceOf(itemID)
-            end,
-        } },
+        API = { v1 = {} },
     }
+    -- QM-124: the SAME addon also answers the price readers Prices.Quote asks
+    -- (one source, one table). Grafted from the ONE fixture, so the contract
+    -- (0 = unscanned, a non-string link errors) is modelled in one place.
+    local prices = InstallAuctionator({ prices = AH_PRICES })
+    stub.API.v1.GetAuctionPriceByItemID = prices.API.v1.GetAuctionPriceByItemID
+    stub.API.v1.GetAuctionPriceByItemLink = prices.API.v1.GetAuctionPriceByItemLink
+    stub.Database = prices.Database
+    stub.Utilities = prices.Utilities
+    return stub
 end
 
---- The AH price CraftersJournal leaves behind: `prices` is { [id] = unit }.
+--- The AH prices the installed Auctionator knows: `prices` is { [id] = unit }.
+--- QM-124: Auctionator is the ONLY price source, but it is ALSO the DE
+--- estimator's own addon, so the one fixture serves both faces (see
+--- auctionatorStub). Kept module-level so a block can plant twice.
 local function plantAH(prices)
-    local parts = {}
-    for id, unit in pairs(prices or {}) do
-        parts[#parts + 1] = (";%d:1:%d:sig="):format(id, unit)
+    -- Auctionator's database is keyed by STRINGS (tostring(itemID) in every
+    -- reader), so the fixture table is converted here -- a numeric key would
+    -- silently answer nothing.
+    AH_PRICES = {}
+    for id, unit in pairs(prices or {}) do AH_PRICES[tostring(id)] = unit end
+    -- A block that plants once and then installs auctionatorStub() gets the
+    -- prices at install; a block that plants AGAIN inside the same run rebuilds
+    -- the installed stub so the second table takes effect.
+    local auc = _G.Auctionator
+    if type(auc) == "table" and auc.Enchant then
+        override("Auctionator", auctionatorStub())
     end
-    override("CraftersJournalDB", { track = {
-        ["gm1-Alliance"] = { time = 1000, packed = table.concat(parts) },
-    } })
 end
 
 --- Disenchant Buddy loaded (its own load-time global) and one bracket primed.
@@ -658,7 +672,7 @@ local function run(files)
         local HEAD_EXPECT = {
             [A_UNBOUND] = { "vendor", "Vendor 5c (AH 4s 75c)", "DE ~8s 12c" },
             [A_BOUND]   = { "vendor", "Vendor 5c", "DE ~8s 12c" },
-            [A_TRADE]   = { "auction", "AH 38g 0s (20g 0s ea, 0h)",
+            [A_TRADE]   = { "auction", "AH 38g 0s (20g 0s ea)",
                             "no bank alt set - AH items stay here" },
             [A_QUEST]   = { "keep", "Quest item", nil },
         }

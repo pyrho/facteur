@@ -4,12 +4,17 @@
 -- anchors: Data/Prices.lua: TriedText
 -- anchors: Logic/Judge.lua: Judge
 
-QM-041 (Auctionator as a FALLBACK price source):
-  * CJ wins whenever it has the item; Auctionator answers only when CJ has not;
+QM-041 (Auctionator price access -- QM-124 kept the access path, the CJ priority
+        is gone): 
   * the access path is the public v1 API first, Database:GetPrice second, both
     pcall-guarded; 0 / a string / nil are not prices;
   * an Auctionator price older than 7 days says its age;
-  * the "no AH price" reason names the two sources QM asked.
+  * a priced row names its one source, and the per-pass tally resets.
+
+QM-124 RETIRED mutant "i auctionator-before-cj": Crafter's Journal is no longer
+read at all (Data/Prices.lua), so "Auctionator is consulted before CJ" describes
+a rule that no longer exists. Its replacement is mutate-qm124.py's MB
+(cj-wins-again) and MA (fallback-to-cj), which prove the absence instead.
 
 Each mutant copies src/Facteur into scratch/qm-mut/qm041-<n>, changes ONE
 thing, and runs prices.lua (the suite that owns the promise). CAUGHT needs a
@@ -36,36 +41,6 @@ SUITE = "prices.lua"
 PRICES = os.path.join("Data", "Prices.lua")
 JUDGE = os.path.join("Logic", "Judge.lua")
 
-# The whole CJ-then-Auctionator body of Prices.Quote, used by mutant i.
-QUOTE_BODY_OLD = (
-    "    local entry = Prices.Stats(id)\n"
-    "    if entry and entry.minUnit then\n"
-    "        tally[id] = \"CJ\"\n"
-    "        viaTally[id] = nil\n"
-    "        return { unit = math.floor(entry.minUnit + 0.5), source = \"CJ\" }\n"
-    "    end\n"
-    "    local unit, age, via = AuctionatorUnit(id, link)\n"
-    "    if unit then\n"
-    "        tally[id] = \"Auctionator\"\n"
-    "        viaTally[id] = via\n"
-    "        return { unit = unit, source = \"Auctionator\", ageDays = age, via = via }\n"
-    "    end\n"
-)
-QUOTE_BODY_NEW = (
-    "    local unit, age, via = AuctionatorUnit(id, link)   -- MUTANT: Auctionator first\n"
-    "    if unit then\n"
-    "        tally[id] = \"Auctionator\"\n"
-    "        viaTally[id] = via\n"
-    "        return { unit = unit, source = \"Auctionator\", ageDays = age, via = via }\n"
-    "    end\n"
-    "    local entry = Prices.Stats(id)\n"
-    "    if entry and entry.minUnit then\n"
-    "        tally[id] = \"CJ\"\n"
-    "        viaTally[id] = nil\n"
-    "        return { unit = math.floor(entry.minUnit + 0.5), source = \"CJ\" }\n"
-    "    end\n"
-)
-
 # (name, file, original, replacement, expected FAIL text, what it breaks)
 # RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
 # generation. Each line names the card that replaced the code the pattern
@@ -75,16 +50,16 @@ QUOTE_BODY_NEW = (
 #   iv look-loses-sources -- Judge's `look` verdict no longer assembles its own source
 #       list: QM-079/QM-087 moved the reagent verdict and Prices.TriedText carries the
 #       sources now (mutate-qm087.py M2 asserts exactly that check).
+#   i auctionator-before-cj -- RETIRED BY QM-124: Data/Prices.lua no longer reads
+#       Crafter's Journal, so "Auctionator is consulted before CJ" is not a rule any
+#       more. mutate-qm124.py MB (cj-wins-again) proves CJ cannot win, MA proves
+#       Quote never reads its SavedVariables.
 # QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
 # and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
 # read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
 SRC = os.environ.get("QM_SRC", SRC)
 HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
-    ("i auctionator-before-cj", PRICES,
-     QUOTE_BODY_OLD, QUOTE_BODY_NEW,
-     "[1] CJ wins: the row's priceSource is CJ",
-     "Auctionator is consulted before CJ, so a CJ price loses to an Auctionator one"),
     ("ii unguarded-api-throw", PRICES,
      "        local ok, value = pcall(byID, AUC_CALLER, id)",
      "        local ok, value = true, byID(AUC_CALLER, id)   -- MUTANT: no pcall",
@@ -96,20 +71,20 @@ MUTANTS = [
      "[4] GetPrice returning 0 is not a price",
      "a 0 price is accepted and the item goes to the AH with nothing"),
     ("v age-always-shown", PRICES,
-     "        if type(ageDays) == \"number\" and ageDays > AUC_STALE_DAYS then",
-     "        if type(ageDays) == \"number\" and ageDays >= 0 then   -- MUTANT: always",
+     "    if type(ageDays) == \"number\" and ageDays > AUC_STALE_DAYS then",
+     "    if type(ageDays) == \"number\" and ageDays >= 0 then   -- MUTANT: always",
      "[5] a 3-day-old price reads exactly like a fresh one",
      "every Auctionator price shows an age, however fresh"),
     ("vi provenance-lies", PRICES,
      "        return { unit = unit, source = \"Auctionator\", ageDays = age, via = via }",
      "        return { unit = unit, source = \"CJ\", ageDays = age, via = via }   -- MUTANT",
-     "[2] its row carries priceSource == Auctionator",
-     "an Auctionator price is labelled as CJ"),
+     "[1] the row's priceSource is Auctionator",
+     "an Auctionator price is labelled CJ"),
     ("vii tally-never-reset", JUDGE,
      "    if ns.Prices and ns.Prices.ResetTally then ns.Prices.ResetTally() end",
      "    -- MUTANT: the per-pass tally is never reset",
-     "[7] a second pass counts the new bags only",
-     "the /fac debug per-source counts keep the items of the previous pass"),
+     "[6] a second pass follows the bags",
+     "the /fac debug coverage counts keep the items of the previous pass"),
 ]
 
 

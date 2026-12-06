@@ -231,7 +231,6 @@ local function world(bags, worn, opts)
         PickupContainerItem = function() return nil end,
     })
     override("Auctionator", nil)
-    override("CraftersJournalDB", nil)
     override("GetTime", function() return 1795821523 end)
     override("time", function() return 1795821523 end)
     override("InCombatLockdown", function() return false end)

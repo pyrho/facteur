@@ -257,9 +257,8 @@ local function plantPrices()
     override("C_GameRules", { GetCurrentGameModeRecordID = function() return 1 end })
     override("UnitFactionGroup", function() return "Alliance", "Alliance" end)
     override("time", function() return 1000 + 3 * 3600 end)
-    override("CraftersJournalDB", { track = {
-        ["gm1-Alliance"] = { time = 1000, packed = ";2589:6:1800:sig=1;2770:1:1500:sig=1;" },
-    } })
+    -- QM-124: Auctionator is the only price source (the ONE fixture).
+    override("Auctionator", InstallAuctionator({ prices = { ["2589"] = 300, ["2770"] = 1500 } }))
 end
 
 --- A stand-in for Blizzard's lazy AuctionHouseFrame: a plain table with the
@@ -638,10 +637,10 @@ local function run(files)
                 r ~= nil and hintOf(r) == g.reason and type(g.reason) == "string" and g.reason ~= "",
                 tostring(r and hintOf(r)) .. " vs " .. tostring(g.reason))
         end
-        check("[2] ...in the card's shape (AH <net> (<unit> ea, <age>))",
-            ore and (hintOf(ore) or ""):match("^AH 14s 25c %(15s 0c ea, ") ~= nil, ore and hintOf(ore))
+        check("[2] ...in the card's shape (AH <net> (<unit> ea))",
+            ore and (hintOf(ore) or ""):match("^AH 14s 25c %(15s 0c ea%)") ~= nil, ore and hintOf(ore))
         check("[2] ...an unpriced reagent keeps its reagent sentence",
-            silk and has(hintOf(silk), "reagent -> AH (no price yet)"), silk and hintOf(silk))
+            silk and has(hintOf(silk), "reagent -> AH (no Auctionator price yet)"), silk and hintOf(silk))
         check("[2] the chip says AH", linen and chipOf(linen) == "AH", linen and tostring(chipOf(linen)))
         check("[2] no bank alt set -> no destination tag on any row",
             (valueOf(linen) or "") == "" and (valueOf(ore) or "") == "" and (valueOf(silk) or "") == "",

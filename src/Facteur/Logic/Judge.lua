@@ -8,7 +8,7 @@
 --      Soulbound, and not an upgrade                   Vendor (yours to destroy)
 --   2. An upgrade to wear now                         Keep
 --   3. (QM-023: a material has NO profession destination. Trade goods are
---      sold -- auction with a CraftersJournal price, "look" without one.)
+--      sold -- auction with an Auctionator price, "look" without one.)
 --   4. Disenchanting pays more than the vendor or     the number rides the row
 --      the AH (Disenchant Buddy's number, QM-016)      as a hint, never a route
 --   5. An unloved item with a bank alt ->             Mail to the bank alt
@@ -736,7 +736,8 @@ end
 --- "No AH price yet", so each gate says its own name:
 ---   under_floor -> "AH 6s 46c for this stack - under the 10s floor"
 ---   thin_margin -> "AH nets 18s 52c - under 2x vendor (30s)"
---- nil for "no_quote" (the caller has its own "asked CJ and Auctionator" line)
+--- nil for "no_quote" (the caller has its own "asked Auctionator" lines, one
+--- per blocker: the addon missing vs the item not scanned)
 --- and for anything unrecognised, so an unknown code never invents a sentence.
 --- The floor and the ratio are READ from Data/Prices.lua, never copied here
 --- (the literals are only a guard for a VM that loaded Judge without Prices).
@@ -989,9 +990,9 @@ local function VerdictOf(self, entry)
     local hint
     local ahNet, ahVendor, ahWhy        -- QM-053: the price the gate saw, and the gate that refused
     if entry.classID ~= QUEST and not entry.bound and ns.Prices then
-        -- QM-041: `source` is "CJ" | "Auctionator" -- which of the two sources
-        -- priced this item -- and it rides to the row so the tooltip-free window
-        -- can say where its AH number came from.
+        -- QM-124: `source` is always "Auctionator" -- one price source -- and it
+        -- rides to the row so the tooltip-free window can say where its AH
+        -- number came from.
         -- QM-053: `why` names the gate ("no_quote" | "under_floor" | "thin_margin").
         local ok, worth, net, vendor, unit, source, priceAge, why =
             pcall(ns.Prices.Compare, ns.Prices, entry)
@@ -1028,14 +1029,14 @@ local function VerdictOf(self, entry)
         end
         if ok and worth and net then
             -- "AH 14s 82c (78c ea, 3h)": the net for the whole stack after the cut,
-            -- then the cheapest unit buyout and the scan's age -- the numbers a
+            -- then the cheapest unit buyout and the price's age -- the numbers a
             -- manual price check on the same item has to be compared with.
-            -- QM-041: an Auctionator price shows its own age once it is past a
+            -- QM-124: an Auctionator price shows its own age once it is past a
             -- week, so a stale number cannot read as live.
             -- QM-029: on any toon but the bank alt this row is mailed there; on
             -- the bank alt, and with no bank alt set, it stays right here.
-            return AuctionVerdict(("AH %s%s"):format(ns.Prices.Money(net),
-                ns.Prices.Detail(unit, source, priceAge)), hint)
+            return AuctionVerdict((("AH %s%s"):format(ns.Prices.Money(net),
+                ns.Prices.Detail(unit, priceAge))), hint)
         end
         -- A trade good never takes the vendor branch: its value is on the AH,
         -- and the coppers a vendor pays for a stack are not what the player
@@ -1063,7 +1064,14 @@ local function VerdictOf(self, entry)
         if refused then
             return AuctionVerdict(refused .. "; reagent, posting anyway", hint)
         end
-        return AuctionVerdict("reagent -> AH (no price yet)", hint)
+        -- QM-124: name WHICH blocker. "Auctionator is not loaded" and "it has no
+        -- price for this item" are different problems with different fixes (the
+        -- addon is off / has never scanned), and the QM-053 rule is that a
+        -- refusal names its gate -- never one generic "no price" for both.
+        if ns.Prices and ns.Prices.AuctionatorReady and not ns.Prices.AuctionatorReady() then
+            return AuctionVerdict("reagent -> AH (Auctionator not loaded)", hint)
+        end
+        return AuctionVerdict("reagent -> AH (no Auctionator price yet)", hint)
     end
 
     -- 5. Bank alt fallback: vendor trash and gear the current toon can't use --
@@ -1146,8 +1154,8 @@ function Judge:Verdicts()
             -- QM-016: quest items are hidden from the window by default; the
             -- flag travels with the row so one toggle decides every view.
             questItem = (verdict == "keep" and reason == "Quest item") or nil }
-        -- QM-041: which price source produced this row's AH number -- "CJ" or
-        -- "Auctionator", nil when no source priced it. Display only.
+        -- QM-124: which price source produced this row's AH number --
+        -- "Auctionator", the only source there is. Display only.
         if verdict == "auction" and ns.Prices and ns.Prices.Provenance then
             local okSource, source = pcall(ns.Prices.Provenance, entry.itemID, entry.link)
             if okSource then row.priceSource = source end

@@ -129,8 +129,7 @@ local function installBags(contents)
 end
 
 local function installPrices()
-    override("CraftersJournalDB", { track = { ["gm14-Alliance"] = {
-        v = 3, time = 1795821523, packed = ";2589:5:250000:?=1;" } } })
+    override("Auctionator", InstallAuctionator({ prices = { ["2589"] = 50000 } }))
 end
 
 -- 4 Linen stacks (6 each) in bag 0 and bag 1, plus one Copper Ore.

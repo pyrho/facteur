@@ -168,11 +168,10 @@ local function installWorld(contents, noItemCache)
         if body == 5 then return link(9004) end
         return nil
     end)
-    -- This client's own auction house, so Prices reads the CJ record below.
+    -- QM-124: Auctionator is the only price source; 9002 at 5g each.
     override("UnitFactionGroup", function() return "Alliance" end)
     override("C_GameRules", { GetCurrentGameModeRecordID = function() return 14 end })
-    override("CraftersJournalDB", { track = { ["gm14-Alliance"] = {
-        v = 3, time = 1795821523, packed = ";9002:6:300000:?=1;" } } })   -- 5g each
+    override("Auctionator", InstallAuctionator({ prices = { ["9002"] = 50000 } }))
     return reads
 end
 

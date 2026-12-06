@@ -109,14 +109,6 @@ local function Age(seconds)
     return ("%.1fh"):format(seconds / 3600)
 end
 
---- "5.2h" / "2.3d" from days.
-local function AgeDays(days)
-    days = tonumber(days)
-    if not days or days < 0 then return "?" end
-    if days < 1 then return ("%.1fh"):format(days * 24) end
-    return ("%.1fd"):format(days)
-end
-
 --- Seconds since a GetTime() stamp, nil when the clock or the stamp is missing.
 local function Since(stamp)
     local now = ns.Now and ns.Now() or 0
@@ -595,29 +587,22 @@ local function Prices()
     local status
     if ns.Prices and ns.Prices.Status then
         local ok, result = Quiet(ns.Prices.Status)
-        if not ok then return { "source=? (Prices.Status threw: " .. T(result, 100) .. ")" } end
+        if not ok then return { "prices=? (Prices.Status threw: " .. T(result, 100) .. ")" } end
         status = result
     end
-    if type(status) ~= "table" then return { "source=none" } end
-    local cache
-    if status.source == "none" then
-        cache = "no scan"
-    elseif status.parsed then
-        cache = AgeDays(status.scanAgeDays)
-    else
-        cache = "cold (scan " .. AgeDays(status.scanAgeDays) .. " old, not parsed yet)"
-    end
-    -- QM-041: cj/auc/none count the items of the LAST judged pass by which
-    -- source priced them; auctionator= says whether its database is readable at
-    -- all (it is only loaded in game), so "QM ignores my Auctionator prices" has
-    -- an answer in the dump. QM-107: via=link:n id:m says which Auctionator KEY
-    -- answered those auc items -- a suffix row priced off the plain item's id
-    -- key used to be invisible here.
-    return { ("source=%s entries=%s cj=%d auc=%d none=%d via=link:%d id:%d auctionator=%s cache=%s"):format(
-        T(status.source), status.entries and tostring(status.entries) or "?",
-        tonumber(status.cj) or 0, tonumber(status.auc) or 0, tonumber(status.none) or 0,
+    if type(status) ~= "table" then return { "auc=? none=? seen=? priced=? auctionator=?" } end
+    -- QM-124: ONE source. auc/none count the distinct items of the LAST judged
+    -- pass by whether Auctionator priced them; seen/priced are that same pass's
+    -- coverage (items asked, items answered) so the player can compare one
+    -- build's reach with the next; via=link/id says which Auctionator KEY
+    -- answered (QM-107, a suffix row priced off the plain item's id key used to
+    -- be invisible here); auctionator= says whether the addon is readable at all
+    -- (its database only exists in game).
+    return { ("auc=%d none=%d seen=%d priced=%d via=link:%d id:%d auctionator=%s"):format(
+        tonumber(status.auc) or 0, tonumber(status.none) or 0,
+        tonumber(status.seen) or 0, tonumber(status.priced) or 0,
         tonumber(status.viaLink) or 0, tonumber(status.viaID) or 0,
-        status.auctionator and "yes" or "no", cache) }
+        status.auctionator and "yes" or "no") }
 end
 
 --- The first mail target of the last scan's verdicts, or nil.

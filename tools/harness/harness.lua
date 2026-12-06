@@ -689,12 +689,13 @@ local function run(files)
     local function v(name) return verdicts[name] or {} end
 
     -- QM-023: a trade good has NO profession destination any more. With no
-    -- CraftersJournal price it is left alone ("No AH price yet") -- never
-    -- mailed to the leatherworker/blacksmith/alchemist, never parked on the
-    -- bank alt. The old checks here pinned "leather -> leatherworker" etc.
-    -- QM-041: the reason now names the sources QM asks ("No AH price yet (CJ -,
-    -- Auctionator -)"). The verdict and the empty destination are the rule; the
-    -- exact new wording is pinned once below, so a wording drift still fails.
+    -- Auctionator price it is left alone -- never mailed to the
+    -- leatherworker/blacksmith/alchemist, never parked on the bank alt. The old
+    -- checks here pinned "leather -> leatherworker" etc.
+    -- QM-124: the no-price reason names the blocker -- here the addon is not
+    -- loaded at all, which is a different fix from "it has no price for this
+    -- item". The verdict and the empty destination are the rule; the exact new
+    -- wording is pinned once below, so a wording drift still fails.
     -- QM-079: a reagent is never parked in Look any more. The player's rule is
     -- "always send regents to the AH", so an unpriced material is an AH row
     -- addressed to the bank alt whose reason says it has no price yet -- and it
@@ -703,14 +704,14 @@ local function run(files)
         local row = v(name)
         local reason = type(row.reason) == "string" and row.reason or ""
         return row.verdict == "auction"
-            and reason:find("reagent -> AH (no price yet)", 1, true) ~= nil
+            and reason:find("reagent -> AH (Auctionator not loaded)", 1, true) ~= nil
             and row.to == "Coppergate",
             tostring(row.verdict) .. "/" .. tostring(row.reason) .. "/" .. tostring(row.to)
     end
     local okAll, detailAll = soldNoPrice("Light Leather")
     check("leather is not routed to a profession toon (no AH price -> AH, reagent rule)", okAll, detailAll)
     check("QM-079: the no-price reagent sentence is the route, not a source list",
-        v("Light Leather").reason == "reagent -> AH (no price yet) -> bank alt",
+        v("Light Leather").reason == "reagent -> AH (Auctionator not loaded) -> bank alt",
         tostring(v("Light Leather").reason))
     local okOre, detailOre = soldNoPrice("Copper Ore")
     check("ore is not routed to a profession toon (no AH price -> AH, reagent rule)", okOre, detailOre)
@@ -846,21 +847,19 @@ local function run(files)
     local m3 = ns.Settings:Matches("")
     check(("an empty box lists your toons (%d)"):format(#m3), #m3 >= 3, #m3)
 
-    -- Crafter's Journal is the price source now: the packed scan string below
-    -- is in exactly the format its own History.EachPrice parses.
+    -- QM-124: Auctionator is the ONLY price source now. The fixture models its
+    -- v1 contract (InstallAuctionator, tools/harness/harness.lua).
     local function entryFor(id)
         for _, e in ipairs(slots) do if e.itemID == id then return e end end
     end
-    _G.Auctionator = { old = true }
-    _G.CraftersJournalDB = { track = { ["gm14-Alliance"] = {
-        v = 3, time = 1795821523,
+    _G.Auctionator = InstallAuctionator({ prices = {
         -- QM-023: ore is priced to clear the AH thresholds (20g each) so a
         -- material with a real price can be seen going to the AH, not to a
         -- profession toon.
-        packed = ";2589:5:250000:?=1;2770:2:40000:?=1;3333:1:40000:?=1;",
-    } } }
-    check("price scan is parsed", ns.Prices.Covered() >= 2, ns.Prices.Covered())
-    check("unit price = buyout / count", ns.Prices.Unit(2589) == 50000,
+        ["2589"] = 50000, ["2770"] = 20000, ["3333"] = 40000,
+    } })
+    check("Auctionator's price database is readable", ns.Prices.AuctionatorReady() == true)
+    check("the unit price is Auctionator's own number", ns.Prices.Unit(2589) == 50000,
         tostring(ns.Prices.Unit(2589)))
     -- QM-031: a save written by an older version still carries profession
     -- entries. They must be INERT -- written straight into the table (which is
@@ -890,16 +889,15 @@ local function run(files)
     check("priced ore is sold, never routed to a profession toon", pricedOre == "auction",
         tostring(pricedOre))
     local pricedJunk = ns.Judge:Verdict(entryFor(3333))
-    check("verdicts come from CraftersJournal, not Auctionator", pricedJunk == "auction",
+    check("verdicts come from Auctionator's price", pricedJunk == "auction",
         tostring(pricedJunk))
-    _G.CraftersJournalDB = nil
     _G.Auctionator = nil
     local bareCloth, bareReason, bareTo = ns.Judge:Verdict(entryFor(2589))
-    -- QM-041: with no Auctionator there is no fallback price, and the reason
-    -- says which two sources were asked.
-    check("cloth with no price -> AH 'reagent -> AH (no price yet)', never a tailor",
+    -- QM-124: with no Auctionator there is no price at all, and the reason names
+    -- THAT blocker (the addon is not loaded), not a generic "no price".
+    check("cloth with no price -> AH, 'Auctionator not loaded', never a tailor",
         bareCloth == "auction" and bareTo == "Coppergate"
-        and bareReason == "reagent -> AH (no price yet) -> bank alt",
+        and bareReason == "reagent -> AH (Auctionator not loaded) -> bank alt",
         tostring(bareCloth) .. "/" .. tostring(bareTo) .. "/" .. tostring(bareReason))
 
     -- QM-031: the client-side profession fill is DELETED, not merely unused.
@@ -970,6 +968,100 @@ function _G.OpenEverySection(ns)
         end
     end
     return clicked
+end
+
+--- QM-124: the ONE Auctionator fixture. Auctionator is Facteur's only price
+--- source, so every suite seeds prices through this function instead of building
+--- its own stub -- a fixture that bypasses it can clear a defect or invent one.
+---
+---   InstallAuctionator{ prices = { ["2589"] = 50000 }, ages = { ["2589"] = 3 } }
+---
+--- `prices` is keyed the way Auctionator's database is: the bare item id as a
+--- string ("2589") and, on Forever, the random-suffix key ("gr:9850:4" --
+--- Source/Utilities/DBKeyFromLink.lua's IsForever branch). `opts.linkKeys` maps
+--- an item link to the dbKey walk Auctionator would perform for it (default: the
+--- id parsed out of the link, which is what an unsuffixed item files under).
+--- `opts.ages` is keyed the same way, in DAYS (Database:GetPriceAge,
+--- Source/Database/Mixin.lua:183).
+---
+--- It models the REAL contract, not only the names (the QM-107 facts):
+---   * an unscanned slot answers 0, never nil: Auctionator seeds a row it has not
+---     scanned with 0 and `Database:GetFirstPrice` stops at the first NON-NIL
+---     `.m`, so 0 for `gr:<id>:<suffix>` means "this exact item had nothing" and
+---     must NOT fall through to the plain item's row. Seed 0 to model it;
+---   * GetAuctionPriceByItemLink ERRORS on a non-string link (ComposeError ->
+---     error), so a caller that passes nil without a shape check dies here.
+--- Degraded shapes for the fail-closed cases: api=false (no public API table),
+--- noLinkAPI=true (no link reader), apiThrow / linkThrow / dbThrow / ageThrow
+--- (that read errors), utils=false (no Utilities.DBKeyFromLink, so a link answer
+--- has no age key), deferKeys=true (the key walk answers asynchronously -- the
+--- item's data is not cached yet).
+--- Returns the stub; `.calls` counts the path taken (api/link/db/age).
+function _G.InstallAuctionator(opts)
+    opts = opts or {}
+    local a = { calls = { api = 0, db = 0, age = 0, link = 0 } }
+    local prices = opts.prices or {}
+    local ages = opts.ages or {}
+
+    --- The dbKeys Auctionator would walk for this link, in its order.
+    local function keysFor(itemLink)
+        local explicit = opts.linkKeys and opts.linkKeys[itemLink]
+        if explicit then return explicit end
+        local id = tostring(itemLink):match("Hitem:(%d+)") or tostring(itemLink):match("^item:(%d+)")
+        return id and { id } or {}
+    end
+
+    a.Database = {
+        GetPrice = function(self, key)
+            a.calls.db = a.calls.db + 1
+            a.lastKey = key
+            if opts.dbThrow then error("db boom") end
+            return prices[key]
+        end,
+        GetPriceAge = function(self, key)
+            a.calls.age = a.calls.age + 1
+            a.lastAgeKey = key
+            if opts.ageThrow then error("age boom") end
+            return ages[key]
+        end,
+    }
+    if opts.api ~= false then
+        a.API = { v1 = {
+            GetAuctionPriceByItemID = function(callerID, itemID)
+                a.calls.api = a.calls.api + 1
+                a.lastCaller = callerID
+                if opts.apiThrow then error("api boom") end
+                if type(itemID) ~= "number" then
+                    error("Contact the maintainer of " .. tostring(callerID))
+                end
+                return prices[tostring(itemID)]
+            end,
+        } }
+        if not opts.noLinkAPI then
+            a.API.v1.GetAuctionPriceByItemLink = function(callerID, itemLink)
+                a.calls.link = a.calls.link + 1
+                a.lastCaller = callerID
+                a.lastLink = itemLink
+                if opts.linkThrow then error("link boom") end
+                if type(itemLink) ~= "string" then
+                    error("Contact the maintainer of " .. tostring(callerID))
+                end
+                for _, key in ipairs(keysFor(itemLink)) do
+                    -- non-nil, so a seeded 0 ANSWERS (an unscanned row) instead
+                    -- of falling through to the next key.
+                    if prices[key] ~= nil then return prices[key] end
+                end
+                return nil
+            end
+        end
+    end
+    if opts.utils ~= false then
+        a.Utilities = { DBKeyFromLink = function(itemLink, callback)
+            if opts.deferKeys then return end
+            callback(keysFor(itemLink))
+        end }
+    end
+    return a
 end
 
 _G.RUN = run

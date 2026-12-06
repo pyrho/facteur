@@ -108,7 +108,7 @@ end
 local CLOTH, VEST, TRINKET = 2592, 41002, 1234
 local ME, BANK = "Demetrius Ironvale", "Coppergate"
 local NOW = 1795821523
-local CJ_UNIT_CLOTH, CJ_UNIT_VEST = 2000, 5000   -- 20s / 50s a piece
+local UNIT_CLOTH, UNIT_VEST = 2000, 5000   -- 20s / 50s a piece
 
 -- `sell` is the VENDOR price of one piece. The vest is 0 on purpose: a
 -- gear item nobody buys is the bank-alt mail row, the one that flips to AH.
@@ -155,15 +155,12 @@ local function installBags()
     end)
 end
 
---- The price source. Pass 1 = absent; pass 2 = a fresh scan that prices both
---- sellable items. Swapping `_G.CraftersJournalDB` is exactly what a real AH
---- scan does to the table QM reads (it is re-keyed on scan time + length).
-local function installCJ()
-    override("CraftersJournalDB", { track = { ["gm1-Alliance"] = {
-        v = 3, time = NOW - 3 * 3600,
-        packed = (";%d:%d:%d:ref=;%d:1:%d:ref="):format(CLOTH, 20, CJ_UNIT_CLOTH * 20,
-            VEST, CJ_UNIT_VEST),
-    } } })
+--- The price source. Pass 1 = absent; pass 2 = a fresh Auctionator scan that
+--- prices both sellable items (installing the table IS what a scan does).
+local function installPrices()
+    override("Auctionator", InstallAuctionator({ prices = {
+        [tostring(CLOTH)] = UNIT_CLOTH, [tostring(VEST)] = UNIT_VEST,
+    } }))
 end
 
 local function buildWorld()
@@ -296,7 +293,7 @@ do
     -- whose reason says it has no price yet. The point of the block survives:
     -- pass 2 must replace that sentence with the real number.
     check("[1] pass 1: unpriced Silk Cloth is AH with the no-price line, never a fake route",
-        c1.verdict == "auction" and has(c1.reason, "reagent -> AH (no price yet)"),
+        c1.verdict == "auction" and has(c1.reason, "reagent -> AH (Auctionator not loaded)"),
         tostring(c1.verdict) .. "/" .. tostring(c1.reason))
     check("[1] pass 1: an unpriced plate the rogue cannot wear is mail -> bank alt",
         v1.verdict == "mail" and v1.to == BANK, tostring(v1.verdict) .. "/" .. tostring(v1.to))
@@ -305,7 +302,7 @@ do
     check("[1] pass 1: the bound trinket is keep/BoP (bindType 1)",
         t1.verdict == "keep" and t1.reason == "BoP", tostring(t1.verdict) .. "/" .. tostring(t1.reason))
 
-    installCJ()                                  -- the price source fills in
+    installPrices()                                  -- the price source fills in
     local second = ns.Judge:Verdicts()
     local c2 = repliesFor(second, CLOTH)[1] or {}
     local v2 = repliesFor(second, VEST)[1] or {}
@@ -333,8 +330,11 @@ do
         chipOf(rowFor("Silk Cloth")) ~= nil
         and has(chipOf(rowFor("Silk Cloth")), ns.Main.VerdictTag("auction")),
         tostring(chipOf(rowFor("Silk Cloth"))))
+    -- The reason column is 36 characters wide (Main's Truncate), so the UI check
+    -- pins the part the player actually sees; block [1] pins the whole sentence
+    -- on the row data.
     check("[2] ...with the reagent no-price reason",
-        has(reasonOf(rowFor("Silk Cloth")), "reagent -> AH (no price yet)"),
+        has(reasonOf(rowFor("Silk Cloth")), "reagent -> AH (Auctionator not"),
         tostring(reasonOf(rowFor("Silk Cloth"))))
     check("[2] ...and the plate as MAIL",
         has(chipOf(rowFor("Heavy Plate Vest")), ns.Main.VerdictTag("mail")),
@@ -342,7 +342,7 @@ do
     check("[2] the automatic pass on open printed no refresh line",
         said("refresh:") == 0, table.concat(chat, " | "))
 
-    installCJ()
+    installPrices()
     chat = {}
     local btn = refreshButton()
     check("[2] the footer has a REFRESH button to click", btn ~= nil)
@@ -386,7 +386,7 @@ end
 -- disagree with the button.
 do
     local ns = openWindow(files)
-    installCJ()
+    installPrices()
     chat = {}
     _G.SlashCmdList.FACTEUR("rescan")
     check("[4] /fac rescan repaints the row's chip",
@@ -403,7 +403,7 @@ end
 -- in place -> the paint follows, and no refresh line is printed.
 do
     local ns = openWindow(files)
-    installCJ()
+    installPrices()
     chat = {}
     ns.Main:Toggle()          -- hide
     ns.Main:Toggle()          -- show -> OnShow -> automatic Refresh()

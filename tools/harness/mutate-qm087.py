@@ -39,7 +39,10 @@ PRICES = "Data/Prices.lua"
 MUTANTS = [
     ("M1-unpriced-reagent-back-to-look", [
         (JUDGE,
-         '        return AuctionVerdict("reagent -> AH (no price yet)", hint)\n',
+         '        if ns.Prices and ns.Prices.AuctionatorReady and not ns.Prices.AuctionatorReady() then\n'
+         '            return AuctionVerdict("reagent -> AH (Auctionator not loaded)", hint)\n'
+         '        end\n'
+         '        return AuctionVerdict("reagent -> AH (no Auctionator price yet)", hint)\n',
          '        return "look", "No AH price yet", nil, hint   -- MUTANT M1: the pile is back\n'),
     ], [
         ("goldfoot.lua", "[7] no-quote reagent -> auction"),
@@ -50,7 +53,7 @@ MUTANTS = [
          'function Prices.TriedText(itemID, link)',
          'local function TriedTextGone(itemID)   -- MUTANT M2: the source list is gone'),
     ], [
-        ("goldfoot.lua", "[7] QM-041: Prices.TriedText is reachable"),
+        ("goldfoot.lua", "[7] QM-124: Prices.TriedText is reachable"),
     ]),
 ]
 
