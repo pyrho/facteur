@@ -1105,6 +1105,16 @@ local function MarketLine()
     if not ok or type(st) ~= "table" then
         return { "unreadable (" .. T(st, 80) .. ")" }
     end
+    -- QM-135: how much of the live list the stored scan actually saw. `live` is
+    -- written by the recorder's own check, so a record that has not been
+    -- verified yet reads `n/a` -- the honest answer, never a made-up 100%.
+    local function Captured(rec)
+        local got = type(rec) == "table" and tonumber(rec.auctions)
+        local live = type(rec) == "table" and tonumber(rec.live)
+        if not got or not live or live <= 0 then return "n/a" end
+        local pct = math.floor(got * 100 / live + 0.5)
+        return ("%d/%d (%d%%)"):format(math.floor(got), math.floor(live), pct)
+    end
     local lines = {}
     lines[1] = ("recorder=%s  house=%s  hook=%s"):format(
         st.on and "ON" or "OFF",
@@ -1115,9 +1125,10 @@ local function MarketLine()
         st.err and ("  last: " .. T(st.err)) or "")
     local last = st.last
     if type(last) == "table" then
-        lines[3] = ("last scan=%s ago  auctions=%s  items=%s  watchlist=%s  ms=%s  worst=%sms  secret=%s  skipped=%s"):format(
+        lines[3] = ("last scan=%s ago  auctions=%s  items=%s  watchlist=%s  ms=%s  worst=%sms  secret=%s  skipped=%s  passes=%s  captured=%s  grew=%s"):format(
             st.age and Age(st.age) or "?", T(last.auctions), T(last.items), T(last.watch),
-            T(last.ms), T(last.wf), T(last.secret), T(last.skipped))
+            T(last.ms), T(last.wf), T(last.secret), T(last.skipped),
+            T(last.passes), Captured(last), T(last.grew))
     else
         lines[3] = "last scan=none recorded"
     end
@@ -1125,6 +1136,12 @@ local function MarketLine()
         T(st.scans), T(st.bytes), T(st.cap), T(st.watch))
     lines[5] = "last scan mode=" .. (st.mode == "replicate" and "replicate"
         or "none seen (Auctionator summary mode?)")
+    -- QM-135: what the 10-minute rule DID, so a dropped scan is a number the
+    -- player can read instead of a guess. `inside-window` counts every scan that
+    -- arrived inside the gap; it splits into `smaller-than-stored` (dropped) and
+    -- `replaced` (big enough to take the slot).
+    lines[6] = ("refused  inside-window=%s  smaller-than-stored=%s  replaced=%s  largest-seen=%s  last-grew=%s"):format(
+        T(st.inwin), T(st.small), T(st.replaced), T(st.largest), T(st.grew))
     return lines, ("recorder=%s house=%s scans=%s bytes=%s/%s session=%s"):format(
         st.on and "ON" or "OFF", T(st.house), T(st.scans), T(st.bytes), T(st.cap), T(st.session))
 end

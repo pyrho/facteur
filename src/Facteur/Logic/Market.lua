@@ -79,6 +79,19 @@ local K = {
     qmax = 20,
     qwin = 600,
     floor = 60,
+    -- QM-135: a scan that arrives inside `gap` is REFUSED unless the market it
+    -- saw is at least this many times bigger than the stored one -- a stream
+    -- that stopped (or was cut) leaves a small record, and the full scan that
+    -- follows it must be able to take the slot instead of being dropped.
+    grow = 1.25,
+    -- The client keeps streaming replicate entries after the 4 s quiet window,
+    -- so a stored scan can describe less than the whole market. `verify` is how
+    -- long after the store the recorder re-asks the live count; `vgrow` is the
+    -- growth in PERCENT (5) that makes one more read pass worth it, and
+    -- `maxPasses` bounds a session at 3 passes (the first read + 2 repairs).
+    verify = 8,
+    vgrow = 5,
+    maxPasses = 3,
 }
 
 --- What is going on right now. One table, so a chunk-local read is one upvalue
@@ -111,6 +124,10 @@ local state = {
     -- repair: the ids already asked for, and the evidence that arrived early.
     loaded = {},        -- [itemID] = true once RequestLoadItemDataByID was asked
     qev = {},           -- [{ name, kind, src, t }] unmatched evidence, oldest first
+    -- QM-135: the verify pass that repairs a scan the client's list outgrew.
+    vpend = nil,        -- the pending verify token (nil = none scheduled)
+    refusedN = nil,     -- the count of the last in-window refusal (same market?)
+    refusedH = nil,     -- the house of that refusal
 }
 
 --- The events the recorder needs. Registered only while the flag is on; the
@@ -220,6 +237,79 @@ local function MarketNew()
     if type(m.watch) ~= "table" then m.watch = {} end
     m.v = 1
     return m
+end
+
+--- QM-135: the refusal/replace counters. PERSISTED in the saved table, because
+--- the player reads two Dumps minutes apart and a session-only counter would
+--- read 0 in the second one. `Stats` is the read side -- nil-safe and it never
+--- creates (M.Status must not write); `Bump`/`Peak`/`Note` are the writer side.
+local function Stats(m)
+    local s = type(m) == "table" and m.stats
+    if type(s) ~= "table" then return nil end
+    return s
+end
+
+local function StatsNew(m)
+    if type(m) ~= "table" then return nil end
+    local s = m.stats
+    if type(s) ~= "table" then
+        s = { inwin = 0, small = 0, replaced = 0, largest = 0, grew = 0 }
+        m.stats = s
+    end
+    return s
+end
+
+--- Add to one counter (inwin / small / replaced).
+local function Bump(m, key)
+    local s = StatsNew(m)
+    if not s then return end
+    s[key] = (tonumber(s[key]) or 0) + 1
+end
+
+--- Keep the biggest value a counter has ever held (largest).
+local function Peak(m, key, v)
+    local s = StatsNew(m)
+    if not s then return end
+    local n = tonumber(v)
+    if n and n > (tonumber(s[key]) or 0) then s[key] = n end
+end
+
+--- Overwrite one counter (grew = the delta of the LAST verify check).
+local function Note(m, key, v)
+    local s = StatsNew(m)
+    if not s then return end
+    s[key] = tonumber(v) or 0
+end
+
+--- The newest stored scan of `key` (nil = the newest of any house), plus its
+--- stamp. Scans are appended oldest-first and pruned in place, so #scans is the
+--- newest. READ-ONLY: /fac debug and M.Probe both come through here.
+local function NewestScan(key)
+    local m = Market()
+    if not m or type(m.houses) ~= "table" then return nil end
+    local best, bt
+    for houseKey, h in pairs(m.houses) do
+        if key == nil or houseKey == key then
+            local scans = type(h) == "table" and h.scans
+            local sc = type(scans) == "table" and scans[#scans] or nil
+            if type(sc) == "table" then
+                local t = tonumber(sc.t) or 0
+                if not best or t >= (bt or 0) then best, bt = sc, t end
+            end
+        end
+    end
+    return best, bt
+end
+
+--- Drop the pending verify timer. The callback still fires (C_Timer has no
+--- cancel) and sees that `state.vpend` is no longer its token, so it does
+--- nothing -- and `pending` is decremented HERE, so a cancelled timer cannot
+--- leave the Dump's counter stuck above 0.
+local function CancelVerify()
+    if state.vpend then
+        state.vpend = nil
+        state.pending = state.pending - 1
+    end
 end
 
 --- The house key Auctionator files its own scans under, or "unknown" -- and the
@@ -428,6 +518,11 @@ local function Build(run)
         wf = math.floor((run.worst or 0) * 10 + 0.5) / 10,
         secret = run.secret,
         skipped = run.skipped,
+        -- QM-135: how many READ PASSES went into this record (1 normally; 2 or
+        -- 3 when the check below re-read a list the client kept streaming).
+        -- `live`/`grew` are written by that check, so a record that has not
+        -- been verified yet carries neither and the Dump prints `captured=n/a`.
+        passes = tonumber(run.pass) or 1,
         agg = M.AggPack(agg),
         lad = M.LadPack(lad),
     }
@@ -483,8 +578,14 @@ local function Prune(m, now)
     return total
 end
 
---- Append the finished record. One assignment, after the table is complete.
-local function Commit(rec)
+--- Append the finished record -- or, QM-135, REPLACE the newest scan of the
+--- same house when this one is at least K.grow times bigger and arrived inside
+--- the gap. `same` is the record this pass repairs (a second read pass of the
+--- SAME session): its grow test is waived, because the session already owns the
+--- slot and this pass only reads more of the list it started on.
+---
+--- Returns ok, why, how -- `how` is "refused" or "replaced" for the counters.
+local function Commit(rec, same)
     if not M.Enabled() then return false, "the recorder was turned off" end
     local m = MarketNew()
     if not m then return false, "no saved variables" end
@@ -497,16 +598,44 @@ local function Commit(rec)
     if type(house.scans) ~= "table" then house.scans = {} end
     local scans = house.scans
     local last = scans[#scans]
+    if same and last == same then
+        -- QM-135: the repair pass of the scan just stored. Same slot, same
+        -- house, the newer stamp and the bigger data; no counter moves (the
+        -- record's own `passes` says this happened, and it was not an
+        -- inside-window decision).
+        scans[#scans] = rec
+        Prune(m, rec.t)
+        state.last = rec
+        Peak(m, "largest", rec.auctions)
+        return true, nil, "replaced"
+    end
     if type(last) == "table" and rec.t > 0 then
         local t = tonumber(last.t)
         if t and (rec.t - t) < K.gap then
-            return false, "inside 10 minutes of the previous scan"
+            local had = tonumber(last.auctions) or 0
+            local got = tonumber(rec.auctions) or 0
+            -- A stored scan of a real market is only replaced by a clearly
+            -- bigger one (the old rule dropped the full scan that followed a
+            -- small one). An empty stored scan can always be replaced.
+            if had > 0 and got < had * K.grow then
+                Bump(m, "inwin")
+                Bump(m, "small")
+                return false, "inside 10 minutes of the previous scan", "refused"
+            end
+            scans[#scans] = rec
+            Bump(m, "inwin")
+            Bump(m, "replaced")
+            Peak(m, "largest", got)
+            Prune(m, rec.t)
+            state.last = rec
+            return true, nil, "replaced"
         end
     end
     scans[#scans + 1] = rec
     Prune(m, rec.t)
     state.last = rec
-    return true
+    Peak(m, "largest", tonumber(rec.auctions) or 0)
+    return true, nil, "appended"
 end
 
 -- ---------------------------------------------------- the own-auction log (QM-126)
@@ -1229,37 +1358,42 @@ local function WatchSet(now)
     return set
 end
 
---- Is this house's last recorded scan inside the 10-minute gap?
-local function TooSoon(now)
-    local m = Market()
-    if not m or type(m.houses) ~= "table" then return false end
-    local house = m.houses[state.house or K.unknown]
-    local scans
-    if type(house) == "table" then scans = house.scans end
-    local last
-    if type(scans) == "table" then last = scans[#scans] end
-    local t
-    if type(last) == "table" then t = tonumber(last.t) end
-    return t ~= nil and now > 0 and (now - t) < K.gap
+--- The newest stored scan of this house while it is still inside the 10-minute
+--- gap -- the record a new scan would have to beat to take the slot. nil when
+--- there is none, when it is older than the gap, or when there is no clock.
+--- READ-ONLY.
+local function RecentScan(now)
+    local last = NewestScan(state.house or K.unknown)
+    if type(last) ~= "table" then return nil end
+    local t = tonumber(last.t)
+    if not t or now <= 0 or (now - t) >= K.gap then return nil end
+    return last
 end
 
 -- ---------------------------------------------------------------------- session
 
 --- A scan session. nil while the recorder is off -- that is the ONE place the
 --- flag is obeyed, so a hook that cannot be removed can never do work.
+---
+--- QM-135: a scan inside the gap is NOT refused here any more. The only number
+--- that can decide it (the auction count) is known after the list has stood
+--- still, so `Check` refuses there on a count read (cheap) and `Commit` applies
+--- the same rule again; `s.inside` is the record this session could replace.
 local function Begin(why)
     if not M.Enabled() then return nil end
     local now = Epoch()
-    if TooSoon(now) then
-        state.err = "inside 10 minutes of the previous scan"
-        return nil
-    end
-    state.seq = state.seq + 1
-    local s = { id = state.seq, why = why, started = now, epoch = now, state = "waiting", count = 0 }
-    state.session = s
+    -- The house is read BEFORE the table is built: `inside` is looked up in
+    -- THIS house's history, and state.house still named the previous one.
     state.house = HouseKey()
+    state.seq = state.seq + 1
+    local s = { id = state.seq, why = why, started = now, epoch = now,
+        state = "waiting", count = 0, inside = RecentScan(now) }
+    state.session = s
     state.watch = WatchSet(now)
     state.err = nil
+    -- A new session owns the list now: a verify pass queued for the previous
+    -- one must not read into it (and must not stack a second timer).
+    CancelVerify()
     return s
 end
 
@@ -1276,7 +1410,7 @@ local function Budget()
     return K.bdefault
 end
 
-local Finish, Slice, Schedule, Pump, Check, Arm, Install
+local Finish, Slice, Schedule, Pump, Check, Arm, Install, ArmVerify
 
 --- Read ONE auction (index is the client's 0-based index) into the run's flat
 --- arrays. Skipped and secret auctions are counted, never thrown.
@@ -1336,7 +1470,10 @@ local function ReadOne(api, run, i)
     end
 end
 
---- The finished run becomes ONE record, or nothing at all.
+--- The finished run becomes ONE record, or nothing at all. QM-135: the record
+--- stays on the session (`s.rec`) so a repair pass can find the exact slot it
+--- owns, and a stored scan queues the verify check that asks whether the list
+--- was still growing when the read froze.
 Finish = function(s, run)
     if state.session ~= s then return end
     state.session = nil
@@ -1346,8 +1483,12 @@ Finish = function(s, run)
         state.err = "nothing to store"
         return
     end
-    local ok, why = Commit(rec)
+    local ok, why = Commit(rec, s.rec)
     state.err = ok and nil or why
+    if ok then
+        s.rec = rec
+        ArmVerify(s, run, rec)
+    end
 end
 
 --- Schedule the next slice. The token is the session itself: a cancelled
@@ -1418,19 +1559,79 @@ Pump = function(s, run)
     end
 end
 
-local function StartReading(s, total)
+local function StartReading(s, total, pass)
     s.state = "reading"
+    s.pass = pass or 1
     local run = {
         id = s.id, total = total, i = 0, read = 0, secret = 0, skipped = 0,
         u = {}, c = {}, o = {}, b = {}, m = {},
         api = Api(), names = OwnNames(), watch = state.watch or {},
-        epoch = Epoch(), ms = 0, worst = 0,
+        epoch = Epoch(), ms = 0, worst = 0, pass = s.pass,
     }
     if not run.api then
         Abort(s, "no auction house api")
         return
     end
     Pump(s, run)
+end
+
+--- QM-135: the client can still be streaming when the read froze at the 4 s
+--- quiet window, so K.verify seconds after a store the recorder re-asks the
+--- live count and, if the list is more than K.vgrow bigger, reads it AGAIN into
+--- the same slot -- at most K.maxPasses read passes per session. It never
+--- requests a scan: it reads the list the client already holds. ONE pending
+--- token, ever: a new session, the recorder going off, the AH closing and the
+--- next store all cancel it (CancelVerify), and `pending` is kept honest
+--- because the cancel decrements it itself.
+ArmVerify = function(s, run, rec)
+    local timer = rawget(_G, "C_Timer")
+    if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
+    CancelVerify()
+    local tok = {}
+    state.vpend = tok
+    state.pending = state.pending + 1
+    local ok = pcall(timer.After, K.verify, function()
+        if state.vpend ~= tok then return end
+        state.vpend = nil
+        state.pending = state.pending - 1
+        if not M.Enabled() or state.last ~= rec then return end
+        if state.session then return end          -- a live read owns the list
+        local api = Api()
+        if not api then return end
+        local okc, live = pcall(api.count)
+        if not okc or type(live) ~= "number" or Secret(live) then return end
+        live = tonumber(live)
+        -- 0 is the AH being closed, not a market: it is not evidence about what
+        -- the read captured, and it must never make `captured=` read 100%.
+        if not live or live <= 0 then return end
+        local had = tonumber(run.total) or 0
+        rec.live = live
+        local m = Market()
+        if m then Peak(m, "largest", live) end
+        -- Percent form so EXACTLY 5 percent does not round up into a pass:
+        -- live * 100 > had * (100 + vgrow) is false at 420 of 400.
+        if had > 0 and (live * 100) > (had * (100 + K.vgrow)) then
+            local delta = live - had
+            rec.grew = delta
+            if m then Note(m, "grew", delta) end
+            if (s.pass or 1) < K.maxPasses then
+                -- Finish closed the session (a stored scan frees the recorder);
+                -- this pass owns the list again until it stores.
+                state.session = s
+                StartReading(s, live, (s.pass or 1) + 1)
+            end
+        else
+            -- Not enough growth to be worth a pass; the number is still what the
+            -- last check saw, and 0 is the honest "it had stopped growing".
+            rec.grew = 0
+        end
+    end)
+    if not ok then
+        state.vpend = nil
+        state.pending = state.pending - 1
+        return false
+    end
+    return true
 end
 
 --- The count has not moved for 4 s: the scan has arrived. One re-arm is allowed
@@ -1448,6 +1649,29 @@ Check = function(s)
         s.count = count
         Arm(s)
         return
+    end
+    -- QM-135: inside the 10-minute gap, read only when the list is clearly
+    -- bigger than the scan this session would replace. A count read is cheap and
+    -- a 200,000-auction pass is not -- this is where the old rule dropped the
+    -- full scan that followed a small one, without ever seeing its size.
+    local prev = s.inside
+    if type(prev) == "table" then
+        local had = tonumber(prev.auctions) or 0
+        if had > 0 and count < had * K.grow then
+            local m = Market()
+            -- One refusal per MARKET, not per event: a stream can hand another
+            -- update after the authoritative one, which opens a second session
+            -- over the same unchanged list. Same house and same count means it
+            -- is the scan already counted.
+            if m and (state.refusedN ~= count or state.refusedH ~= state.house) then
+                state.refusedN = count
+                state.refusedH = state.house
+                Bump(m, "inwin")
+                Bump(m, "small")
+            end
+            Abort(s, "inside 10 minutes of the previous scan")
+            return
+        end
     end
     StartReading(s, count)
 end
@@ -1531,6 +1755,9 @@ end
 --- cannot be removed) and does nothing: Begin and Update check the flag first.
 local function Uninstall()
     Abort(state.session, "the recorder was turned off")
+    -- QM-135: a verify pass queued for a scan that belongs to the old setting
+    -- must not fire (and must not read the list) after the switch went off.
+    CancelVerify()
     if state.events and state.frame then
         for i = 1, #EVENTS do
             pcall(state.frame.UnregisterEvent, state.frame, EVENTS[i])
@@ -1563,6 +1790,10 @@ local function OnEvent(_, event, a1)
     elseif event == "AUCTION_HOUSE_CLOSED" then
         state.ah = false
         Abort(state.session, "the auction house closed")
+        -- QM-135: outside the AH the replicate list reads 0, so a queued verify
+        -- has nothing to measure; drop it rather than leave a timer that only
+        -- wakes up to do nothing.
+        CancelVerify()
     elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
         Update()
     elseif event == "OWNED_AUCTIONS_UPDATED" or event == "AUCTION_HOUSE_AUCTION_CREATED" then
@@ -1875,6 +2106,9 @@ function M.Status()
         if now > 0 and t and t > 0 then age = now - t end
     end
     local s = state.session
+    -- QM-135: the refusal/replace counters live in the saved table; a missing
+    -- table reads as zeros, and NOTHING here creates it (a dump must not write).
+    local stats = Stats(m)
     return {
         on = M.Enabled(),
         hook = state.hook and true or false,
@@ -1890,6 +2124,11 @@ function M.Status()
         last = last,
         age = age,
         err = state.err,
+        inwin = tonumber(stats and stats.inwin) or 0,
+        small = tonumber(stats and stats.small) or 0,
+        replaced = tonumber(stats and stats.replaced) or 0,
+        largest = tonumber(stats and stats.largest) or 0,
+        grew = tonumber(stats and stats.grew) or 0,
     }
 end
 
@@ -1930,6 +2169,13 @@ function M.Probe()
             end
         end
     end
+    -- QM-135: the live list size next to what was KEPT. One click is then enough
+    -- to see whether the recorder stored the market the list actually holds:
+    -- n= is the list, stored= is the newest scan it recorded.
+    local sc = NewestScan(state.house or K.unknown) or NewestScan(nil)
+    local stored = type(sc) == "table" and tonumber(sc.auctions)
+    line = line .. ("  stored=%s"):format(
+        stored and tostring(math.floor(stored)) or "none")
     if type(ns.Print) == "function" then pcall(ns.Print, line) end
     return line
 end

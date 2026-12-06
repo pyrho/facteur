@@ -36,6 +36,13 @@
 --   [13] the diagnostics: the `market` section is read-only and idempotent, the
 --        two buttons exist and toggle the flag, the probe says owner=nil.
 --   [14] guardrail: no call to the client's scan request or to any AH action.
+--   [15] QM-135: a much bigger scan inside the 10-minute window REPLACES the
+--        stored one (and a similar/smaller one is refused, counted, and the
+--        Dump says what happened); the probe line names what was kept.
+--   [16] QM-135: the verify pass -- the client's list still growing after the
+--        read triggers ONE more pass in the same slot (5 percent, at most 3
+--        passes, cancelled by a new session), and `captured=` says how much of
+--        the live list the stored scan saw.
 
 unpack = unpack or table.unpack
 
@@ -160,6 +167,19 @@ local function flush(limit)
     return ran
 end
 
+--- Run every pending callback EXCEPT the ones scheduled for `before` seconds:
+--- stops as soon as such a timer reaches the head of the queue. That is how the
+--- suite inspects a stored scan while its verify check is still pending.
+local function drain(before)
+    local ran = 0
+    while #TIMERS > 0 and TIMERS[1].d ~= before and ran < 1000000 do
+        local t = table.remove(TIMERS, 1)
+        ran = ran + 1
+        t.fn()
+    end
+    return ran
+end
+
 --- The client's own scan request: it goes through the table (so the post-hook
 --- fires) but is flagged as the SUITE's call, so the addon's own call counter
 --- stays honest.
@@ -220,6 +240,40 @@ local function listFix(lots)
     return fix
 end
 
+--- `n` plain lots: one unit each over 50 items, every lot with its own buyout
+--- (the stub reads buyout directly).
+local function makeLots(n, base)
+    local lots = {}
+    for i = 1, n do
+        local unit = (base or 100) + (i % 40)
+        lots[i] = { itemID = 10000 + (i % 50), count = 1, unit = unit,
+            buyout = unit, owner = "Maira", band = i % 4 }
+    end
+    return lots
+end
+
+--- Change the fixture's list size the way the client does: the tail of the list
+--- appears and the count follows. A smaller `n` keeps the lots and lowers the
+--- count (a list that was cut short).
+local function toCount(fix, n, base)
+    local lots = fix.lots
+    for i = #lots + 1, n do
+        local unit = (base or 100) + (i % 40)
+        lots[i] = { itemID = 10000 + (i % 50), count = 1, unit = unit,
+            buyout = unit, owner = "Maira", band = i % 4 }
+    end
+    fix.count = n
+end
+
+--- The `market` section of a /fac debug build, as text.
+local function marketDump(ns)
+    local text = ns.Debug.Build()
+    local at = type(text) == "string" and text:find("\nmarket     :", 1, true)
+    if not at then return nil end
+    local stop = text:find("\ntooltip    :", at + 1, true)
+    return text:sub(at + 1, (stop or #text + 1) - 1)
+end
+
 --- The hook stub, faithful to the client's: the original runs, then the post
 --- hook, and the original's returns come straight back.
 local HOOKS = {}
@@ -268,6 +322,14 @@ local function scanNow(api, opts)
     fire("AUCTION_HOUSE_SHOW")
     fire("REPLICATE_ITEM_LIST_UPDATE")
     if opts.stable ~= false then flush() end
+end
+
+--- The same product path, stopped just BEFORE the verify check: the scan is
+--- stored and its timer is still pending. K.verify is pinned at 8 by the card.
+local function scanHold(api)
+    fire("AUCTION_HOUSE_SHOW")
+    fire("REPLICATE_ITEM_LIST_UPDATE")
+    drain(8)
 end
 
 -- ------------------------------------------------------------ the expectations
@@ -981,6 +1043,226 @@ local function run(files)
             check("[13] ... and the name when there is one", has(said[1] or "", "owner=Maira"),
                 said[1])
         end
+    end
+
+    -- --------------------------- [15] QM-135: replace a small scan, never drop big
+    do
+        -- (a) 3.9x bigger inside the window REPLACES the small scan
+        local fix = listFix(makeLots(400))
+        local ns, api = world({ fix = fix })
+        scanNow(api)
+        local one = ns.Market.Scans()
+        check("[15] (a) the first scan is stored",
+            #one == 1 and one[1].auctions == 400,
+            ("scans=%d auctions=%s"):format(#one, one[1] and tostring(one[1].auctions) or "-"))
+        local tA = one[1] and one[1].t
+        CLOCK.epoch = CLOCK.epoch + 120                 -- still inside the 10-minute gap
+        toCount(fix, 1560)                              -- 3.9x the stored scan
+        scanNow(api)
+        local scans = ns.Market.Scans()
+        check("[15] (a) 3.9x bigger inside the window REPLACES it in the same slot",
+            #scans == 1 and scans[1].auctions == 1560,
+            ("scans=%d auctions=%s"):format(#scans, scans[1] and tostring(scans[1].auctions) or "-"))
+        check("[15] (a) ... and the series keeps ONE point, stamped with the newer t",
+            #scans == 1 and tA and scans[1].t == tA + 120,
+            ("t=%s want %s"):format(tostring(scans[1] and scans[1].t), tostring(tA and tA + 120)))
+
+        -- (b) only 1.1x bigger: refused, both counters move
+        local b0 = ns.Market.Status()
+        toCount(fix, 1716)                              -- 1.1x of 1560
+        scanNow(api)
+        local b1 = ns.Market.Status()
+        scans = ns.Market.Scans()
+        check("[15] (b) a 1.1x scan inside the window is REFUSED and the stored one stays",
+            #scans == 1 and scans[1].auctions == 1560,
+            ("scans=%d auctions=%s"):format(#scans, scans[1] and tostring(scans[1].auctions) or "-"))
+        check("[15] (b) ... counted as inside-window AND smaller-than-stored",
+            b1.inwin == b0.inwin + 1 and b1.small == b0.small + 1,
+            ("inwin %s->%s small %s->%s"):format(tostring(b0.inwin), tostring(b1.inwin),
+                tostring(b0.small), tostring(b1.small)))
+
+        -- (c) smaller: refused too
+        local c0 = ns.Market.Status()
+        toCount(fix, 900)
+        scanNow(api)
+        local c1 = ns.Market.Status()
+        scans = ns.Market.Scans()
+        check("[15] (c) a SMALLER scan is refused and counted",
+            #scans == 1 and scans[1].auctions == 1560
+                and c1.inwin == c0.inwin + 1 and c1.small == c0.small + 1,
+            ("scans=%d auctions=%s inwin=%s small=%s"):format(#scans,
+                scans[1] and tostring(scans[1].auctions) or "-",
+                tostring(c1.inwin), tostring(c1.small)))
+
+        -- (d) bigger, but OUTSIDE the window: a second scan, exactly as before
+        CLOCK.epoch = CLOCK.epoch + 700
+        toCount(fix, 1200)
+        scanNow(api)
+        scans = ns.Market.Scans()
+        check("[15] (d) the same shape OUTSIDE the window is stored as a second scan",
+            #scans == 2 and scans[2].auctions == 1200,
+            ("scans=%d last=%s"):format(#scans,
+                scans[#scans] and tostring(scans[#scans].auctions) or "-"))
+
+        -- (e) a different house is never compared with the first one
+        local house1 = ns.Market.Status().house
+        override("C_GameRules.GetCurrentGameModeRecordID", function() return 2000 end)
+        toCount(fix, 100)                               -- tiny, inside the window
+        scanNow(api)
+        local h2 = ns.Market.Scans("gm2000-Alliance")
+        local h1 = ns.Market.Scans(house1)
+        check("[15] (e) a scan in a DIFFERENT house is stored, never compared",
+            #h2 == 1 and h2[1].auctions == 100 and #h1 == 2,
+            ("h1=%d h2=%d house=%s"):format(#h1, #h2, tostring(house1)))
+
+        -- (g) the refused line, and a dump that moves nothing
+        local st = ns.Market.Status()
+        check("[15] (g) the counters read inside-window=3 smaller=2 replaced=1",
+            st.inwin == 3 and st.small == 2 and st.replaced == 1 and st.largest == 1560,
+            ("inwin=%s small=%s replaced=%s largest=%s"):format(
+                tostring(st.inwin), tostring(st.small), tostring(st.replaced), tostring(st.largest)))
+        local g1 = marketDump(ns)
+        local g2 = marketDump(ns)
+        check("[15] (g) the dump carries the refused line",
+            g1 ~= nil and has(g1, "refused  inside-window=3  smaller-than-stored=2  replaced=1  largest-seen=1560"),
+            g1 and (g1:match("refused[^\n]*") or "no refused line"))
+        check("[15] (g) two dumps of the same second are byte-identical", g1 ~= nil and g1 == g2,
+            g1 and ("#%d vs #%d"):format(#g1, #(g2 or "")))
+        local stats = ns.CallStats()
+        local errors, missing = stats.errors, stats.missing
+        marketDump(ns)
+        local after = ns.CallStats()
+        check("[15] (g) reading the dump moves no counter",
+            stats == after or (after.errors == errors and after.missing == missing),
+            ("errors %s->%s missing %s->%s"):format(tostring(errors), tostring(after.errors),
+                tostring(missing), tostring(after.missing)))
+
+        -- (h) the probe line ends with what was KEPT
+        local line = ns.Market.Probe()
+        check("[15] (h) the probe line ends with stored=<auctions of the newest scan>",
+            has(line, " stored=100") and line:match("stored=%d+$") ~= nil,
+            tostring(line))
+
+        -- (i) a replaced scan has exactly the shape of an appended one
+        local function keysOf(t)
+            local ks = {}
+            for k in pairs(t) do ks[#ks + 1] = tostring(k) end
+            table.sort(ks)
+            return table.concat(ks, ",")
+        end
+        check("[15] (i) a replaced scan has the same shape as an appended one",
+            h1[1] and h1[2] and keysOf(h1[1]) == keysOf(h1[2]),
+            h1[1] and h1[2] and (keysOf(h1[1]) .. " vs " .. keysOf(h1[2])) or "no scans")
+        local series = ns.Market.Series(10001, house1)
+        local function only(list, id)
+            local picked = {}
+            for i = 1, #list do
+                if list[i].itemID == id then picked[#picked + 1] = list[i] end
+            end
+            return picked
+        end
+        local want1 = expectAgg(only(makeLots(1560), 10001))
+        local want2 = expectAgg(only(makeLots(1200), 10001))
+        check("[15] (i) ... and its Series entry answers the same fields for both points",
+            type(series) == "table" and #series == 2
+                and series[1].t and series[2].t
+                and series[1].min == want1.min and series[1].n == want1.n
+                and series[2].min == want2.min and series[2].n == want2.n,
+            type(series) == "table" and ("points=%d first=%s/%s"):format(#series,
+                tostring(series[1] and series[1].min), tostring(series[1] and series[1].n)) or "no series")
+    end
+
+    -- ------------------- [16] QM-135: the verify pass after a store (PM addendum)
+    do
+        -- (j) 10 percent growth after the read: ONE more pass, same slot
+        local fix = listFix(makeLots(400))
+        local ns, api = world({ fix = fix })
+        scanHold(api)
+        local scans = ns.Market.Scans()
+        check("[16] (j) the first pass is stored with passes=1, verify pending",
+            #scans == 1 and scans[1].passes == 1 and ns.Market.Status().pending == 1,
+            ("scans=%d passes=%s pending=%s"):format(#scans,
+                scans[1] and tostring(scans[1].passes) or "-", tostring(ns.Market.Status().pending)))
+        toCount(fix, 440)                               -- 10 percent
+        drain(999)                                      -- the verify + the repair pass
+        scans = ns.Market.Scans()
+        check("[16] (j) 10 percent growth runs ONE more pass in the SAME slot",
+            #scans == 1 and scans[1].passes == 2 and scans[1].auctions == 440,
+            ("scans=%d passes=%s auctions=%s"):format(#scans,
+                scans[1] and tostring(scans[1].passes) or "-",
+                scans[1] and tostring(scans[1].auctions) or "-"))
+        check("[16] (j) ... and it records what the check saw (live=440)",
+            scans[1] and scans[1].live == 440,
+            scans[1] and ("live=%s"):format(tostring(scans[1].live)) or "no scan")
+        -- (m) the repair pass stays inside the slice budget
+        check("[16] (m) the repair pass kept the 4 ms slice budget (worst < 5 ms)",
+            scans[1] and scans[1].wf and scans[1].wf < 5,
+            scans[1] and ("worst=%s ms"):format(tostring(scans[1].wf)) or "no scan")
+
+        -- (f) exactly 5 percent is NOT growth
+        local fix2 = listFix(makeLots(400))
+        local ns2, api2 = world({ fix = fix2 })
+        scanHold(api2)
+        toCount(fix2, 420)                              -- exactly 5 percent
+        drain(999)
+        local s2 = ns2.Market.Scans()
+        check("[16] (f) exactly 5 percent growth runs NO pass and reports grew=0",
+            #s2 == 1 and s2[1].passes == 1 and s2[1].live == 420 and s2[1].grew == 0,
+            ("scans=%d passes=%s live=%s grew=%s"):format(#s2,
+                s2[1] and tostring(s2[1].passes) or "-",
+                s2[1] and tostring(s2[1].live) or "-",
+                s2[1] and tostring(s2[1].grew) or "-"))
+
+        -- (k) a list that always grows stops at the pass cap
+        local fix3 = listFix(makeLots(400))
+        local ns3, api3 = world({ fix = fix3 })
+        scanHold(api3)
+        -- Bounded growth: ten steps of 100, so a MISSING cap ends the run at a
+        -- readable 4..11 passes instead of scheduling passes for ever.
+        local n, steps = 400, 0
+        _G.C_AuctionHouse.GetNumReplicateItems = function()
+            if steps < 10 then steps = steps + 1; n = n + 100 end
+            return n
+        end
+        drain(999)
+        local s3 = ns3.Market.Scans()
+        check("[16] (k) the pass cap holds: 3 read passes, still ONE stored scan",
+            #s3 == 1 and s3[1].passes == 3,
+            ("scans=%d passes=%s"):format(#s3, s3[1] and tostring(s3[1].passes) or "-"))
+
+        -- (l) a new session cancels the pending verify (no stacked timers)
+        local fix4 = listFix(makeLots(400))
+        local ns4, api4 = world({ fix = fix4 })
+        scanHold(api4)
+        local pend = ns4.Market.Status().pending
+        fire("AUCTION_HOUSE_SHOW")                      -- a new session begins
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        local pend2 = ns4.Market.Status().pending
+        drain(999)
+        local s4 = ns4.Market.Scans()
+        check("[16] (l) a new session REPLACES the pending verify instead of stacking it",
+            pend == 1 and pend2 == 1,
+            ("pending %s -> %s (2 would be a stacked timer)"):format(tostring(pend), tostring(pend2)))
+        check("[16] (l) ... and the cancelled verify never ran (still one pass)",
+            #s4 == 1 and s4[1].passes == 1 and ns4.Market.Status().pending == 0,
+            ("scans=%d passes=%s pending=%s"):format(#s4,
+                s4[1] and tostring(s4[1].passes) or "-", tostring(ns4.Market.Status().pending)))
+
+        -- (n) captured= prints the real percentage, and n/a when unmeasured
+        local fix5 = listFix(makeLots(400))
+        local ns5, api5 = world({ fix = fix5 })
+        scanHold(api5)
+        local d5 = marketDump(ns5)
+        check("[16] (n) an unverified scan prints captured=n/a",
+            d5 ~= nil and has(d5, "captured=n/a"), d5 and (d5:match("captured=[^ ]*") or "-"))
+        toCount(fix5, 500)                              -- 25 percent: one repair pass
+        drain(999)
+        local d6 = marketDump(ns5)
+        check("[16] (n) a repaired scan prints captured=<auctions>/<live> (<pct>%)",
+            d6 ~= nil and has(d6, "captured=500/500 (100%)"),
+            d6 and (d6:match("captured=[^ ]* %([^%)]*%)") or "-"))
+        check("[16] (n) ... and the pass count rides the same line",
+            d6 ~= nil and has(d6, "passes=2"), d6 and (d6:match("passes=%d+") or "-"))
     end
 
     -- ---------------------------------------------------------- [14] guardrail
