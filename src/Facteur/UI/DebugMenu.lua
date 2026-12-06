@@ -320,6 +320,38 @@ local function ActPostProbe()
     if state.status then state.status:SetText("post probe - the line is in the box") end
 end
 
+--- QM-134: the AH panel's market view switch. Same shape as the tooltip's: the
+--- label IS the state, and a fresh save (no key) reads ON. The panel module owns
+--- the write (Panel.SetPanelMarket) so the button only renders and reports.
+local function PanelMarketLabel()
+    local db = ns.db
+    local flags = type(db) == "table" and db.flags
+    local off = type(flags) == "table" and flags.panelmarket == false
+    return off and "Panel market: OFF" or "Panel market: ON", not off
+end
+
+local function ActPanelMarket()
+    local panel = ns.AuctionPanel
+    if type(panel) ~= "table" or type(panel.SetPanelMarket) ~= "function" then
+        return Report("the AH panel module is not loaded (UI/Auction.lua)")
+    end
+    local _, on = PanelMarketLabel()
+    local ok, now = Quiet(panel.SetPanelMarket, not on)
+    if not ok then return Report("the panel refused the flag: " .. tostring(now)) end
+    local label, isOn = PanelMarketLabel()
+    if state.panelmarket then state.panelmarket:SetText(label) end
+    local db = ns.db
+    local flags = type(db) == "table" and db.flags
+    local rec = type(flags) == "table" and flags.recorder == true
+    if not isOn then
+        Report("AH panel market view OFF - the rows are the plain list again")
+    elseif rec then
+        Report("AH panel market view ON - a row with a recorded scan shows its strip")
+    else
+        Report("AH panel market view ON, but the recorder is OFF - turn Recorder: ON too")
+    end
+end
+
 local function MakeButton(parent, label, width, x, onClick, y)
     local btn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     btn:SetSize(width, ROW_H)
@@ -393,6 +425,10 @@ local function Build()
         -(HEAD_H + 6) - 2 * ROW_STEP)
     -- QM-132: the posting probe, on its own fourth row (LIST_TOP follows ROWS).
     MakeButton(f, "Post probe", 96, PAD, ActPostProbe, -(HEAD_H + 6) - 3 * ROW_STEP)
+    -- QM-134: the AH panel's market view, right of the post probe (96 + 6 gap),
+    -- so the popup keeps its four rows.
+    state.panelmarket = MakeButton(f, PanelMarketLabel(), 118, PAD + 102, ActPanelMarket,
+        -(HEAD_H + 6) - 3 * ROW_STEP)
 
     -- The list: a multi-line, read-only EditBox inside a scroll frame -- the
     -- same pair Logic/Debug.lua's copy window uses, proven on this client.

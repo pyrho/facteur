@@ -139,10 +139,16 @@ local function menu()
     -- QM-132: the posting probe, on its own fourth row.
     local post = buttonWhere(_G["FacteurDebugMenu"], function(t) return t == "Post probe" end)
     expect(post).toBeVisible()
+    -- QM-134: the AH panel's market view, beside the post probe on the fourth row.
+    local pmarket = buttonWhere(_G["FacteurDebugMenu"], function(t)
+        return t:find("^Panel market: ") ~= nil
+    end)
+    expect(pmarket).toBeVisible()
+    expect(pmarket:GetText()).toBe("Panel market: ON")   -- no key = ON
     -- The label must FIT the button, and the button must sit inside the popup:
     -- the player's complaint this menu has to survive is a clipped control.
     local menu = _G["FacteurDebugMenu"]
-    for _, btn in ipairs({ rec, probe, posts, mtip, post }) do
+    for _, btn in ipairs({ rec, probe, posts, mtip, post, pmarket }) do
         local fs = btn:GetFontString()
         expect(fs:GetStringWidth()).toBeLessThan(btn:GetWidth() - 4)
         expect(btn:GetLeft()).toBeGreaterThan(menu:GetLeft())
@@ -168,7 +174,7 @@ local function menu()
             expect(overlap).toBe(false)
         end
     end
-    expect(#action).toBe(9)          -- 3 actions + 5 switch/probe buttons + Copy (QM-132 added Post probe)
+    expect(#action).toBe(10)         -- 3 actions + 6 switch/probe buttons + Copy (QM-134 added Panel market)
     expect(#mock.errors()).toBe(0)
 end
 
