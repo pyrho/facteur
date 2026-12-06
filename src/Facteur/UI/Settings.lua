@@ -1160,6 +1160,234 @@ local function BuildOrdersSwitch(top)
     PaintOrdersSwitch()
 end
 
+-- ------------------------------------------------- QM-132: posting (AH panel)
+-- The one free band of the gold column: under the item-tooltip switch's hint
+-- (312) and above the Orders switch (396). Three rows of 20/18, so the group
+-- ends 18 px clear of that switch and 6 px clear of the footer band:
+--
+--   Posting enabled  [ ]        the master switch, OFF by default
+--   Undercut 1c | Duration 24 h two value chips, each click cycles a ladder
+--   Min price vs vendor  [x]    the vendor floor
+--
+-- The MASTER SWITCH is the whole feature: OFF means nothing about posting is
+-- drawn anywhere but these three rows (no Post button on the AH panel, no chip
+-- on a row). The rows stay here regardless -- a switch a player cannot reach
+-- is not a default, it is a bug.
+--
+-- One text rule for the band: both switches and both chips print through FS()
+-- at the body role, in physical pixels. A template button here would have
+-- brought its own face and size into a band that is otherwise FS (QM-070).
+local postSwitch, postUndercut, postDuration, postVendor
+
+--- The live settings, or nil when Logic/Posting.lua is not loaded.
+local function PostSettings()
+    local post = ns.Posting
+    if type(post) ~= "table" or type(post.Settings) ~= "function" then return nil end
+    local ok, s = pcall(post.Settings)
+    return ok and type(s) == "table" and s or nil
+end
+
+--- The hours AFTER the current one, inside the client's own duration set. Reads
+--- Posting.Duration(), which is memoised: a click asks the client nothing.
+local function NextHours()
+    local post = ns.Posting
+    local dur
+    if type(post) == "table" and type(post.Duration) == "function" then
+        local ok, got = pcall(post.Duration)
+        if ok and type(got) == "table" then dur = got end
+    end
+    local set = {}
+    for part in tostring((dur and dur.set) or "2/8/24"):gmatch("%d+") do
+        set[#set + 1] = tonumber(part)
+    end
+    if #set == 0 then return 24 end
+    local now = (dur and dur.hours) or set[#set]
+    for i = 1, #set do
+        if set[i] == now then return set[(i % #set) + 1] end
+    end
+    return set[1]
+end
+
+--- A token as words: "1c" -> "1 copper", "0.5%" -> "0.5 percent". The page
+--- prints the value in words on purpose -- a chip reading "Undercut 1c" is a
+--- gold value to anything that scans this page for one (qm014 [5], tabs [8]:
+--- QM-038's rule is that the settings page draws no purse number), and "1
+--- copper" is the same information in a form nothing mistakes for a ledger.
+local function UnderWord(token)
+    local post = ns.Posting
+    if type(post) ~= "table" or type(post.UndercutValue) ~= "function" then
+        return tostring(token)
+    end
+    local ok, u = pcall(post.UndercutValue, token)
+    if not ok or type(u) ~= "table" then return tostring(token) end
+    if u.kind == "percent" then return ("%s percent"):format(tostring(u.value)) end
+    return ("%d copper"):format(math.floor(u.value))
+end
+
+--- Paint the four controls from the saved settings (never the other way round).
+local function PaintPostingGroup()
+    local s = PostSettings()
+    local on = s ~= nil and s.on == true
+    if postSwitch and postSwitch.fill then postSwitch.fill:SetShown(on) end
+    if postUndercut and postUndercut.text then
+        postUndercut.text:SetText("Undercut " .. UnderWord(s and s.undercut or "1c"))
+    end
+    if postDuration and postDuration.text then
+        postDuration.text:SetText(("Duration %d h"):format((s and s.duration) or 24))
+    end
+    if postVendor then
+        local floorOn = s == nil or s.minVendor ~= false
+        if postVendor.fill then postVendor.fill:SetShown(floorOn) end
+    end
+end
+Settings.PaintPostingGroup = PaintPostingGroup
+
+--- One control row: the 16 px square the other switches wear, ON paints the
+--- accent fill, OFF leaves it hollow, and the WHOLE row is the click target.
+--- Returns the frame with `.fill` and `.text` on it.
+local function PostRow(name, top, label)
+    local skinT = ns.Skin and ns.Skin.T
+    local ground = (ns.Skin and ns.Skin.Rung and ns.Skin.Rung("checkbox")) or { 1, 1, 1, 0.06 }
+    local accent = (skinT and skinT.accent) or { 0.310, 0.545, 0.741, 0.90 }
+    local border = (skinT and skinT.borderControl) or { 1.000, 1.000, 1.000, 0.30 }
+    local hover = (skinT and skinT.hover) or { 1.000, 1.000, 1.000, 0.07 }
+
+    local row = CreateFrame("Button", "FacteurPost" .. name, frame)
+    row:SetSize(268, 20)
+    row:SetPoint("TOPLEFT", COL_G, -top)
+
+    -- QM-132: the box is NAMED, like every other accent-painted on-state in this
+    -- addon: euitheme [2] asks each accent texture to declare its job, and an
+    -- anonymous frame reads as a stray.
+    local box = CreateFrame("Frame", "FacteurPost" .. name .. "Box", row)
+    box:SetSize(16, 16)
+    box:SetPoint("TOPLEFT", 0, -2)
+    local bg = box:CreateTexture(nil, "BACKGROUND", nil, -4)
+    bg:SetTexture(WHITE8X8)
+    bg:SetAllPoints(box)
+    ns.PaintTex(bg, ground, ground[4] or 1)
+    OutlineSquare(box, border)
+    local fill = box:CreateTexture(nil, "ARTWORK", nil, 1)
+    fill:SetTexture(WHITE8X8)
+    fill:SetPoint("TOPLEFT", 4, -4)
+    fill:SetPoint("BOTTOMRIGHT", -4, 4)
+    ns.PaintTex(fill, accent, accent[4] or 0.9)
+    row.fill = fill
+
+    local text = FS(row, "GameFontNormalSmall", "body")
+    text:SetPoint("LEFT", box, "RIGHT", 8, 0)
+    text:SetText(label)
+    ns.PaintText(text, ns.Ink("text"))
+    row.text = text
+
+    local hl = row:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE8X8)
+    hl:SetAllPoints(row)
+    ns.PaintTex(hl, hover, hover[4] or 0.07)
+    return row
+end
+
+--- One value chip: the same 16 px square vocabulary, no square -- a ground, a
+--- hairline and the label -- and the whole chip cycles its ladder.
+local function PostChip(name, top, x, width, label)
+    local skinT = ns.Skin and ns.Skin.T
+    local ground = (ns.Skin and ns.Skin.Rung and ns.Skin.Rung("checkbox")) or { 1, 1, 1, 0.06 }
+    local border = (skinT and skinT.borderControl) or { 1.000, 1.000, 1.000, 0.30 }
+    local hover = (skinT and skinT.hover) or { 1.000, 1.000, 1.000, 0.07 }
+
+    local chip = CreateFrame("Button", "FacteurPost" .. name, frame)
+    chip:SetSize(width, 18)
+    chip:SetPoint("TOPLEFT", x, -top)
+
+    local bg = chip:CreateTexture(nil, "BACKGROUND", nil, -4)
+    bg:SetTexture(WHITE8X8)
+    bg:SetAllPoints(chip)
+    ns.PaintTex(bg, ground, ground[4] or 1)
+    OutlineSquare(chip, border)
+
+    local text = FS(chip, "GameFontNormalSmall", "body")
+    text:SetPoint("LEFT", 6, 0)
+    text:SetWidth(width - 12)
+    text:SetJustifyH("LEFT")
+    text:SetWordWrap(false)
+    text:SetText(label)
+    ns.PaintText(text, ns.Ink("text"))
+    chip.text = text
+
+    local hl = chip:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE8X8)
+    hl:SetAllPoints(chip)
+    ns.PaintTex(hl, hover, hover[4] or 0.07)
+    return chip
+end
+
+--- Build the three rows. `top` is the band's first row (322): the caller
+--- derives it from the gold column's own rows, never from a bare literal down
+--- here (BuildGold hands back 282; the item-tooltip hint sits 20 below it).
+local function BuildPostingGroup(top)
+    postSwitch = PostRow("Toggle", top, "Posting enabled")
+    postSwitch:SetScript("OnClick", function()
+        local post = ns.Posting
+        if type(post) ~= "table" or type(post.SetOn) ~= "function" then
+            ns.Print("posting module not loaded (Logic/Posting.lua)")
+            return
+        end
+        local on = post.SetOn(not post.On())
+        PaintPostingGroup()
+        if on then
+            ns.Print("posting: ON - the settings apply; the AH panel has no Post button yet")
+        else
+            ns.Print("posting: OFF - nothing about auctions is posted or shown")
+        end
+    end)
+
+    postUndercut = PostChip("Undercut", top + 20, COL_G, 130, "Undercut 1 copper")
+    postUndercut:SetScript("OnClick", function()
+        local post = ns.Posting
+        if type(post) ~= "table" or type(post.NextUndercut) ~= "function" then
+            ns.Print("posting module not loaded (Logic/Posting.lua)")
+            return
+        end
+        local s = PostSettings()
+        local token = post.NextUndercut(s and s.undercut or "1c")
+        post.Set("undercut", token)
+        PaintPostingGroup()
+        ns.Print(("posting: undercut %s per unit"):format(token))
+    end)
+
+    postDuration = PostChip("Duration", top + 20, COL_G + 136, 130, "Duration 24 h")
+    -- QM-132: the chip cycles the client's OWN set (2/8/24 or 12/24/48): the
+    -- index follows the hours, so a chip that says 24 h posts at index 3 in a
+    -- 2/8/24 house and index 2 in a 12/24/48 one.
+    postDuration:SetScript("OnClick", function()
+        local post = ns.Posting
+        if type(post) ~= "table" or type(post.Set) ~= "function" then
+            ns.Print("posting module not loaded (Logic/Posting.lua)")
+            return
+        end
+        local hours = post.Set("duration", NextHours())
+        PaintPostingGroup()
+        ns.Print(("posting: duration %d h"):format(hours))
+    end)
+
+    postVendor = PostRow("Vendor", top + 40, "Min price vs vendor")
+    postVendor:SetScript("OnClick", function()
+        local post = ns.Posting
+        if type(post) ~= "table" or type(post.Set) ~= "function" then
+            ns.Print("posting module not loaded (Logic/Posting.lua)")
+            return
+        end
+        local s = PostSettings()
+        local on = post.Set("minVendor", not (s and s.minVendor ~= false))
+        PaintPostingGroup()
+        ns.Print(on and "posting: a price under the vendor value is refused"
+            or "posting: the vendor floor is OFF - a price under it goes through")
+    end)
+
+    PaintPostingGroup()
+end
+
+
 --- Open the page. QM-032: that is the window's SETTINGS tab -- Tabs.Show builds
 --- and shows the window, selects the tab and repaints it. `where == "gold"`
 --- (/gold) puts the eye on the Gold column: the layout is fixed, so nothing
@@ -1196,6 +1424,9 @@ function Settings.RefreshPage()
     -- QM-080: the Orders switch follows the saved flag (it can be flipped by
     -- /fac feature orders on from another window and must read the truth here).
     if Settings.PaintOrdersSwitch then Settings.PaintOrdersSwitch() end
+    -- QM-132: the posting rows follow the saved per-toon book (a switch flipped
+    -- from the Diagnostics probe or by /fac is the truth here on the next reveal).
+    if Settings.PaintPostingGroup then Settings.PaintPostingGroup() end
     if frame.RefreshChips then frame.RefreshChips() end
     return true
 end
@@ -1400,6 +1631,9 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     -- from the footer (497 - 64 - 37 = 396, where it has always stood), no longer
     -- from the floors block, which does not own that band any more.
     BuildOrdersSwitch(FRAME_H - FOOT_H - 37)
+    -- QM-132: the posting group, in the one free band of the gold column: the
+    -- item-tooltip switch's hint ends at 312, the Orders switch starts at 396.
+    BuildPostingGroup(322)
 
     local foot = FS(frame, "GameFontNormalSmall", "meta")
     foot:SetPoint("BOTTOM", 0, 10)

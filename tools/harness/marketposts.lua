@@ -1026,14 +1026,21 @@ local function run(files)
             "PostItem", "CancelAuction", "PlaceBid", "StartCommoditiesPurchase",
             "TakeInbox", "DeleteInbox", "ReturnInbox", "AutoLootMailItem",
         }
+        -- QM-132: the posting API may be a CALL in Logic/Posting.lua only (the
+        -- one file a click on a Facteur button may spend money from, QM-133).
+        -- Here it stays banned as well: the recorder and the log are read-only.
+        local POSTING_FILES = { ["Logic/Posting.lua"] = true }
         local hits = {}
         for _, f in ipairs(FILES) do
+            local posting = POSTING_FILES[f.name] == true
             for i = 1, #banned do
                 -- A CALL, not a mention: Orders.lua's own comment says "no
                 -- PostItem", and a guardrail that fails on prose is a guardrail
                 -- nobody can keep green.
                 if f.code:find(banned[i] .. "[%s]*%(") then
-                    hits[#hits + 1] = banned[i] .. "( in " .. f.name
+                    if not (posting and banned[i] == "PostItem") then
+                        hits[#hits + 1] = banned[i] .. "( in " .. f.name
+                    end
                 end
             end
             if f.code:find("ReplicateItems(", 1, true) then

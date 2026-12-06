@@ -10,7 +10,7 @@ OUT="${2:-/c/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/gate
 : > "$OUT"
 cd "$H" || exit 2
 total_p=0; total_f=0
-for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 ahpanel qm020a qm020b ux4 api16001 qm021 qm022 qm029 disenchant prices market marketposts goldgraph goldcontrast goldprojection goldgraphgeom goldaxis goldfoot goldcarry goldcredit goldledger tabs font euitheme ctafit tooltip identity refresh pricesgate upgrade upgrade_pawn media vendorpad orders orders-auctionator orders-recipe qm102 qm119; do
+for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 ahpanel qm020a qm020b ux4 api16001 qm021 qm022 qm029 disenchant prices market marketposts posting goldgraph goldcontrast goldprojection goldgraphgeom goldaxis goldfoot goldcarry goldcredit goldledger tabs font euitheme ctafit tooltip identity refresh pricesgate upgrade upgrade_pawn media vendorpad orders orders-auctionator orders-recipe qm102 qm119; do
   node run.js "$R" harness.lua "$s.lua" > "$OUT.$s" 2>&1
   p=$(grep -c '^PASS' "$OUT.$s"); f=$(grep -c '^FAIL' "$OUT.$s")
   # QM-085: a module that threw at load, or a suite that died, prints a

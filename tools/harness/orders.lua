@@ -695,17 +695,24 @@ local function run(files)
     -- ============================= [12] the guardrail: no automation
     do
         local banned = { "BuyItem", "PostItem", "PlaceBid", "StartAuctions" }
+        -- QM-132: PostItem may be a CALL in Logic/Posting.lua only -- the one
+        -- file a click on a Facteur button may spend money from (QM-133). The
+        -- Orders files are never that file, so the check below still holds.
+        local POSTING_FILES = { ["Logic/Posting.lua"] = true }
         local function code(line)
             -- comments are not code: "SendMailFrame_Reset() on it" is prose
             return (line:gsub("%-%-.*$", ""))
         end
         local hits, sendHits = {}, {}
         for _, f in ipairs(type(SRC_TEXT) == "table" and SRC_TEXT or {}) do
+            local posting = POSTING_FILES[f.name] == true
             for line in (f.code .. "\n"):gmatch("([^\n]*)\n") do
                 local c = code(line)
                 for _, name in ipairs(banned) do
                     if c:find(name, 1, true) then
-                        hits[#hits + 1] = f.name .. ": " .. name
+                        if not (posting and name == "PostItem") then
+                            hits[#hits + 1] = f.name .. ": " .. name
+                        end
                     end
                 end
                 if c:match("SendMail%s*%(") then
