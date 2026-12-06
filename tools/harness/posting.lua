@@ -911,6 +911,145 @@ local function run(files)
             tostring(srcCode("Logic/Posting.lua")):find('"AuctionHouseFrame"', 1, true) ~= nil)
     end
 
+    -- ------------------------------------------ [9] a REAL Judge row (QM-143)
+    -- The defect: the probe and the pre-flight read itemID / count / bag / slot
+    -- off the ROW's top level, but a real Judge row keeps them in `row.entry`
+    -- (`Logic/Judge.lua`: { verdict=, reason=, to=, entry=<bag entry>, ... }).
+    -- So every fixture below builds its row by RUNNING the real Judge over a fake
+    -- bag and taking `Judge.last.rows`: the hand-written FLAT row is what kept
+    -- QM-132's suite green while the client printed `deposit(1)=-`.
+    do
+        --- A plain substring tally, so "this field is read in exactly one place"
+        --- is a number and not an opinion.
+        local function countOf(text, needle)
+            local n, at = 0, 1
+            while true do
+                local a, b = text:find(needle, at, true)
+                if not a then return n end
+                n = n + 1
+                at = b + 1
+            end
+        end
+        local function auctionRowOf(rows)
+            for _, r in ipairs(type(rows) == "table" and rows or {}) do
+                if type(r) == "table" and r.verdict == "auction" then return r end
+            end
+            return nil
+        end
+
+        -- A REAL auction row: Linen Cloth is an unbound trade good with no
+        -- Auctionator answer, so VerdictOf routes it `auction` (QM-124).
+        local ns = world({ open = true, db = { post = { amelia = { on = true } } } })
+        AH.d1, AH.d3, AH.ready = 100, 1200, true
+        installBags({ [0] = { { itemID = 2589, count = 6 } } })
+        local rows = ns.Judge:Verdicts()
+        local real = auctionRowOf(rows)
+        check("[9] the fixture row is a REAL Judge row: entry carries the bag fields",
+            real ~= nil and type(real.entry) == "table"
+                and real.entry.itemID == 2589 and real.entry.count == 6
+                and real.entry.bag == 0 and real.entry.slot == 1
+                and real.itemID == nil and real.bag == nil,
+            real and ("verdict=%s entry=%s topID=%s"):format(tostring(real.verdict),
+                tostring(type(real.entry)), tostring(real.itemID)))
+
+        -- (a) the probe reads the row through its entry.
+        AH.commodity = true
+        local line = ns.Posting.Probe(real)
+        check("[9] the probe on a REAL Judge row prints real deposit numbers",
+            has(line, "deposit(1)=100 deposit(3)=1200"), line)
+        check("[9] ...and the commodity answer the client gave",
+            has(line, "commodity=true"), line)
+        AH.commodity = false
+        line = ns.Posting.Probe(real)
+        check("[9] ...commodity=false for a non-commodity", has(line, "commodity=false"), line)
+
+        -- (b) Context: the STACK count, the bags, the slot.
+        -- A routed row carries `sendCount` (a MAIL quantity) -- a post's quantity
+        -- is `entry.count`, and this field is what mutant MF flips.
+        real.sendCount = 99
+        local ctx = ns.Posting.Context(real)
+        check("[9] Context on a real row: want is the stack count, not sendCount",
+            ctx.want == 6, ("want=%s sendCount=%s"):format(tostring(ctx.want),
+                tostring(real.sendCount)))
+        check("[9] ...held is re-read from the bags, and the units pass",
+            ctx.held == 6 and ctx.units == true,
+            ("held=%s units=%s"):format(tostring(ctx.held), tostring(ctx.units)))
+        check("[9] ...and the slot lock is read off the row's own bag slot",
+            ctx.locked == false, tostring(ctx.locked))
+
+        -- (c) the pre-flight passes a real row instead of refusing it blind.
+        local pass, why = ns.Posting.Preflight(ctx)
+        check("[9] the pre-flight PASSES on a real row with the AH open and posting on",
+            pass == true and why == nil, tostring(why))
+        -- ...and the units gate still fires when the stack really HAS left the
+        -- bags: the normaliser fixes the false refusal without disarming it.
+        installBags({ [0] = { { itemID = 774, count = 6 } } })
+        local gone = ns.Posting.Context(real)
+        check("[9] ...and a real row whose stack left the bags still refuses",
+            gone.units == false and select(2, ns.Posting.Preflight(gone))
+                == "the item is no longer in the bags",
+            tostring(select(2, ns.Posting.Preflight(gone))))
+
+        -- (d) a Judge row with NO entry: a row exists, the bag fields do not.
+        -- A FRESH world so the duration memo cannot hand back numbers.
+        ns = world({ open = true })
+        AH.d1, AH.d3 = 100, 1200
+        line = ns.Posting.Probe({ verdict = "auction", reason = "a row with no entry" })
+        check("[9] a row WITHOUT an entry says `(no bag entry)` in both fields",
+            has(line, "deposit(1)=- deposit(3)=- (no bag entry)")
+                and has(line, "commodity=unknown (no bag entry)"), line)
+
+        -- (e) NO auction row anywhere: the bag item the Judge scanned answers,
+        -- LABELLED, with its own id -- never an invented one.
+        ns = world({ open = true })
+        AH.d1, AH.d3 = 100, 1200
+        installBags({ [0] = { { itemID = 1234, count = 1 } } })   -- Quest MacGuffin
+        rows = ns.Judge:Verdicts()
+        check("[9] the no-auction-row fixture really has no auction row",
+            auctionRowOf(rows) == nil, "the bag produced one")
+        line = ns.Posting.Probe(nil)
+        check("[9] no auction row: the probe falls back to a bag item and LABELS it",
+            has(line, "not an auction row") and has(line, "probe item: Quest MacGuffin"),
+            line)
+        check("[9] ...asking with that item's own id, never an invented one",
+            AH.asked ~= nil and AH.asked.id == 1234,
+            AH.asked and AH.asked.id)
+
+        -- (f) the legacy FLAT shape still works, unchanged.
+        ns = world({ open = true })
+        AH.d1, AH.d3 = 100, 1200
+        installBags({ [0] = { { itemID = 2589, count = 6 } } })
+        line = ns.Posting.Probe(row({ itemID = 2589, qty = 6 }))
+        check("[9] the legacy FLAT shape still answers the same way",
+            has(line, "deposit(1)=100 deposit(3)=1200")
+                and not has(line, "probe item:"), line)
+        local flatCtx = ns.Posting.Context(row({ itemID = 2589, qty = 6 }))
+        check("[9] ...and a flat row's Context is unchanged",
+            flatCtx.want == 6 and flatCtx.held == 6 and flatCtx.units == true,
+            ("want=%s held=%s"):format(tostring(flatCtx.want), tostring(flatCtx.held)))
+
+        -- (g) the static half: ONE normaliser, and no bag field read off a row's
+        -- top level anywhere else in the module.
+        local code = srcCode("Logic/Posting.lua") or ""
+        local bodyStart = code:find("local function RowFields", 1, true)
+        local bodyEnd = bodyStart and code:find("\nend\n", bodyStart, true) or nil
+        local outside = code
+        if bodyStart and bodyEnd then
+            outside = code:sub(1, bodyStart - 1) .. code:sub(bodyEnd + 1)
+        end
+        local tokens = { "row.itemID", "row.id", "row.bag", "row.slot",
+                         "row.count", "row.qty", "row.location", "row.entry" }
+        local stray, names = 0, {}
+        for _, tok in ipairs(tokens) do
+            local n = countOf(outside, tok)
+            if n > 0 then stray = stray + n; names[#names + 1] = tok .. " x" .. n end
+        end
+        check("[9] no bag field is read off a row's top level; RowFields owns them all",
+            bodyStart ~= nil and stray == 0, table.concat(names, ", "))
+        check("[9] ...and every reader goes through it",
+            countOf(code, "RowFields(") >= 6, countOf(code, "RowFields("))
+    end
+
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
     if failures > 0 then error("posting: " .. failures .. " failure(s)", 0) end
 end

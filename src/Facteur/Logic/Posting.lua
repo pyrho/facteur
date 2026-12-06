@@ -213,23 +213,72 @@ function P.NextUndercut(token)
     return DEFAULT_UNDERCUT
 end
 
--- ------------------------------------------------------------------ location
+-- --------------------------------------------------------- the row's own fields
+
+--- The bag fields of a row, whichever SHAPE it wears, in ONE place (QM-143).
+---
+--- This addon has TWO row shapes and they differ by one level:
+---   * the JUDGE row (`Logic/Judge.lua`'s `Judge:Verdicts`):
+---       { verdict=, reason=, to=, entry=<the bag entry>, deHint=, sendCount= }
+---     -- itemID / count / bag / slot / link live in `entry`;
+---   * the FLAT row (the AH panel's quote input, and the legacy suites):
+---       { itemID, qty|count, bag, slot, link, location } at the top level.
+--- Reading the flat fields off a Judge row answers nil for every one of them --
+--- that is the shipped defect: the probe printed `deposit(1)=-` and the
+--- pre-flight refused every real post with "the item is no longer in the bags".
+---
+--- Returns itemID, qty, bag, slot, link, location, missing. `entry` wins field
+--- by field (so a post's quantity is the row's STACK count: `entry.count`).
+--- `row.sendCount` is a MAIL quantity and is never read here. `missing` names
+--- the input the row did not have -- "no row" when it is not a table at all,
+--- "no bag entry" when it is a row with nothing to read (a Judge row whose
+--- `entry` is absent) -- so the probe can tell the two apart. Never throws;
+--- every number goes through Num (a secret is not a number).
+local function RowFields(row)
+    if type(row) ~= "table" then return nil, nil, nil, nil, nil, nil, "no row" end
+    local entry = type(row.entry) == "table" and row.entry or nil
+    --- entry first, then the flat shape; `alt` is the field's other spelling.
+    local function field(key, alt)
+        if entry ~= nil then
+            local v = entry[key]
+            if v == nil and alt ~= nil then v = entry[alt] end
+            if v ~= nil then return v end
+        end
+        local v = row[key]
+        if v == nil and alt ~= nil then v = row[alt] end
+        return v
+    end
+    local id = Num(field("itemID", "id"))
+    local qty = Num(field("qty", "count"))
+    local bag, slot = Num(field("bag")), Num(field("slot"))
+    local link = field("link")
+    if type(link) ~= "string" or link == "" then link = nil end
+    local location = entry ~= nil and entry.location or nil
+    if location == nil then location = row.location end
+    if location == nil and bag ~= nil and slot ~= nil then
+        local api = rawget(_G, "ItemLocation")
+        if type(api) == "table" and type(api.CreateFromBagAndSlot) == "function" then
+            local ok, loc = pcall(api.CreateFromBagAndSlot, bag, slot)
+            location = ok and loc or nil
+        end
+    end
+    local missing = nil
+    if entry == nil and id == nil and location == nil then missing = "no bag entry" end
+    -- The row's own display name, never derived from an id (the probe labels a
+    -- fallback row with it); a secret string is not printed.
+    local name = entry ~= nil and entry.name or row.name
+    if type(name) ~= "string" or name == "" or Secret(name) then name = nil end
+    return id, qty, bag, slot, link, location, missing, name
+end
 
 --- An ItemLocation for the row's own stack, or nil. ItemLocation is a client
---- table with a constructor field, not a plain global function: looked up, pcall'd.
---- Lives ABOVE the duration answer because that answer now asks the LOCATION
---- form too (QM-137: a gear row refuses the itemID form and answers this one).
+--- table with a constructor field, not a plain global function: looked up, pcall'd
+--- (inside RowFields). Lives ABOVE the duration answer because that answer now
+--- asks the LOCATION form too (QM-137: a gear row refuses the itemID form and
+--- answers this one).
 local function Location(row)
-    if type(row) ~= "table" then return nil end
-    if row.location ~= nil then return row.location end
-    local bag, slot = Num(row.bag), Num(row.slot)
-    local api = rawget(_G, "ItemLocation")
-    if bag == nil or slot == nil or type(api) ~= "table"
-        or type(api.CreateFromBagAndSlot) ~= "function" then
-        return nil
-    end
-    local ok, loc = pcall(api.CreateFromBagAndSlot, bag, slot)
-    return ok and loc or nil
+    local _, _, _, _, _, loc = RowFields(row)
+    return loc
 end
 
 -- --------------------------------------------------------------------- duration
@@ -359,15 +408,14 @@ end
 function P.Deposit(row, index)
     local ah = rawget(_G, "C_AuctionHouse")
     if type(ah) ~= "table" or type(row) ~= "table" then return nil end
-    local qty = Num(row.qty or row.count) or 1
+    local id, qty, _, _, _, loc = RowFields(row)
+    qty = qty or 1
     local i = Num(index) or 1
-    local id = Num(row.itemID or row.id)
     if id and type(ah.CalculateCommodityDeposit) == "function" then
         local ok, v = pcall(ah.CalculateCommodityDeposit, id, i, qty)
         v = ok and Num(v) or nil
         if v then return v end
     end
-    local loc = Location(row)
     if loc ~= nil and type(ah.CalculateItemDeposit) == "function" then
         local ok, v = pcall(ah.CalculateItemDeposit, loc, i, qty)
         v = ok and Num(v) or nil
@@ -396,7 +444,8 @@ end
 function P.Quote(row, settings, shift)
     local s = type(settings) == "table" and settings or P.Settings()
     local quote = Num(row and (row.ahPrice or row.ahUnit or row.price))
-    local qty = Num(row and (row.qty or row.count)) or 1
+    local _, units = RowFields(row)
+    local qty = units or 1
     local out = { ok = false, unit = nil, qty = qty, deposit = 0, reason = nil,
         floor = 0, floorWhy = nil }
     if not quote or quote <= 0 then
@@ -480,7 +529,7 @@ end
 
 --- Is the row's own bag slot locked (a split or a mail attach in progress)?
 local function SlotLocked(row)
-    local bag, slot = Num(row and row.bag), Num(row and row.slot)
+    local _, _, bag, slot = RowFields(row)
     local container = rawget(_G, "C_Container")
     local get = type(container) == "table" and container.GetContainerItemInfo or nil
     if bag == nil or slot == nil or type(get) ~= "function" then return false end
@@ -604,9 +653,9 @@ end
 --- Preflight has a different sentence for nil.
 function P.Context(row)
     local s = P.Settings()
-    local id = Num(row and (row.itemID or row.id))
+    local id, want = RowFields(row)
+    want = want or 0
     local held = row and BagUnits(id) or nil
-    local want = Num(row and (row.qty or row.count)) or 0
     local enough
     if held == nil then
         enough = true            -- the client will not say: do not invent a refusal
@@ -670,8 +719,13 @@ end
 
 -- ------------------------------------------------------------------------ probe
 
---- The first row the panel drew with the `auction` verdict, as the probe's input.
---- Nil when nothing is drawn: the line then says what it can and no more.
+--- The probe's input: the first row the panel drew with the `auction` verdict,
+--- and -- when there is NONE -- the first bag item the last Judge pass scanned,
+--- with `true` as the second return so the line can label it (QM-143: a bag item
+--- is still askable, and the player's next paste should say which row answered).
+--- The fallback reads the entry `Judge:Verdicts` already built (`ns.Scan:All`'s
+--- own output); it NEVER invents an id and the probe NEVER rescans the bags --
+--- a Diagnostics click reports the pass it was given, it does not run one.
 local function AuctionRow()
     local judge = ns.Judge
     local last = type(judge) == "table" and judge.last
@@ -679,7 +733,11 @@ local function AuctionRow()
     if type(rows) ~= "table" then return nil end
     for i = 1, #rows do
         local e = rows[i]
-        if type(e) == "table" and e.verdict == "auction" then return e end
+        if type(e) == "table" and e.verdict == "auction" then return e, false end
+    end
+    for i = 1, #rows do
+        local e = rows[i]
+        if type(e) == "table" and type(e.entry) == "table" then return e, true end
     end
     return nil
 end
@@ -697,16 +755,29 @@ local function AHText(v)
     return v and "yes" or "no"
 end
 
+--- The row's display name for the fallback label: the entry's own name, else the
+--- link's, else a plain word. NEVER derived from an id -- the probe says what it
+--- was handed, and it was not handed a name table.
+local function RowName(name, link)
+    if type(name) == "string" and name ~= "" then return name end
+    if type(link) == "string" then
+        local fromLink = link:match("%[(.-)%]")
+        if type(fromLink) == "string" and fromLink ~= "" then return fromLink end
+    end
+    return "an unnamed item"
+end
+
 --- ONE chat line, nothing posted: the client's own answers to the three
 --- questions a real post needs (spec §6). Returns the line as well, so the
 --- Diagnostics menu (and the suite) read exactly what was said.
 function P.Probe(row)
-    row = row or AuctionRow()
-    local probed = {
-        itemID = Num(row and (row.itemID or row.id)),
-        qty = Num(row and (row.qty or row.count)),
-        location = Location(row),
-    }
+    -- QM-143: `fallback` is true when AuctionRow had to answer with a bag item
+    -- that is NOT an auction row -- the line then labels it instead of passing
+    -- its numbers off as an auction row's.
+    local fallback = false
+    if row == nil then row, fallback = AuctionRow() end
+    local id, qty, _, _, link, loc, missing, name = RowFields(row)
+    local probed = { itemID = id, qty = qty, location = loc }
     local dur = P.Duration(probed)
     local commodity = Commodity(row)
     local ready = Ready()
@@ -719,11 +790,23 @@ function P.Probe(row)
         -- /fac debug has the same rule (a dump that says `nil` reads as a bug).
         dur.d1 and tostring(math.floor(dur.d1)) or "-",
         dur.d3 and tostring(math.floor(dur.d3)) or "-")
-    if (dur.d1 == nil or dur.d3 == nil) and dur.why then
-        deposits = deposits .. " (" .. dur.why .. ")"
+    -- QM-143: TWO missing shapes, two words. `(no bag entry)` is a row that
+    -- exists but carries no bag fields (a Judge row without `entry`); the plain
+    -- `(no item or location)` stays the answer when there is no row at all, so a
+    -- paste still says WHICH thing the probe never had.
+    local whyText = missing == "no bag entry" and missing or dur.why
+    if (dur.d1 == nil or dur.d3 == nil) and whyText then
+        deposits = deposits .. " (" .. whyText .. ")"
+    end
+    -- A bag item that is not an auction row is still askable -- and the line
+    -- says so, with the item's own name, so nobody reads its numbers as an
+    -- auction row's.
+    if fallback then
+        deposits = deposits .. " (probe item: " .. RowName(name, link)
+            .. ", not an auction row)"
     end
     local commodityText = type(commodity) == "boolean" and tostring(commodity)
-        or ("unknown (" .. CommodityWhy(row) .. ")")
+        or ("unknown (" .. (missing or CommodityWhy(row)) .. ")")
     local line = ("post probe: set=%s (rule=%s) %s commodity=%s ahOpen=%s ready=%s combat=%s"):format(
         dur.set, dur.rule, deposits, commodityText,
         AHText(AHOpen()), Yes(ready), InCombat() and "yes" or "no")
