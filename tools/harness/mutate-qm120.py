@@ -55,7 +55,7 @@ CHIP_Y = ('    row.chip:SetPoint("TOPRIGHT", row, "TOPRIGHT", -2,'
 
 SUBFS = '    subFS:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, -10)\n'
 
-BLOCKS = '        blocks = shownCount * rowH + (shownCount - 1) * ROW_GAP\n'
+BLOCKS = '    if shownCount > 0 then blocks = y - ROW_GAP end\n'
 
 G_HEIGHT = "[9] row height == RowBox"
 G_BLOCK = "[9] block fits the row"
@@ -86,7 +86,7 @@ MUTANTS = [
     ], [(SUITE, G_COUNT)]),
     ("ME-viewport-uses-30", [
         (AUCTION, BLOCKS,
-         '        blocks = shownCount * ROW_H + (shownCount - 1) * ROW_GAP   -- MUTANT ME\n'),
+         '    if shownCount > 0 then blocks = shownCount * ROW_H + (shownCount - 1) * ROW_GAP end   -- MUTANT ME\n'),
     ], [(SUITE, G_VIEW)]),
 ]
 
