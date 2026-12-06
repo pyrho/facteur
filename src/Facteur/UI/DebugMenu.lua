@@ -47,7 +47,8 @@ local LINE_H = 13
 -- the draw calls: the list starts under the last row, so a third button row
 -- cannot land on top of the text.
 local ROW_STEP = ROW_H + ROW_GAP
-local LIST_TOP = HEAD_H + 6 + 2 * ROW_STEP + 6
+local ROWS = 3
+local LIST_TOP = HEAD_H + 6 + ROWS * ROW_STEP + 6
 
 -- ------------------------------------------------------------------ helpers
 
@@ -252,6 +253,20 @@ end
 
 -- -------------------------------------------------------------------- frame
 
+--- QM-126: ONE line about the owned-auction list -- which `status` values it
+--- carries, whether timeLeftSeconds is filled, and what the two mail-subject
+--- format strings say. Read-only: it stores nothing.
+local function ActPostsProbe()
+    local market = ns.Market
+    if type(market) ~= "table" or type(market.PostsProbe) ~= "function" then
+        return Report("the own-auction log is not loaded (Logic/Market.lua)")
+    end
+    local ok, line = Quiet(market.PostsProbe)
+    if not ok then return Report("the posts probe failed: " .. tostring(line)) end
+    Render({ tostring(line or "posts probe: nothing to read") }, "probe")
+    Report("posts probe - the line is in the box")
+end
+
 local function MakeButton(parent, label, width, x, onClick, y)
     local btn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     btn:SetSize(width, ROW_H)
@@ -318,6 +333,8 @@ local function Build()
     local label = RecorderLabel()
     state.recorder = MakeButton(f, label, 118, PAD, ActRecorder, -(HEAD_H + 6) - ROW_STEP)
     MakeButton(f, "Scan probe", 96, PAD + 124, ActProbe, -(HEAD_H + 6) - ROW_STEP)
+    -- QM-126: the own-auction log's probe, on a third row (LIST_TOP follows ROWS).
+    MakeButton(f, "Posts probe", 96, PAD, ActPostsProbe, -(HEAD_H + 6) - 2 * ROW_STEP)
 
     -- The list: a multi-line, read-only EditBox inside a scroll frame -- the
     -- same pair Logic/Debug.lua's copy window uses, proven on this client.

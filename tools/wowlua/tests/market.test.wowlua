@@ -127,10 +127,13 @@ local function menu()
     expect(rec:GetText()).toBe("Recorder: ON")     -- the profile turned it on
     local probe = buttonWhere(_G["FacteurDebugMenu"], function(t) return t == "Scan probe" end)
     expect(probe).toBeVisible()
+    -- QM-126's third row: the own-auction log's probe.
+    local posts = buttonWhere(_G["FacteurDebugMenu"], function(t) return t == "Posts probe" end)
+    expect(posts).toBeVisible()
     -- The label must FIT the button, and the button must sit inside the popup:
     -- the player's complaint this menu has to survive is a clipped control.
     local menu = _G["FacteurDebugMenu"]
-    for _, btn in ipairs({ rec, probe }) do
+    for _, btn in ipairs({ rec, probe, posts }) do
         local fs = btn:GetFontString()
         expect(fs:GetStringWidth()).toBeLessThan(btn:GetWidth() - 4)
         expect(btn:GetLeft()).toBeGreaterThan(menu:GetLeft())
@@ -156,7 +159,7 @@ local function menu()
             expect(overlap).toBe(false)
         end
     end
-    expect(#action).toBe(6)          -- 3 actions + 2 recorder buttons + Copy
+    expect(#action).toBe(7)          -- 3 actions + 3 probe/recorder buttons + Copy
     expect(#mock.errors()).toBe(0)
 end
 
@@ -180,5 +183,58 @@ local function probe()
     expect(said:find("scan probe:", 1, true) ~= nil).toBe(true)
     expect(said:find("owner=nil", 1, true) ~= nil).toBe(true)
     expect(said:find("band=1", 1, true) ~= nil).toBe(true)
+    expect(#mock.errors()).toBe(0)
+end
+
+-- QM-126: the owned-auction list is the RECORD. The player posts from whatever
+-- UI, the client answers GetOwnedAuctions with the auction, the log records it
+-- with the market state it has; the client's own AUCTION_CANCELED names the id
+-- and the record ends `cancelled/event`.
+local OWNED: any = {}
+
+local function installOwned()
+    local api = _G["C_AuctionHouse"]
+    if type(api) ~= "table" then
+        api = {}
+        mock.setField(_G, "C_AuctionHouse", api)
+    end
+    mock.setField(api, "GetOwnedAuctions", function() return OWNED end)
+end
+
+@test("an auction in the owned list is logged, and the client's cancel ends it")
+local function posts()
+    installOwned()
+    -- One auction already owned: the FIRST read adopts it (it was posted before
+    -- the log existed), so it must not be recorded.
+    OWNED = {
+        { auctionID = 1111, itemKey = { itemID = 2770 }, quantity = 1, buyoutAmount = 500,
+          status = 0, timeLeft = 2, timeLeftSeconds = 90000 },
+    }
+    mock.fireEvent("AUCTION_HOUSE_SHOW")
+    mock.advanceTime(1)
+    -- The player posts 20 Linen Cloth for 2000 copper (100 c/unit).
+    OWNED[#OWNED + 1] = {
+        auctionID = 4242, itemKey = { itemID = 2589 },
+        itemLink = "|cffffffff|Hitem:2589::::::::|h[Linen Cloth]|h|r",
+        status = 0, quantity = 20, buyoutAmount = 2000, timeLeft = 1, timeLeftSeconds = 43200,
+    }
+    mock.fireEvent("OWNED_AUCTIONS_UPDATED")
+    mock.advanceTime(1)
+    local list = Facteur.Market.Posts()
+    expect(#list).toBe(1)
+    expect(list[1].id).toBe(4242)
+    expect(list[1].unit).toBe(100)
+    expect(list[1].qty).toBe(20)
+    expect(list[1].name).toBe("Linen Cloth")
+    expect(list[1].outcome == nil).toBe(true)
+    -- The client names the cancelled auction; the list drops it.
+    mock.fireEvent("AUCTION_CANCELED", 4242)
+    OWNED = { OWNED[1] }
+    mock.fireEvent("OWNED_AUCTIONS_UPDATED")
+    mock.advanceTime(1)
+    local done = Facteur.Market.Posts()[1]
+    expect(done.outcome).toBe("cancelled")
+    expect(done.outSrc).toBe("event")
+    expect(#Facteur.Market.Posts()).toBe(1)
     expect(#mock.errors()).toBe(0)
 end

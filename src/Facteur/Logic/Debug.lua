@@ -1129,6 +1129,58 @@ local function MarketLine()
         st.on and "ON" or "OFF", T(st.house), T(st.scans), T(st.bytes), T(st.cap), T(st.session))
 end
 
+-- --------------------------------------------------------------- QM-126: posts
+--- The own-auction log: what the diff has recorded, how the auctions ended, and
+--- what the four time-left bands mean in seconds -- all measured from the
+--- player's own auctions. READ-ONLY and idempotent: PostsStatus() reads ns.db
+--- and module state and asks the client nothing, so a dump taken twice says the
+--- same thing.
+local function PostsLine()
+    local market = ns.Market
+    if type(market) ~= "table" or type(market.PostsStatus) ~= "function" then
+        return { "the own-auction log is not loaded (Logic/Market.lua)" }
+    end
+    local ok, st = pcall(market.PostsStatus)
+    if not ok or type(st) ~= "table" then
+        return { "unreadable (" .. T(st, 80) .. ")" }
+    end
+    local lines = {}
+    lines[1] = ("log=%s  records=%s/%s  (%s open, %s closed)  bytes=%s  in the owned list=%s  reads=%s"):format(
+        st.on and "ON" or "OFF", T(st.records), T(st.cap), T(st.open), T(st.closed),
+        T(st.bytes), T(st.owned), T(st.reads))
+    lines[2] = ("ended  sold=%s  expired=%s  cancelled=%s  gone=%s  (proven: chat=%s mail=%s event=%s, inferred=%s)"):format(
+        T(st.sold), T(st.expired), T(st.cancelled), T(st.gone),
+        T(st.chat), T(st.mail), T(st.event), T(st.inferred))
+    lines[3] = ("evidence  chat format=%s  expiry format=%s  mail invoice=%s  inbox=%s%s"):format(
+        st.chatPattern and "ok" or "absent on this client",
+        st.expirePattern and "ok" or "absent on this client",
+        st.invoice and "yes" or "no", st.inbox and "yes" or "no",
+        st.err and ("  last read: " .. T(st.err)) or "")
+    -- The band table: the (band, seconds) pairs the client itself hands over,
+    -- folded per band. Empty until the first owned auction is read.
+    local bands = type(market.Bands) == "function" and market.Bands() or {}
+    local keys, parts = {}, {}
+    for k in pairs(bands) do keys[#keys + 1] = k end
+    table.sort(keys)
+    for i = 1, #keys do
+        local b = bands[keys[i]]
+        parts[#parts + 1] = ("%s: %s..%ss n=%s"):format(T(keys[i]), T(b.min), T(b.max), T(b.n))
+    end
+    lines[4] = "bands  " .. (#parts > 0 and table.concat(parts, "  ") or "none measured yet")
+    local last = st.last
+    if type(last) == "table" then
+        lines[5] = ("last  #%s %s %s x%s @%s  -> %s%s"):format(
+            T(last.id), T(last.char), T(LinkName(last.link) or last.name, 40), T(last.qty),
+            last.unit and (T(last.unit) .. "c/unit") or "?",
+            T(last.outcome or "open"), last.outSrc and ("/" .. T(last.outSrc)) or "")
+    else
+        lines[5] = "last  no record yet (post one auction to start the log)"
+    end
+    return lines, ("log=%s records=%s open=%s sold=%s expired=%s cancelled=%s gone=%s"):format(
+        st.on and "ON" or "OFF", T(st.records), T(st.open), T(st.sold), T(st.expired),
+        T(st.cancelled), T(st.gone))
+end
+
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
     { "keep", Keep }, { "minimums", Minimums }, { "stock", Stock }, { "scan", Scan }, { "verdicts", Verdicts }, { "de", DisenchantNumbers }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
@@ -1137,6 +1189,7 @@ local SECTIONS = {
     { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "ahpanel", AuctionPanel }, { "money", Money },
     { "gold", GoldSource }, { "goldgraph", GoldGraphLine },
     { "market", MarketLine },
+    { "posts", PostsLine },
     { "tooltip", TooltipState }, { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },
 }
 
