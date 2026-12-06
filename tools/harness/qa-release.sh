@@ -1,7 +1,12 @@
 #!/bin/bash
 # qa-release.sh -- the release gate. One command, one verdict, no prose.
 #
-#   bash tools/harness/qa-release.sh [--src DIR] [--out PREFIX] [--no-sweep]
+#   bash tools/harness/qa-release.sh [--src DIR] [--out PREFIX] [--no-sweep] [--fast REF]
+#
+#   --fast REF  FAST tier (2026-12-06): the gate, compile and toc as always, but the mutation sweep runs ONLY the
+#               scripts that the files changed since REF select (mutations.sh --changed REF). Verdict line:
+#               `VERDICT: GO (FAST tier ...)`. It is what a deploy waits for. The FULL sweep (no --fast) runs
+#               async on the tagged tree afterwards; a red full verdict is a hotfix card, not a silent pass.
 #
 # Runs, in order, and records every number:
 #   1. tools/harness/ensure-tooling.sh --check   (deps outside the repo; exit 2 = missing)
@@ -19,11 +24,13 @@ set -u
 SRC=""
 PREFIX=""
 SWEEP=1
+FAST_REF=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --src) SRC="${2:?--src needs a dir}"; shift 2 ;;
         --out) PREFIX="${2:?--out needs a prefix}"; shift 2 ;;
         --no-sweep) SWEEP=0; shift ;;
+        --fast) FAST_REF="${2:?--fast needs a git ref (the previous release tag)}"; shift 2 ;;
         -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
         *) echo "FAIL unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -114,7 +121,12 @@ if [ "$SWEEP" -eq 0 ]; then
     nogo "sweep skipped on purpose"
 fi
 SW_LOG="$PREFIX.mut.log"
-bash tools/harness/mutations.sh > "$SW_LOG" 2>&1
+if [ -n "$FAST_REF" ]; then
+    git rev-parse --verify -q "$FAST_REF" > /dev/null || nogo "--fast ref $FAST_REF does not exist"
+    bash tools/harness/mutations.sh --changed "$FAST_REF" > "$SW_LOG" 2>&1
+else
+    bash tools/harness/mutations.sh > "$SW_LOG" 2>&1
+fi
 SW="$(tail -1 "$SW_LOG")"
 say "- $SW"
 echo "$SW" | grep -qE 'survived=0' || nogo "sweep: $SW"
@@ -130,4 +142,7 @@ echo "$SW" | grep -qE 'invalid=0'  || {
 # --- verdict ----------------------------------------------------------------
 say ""
 say "Every number above came from this tree at $HEAD_SHORT."
+if [ -n "$FAST_REF" ]; then
+    verdict "VERDICT: GO (FAST tier: mutants selected by changes since $FAST_REF; the full sweep must still run async)"
+fi
 verdict "VERDICT: GO"
