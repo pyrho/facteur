@@ -1166,9 +1166,10 @@ local function PostsLine()
     lines[1] = ("log=%s  records=%s/%s  (%s open, %s closed)  unnamed=%s  queued=%s  bytes=%s  in the owned list=%s  reads=%s"):format(
         st.on and "ON" or "OFF", T(st.records), T(st.cap), T(st.open), T(st.closed),
         T(st.unnamed), T(st.queued), T(st.bytes), T(st.owned), T(st.reads))
-    lines[2] = ("ended  sold=%s  expired=%s  cancelled=%s  gone=%s  (proven: chat=%s mail=%s event=%s, inferred=%s)"):format(
+    -- QM-136: `status` is a proven source too -- the owned row's own field.
+    lines[2] = ("ended  sold=%s  expired=%s  cancelled=%s  gone=%s  (proven: chat=%s mail=%s event=%s status=%s, inferred=%s)"):format(
         T(st.sold), T(st.expired), T(st.cancelled), T(st.gone),
-        T(st.chat), T(st.mail), T(st.event), T(st.inferred))
+        T(st.chat), T(st.mail), T(st.event), T(st.status), T(st.inferred))
     lines[3] = ("evidence  chat format=%s  expiry format=%s  mail invoice=%s  inbox=%s%s"):format(
         st.chatPattern and "ok" or "absent on this client",
         st.expirePattern and "ok" or "absent on this client",

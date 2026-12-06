@@ -37,6 +37,9 @@
 --        replayed once), and a record that STAYS nameless is counted and named
 --        by its id in the dump. The load request is one per item id and never
 --        comes from drawing.
+--   [14] QM-136: the owned row's own `status` (Sold) closes a record
+--        sold/status at the sighting, upgrades an inferred close, survives a
+--        secret value, follows the enum, and shows in the Dump.
 --   [12] guardrail: no AH action, no mailbox action, no scan request.
 
 unpack = unpack or table.unpack
@@ -140,6 +143,18 @@ local function flush(limit)
 end
 
 local SECRET = 77777
+-- QM-136: a secret the client hands over as an owned-row FIELD. fengari cannot
+-- port the client's secret NUMBER, so this is a table whose arithmetic and
+-- comparison throw -- which is the contract that matters: reading the field
+-- without the issecretvalue guard must blow up, and the guarded code returns
+-- "unknown".
+local SECRET_T = setmetatable({}, {
+    __add = function() error("secret arithmetic") end,
+    __sub = function() error("secret arithmetic") end,
+    __lt = function() error("secret compare") end,
+    __le = function() error("secret compare") end,
+    __concat = function() error("secret concat") end,
+})
 
 -- The owned list the client answers with. ONE table, so a test changes what the
 -- NEXT read sees the way the server does.
@@ -231,7 +246,7 @@ local function world(opts)
     if opts.mail then installMail(opts.mail) end
     if opts.soldFmt ~= false then override("ERR_AUCTION_SOLD_S", opts.soldFmt or SOLD_FMT) end
     if opts.expFmt ~= false then override("ERR_AUCTION_EXPIRED_S", opts.expFmt or EXP_FMT) end
-    override("issecretvalue", function(v) return v == SECRET end)
+    override("issecretvalue", function(v) return v == SECRET or v == SECRET_T end)
     override("print", function() end)
     override("UnitName", function() return opts.char or "Amelia" end)
     override("GetUnitName", function() return nil end)
@@ -1018,6 +1033,179 @@ local function run(files)
         -- Leave no stub behind: a dotted override of a field the client does
         -- not have cannot be undone by this suite's reset() bookkeeping.
         if type(_G.C_Item) == "table" then _G.C_Item.RequestLoadItemDataByID = nil end
+    end
+
+    -- ---------------------------------- [14] QM-136: the owned row's own status
+    do
+        -- (a) the same auction, Active then Sold, still LISTED: the client's
+        -- own status closes it at the sighting -- no wait for the id to leave,
+        -- which the client does not do until the auction is collected.
+        local ns = world({})
+        addOwned(row(900, 2592, 1, 5000, 2, 100000, 0))
+        openAH()
+        local rec = postOne(ns, 14001, 2589, 1, 5000, 1, 40000)
+        check("[14] (a) an auction seen Active is OPEN, with its status kept",
+            rec ~= nil and rec.outcome == nil and rec.status == 0,
+            rec and ("outcome=" .. tostring(rec.outcome) .. " status=" .. tostring(rec.status))
+                or "no record")
+        local soldAt = CLOCK.epoch
+        setOwned({ row(900, 2592, 1, 5000, 2, 100000, 0),
+            row(14001, 2589, 1, 5000, 1, 39000, 1, "Item 2589") })
+        ownedUpdate()
+        check("[14] (a) a Sold sighting closes it sold/status at that second",
+            rec.outcome == "sold" and rec.outSrc == "status" and rec.outT == soldAt,
+            tostring(rec.outcome) .. "/" .. tostring(rec.outSrc) .. " t=" .. tostring(rec.outT)
+                .. " want " .. tostring(soldAt))
+        local st = ns.Market.PostsStatus()
+        check("[14] (a) the counters read one sold and one status source",
+            st.sold == 1 and st.status == 1 and st.expired == 0 and st.open == 0,
+            ("sold=%s status=%s expired=%s open=%s"):format(st.sold, st.status, st.expired, st.open))
+        ownedUpdate()
+        local st2 = ns.Market.PostsStatus()
+        check("[14] (a) a second Sold sighting writes nothing twice",
+            st2.sold == 1 and st2.status == 1 and rec.outT == soldAt,
+            ("sold=%s status=%s t=%s"):format(st2.sold, st2.status, tostring(rec.outT)))
+
+        -- (c) sold then ABSENT from the list: stays sold, never downgraded by
+        -- the clock inference.
+        dropOwned(14001)
+        ownedUpdate()
+        check("[14] (c) a record seen Sold then ABSENT stays sold/status",
+            rec.outcome == "sold" and rec.outSrc == "status",
+            tostring(rec.outcome) .. "/" .. tostring(rec.outSrc))
+        local st3 = ns.Market.PostsStatus()
+        check("[14] (c) ... and no inference was added (inferred=0, gone=0)",
+            st3.inferred == 0 and st3.gone == 0,
+            ("inferred=%s gone=%s"):format(st3.inferred, st3.gone))
+
+        -- (b) an auction that predates the log and is ALREADY Sold: adopted at
+        -- the baseline read, never stamped as a new post; a later auction that
+        -- turns Sold does close.
+        local nsb = world({})
+        addOwned(row(900, 2592, 1, 5000, 2, 100000, 1))
+        openAH()
+        check("[14] (b) an auction already Sold at the baseline read is ADOPTED, not recorded",
+            #nsb.Market.Posts() == 0 and recOf(nsb, 900) == nil,
+            "records=" .. #nsb.Market.Posts())
+        local rb = postOne(nsb, 14002, 2589, 1, 5000, 1, 40000)
+        check("[14] (b) a post made after the baseline is a record (status Active)",
+            rb ~= nil and rb.outcome == nil and rb.status == 0,
+            rb and ("outcome=" .. tostring(rb.outcome) .. " status=" .. tostring(rb.status))
+                or "no record")
+        setOwned({ row(900, 2592, 1, 5000, 2, 100000, 1),
+            row(14002, 2589, 1, 5000, 1, 39000, 1, "Item 2589") })
+        ownedUpdate()
+        check("[14] (b) ... and a later auction that turns Sold closes",
+            rb.outcome == "sold" and rb.outSrc == "status",
+            tostring(rb.outcome) .. "/" .. tostring(rb.outSrc))
+
+        -- (d) Active then absent with no evidence: the clock decides, exactly
+        -- as it did before this card.
+        local nsd = world({})
+        addOwned(row(900, 2592, 1, 5000, 2, 100000, 0))
+        openAH()
+        local rd = postOne(nsd, 14003, 2589, 1, 5000, 1, 120)
+        CLOCK.epoch = CLOCK.epoch + 1800
+        dropOwned(14003)
+        ownedUpdate()
+        check("[14] (d) Active then absent still ends expired/inferred by the clock",
+            rd.outcome == "expired" and rd.outSrc == "inferred",
+            tostring(rd.outcome) .. "/" .. tostring(rd.outSrc))
+
+        -- (e) a Sold sighting UPGRADES an inferred close, and never touches a
+        -- proven one.
+        local nse = world({})
+        addOwned(row(900, 2592, 1, 5000, 2, 100000, 0))
+        openAH()
+        local re = postOne(nse, 14004, 2589, 1, 5000, 1, 120)
+        CLOCK.epoch = CLOCK.epoch + 1800
+        dropOwned(14004)
+        ownedUpdate()
+        check("[14] (e) it is inferred EXPIRED first (the premise of the upgrade)",
+            re.outcome == "expired" and re.outSrc == "inferred",
+            tostring(re.outcome) .. "/" .. tostring(re.outSrc))
+        addOwned(row(14004, 2589, 1, 5000, 1, 0, 1, "Item 2589"))
+        ownedUpdate()
+        check("[14] (e) a Sold sighting UPGRADES the inferred expiry to sold/status",
+            re.outcome == "sold" and re.outSrc == "status",
+            tostring(re.outcome) .. "/" .. tostring(re.outSrc))
+
+        local nsf = world({})
+        addOwned(row(900, 2592, 1, 5000, 2, 100000, 0))
+        openAH()
+        local rf = postOne(nsf, 14005, 2589, 1, 5000, 1, 40000)
+        fire("CHAT_MSG_SYSTEM", SOLD_FMT:format("Item 2589"))
+        local provenAt = rf.outT
+        check("[14] (e) a chat line closes it sold/chat (the premise)",
+            rf.outcome == "sold" and rf.outSrc == "chat",
+            tostring(rf.outcome) .. "/" .. tostring(rf.outSrc))
+        setOwned({ row(900, 2592, 1, 5000, 2, 100000, 0),
+            row(14005, 2589, 1, 5000, 1, 39000, 1, "Item 2589") })
+        ownedUpdate()
+        check("[14] (e) a Sold sighting never overwrites a proven chat outcome",
+            rf.outcome == "sold" and rf.outSrc == "chat" and rf.outT == provenAt,
+            tostring(rf.outcome) .. "/" .. tostring(rf.outSrc) .. " t=" .. tostring(rf.outT))
+        check("[14] (e) ... so the status source stays 0 in the counters",
+            nsf.Market.PostsStatus().status == 0,
+            "status=" .. tostring(nsf.Market.PostsStatus().status))
+
+        -- (f) a secret or non-number status is UNKNOWN: never a throw, never a
+        -- guess. SECRET_T's arithmetic throws the way the client's does.
+        local nsg = world({})
+        addOwned(row(900, 2592, 1, 5000, 2, 100000, 0))
+        openAH()
+        local rg = postOne(nsg, 14006, 2589, 1, 5000, 1, 40000)
+        setOwned({ row(900, 2592, 1, 5000, 2, 100000, 0),
+            row(14006, 2589, 1, 5000, 1, 39000, SECRET_T, "Item 2589") })
+        local okg = pcall(ownedUpdate)
+        check("[14] (f) a SECRET status is unknown -- the read survives it",
+            okg and rg.outcome == nil and rg.status == nil,
+            "ok=" .. tostring(okg) .. " outcome=" .. tostring(rg.outcome)
+                .. " status=" .. tostring(rg.status))
+        setOwned({ row(900, 2592, 1, 5000, 2, 100000, 0),
+            row(14006, 2589, 1, 5000, 1, 39000, "Sold?", "Item 2589") })
+        ownedUpdate()
+        check("[14] (f) a non-number status ('Sold?') is not read as Sold",
+            rg.outcome == nil and rg.status == nil,
+            "outcome=" .. tostring(rg.outcome) .. " status=" .. tostring(rg.status))
+        local bare = row(14006, 2589, 1, 5000, 1, 39000, 0, "Item 2589")
+        bare.status = nil
+        setOwned({ row(900, 2592, 1, 5000, 2, 100000, 0), bare })
+        ownedUpdate()
+        check("[14] (f) a row with no status at all is unknown, not Active",
+            rg.outcome == nil and rg.status == nil,
+            "outcome=" .. tostring(rg.outcome) .. " status=" .. tostring(rg.status))
+
+        -- (g) the enum is read when the client has one; the literal 1 is the
+        -- fallback ONLY when it is absent (the shape measured in game).
+        local nsg2 = world({})
+        override("Enum", { AuctionStatus = { Active = 0, Sold = 5 } })
+        addOwned(row(900, 2592, 1, 5000, 2, 100000, 0))
+        openAH()
+        local rg2 = postOne(nsg2, 14007, 2589, 1, 5000, 1, 40000)
+        local rg3 = postOne(nsg2, 14008, 2589, 1, 5000, 1, 40000)
+        setOwned({ row(900, 2592, 1, 5000, 2, 100000, 0),
+            row(14007, 2589, 1, 5000, 1, 39000, 5, "Item 2589"),
+            row(14008, 2589, 1, 5000, 1, 39000, 1, "Item 2589") })
+        ownedUpdate()
+        check("[14] (g) the client's Enum.AuctionStatus.Sold is what closes a record",
+            rg2.outcome == "sold" and rg2.outSrc == "status",
+            tostring(rg2.outcome) .. "/" .. tostring(rg2.outSrc))
+        check("[14] (g) ... and a status the enum does not call Sold closes nothing",
+            rg3.outcome == nil,
+            "outcome=" .. tostring(rg3.outcome) .. " status=" .. tostring(rg3.status))
+
+        -- (h) the Dump: the `ended` line counts the source, `last` names it.
+        local okh, dumph = pcall(ns.Debug.Build)
+        check("[14] (h) the dump's `ended` line counts status in the proven list",
+            okh and has(dumph, "status=1"),
+            okh and (tostring(dumph):match("ended[^\r\n]*") or "no ended line") or tostring(dumph))
+        check("[14] (h) the `last` line shows the sold/status record",
+            okh and has(dumph, "-> sold/status"),
+            okh and (tostring(dumph):match("last  #[^\r\n]*") or "no last line") or "Build failed")
+        local okh2, dumph2 = pcall(ns.Debug.Build)
+        check("[14] (h) two dumps of the same second are identical (counters idempotent)",
+            okh and okh2 and dumph == dumph2, "the dump moved between two builds")
     end
 
     -- ------------------------------------------------------------ [12] guardrail
