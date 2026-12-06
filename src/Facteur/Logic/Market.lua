@@ -92,6 +92,14 @@ local K = {
     verify = 8,
     vgrow = 5,
     maxPasses = 3,
+    -- QM-141: the AH panel's spinner. The recorder has no hard timeout of its
+    -- own (`stable` is how a scan is known to have ARRIVED, not how long it may
+    -- take), so the scan OBSERVER defines one: no sign of life for this many
+    -- seconds is a stalled request, and the panel then says "Scan stalled" for
+    -- `stalledFor` seconds before hiding it. A 350k-auction scan streams in far
+    -- less than a minute when it works at all.
+    scanStall = 60,
+    stalledFor = 5,
 }
 
 --- What is going on right now. One table, so a chunk-local read is one upvalue
@@ -128,11 +136,20 @@ local state = {
     vpend = nil,        -- the pending verify token (nil = none scheduled)
     refusedN = nil,     -- the count of the last in-window refusal (same market?)
     refusedH = nil,     -- the house of that refusal
+    -- QM-141: the scan OBSERVER behind the AH panel's spinner. It is driven by
+    -- the request and the replicate events ALONE, so it answers with the
+    -- recorder OFF too: a scan is a fact about the client, not about recording.
+    -- Nothing here is ever stored.
+    scan = nil,         -- { started = epoch, touched = epoch } while a scan is in flight
+    stall = nil,        -- epoch until which ScanActive reports "stalled"
+    oevents = nil,      -- the observer's registered event names (read-only, /fac debug)
+    watch = nil,        -- the UI's scan notification (M.SetScanWatch), or nil
 }
 
---- The events the recorder needs. Registered only while the flag is on; the
---- frame itself always listens for ADDON_LOADED, which is how the flag is read
---- (the saved table is bound there, never at file scope).
+--- The events the AH side needs. QM-141: they are registered ONCE with the
+--- module (InstallObserver), because the scan OBSERVER must see a scan with the
+--- recorder OFF; the recorder's own half of each handler re-checks the flag, so
+--- an event with the flag off costs one table read and does no work.
 local EVENTS = { "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "REPLICATE_ITEM_LIST_UPDATE" }
 
 --- QM-126: the events the own-auction log listens to. The owned list is the
@@ -1428,6 +1445,11 @@ end
 
 -- ---------------------------------------------------------------------- session
 
+-- QM-141: the scan observer's functions, declared BEFORE their callers (Abort,
+-- Finish, Update and OnRequested all use them): a local defined below its
+-- caller is a nil global at run time, not a forward reference.
+local ScanBegin, ScanTouch, ScanArm, ScanStop, InstallScanHook, Notify
+
 --- A scan session. nil while the recorder is off -- that is the ONE place the
 --- flag is obeyed, so a hook that cannot be removed can never do work.
 ---
@@ -1458,6 +1480,8 @@ local function Abort(s, why)
     if state.session == s then state.session = nil end
     s.state = "cancelled"
     state.err = why
+    -- QM-141: a session that ended is a scan that ended: the spinner hides.
+    ScanStop()
 end
 
 --- The frame budget for one slice: 4 ms (see K.bdefault -- 16001 has no
@@ -1534,6 +1558,9 @@ Finish = function(s, run)
     if state.session ~= s then return end
     state.session = nil
     s.state = "done"
+    -- QM-141: stored (or nothing to store) IS the end of the scan for the
+    -- spinner, even when a verify pass repairs the record 8 s later.
+    ScanStop()
     local rec = Build(run)
     if not rec then
         state.err = "nothing to store"
@@ -1598,6 +1625,7 @@ Slice = function(s, run)
         Abort(s, "a slice failed: " .. tostring(err))
         return false
     end
+    s.read = run.i          -- QM-141: the spinner's "Reading N%" fraction
     if run.i >= run.total then
         Finish(s, run)
         return false
@@ -1618,6 +1646,11 @@ end
 local function StartReading(s, total, pass)
     s.state = "reading"
     s.pass = pass or 1
+    -- QM-141: the fraction the panel's spinner shows ("Reading 41%"). The
+    -- recorder's own progress is the ONLY place a scan has one: the client's
+    -- GetNumReplicateItems is a total, never a count done.
+    s.total = tonumber(total) or 0
+    s.read = 0
     local run = {
         id = s.id, total = total, i = 0, read = 0, secret = 0, skipped = 0,
         u = {}, c = {}, o = {}, b = {}, m = {},
@@ -1751,9 +1784,15 @@ end
 
 -- -------------------------------------------------------------------- listening
 
---- A replicate list update: the scan is arriving. Open a session if the request
---- happened before the hook was in, and re-arm the stability timer.
+--- A replicate list update: the scan is arriving. The observer sees it with the
+--- recorder OFF too, so its own stability timer can end the spinner; the
+--- recorder's half opens a session if the request happened before the hook was
+--- in, and re-arms the stability timer.
 local function Update()
+    if AHOpen() then
+        if not state.scan then ScanBegin() end
+        ScanTouch()
+    end
     if not M.Enabled() then return end
     local api = Api()
     if not api then return end
@@ -1771,9 +1810,21 @@ local function Update()
     Arm(s)
 end
 
+--- One arrival, both halves. The observer's timer is armed LAST and only when
+--- no recorder session owns the list: with the recorder ON the session's own
+--- K.stable check ends the scan (Finish/Abort -> ScanStop), so the panel never
+--- runs a second timer beside the recorder's.
+local function ScanArrived()
+    Update()
+    if state.scan and not state.session then ScanArm(state.scan) end
+end
+
 --- The post-hook on the scan request: the player (or Auctionator's autoscan)
---- asked for a full scan. We never make this call ourselves.
+--- asked for a full scan. We never make this call ourselves. QM-141: the
+--- OBSERVER starts here, before the flag is read -- the AH panel's spinner is
+--- about the scan, not about recording, and it must answer with the flag off.
 local function OnRequested()
+    ScanBegin()
     if not M.Enabled() then return end
     state.mode = "replicate"
     state.ah = true
@@ -1782,22 +1833,112 @@ local function OnRequested()
     Begin("requested")
 end
 
---- Register the three AH events (idempotent) and install the post-hook. The hook
---- is installed once per session; hooksecurefunc has no reverse.
-Install = function()
-    if not state.frame then return false end
-    if not state.events then
-        for i = 1, #EVENTS do
-            pcall(state.frame.RegisterEvent, state.frame, EVENTS[i])
-        end
-        state.events = true
+-- ------------------------------------------------------------- the scan observer
+-- QM-141: "a full scan is in flight" is a fact about the CLIENT, not about
+-- recording, so this block is installed with the MODULE and answers with the
+-- recorder OFF (the AH panel's spinner reads it through M.ScanActive). It
+-- stores nothing and never asks for a scan: the request hook and the replicate
+-- events are its whole input. (Its functions are forward-declared above Update.)
+
+--- End the observation (the session stored it, refused it, the house closed,
+--- or it timed out). The stalled window is cleared too, so the next scan starts
+--- from "waiting" rather than from the last one's failure.
+ScanStop = function()
+    local had = state.scan ~= nil
+    state.scan = nil
+    state.stall = nil
+    if had then Notify() end
+end
+
+--- The UI's one notification (the AH panel's spinner sets it while it is up).
+--- The panel never polls: a request, a phase change and an end each call it
+--- once, and while a scan runs the panel's own ticker re-reads the fraction.
+Notify = function()
+    local fn = state.watch
+    if type(fn) ~= "function" then return end
+    local ok, active, phase, frac = pcall(M.ScanActive)
+    if not ok then return end
+    pcall(fn, active, phase, frac)
+end
+
+--- The request (or an arrival that beat the hook) starts the observation. The
+--- recorder's session is a SEPARATE thing; when both exist the reader prefers
+--- the session's "reading" phase, which is the only place a fraction exists.
+ScanBegin = function()
+    local now = Epoch()
+    state.stall = nil
+    local sc = { started = now, touched = now }
+    state.scan = sc
+    -- ONE watchdog per request: a scan that never delivers a single batch must
+    -- not spin forever, and with the recorder OFF this is the scan's ONLY timer
+    -- (nothing polls between the request and the first arrival).
+    local timer = rawget(_G, "C_Timer")
+    if type(timer) == "table" and type(timer.After) == "function" then
+        -- NOTE: the observer's timers are NOT counted in state.pending -- that
+        -- number is the RECORDER's bookkeeping (/fac debug), and a scan with
+        -- the recorder off must not move it.
+        pcall(timer.After, K.scanStall, function()
+            if state.scan ~= sc or sc.arrived then return end
+            -- The recorder walking the list IS progress, however quiet the
+            -- events are: only a request with nothing happening is a stall.
+            local s = state.session
+            if s and s.state == "reading" then return end
+            local now2 = Epoch()
+            state.scan = nil
+            state.stall = (now2 > 0) and (now2 + K.stalledFor) or nil
+            Notify()
+        end)
     end
-    if not state.posts then
-        for i = 1, #POSTS_EVENTS do
-            pcall(state.frame.RegisterEvent, state.frame, POSTS_EVENTS[i])
+    Notify()
+    return sc
+end
+
+--- The list moved: the scan is alive. This is what the stall timeout measures,
+--- and `arrived` is what tells the watchdog that the request DID deliver (so a
+--- quiet stream after the first batch is the stability rule's business, never a
+--- stall).
+ScanTouch = function()
+    local sc = state.scan
+    if not sc then return end
+    sc.touched = Epoch()
+    sc.arrived = true
+end
+
+--- ONE stability timer per scan (the token is the scan table itself), so a
+--- burst of replicate events cannot stack callbacks and a close, a reload or a
+--- newer request strands nothing: the pending callback sees `state.scan` is no
+--- longer its own table and returns. K.stable is the recorder's own window, so
+--- the spinner and the recorder can never call the same scan differently.
+ScanArm = function(sc)
+    if type(sc) ~= "table" or state.stok == sc then return false end
+    local timer = rawget(_G, "C_Timer")
+    if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
+    state.stok = sc
+    pcall(timer.After, K.stable, function()
+        if state.stok == sc then state.stok = nil end
+        if state.scan ~= sc then return end
+        -- A recorder session still owns the list: its read IS the progress, so
+        -- the spinner stays up and asks again rather than hiding mid-read.
+        local s = state.session
+        if s and (s.state == "waiting" or s.state == "reading") then
+            local now, touched = Epoch(), tonumber(sc.touched) or 0
+            if now > 0 and touched > 0 and (now - touched) >= K.scanStall then
+                state.scan, state.stall = nil, now + K.stalledFor
+                Notify()
+                return
+            end
+            return ScanArm(sc)
         end
-        state.posts = true
-    end
+        ScanStop()
+    end)
+    return true
+end
+
+--- QM-141: the request hook belongs to the OBSERVER and is installed with the
+--- module (Apply/SHOW retry it: C_AuctionHouse may not exist yet at load).
+--- hooksecurefunc has no reverse, so OnRequested re-checks the flag for the
+--- recording half and this half does no work when there is no scan.
+InstallScanHook = function()
     if state.hook then return true end
     local ah = rawget(_G, "C_AuctionHouse")
     local hook = rawget(_G, "hooksecurefunc")
@@ -1807,19 +1948,43 @@ Install = function()
     return state.hook
 end
 
---- Unregister the events and cancel the scan in flight. The hook stays (it
---- cannot be removed) and does nothing: Begin and Update check the flag first.
+--- QM-141: register the OBSERVER's events ONCE with the module. They must be up
+--- with the recorder OFF (the panel's spinner is about the scan), and every
+--- handler re-checks the flag for its recording half. Idempotent.
+local function InstallObserver()
+    if state.oevents then return true end
+    if not state.frame then return false end
+    local list = {}
+    for i = 1, #EVENTS do
+        local ok = pcall(state.frame.RegisterEvent, state.frame, EVENTS[i])
+        if ok then list[#list + 1] = EVENTS[i] end
+    end
+    state.oevents = list
+    InstallScanHook()
+    return true
+end
+
+--- Install the recorder's own events (the own-auction log). The AH events are
+--- the observer's now; the post-hook follows the observer too (QM-141).
+Install = function()
+    if not state.frame then return false end
+    if not state.posts then
+        for i = 1, #POSTS_EVENTS do
+            pcall(state.frame.RegisterEvent, state.frame, POSTS_EVENTS[i])
+        end
+        state.posts = true
+    end
+    return InstallScanHook()
+end
+
+--- The recorder is off: cancel the scan in flight and drop its own listeners.
+--- QM-141: the AH events and the request hook stay -- they belong to the scan
+--- OBSERVER -- so Update and OnRequested re-check the flag and do no work.
 local function Uninstall()
     Abort(state.session, "the recorder was turned off")
     -- QM-135: a verify pass queued for a scan that belongs to the old setting
     -- must not fire (and must not read the list) after the switch went off.
     CancelVerify()
-    if state.events and state.frame then
-        for i = 1, #EVENTS do
-            pcall(state.frame.UnregisterEvent, state.frame, EVENTS[i])
-        end
-        state.events = false
-    end
     if state.posts and state.frame then
         for i = 1, #POSTS_EVENTS do
             pcall(state.frame.UnregisterEvent, state.frame, POSTS_EVENTS[i])
@@ -1837,6 +2002,7 @@ local function OnEvent(_, event, a1)
         if a1 == "Facteur" then M.Apply() end
     elseif event == "AUCTION_HOUSE_SHOW" then
         state.ah = true
+        InstallScanHook()      -- QM-141: the observer's hook, recorder or not
         if M.Enabled() then
             Install()
             -- The first read after the window opens is what closes the auctions
@@ -1846,12 +2012,15 @@ local function OnEvent(_, event, a1)
     elseif event == "AUCTION_HOUSE_CLOSED" then
         state.ah = false
         Abort(state.session, "the auction house closed")
+        -- QM-141: the spinner goes with the window, whatever the recorder is
+        -- doing -- and the pending observer timer is stranded by the token.
+        ScanStop()
         -- QM-135: outside the AH the replicate list reads 0, so a queued verify
         -- has nothing to measure; drop it rather than leave a timer that only
         -- wakes up to do nothing.
         CancelVerify()
     elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
-        Update()
+        ScanArrived()
     elseif event == "OWNED_AUCTIONS_UPDATED" or event == "AUCTION_HOUSE_AUCTION_CREATED" then
         -- QM-126: the CREATE payload (the auction id) is NOT the record -- the
         -- owned list is, and it is what carries quantity, buyout and the band.
@@ -1884,6 +2053,58 @@ function M.Enabled()
     return type(flags) == "table" and flags.recorder == true
 end
 
+--- QM-141: is a full scan in flight? The AH panel's spinner is the caller.
+--- READ-ONLY apart from expiring its own observation, and it answers with the
+--- recorder OFF: the observer above is driven by the client's request and its
+--- replicate events, never by the flag.
+---
+---   active   -- the spinner should be up right now
+---   phase    -- "waiting" (requested, list not read yet) | "reading" (the
+---               recorder is walking the list) | "stalled" (the request died)
+---               | "none"
+---   progress -- 0..1 ONLY while "reading" (nil when there is no fraction --
+---               the client's GetNumReplicateItems is a total, not a count done)
+---   since    -- epoch seconds of the request (0 when unknown)
+function M.ScanActive()
+    local now = Epoch()
+    local s = state.session
+    if s and s.state == "reading" then
+        local total, read = tonumber(s.total) or 0, tonumber(s.read) or 0
+        local frac
+        if total > 0 then
+            frac = read / total
+            if frac < 0 then frac = 0 elseif frac > 1 then frac = 1 end
+        end
+        return true, "reading", frac, tonumber(s.started) or 0
+    end
+    local sc = state.scan
+    if sc then
+        local touched = tonumber(sc.touched) or tonumber(sc.started) or 0
+        if now > 0 and touched > 0 and (now - touched) >= K.scanStall then
+            -- Past the stall timeout: the request is dead. Report it for
+            -- `stalledFor` seconds, then it is gone for good.
+            state.scan = nil
+            state.stall = now + K.stalledFor
+            return false, "stalled", nil, tonumber(sc.started) or 0
+        end
+        return true, "waiting", nil, tonumber(sc.started) or 0
+    end
+    local untilT = tonumber(state.stall)
+    if untilT then
+        if now > 0 and now < untilT then return false, "stalled", nil, 0 end
+        state.stall = nil
+    end
+    return false, "none", nil, 0
+end
+
+--- QM-141: the AH panel registers its spinner here while it is shown; the
+--- observer calls it once per transition (the request, the end, the stall) so
+--- the panel never polls a timer. Passing nil removes it.
+function M.SetScanWatch(fn)
+    state.watch = type(fn) == "function" and fn or nil
+    return state.watch ~= nil
+end
+
 --- Turn the recorder on or off and apply it at once. Returns the new state.
 function M.SetFlag(on)
     local db = ns.db
@@ -1895,6 +2116,9 @@ function M.SetFlag(on)
 end
 
 function M.Apply()
+    -- QM-141: the scan OBSERVER's hook is installed either way -- only the
+    -- recording events and the reading follow the flag.
+    InstallScanHook()
     if M.Enabled() then return Install() end
     Uninstall()
     return false
@@ -2177,6 +2401,9 @@ function M.Status()
     return {
         on = M.Enabled(),
         hook = state.hook and true or false,
+        -- QM-141: the observer's events, so a suite can prove the AH events are
+        -- up with the recorder OFF (they belong to the scan, not the save).
+        events = table.concat(state.oevents or {}, ","),
         house = state.house,
         mode = state.mode,
         session = s and s.state or "none",
@@ -2258,6 +2485,10 @@ end
 -- Named so the suites (and /fac debug's frame report) can find it.
 state.frame = CreateFrame("Frame", "FacteurMarketFrame")
 state.frame:RegisterEvent("ADDON_LOADED")
+-- QM-141: the scan OBSERVER's events and hook go in with the module, not with
+-- the recorder flag: the AH panel's spinner is about the scan. ADDON_LOADED
+-- retries (Apply) in case C_AuctionHouse did not exist yet on this client.
+InstallObserver()
 state.frame:SetScript("OnEvent", OnEvent)
 
 ns.Market = M

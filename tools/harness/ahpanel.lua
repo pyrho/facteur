@@ -274,7 +274,11 @@ local function fakeAH(spec)
 end
 
 --- A fresh addon + world. opts: { bags, ah = spec | false, bank = "toon",
---- combat = true, noShow = true }.
+--- combat = true, noShow = true, scan = { count = n } }.
+--- QM-141: `scan` installs the client's own scan request (hooked exactly as on
+--- 16001: the addon's hooksecurefunc wraps it and the original still runs) so
+--- the spinner can be driven the way the player drives it. Returns the scan
+--- stub too (its `requested` counter is the client's, never the addon's).
 local function openAH(files, opts)
     opts = opts or {}
     reset()
@@ -282,6 +286,24 @@ local function openAH(files, opts)
     local contents = opts.bags or defaultBags()
     installBags(contents)
     plantPrices()
+    local scanApi
+    if opts.scan then
+        scanApi = { requested = 0, count = opts.scan.count or 0 }
+        local tbl = {
+            ReplicateItems = function() scanApi.requested = scanApi.requested + 1 end,
+            GetNumReplicateItems = function() return scanApi.count end,
+        }
+        override("C_AuctionHouse", tbl)
+        override("hooksecurefunc", function(t, name, fn)
+            local orig = t[name]
+            t[name] = function(...)
+                local res = { orig(...) }
+                fn(...)
+                return unpack(res)
+            end
+            scanApi.hooked = name
+        end)
+    end
     -- QM-120: the scale a geometry pass measures at (Skin reads
     -- C_CVar.GetCVar("uiScale") first; no override means 1.0).
     if opts.scale then
@@ -303,7 +325,7 @@ local function openAH(files, opts)
     if opts.bank then ns.Alts:Set("bank", opts.bank) end
     if opts.combat then override("InCombatLockdown", function() return true end) end
     if not opts.noShow then fireEvent("AUCTION_HOUSE_SHOW") end
-    return ns, contents, ah
+    return ns, contents, ah, scanApi
 end
 
 -- ------------------------------------------------------------------- readers
@@ -343,10 +365,13 @@ local function valueOf(row) return row and row.value and row.value:GetText() or 
 
 --- QM-142: the plain text of every string the row owns (the chip's verdict tag was
 --- one of them), so a resurrected chip is visible even if the frame is not `chip`.
+--- QM-141: read GetText off the WIDGET (the stub's methods live on the metatable;
+--- `rawget(k, "GetText")` is nil, which made this helper an empty list -- a vacuous
+--- check), and give the WidgetBase call its self.
 local function rowTexts(row)
     local list = {}
     for _, k in ipairs(rawget(row, "__children") or {}) do
-        local get = type(k) == "table" and rawget(k, "GetText") or nil
+        local get = type(k) == "table" and k.GetText or nil
         if type(get) == "function" then
             local ok, t = pcall(get, k)
             if ok and type(t) == "string" then
@@ -2080,6 +2105,194 @@ local function run(files)
             ("off %.1f clipped %d lines %d; switch-off %.1f lines %d"):format(
                 info(nsK).w, info(nsK).clipped, info(nsK).lines,
                 info(nsK2).w, info(nsK2).lines))
+    end
+
+    -- ============================================ 12 QM-141 the scan spinner
+    do
+        local function headerString(needle)
+            for _, k in ipairs(rawget(panel(), "__children") or {}) do
+                local get = type(k) == "table" and k.GetText or nil
+                if type(get) == "function" then
+                    local okT, t = pcall(get, k)
+                    if okT and type(t) == "string" and t:find(needle, 1, true) then return k end
+                end
+            end
+        end
+        local function shownText(needle)
+            local fs = headerString(needle)
+            if not fs or not fs:IsShown() then return nil end
+            return fs:GetText()
+        end
+        --- Any of the four glyph frames is enough: the ticker is advancing them.
+        local SCAN_GLYPHS = { "|", "/", "-", "\\" }
+        local function glyphShown()
+            for _, g in ipairs(SCAN_GLYPHS) do
+                local fs = headerString(g)
+                if fs and fs:IsShown() then return g end
+            end
+            return nil
+        end
+        -- Every row's box, in the order drawn: itemID, width/height, top offset.
+        local function shape()
+            local list = {}
+            for _, r in ipairs(ahRows()) do
+                local sz = rawget(r, "__size") or {}
+                local pts = rawget(r, "__pts") or {}
+                list[#list + 1] = ("%s:%sx%s@%s"):format(tostring(rawget(r, "__itemID")),
+                    tostring(sz[1]), tostring(sz[2]), tostring(pts[1] and pts[1][5] or "?"))
+            end
+            return table.concat(list, "|")
+        end
+        local function ink(fs) return type(fs) == "table" and rawget(fs, "__col") or nil end
+        local function sameInk(a, b)
+            return type(a) == "table" and type(b) == "table"
+                and a[1] == b[1] and a[2] == b[2] and a[3] == b[3]
+        end
+
+        -- (a)(f)(k) the label, the request, the debug line --------------------
+        local ns, _, _, scan = openAH(files, { scan = { count = 400 } })
+        local S = ns.AuctionPanel
+        check("[12] (f) the label reads Scanning... while the request is out",
+            S.ScanLabel(true, "waiting", nil) == "Scanning...")
+        check("[12] (f) ...Reading 41% when a fraction is known",
+            S.ScanLabel(true, "reading", 0.41) == "Reading 41%",
+            tostring(S.ScanLabel(true, "reading", 0.41)))
+        check("[12] (f) ...Reading... WITHOUT one (never a made-up percent)",
+            S.ScanLabel(true, "reading", nil) == "Reading...")
+        check("[12] (f) ...Scan stalled for a dead request, nothing when idle",
+            S.ScanLabel(false, "stalled") == "Scan stalled" and S.ScanLabel(false, "none") == nil)
+        local line0 = (ns.Debug.Build():match("ahpanel%s+:[^\n]*") or "")
+        check("[12] (k) the ahpanel line says scanning=no phase=none before any scan",
+            has(line0, "scanning=no phase=none"), line0)
+
+        local beforeShape, beforeW = shape(), ns.AuctionPanel.Info().w
+        local row0 = ahRows()[1]
+        local dimInk = ink(row0 and row0.value)
+        -- The ONE ticker is read/driven through the panel's own C_Timer chain.
+        local T = {}
+        override("C_Timer", { After = function(d, fn) T[#T + 1] = { d = d, fn = fn } end })
+        local function pending(delay)
+            local n = 0
+            for i = 1, #T do if T[i].d == delay then n = n + 1 end end
+            return n
+        end
+        local function ticks(n)
+            for _ = 1, n do
+                local pick
+                for i = 1, #T do if T[i].d == 0.25 then pick = i; break end end
+                if not pick then return false end
+                local t = table.remove(T, pick)
+                t.fn()
+            end
+            return true
+        end
+
+        _G.C_AuctionHouse.ReplicateItems()          -- the player's Scan button
+        check("[12] (a) the client's request reached the addon's hook",
+            scan.hooked == "ReplicateItems" and scan.requested == 1,
+            tostring(scan.hooked) .. "/" .. tostring(scan.requested))
+        local a, p = ns.Market.ScanActive()
+        check("[12] (a) recorder OFF: the request alone arms the reader",
+            a == true and p == "waiting" and ns.Market.Status().session == "none",
+            ("%s/%s session=%s"):format(tostring(a), tostring(p), tostring(ns.Market.Status().session)))
+        ticks(2)
+        check("[12] (a) the header shows the spinner (glyph + label)",
+            shownText("Scanning...") ~= nil and glyphShown() ~= nil,
+            tostring(shownText("Scanning...")) .. "/" .. tostring(glyphShown()))
+        check("[12] (e) the request starts exactly ONE ticker", pending(0.25) == 1, pending(0.25))
+        check("[12] (h) the price numbers wear the market line's muted ink while scanning",
+            row0 and sameInk(ink(row0.value), ink(row0.market)),
+            row0 and tostring(ink(row0.value) and ink(row0.value)[1]))
+        check("[12] (h) the rows are the SAME rows at the same heights and tops",
+            shape() == beforeShape, beforeShape .. "  vs  " .. shape())
+        check("[12] (i) the spinner does not widen the panel",
+            math.abs(ns.AuctionPanel.Info().w - beforeW) < 0.01,
+            ("%.2f -> %.2f"):format(beforeW, ns.AuctionPanel.Info().w))
+        local line1 = (ns.Debug.Build():match("ahpanel%s+:[^\n]*") or "")
+        check("[12] (k) the ahpanel line gains scanning=yes phase=waiting",
+            has(line1, "scanning=yes phase=waiting"), line1)
+        check("[12] (e) the chain keeps ONE pending tick, never a stack",
+            pending(0.25) == 1, pending(0.25))
+        _G.C_AuctionHouse.ReplicateItems()          -- a second scan in a row
+        ticks(4)
+        check("[12] (e) a second scan in a row still leaves ONE ticker",
+            pending(0.25) == 1, pending(0.25))
+
+        -- (d) the window closes mid-scan ------------------------------------
+        fireEvent("AUCTION_HOUSE_CLOSED")
+        check("[12] (d) AUCTION_HOUSE_CLOSED hides the reader",
+            ns.Market.ScanActive() == false, tostring(select(2, ns.Market.ScanActive())))
+        check("[12] (d) ...and the header label goes with it (no stale sentence)",
+            shownText("Scanning...") == nil and glyphShown() == nil,
+            tostring(shownText("Scanning...")) .. "/" .. tostring(glyphShown()))
+        ticks(3)
+        check("[12] (d) ...and the ticker chain is CANCELLED (nothing re-arms)",
+            pending(0.25) == 0, pending(0.25))
+        check("[12] (h) ...and the draw-time ink is back on the rows",
+            sameInk(ink(row0.value), dimInk), tostring(ink(row0.value) and ink(row0.value)[1]))
+        local line2 = (ns.Debug.Build():match("ahpanel%s+:[^\n]*") or "")
+        check("[12] (k) ...and the line reads scanning=no again",
+            has(line2, "scanning=no"), line2)
+
+        -- (e) a reload-style rebuild: the superseded module's tick stops itself
+        fireEvent("AUCTION_HOUSE_SHOW")
+        _G.C_AuctionHouse.ReplicateItems()
+        check("[12] (e) fixture: a scan and one ticker are live before the rebuild",
+            pending(0.25) == 1 and ns.Market.ScanActive() == true, pending(0.25))
+        local nsR = loadFresh(files)               -- a second module = a rebuild
+        fireEvent("AUCTION_HOUSE_SHOW")
+        _G.C_AuctionHouse.ReplicateItems()
+        ticks(6)
+        check("[12] (e) a rebuild leaves ONE ticker (the newest panel's)",
+            pending(0.25) == 1, pending(0.25))
+        check("[12] (e) ...and the newest panel is the one drawn",
+            _G.FacteurAuctionPanel ~= nil and nsR.AuctionPanel.Info().shown == true
+                and nsR.Market.ScanActive() == true,
+            tostring(nsR.AuctionPanel.Info().shown))
+
+        -- (g) stalled: the label says so for its window, then nothing ---------
+        local nsG, _, _, scanG = openAH(files, { scan = { count = 4 } })
+        local TG = {}
+        override("C_Timer", { After = function(d, fn) TG[#TG + 1] = { d = d, fn = fn } end })
+        local function pendingG(delay)
+            local n = 0
+            for i = 1, #TG do if TG[i].d == delay then n = n + 1 end end
+            return n
+        end
+        _G.C_AuctionHouse.ReplicateItems()
+        local watchdog
+        for i = 1, #TG do if TG[i].d > 1 then watchdog = table.remove(TG, i); break end end
+        check("[12] (g) fixture: the request armed the stall watchdog", type(watchdog) == "table",
+            watchdog and watchdog.d)
+        if watchdog then
+            -- the clock moves past K.scanStall (60) and the watchdog fires; the
+            -- PANEL reads the stalled window off the reader (no timer of its own)
+            local t0 = 1000
+            override("time", function() return t0 + 61 end)
+            watchdog.fn()
+            local s1, sp1 = nsG.Market.ScanActive()
+            check("[12] (g) a dead request reads stalled (active=false)",
+                s1 == false and sp1 == "stalled", tostring(s1) .. "/" .. tostring(sp1))
+            -- the panel's next tick paints the sentence, then hides it 5 s later
+            local spin
+            for i = 1, #TG do if TG[i].d == 0.25 then spin = table.remove(TG, i); break end end
+            if spin then spin.fn() end
+            check("[12] (g) the header says Scan stalled", shownText("Scan stalled") ~= nil,
+                tostring(shownText("Scan stalled")))
+            override("time", function() return t0 + 61 + 6 end)
+            -- Drain whatever the chain still has: a tick already in the queue
+            -- when the window closed is inert (the token), and the FIRST live
+            -- tick after the window is what must stop the chain for good.
+            for _ = 1, 4 do
+                local nxt
+                for i = 1, #TG do if TG[i].d == 0.25 then nxt = table.remove(TG, i); break end end
+                if not nxt then break end
+                nxt.fn()
+            end
+            check("[12] (g) ...and it is gone 5 s later (the ticker stops too)",
+                shownText("Scan stalled") == nil and pendingG(0.25) == 0,
+                ("pending=%s label=%s"):format(tostring(pendingG(0.25)), tostring(shownText("Scan stalled"))))
+        end
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

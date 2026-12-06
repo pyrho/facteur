@@ -643,10 +643,19 @@ local function run(files)
         frame.RegisterEvent = function(_, event) registered[#registered + 1] = event end
         local before = ser(db)
         fire("ADDON_LOADED", "Facteur")
-        check("[7] flag off: no AH event is registered (only ADDON_LOADED)",
-            #registered == 0, table.concat(registered, ","))
-        check("[7] flag off: no hook", #HOOKS == 0, #HOOKS)
+        check("[7] flag off: the observer's three AH events are registered", 
+            has(snap.Market.Status().events or "", "AUCTION_HOUSE_SHOW")
+            and has(snap.Market.Status().events or "", "AUCTION_HOUSE_CLOSED")
+            and has(snap.Market.Status().events or "", "REPLICATE_ITEM_LIST_UPDATE"),
+            snap.Market.Status().events)
+        -- QM-141: the request hook is the SCAN OBSERVER's and is installed with
+        -- the module, so the flag off no longer means "no hook" -- it means the
+        -- hook does no RECORDING (proven by the session/mode checks below).
+        check("[7] flag off: the request hook is installed for the observer",
+            #HOOKS == 1, #HOOKS)
         clientRequest(api)                        -- a request arrives while off
+        check("[7] flag off: the request still arms the SCAN observer",
+            snap.Market.ScanActive() == true, tostring(select(2, snap.Market.ScanActive())))
         fire("AUCTION_HOUSE_SHOW")
         fire("REPLICATE_ITEM_LIST_UPDATE")
         flush()
@@ -662,7 +671,7 @@ local function run(files)
         check("[7] turning it on installs the hook", snap.Market.Status().hook == true)
         snap.Market.SetFlag(false)
         clientRequest(api)
-        check("[7] turning it off makes the installed hook do nothing",
+        check("[7] turning it off makes the installed hook store nothing",
             snap.Market.Status().mode == "none", snap.Market.Status().mode)
     end
 
@@ -930,8 +939,13 @@ local function run(files)
         _G.C_AuctionHouse = nil
         local ok, err = pcall(ns.Market.Apply)
         check("[12] no C_AuctionHouse: Apply does not throw", ok, err)
-        check("[12] ... and the debug line says the hook is off",
-            ns.Market.Status().hook == false, ns.Market.Status().hook)
+        -- QM-141: the request hook is the SCAN OBSERVER's and is installed with
+        -- the module, so an absent table no longer clears the hook flag. What
+        -- must hold is that the RECORDER can neither open a session nor store.
+        check("[12] ... and no recorder session opens without the table",
+            ns.Market.Status().session == "none", ns.Market.Status().session)
+        check("[12] ... and the debug state still answers",
+            ns.Market.Status().on == true, tostring(ns.Market.Status().on))
         local okEvent = pcall(function()
             fire("AUCTION_HOUSE_SHOW")
             fire("REPLICATE_ITEM_LIST_UPDATE")
@@ -1267,6 +1281,99 @@ local function run(files)
             d6 and (d6:match("captured=[^ ]* %([^%)]*%)") or "-"))
         check("[16] (n) ... and the pass count rides the same line",
             d6 ~= nil and has(d6, "passes=2"), d6 and (d6:match("passes=%d+") or "-"))
+    end
+
+    -- ------------------------- [17] QM-141: the scan observer (the spinner's signal)
+    do
+        -- (j) Auctionator is nowhere in this fixture: the observer must not need
+        -- it (it is the CLIENT's request and its replicate events, nothing else).
+        _G.Auctionator = nil
+        local ns, api = world({ on = false, fix = listFix(makeLots(40)) })
+        local a0, p0 = ns.Market.ScanActive()
+        check("[17] (a) nothing is active before any scan", a0 == false and p0 == "none",
+            tostring(a0) .. "/" .. tostring(p0))
+        clientRequest(api)
+        local a1, p1 = ns.Market.ScanActive()
+        check("[17] (a) the REQUEST alone arms it with the recorder OFF",
+            a1 == true and p1 == "waiting", tostring(a1) .. "/" .. tostring(p1))
+        check("[17] (j) ... and it needs no Auctionator (absent here)",
+            _G.Auctionator == nil and a1 == true)
+        check("[17] (a) ... while the recorder still opens no session and stores nothing",
+            ns.Market.Status().session == "none" and #ns.Market.Scans() == 0,
+            ("session=%s scans=%d"):format(ns.Market.Status().session, #ns.Market.Scans()))
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        check("[17] (a) an arrival keeps it up", (ns.Market.ScanActive()) == true)
+        flush()
+        check("[17] (c) ... and the 4 s stability window ends it (recorder OFF)",
+            (ns.Market.ScanActive()) == false, tostring(select(2, ns.Market.ScanActive())))
+        check("[17] (a) ... still nothing stored by the panel's signal",
+            #ns.Market.Scans() == 0 and ns.Market.Status().mode == "none")
+
+        -- (b) recorder ON: the same request, and the recorder's session ends it
+        local ns2, api2 = world({ fix = listFix(makeLots(400)) })
+        clientRequest(api2)
+        local b1, bp1 = ns2.Market.ScanActive()
+        check("[17] (b) with the recorder ON the request arms it too",
+            b1 == true and bp1 == "waiting", tostring(b1) .. "/" .. tostring(bp1))
+        check("[17] (b) ... and the session is the recorder's, not the observer's",
+            ns2.Market.Status().session == "waiting", ns2.Market.Status().session)
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        flush(3)                                   -- caught mid-read
+        local c1, cp1, cf1 = ns2.Market.ScanActive()
+        check("[17] (f) while the recorder reads, the phase is reading WITH a fraction",
+            c1 == true and cp1 == "reading" and type(cf1) == "number" and cf1 > 0 and cf1 <= 1,
+            ("%s/%s/%s"):format(tostring(c1), tostring(cp1), tostring(cf1)))
+        flush()
+        check("[17] (c) the stored session ends it (the recorder's own store)",
+            (ns2.Market.ScanActive()) == false and #ns2.Market.Scans() == 1,
+            tostring(select(2, ns2.Market.ScanActive())))
+
+        -- (c) refused: the second scan inside the 10-minute gap aborts the
+        -- session, and the spinner goes with it
+        clientRequest(api2)
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        flush()
+        check("[17] (c) a REFUSED scan hides it too (inside the gap)",
+            (ns2.Market.ScanActive()) == false and ns2.Market.Status().err ~= nil,
+            tostring(select(2, ns2.Market.ScanActive())) .. "/" .. tostring(ns2.Market.Status().err))
+
+        -- (d) the house closes mid-scan
+        CLOCK.epoch = CLOCK.epoch + 700            -- past the gap
+        clientRequest(api2)
+        fire("AUCTION_HOUSE_SHOW")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        flush(2)
+        check("[17] (d) fixture: a scan is in flight at the close",
+            (ns2.Market.ScanActive()) == true, tostring(select(2, ns2.Market.ScanActive())))
+        fire("AUCTION_HOUSE_CLOSED")
+        check("[17] (d) AUCTION_HOUSE_CLOSED mid-scan hides it",
+            (ns2.Market.ScanActive()) == false, tostring(select(2, ns2.Market.ScanActive())))
+        flush()
+        check("[17] (d) ... and nothing is left pending",
+            ns2.Market.Status().pending == 0, ns2.Market.Status().pending)
+
+        -- (g) a request that never delivers: stalled, said for 5 s, then gone
+        local ns3, api3 = world({ on = false, fix = listFix(makeLots(4)) })
+        clientRequest(api3)
+        CLOCK.epoch = CLOCK.epoch + 61             -- past K.scanStall (60)
+        flush()                                    -- the watchdog fires
+        local g1, gp1 = ns3.Market.ScanActive()
+        check("[17] (g) a request with no arrival reads stalled after the timeout",
+            g1 == false and gp1 == "stalled", tostring(g1) .. "/" .. tostring(gp1))
+        CLOCK.epoch = CLOCK.epoch + 6              -- past K.stalledFor (5)
+        local g2, gp2 = ns3.Market.ScanActive()
+        check("[17] (g) ... and it is gone 5 s later (it never spins forever)",
+            g2 == false and gp2 == "none", tostring(g2) .. "/" .. tostring(gp2))
+        -- a first arrival resets the watchdog: a slow scan is not a stalled one
+        local ns4, api4 = world({ on = false, fix = listFix(makeLots(8)) })
+        clientRequest(api4)
+        CLOCK.epoch = CLOCK.epoch + 30
+        fire("REPLICATE_ITEM_LIST_UPDATE")         -- delivered, quiet afterwards
+        CLOCK.epoch = CLOCK.epoch + 40             -- 70 s since the request
+        flush()
+        check("[17] (g) an arrival disarms the stall (the stability rule owns the end)",
+            (ns4.Market.ScanActive()) == false and #ns4.Market.Scans() == 0,
+            tostring(select(2, ns4.Market.ScanActive())))
     end
 
     -- ---------------------------------------------------------- [14] guardrail

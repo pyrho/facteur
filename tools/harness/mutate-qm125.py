@@ -16,7 +16,7 @@ record per scan per house. It never asks for a scan, never posts, never buys.
   MF  no-bytes-cap         the byte budget is not applied after a commit
   MG  nil-owner-throws     the owner hash is taken with string.len, so an auction
                            with no owner name aborts the scan
-  MH  flag-ignored         the scan request does work while the recorder is off
+  MH  flag-ignored         the RECORDING half of the request ignores the flag
   MI  secret-not-skipped   a secret-valued auction is no longer skipped
 
 Run:  python tools/harness/mutate-qm125.py
@@ -66,7 +66,7 @@ MEDIAN = "        if not median and cum * 2 >= units then median = u[k] end\n"
 CLOSE_CANCEL = '        Abort(state.session, "the auction house closed")\n'
 BYTES_CAP = "    if total <= K.bytes then return total end\n"
 OWNER_HASH = "        o[k] = Hash16(owner)\n"
-ONREQUESTED = 'local function OnRequested()\n    if not M.Enabled() then return end\n'
+ONREQUESTED = 'local function OnRequested()\n    ScanBegin()\n    if not M.Enabled() then return end\n'
 SECRET_GUARD = (
     "    if Secret(count) or Secret(buyout) or Secret(itemID) or Secret(owner) then\n"
 )
@@ -101,8 +101,9 @@ MUTANTS = [
     ], [(SUITE, "[3] one record stored")]),
     ("MH-flag-ignored", [
         (MARKET, ONREQUESTED,
-         "local function OnRequested()\n    -- MUTANT MH: the flag is ignored\n"),
-    ], [(SUITE, "[7] turning it off makes the installed hook do nothing")]),
+         "local function OnRequested()\n    ScanBegin()\n"
+         "    -- MUTANT MH: the recording half ignores the flag\n"),
+    ], [(SUITE, "[7] turning it off makes the installed hook store nothing")]),
     ("MI-secret-not-skipped", [
         (MARKET, SECRET_GUARD,
          "    if false then   -- MUTANT MI: the secret guard is gone\n"),

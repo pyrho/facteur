@@ -1,0 +1,94 @@
+-- Facteur's AH panel, the scan spinner (QM-141) in the emulated WoW Forever
+-- client: the real header band, the real C_AuctionHouse table, the real
+-- hooksecurefunc, and the client's own C_Timer.NewTicker (the branch the stub
+-- harness cannot reach -- it only has After).
+--
+-- The world (tests/profiles/ahpanel.json) is the AH-panel fixture: Copper Ore
+-- with the player's own auction override and Light Leather. Nothing here is
+-- about the rows; it is about ONE sentence in the header band appearing while
+-- the client's scan runs, and being gone when the window closes.
+
+import test, expect, config from "wowlua:test"
+import * as mock from "wowlua:mock"
+
+config({ profile = "ahpanel" })
+
+local function panel()
+    return _G.FacteurAuctionPanel
+end
+
+-- Every SHOWN string the panel owns (the header's are the ones we want).
+local function shownTexts()
+    local list = {}
+    local p = panel()
+    if not p then return list end
+    for _, r in ipairs({ p:GetRegions() }) do
+        if r.GetObjectType and r:GetObjectType() == "FontString" and r.GetText and r:IsShown() then
+            list[#list + 1] = r:GetText() or ""
+        end
+    end
+    return list
+end
+
+local function hasText(needle)
+    for _, t in ipairs(shownTexts()) do
+        if t:find(needle, 1, true) then return t end
+    end
+end
+
+-- The four-frame text spinner: one glyph, whichever frame is up.
+local function glyph()
+    for _, t in ipairs(shownTexts()) do
+        if t == "|" or t == "/" or t == "-" or t == "\\" then return t end
+    end
+end
+
+-- The client's scan request. The emulator ships C_AuctionHouse (Blizzard's own
+-- AuctionData listens to it) but not a scan, so the three calls the addon can
+-- touch are stubbed ON that table, exactly as the market suite does.
+local function armClient()
+    local api = _G["C_AuctionHouse"]
+    if type(api) ~= "table" then
+        api = {}
+        mock.setField(_G, "C_AuctionHouse", api)
+    end
+    -- NEVER replace a ReplicateItems the addon already hooked (the hook was
+    -- installed at ADDON_LOADED and hooksecurefunc has no reverse: overwriting
+    -- the field would silently unhook it). A client that has none gets a stub.
+    if type(api.ReplicateItems) ~= "function" then
+        mock.setField(api, "ReplicateItems", function() end)
+    end
+    mock.setField(api, "GetNumReplicateItems", function() return 3 end)
+    return api
+end
+
+@test("the player's Scan puts the spinner in the panel header")
+local function spins()
+    local api = armClient()
+    -- AUCTION_HOUSE_SHOW both opens the panel and installs the request hook.
+    mock.fireEvent("AUCTION_HOUSE_SHOW")
+    expect(panel()).toBeShown()
+    api.ReplicateItems()          -- the client's request, wrapped by the addon
+    mock.advanceTime(0.3)         -- one tick: the glyph advances, the label stays
+    local active, phase = Facteur.Market.ScanActive()
+    expect(("%s/hook=%s/phase=%s"):format(tostring(active),
+        tostring(Facteur.Market.Status().hook), tostring(phase))).toBe("true/hook=true/phase=waiting")
+    expect(hasText("Scanning...")).never.toBe(nil)
+    expect(glyph()).never.toBe(nil)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("the header, mid scan (golden)")
+local function golden()
+    expect(panel()).toMatchScreenshot("ahp spin mid scan")
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("closing the auction house takes the spinner with it")
+local function stops()
+    mock.fireEvent("AUCTION_HOUSE_CLOSED")
+    expect(panel():IsShown()).toBe(false)
+    expect(hasText("Scanning...")).toBe(nil)
+    expect(glyph()).toBe(nil)
+    expect(#mock.errors()).toBe(0)
+end

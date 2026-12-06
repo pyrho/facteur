@@ -79,6 +79,16 @@ local QUEUE_DELAY = 0.25       -- BAG_UPDATE bursts collapse into one redraw
 local RETRY_TICKS = 60         -- ~1s of frames to wait for the AH's real rect
 local COUNT_HEX = "|cffa2a5a9" -- the dim tone /fac uses after a name
 
+-- QM-141: the scan spinner. FOUR text frames (`| / - \`), not an animation:
+-- Skin ships no circular/arrow texture and inventing art is not this card's
+-- call. ONE ticker drives it, started with the panel and cancelled when it
+-- closes; the label is the state's sentence, the glyph is the motion.
+local SCAN_TICK = 0.25         -- seconds between glyph frames
+local SCAN_FRAMES = { "|", "/", "-", "\\" }
+local SCAN_GAP = 8             -- title ink -> glyph
+local SCAN_LABEL_GAP = 4       -- glyph -> label
+local SCAN_GLYPH_W = 10        -- the glyph's box, PHYSICAL px (a stable label x)
+
 -- QM-134: the market view. Every size here is a PHYSICAL pixel count (the QM-061
 -- rule); they are turned into UI units through Skin.PhysPx at layout time, so a
 -- uiScale change re-lays the same 3px bar instead of scaling the strip.
@@ -470,6 +480,8 @@ local function LayoutRow(row)
 end
 
 local frame, scroll, content, titleFS, subFS, hintFS, emptyFS
+-- QM-141: the scan spinner's two header strings (built with the panel).
+local scanGlyph, scanFS
 local pool = {}                -- row buttons, reused
 local panelH = 240
 local refreshQueued = false
@@ -680,6 +692,27 @@ local function Build()
     titleFS:SetNonSpaceWrap(false)
     ns.PaintText(titleFS, C.text)
 
+    -- QM-141: the scan spinner rides the header band, RIGHT of the title. It
+    -- hangs off the title FontString's own right edge, so a font or uiScale
+    -- change moves it, and it is measured/cut against the count's ink instead
+    -- of ever widening the panel (QM-139: the width comes from the ROWS).
+    scanGlyph = FS(frame, "GameFontNormalSmall", "meta")
+    scanGlyph:SetPoint("TOPLEFT", titleFS, "TOPRIGHT", SCAN_GAP, 0)
+    scanGlyph:SetWidth(Px(SCAN_GLYPH_W))
+    scanGlyph:SetJustifyH("CENTER")
+    scanGlyph:SetWordWrap(false)
+    scanGlyph:SetNonSpaceWrap(false)
+    ns.PaintText(scanGlyph, C.textMuted)
+    scanGlyph:SetText(SCAN_FRAMES[1])
+    scanGlyph:Hide()
+
+    scanFS = FS(frame, "GameFontNormalSmall", "meta")
+    scanFS:SetPoint("TOPLEFT", scanGlyph, "TOPRIGHT", SCAN_LABEL_GAP, 0)
+    scanFS:SetWordWrap(false)
+    scanFS:SetNonSpaceWrap(false)
+    ns.PaintText(scanFS, C.textMuted)
+    scanFS:Hide()
+
     subFS = FS(frame, "GameFontNormalSmall", "meta")
     -- QM-120: RIGHT anchors the frame's vertical MIDDLE, so the count sat in
     -- the middle of the LIST (over the last row). The header band is
@@ -727,6 +760,147 @@ local function Build()
 
     return frame
 end
+
+-- ------------------------------------------------------------------ the spinner
+-- QM-141: `Market.ScanActive()` is the ONE signal. Nothing here decides what a
+-- scan is; this half only says what the header shows and keeps ONE ticker.
+
+local scanTicker, scanToken, scanIx = nil, 0, 0
+local scanMode                     -- what the label/ink were last painted for
+local SyncScan                     -- forward: the ticker calls it
+local SpinnerStop                  -- forward: a replaced module's tick stops itself
+local SpinnerStart                 -- forward: SyncScan starts/stops the ONE ticker
+
+--- QM-141: the header's sentence for one phase. Pure, so the suite can pin
+--- every branch (the drawn label is this function's answer, cut to the room).
+local function ScanLabel(active, phase, frac)
+    if phase == "stalled" then return "Scan stalled" end
+    if not active then return nil end
+    if phase == "reading" then
+        if type(frac) == "number" then
+            return ("Reading %d%%"):format(math.floor(frac * 100 + 0.5))
+        end
+        return "Reading..."
+    end
+    return "Scanning..."
+end
+Panel.ScanLabel = ScanLabel
+
+--- The room the label has: the panel's right pad and the count's own ink come
+--- off, and the header never widens the panel (QM-139 measures the rows), so a
+--- label that does not fit is ellipsised like a row line.
+local function ScanRoom()
+    local x = PAD + Ink(titleFS) + SCAN_GAP + Px(SCAN_GLYPH_W) + SCAN_LABEL_GAP
+    local room = panelW - PAD - Ink(subFS) - 8 - x
+    if room < 24 then room = 24 end
+    return room
+end
+
+--- While a scan runs the market line and the price numbers wear the muted ink
+--- (they are about to change); the panel's own draw colours come back when it
+--- ends. NOTHING moves: no row, no height, no width.
+local function ScanInk(active)
+    for i = 1, #pool do
+        local row = pool[i]
+        ns.PaintText(row.value, active and C.textMuted or C.textDim)
+        ns.PaintText(row.market, C.textMuted)
+    end
+end
+
+SyncScan = function(force)
+    if not (frame and scanFS and scanGlyph) then return end
+    local M = ns.Market
+    local active, phase, frac = false, "none", nil
+    if type(M) == "table" and type(M.ScanActive) == "function" then
+        local ok, a, p, f = pcall(M.ScanActive)
+        if ok then active, phase, frac = a == true, p or "none", f end
+    end
+    local text = ScanLabel(active, phase, frac)
+    -- The percent moves INSIDE "reading", so that phase re-labels on every tick;
+    -- everything else is repainted only when it changes.
+    local mode = tostring(phase)
+    if active and phase == "reading" then
+        mode = "reading:" .. tostring(type(frac) == "number" and math.floor(frac * 100 + 0.5) or "")
+    end
+    if force or mode ~= scanMode then
+        scanMode = mode
+        ScanInk(active)
+        if text then
+            FitText(scanFS, text, ScanRoom())
+            scanFS:Show()
+            scanGlyph:Show()
+        else
+            scanFS:Hide()
+            scanGlyph:Hide()
+        end
+    end
+    state.scan = active and true or false
+    state.scanphase = phase
+    -- QM-141: the ticker runs ONLY while there is something to animate -- the
+    -- scan and its 5 s "Scan stalled" tail. No idle timer, so a suite (or a
+    -- player) never pays a 4 Hz poll for a panel that is just sitting there.
+    if active or phase == "stalled" then
+        SpinnerStart()
+    else
+        SpinnerStop()
+    end
+end
+
+--- One tick: advance the glyph, then re-read the state. A tick from a module a
+--- reload-style rebuild REPLACED stops itself here -- the panel global is the
+--- identity of "the module that owns the screen", so an orphaned ticker can
+--- never spin beside the new one (the suites load the files twice to prove it).
+local function ScanTick()
+    if rawget(_G, "FacteurAuctionPanel") ~= frame then
+        SpinnerStop()
+        return
+    end
+    scanIx = scanIx % #SCAN_FRAMES + 1
+    scanGlyph:SetText(SCAN_FRAMES[scanIx])
+    SyncScan()
+end
+
+--- QM-141: ONE cancel path. The token invalidates an After chain whose tick is
+--- already queued, and the ticker object (when the client has NewTicker) is
+--- cancelled, so a close -> reopen, or a reload-style rebuild, can never leave
+--- two of them running. The glyph index resets too.
+SpinnerStop = function()
+    scanToken = scanToken + 1
+    local t = scanTicker
+    scanTicker = nil
+    if type(t) == "table" and type(t.Cancel) == "function" then pcall(t.Cancel, t) end
+    scanMode = nil
+end
+
+--- Start the ONE ticker while the auction window is up. C_Timer.NewTicker when
+--- the client has it (Forever does); the harness stub only has After, so the
+--- chain behind the same token is the fallback -- and it is what the suites
+--- drive, which is the branch that has to be proven here.
+SpinnerStart = function()
+    if scanTicker or not (frame and frame:IsShown() and scanFS) then return end
+    local timer = rawget(_G, "C_Timer")
+    if type(timer) ~= "table" then return end
+    if type(timer.NewTicker) == "function" then
+        local ok, t = pcall(timer.NewTicker, SCAN_TICK, ScanTick)
+        if ok and type(t) == "table" then
+            scanTicker = t
+            return
+        end
+    end
+    if type(timer.After) ~= "function" then return end
+    scanToken = scanToken + 1
+    local mine = scanToken
+    scanTicker = { Cancel = function() scanToken = scanToken + 1 end }
+    local function step()
+        if mine ~= scanToken then return end
+        ScanTick()
+        if mine ~= scanToken then return end
+        pcall(timer.After, SCAN_TICK, step)
+    end
+    pcall(timer.After, SCAN_TICK, step)
+end
+
+-- ---------------------------------------------------------------- the rows
 
 --- One reusable row: 16px icon (quality border) | name xTOTAL | the trend strip,
 --- and the judged price sentence underneath with the "-> toon" tag at its right
@@ -1161,6 +1335,9 @@ function Panel.Draw()
     titleFS:SetText("AUCTION HOUSE")
     subFS:SetText(("%d %s"):format(n, n == 1 and "item" or "items"))
     emptyFS:SetShown(n == 0)
+    -- QM-141: a draw during a scan must not paint the numbers as fresh, and a
+    -- draw is the ONE place the label is re-measured at the new width.
+    SyncScan(true)
     return n
 end
 Panel.Refresh = Panel.Draw
@@ -1300,6 +1477,12 @@ function Panel:Open()
     Panel.Draw()
     frame:Show()
     state.shown = true
+    -- QM-141: the observer pings the panel on a request/end (no polling); the
+    -- draw above already started the ticker if a scan was in flight.
+    local MK = ns.Market
+    if type(MK) == "table" and type(MK.SetScanWatch) == "function" then
+        pcall(MK.SetScanWatch, function() SyncScan() end)
+    end
     -- The client lays the auction window out on the frame AFTER this event, so
     -- ask again once it has run one (the OnUpdate retry covers a slower client).
     if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
@@ -1314,12 +1497,28 @@ end
 function Panel:Close()
     state.shown = false
     if frame and frame:IsShown() then frame:Hide() end
+    -- QM-141: the observer must not ping a closed panel, and the ONE ticker
+    -- dies with the window (both idempotent).
+    local MK = ns.Market
+    if type(MK) == "table" and type(MK.SetScanWatch) == "function" then
+        pcall(MK.SetScanWatch, nil)
+    end
+    SpinnerStop()
+    SyncScan(true)
     StopRetry()            -- a hidden panel gets no OnUpdate; drop the loop anyway
     return true
 end
 
 --- Read-only, for /fac debug.
 function Panel.Info()
+    -- QM-141: the spinner's state, asked at dump time (the reader is counter-free
+    -- and answers with the recorder OFF too).
+    local scanning, phase = false, "none"
+    local MK = ns.Market
+    if type(MK) == "table" and type(MK.ScanActive) == "function" then
+        local okS, a, p = pcall(MK.ScanActive)
+        if okS then scanning, phase = a == true, (p or "none") end
+    end
     return {
         shown = (frame and frame:IsShown()) and true or false,
         built = frame ~= nil,
@@ -1346,6 +1545,10 @@ function Panel.Info()
         need = needW,
         cap = capW,
         clipped = state.clipped or 0,
+        -- QM-141: the scan spinner (the header's label is the drawn proof).
+        scanning = scanning,
+        scanphase = phase,
+        scantext = (scanFS and scanFS:IsShown()) and (scanFS:GetText() or "") or "",
     }
 end
 
