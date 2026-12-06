@@ -1119,7 +1119,11 @@ local SEARCH_PAGE = 48         -- what one Search call may bring back
 local SEARCH_PAD = 4           -- ONE pad, a POSITION on both edges (QM-078)
 local SEARCH_ICON_PX = 16      -- a row's icon, in DEVICE pixels
 local FIELD_INSET = 6          -- Field's own text inset
+local FIELD_GAP = 4            -- air between the pick icon and the name, in DEVICE px
 local DROP_POLL = 0.1          -- the cursor poll while the popup is shown
+-- QM-144: the FIELD's own pick icon -- defined with the result list below, but
+-- needed by PickSet above it, so the local is declared here.
+local FieldIconFit
 
 --- Item quality -> the ink the name wears. The palette Main and Vendor state
 --- (GetItemInfo's 3rd return); poor/common keep the field's own ink.
@@ -1182,10 +1186,11 @@ local function PickSet(pop, id, name, icon)
         if icon ~= nil then
             tex:SetTexture(icon)
             tex:Show()
-            local inset = FIELD_INSET
-            if type(ns.Skin) == "table" and type(ns.Skin.PhysPx) == "function" then
-                inset = ns.Skin.PhysPx(SEARCH_ICON_PX) + FIELD_INSET
-            end
+            -- QM-144: the icon is sized from the FIELD, not from the row's
+            -- 16 device px -- and the name's inset comes from the SAME helper,
+            -- so the two can never disagree by a scale change.
+            local size, inset = FieldIconFit(box)
+            tex:SetSize(size, size)
             box:SetTextInsets(inset, 6, 0, 0)
         else
             tex:Hide()
@@ -1746,6 +1751,33 @@ local function SearchIconPx()
         return skin.PhysPx(SEARCH_ICON_PX)
     end
     return SEARCH_ICON_PX
+end
+
+--- QM-144: the FIELD's own pick icon, in UI units, and the name's left inset.
+--- The field is a TEXT-height box (20 UI units, whatever the scale), so the row
+--- rule (16 DEVICE px = 25 UI units at 0.64) is bigger than the box and the icon
+--- crossed both borders. Derive it from the BOX: the interior (height less the
+--- one-physical-px border a side) less ONE physical pixel of air above and below
+--- (2 total), CAPPED at SearchIconPx() so a tall field still keeps the row's own
+--- icon. The inset clears the icon by FIELD_GAP device px; one helper, so the
+--- icon's size and the name's inset can never disagree. Read off `GetHeight`, so
+--- a restyled field and the live scale both land on the next pick.
+FieldIconFit = function(box)
+    local skin = ns.Skin
+    local phys = (type(skin) == "table" and type(skin.PhysPx) == "function") and skin.PhysPx or nil
+    local border = phys and phys(1) or 1       -- Skin.Border's hairline, in UI units
+    local air = phys and phys(2) or 2          -- ONE physical px a side
+    local gap = phys and phys(FIELD_GAP) or FIELD_GAP
+    local h = 20
+    if type(box) == "table" and type(box.GetHeight) == "function" then
+        h = box:GetHeight() or 20
+    end
+    if h < 1 then h = 20 end         -- an unlaid-out box: the Field builder's own height
+    local size = h - 2 * border - air
+    local cap = SearchIconPx()
+    if size > cap then size = cap end
+    if size < 1 then size = 1 end
+    return size, FIELD_INSET + size + gap
 end
 
 --- Fit one string into `width` by MEASURING it (the client answers
@@ -2372,7 +2404,10 @@ function UI.BuildAdd(page)
     -- (S.add.itemID), never the text.
     local itemBox = pop.boxes.item
     local itemIcon = itemBox:CreateTexture(nil, "ARTWORK")
-    itemIcon:SetSize(SearchIconPx(), SearchIconPx())
+    -- QM-144: sized from the FIELD (FieldIconFit), never from the row's 16
+    -- device px -- at the player's 0.64 that is 25 UI units in a 20-unit box.
+    local iconSize = FieldIconFit(itemBox)
+    itemIcon:SetSize(iconSize, iconSize)
     itemIcon:SetPoint("LEFT", itemBox, "LEFT", FIELD_INSET, 0)
     itemIcon:Hide()
     itemBox.itemIcon = itemIcon
