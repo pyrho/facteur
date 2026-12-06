@@ -58,7 +58,7 @@ SENTENCE = (
 CLAMP_CHECK = "[17] wheel: 20 notches down stop at offset 12 - 5 = 7"
 COUNT_CHECK = "[17] 12 floors: the header count reads"
 SENTENCE_CHECK = "[17] no text on the page says 'see the next'"
-SHORT_CHECK = "[17] shortfall: that row shows -34 after the scroll"
+SHORT_CHECK = "[17] shortfall: that row shows -54 after the scroll"
 
 # (tag, what, file, old, new, needles that must appear in FAIL lines)
 MUTANTS = [
