@@ -46,7 +46,7 @@ MAIN = "UI/Main.lua"
 SETTINGS = "UI/Settings.lua"
 
 # The literal each mutant replaces (must occur exactly once in its file).
-LOW_TEST = "low = routable < demand }"
+LOW_TEST = "low = routable < demand,"
 UNITS = "pass.missing = pass.missing + item.missing"
 UNKNOWN = "pass.unknown = pass.unknown + 1"
 COLUMN = 'row.short:SetText(("-%d"):format(item.missing))'
@@ -57,7 +57,7 @@ STOCK_SUM = "onHand = onHand + (bags or 0) + (bank or 0) + (mail or 0)"
 # (tag, what, file, old, new, needle that must appear in a FAIL line of ux4)
 MUTANTS = [
     ("MA", "exactly enough reads LOW (routable <= demand)", JUDGE, LOW_TEST,
-     "low = routable <= demand }",
+     "low = routable <= demand,",
      "every short toon at its own floor -> no window line"),
     ("MB", "the notice counts items where it must count units", JUDGE, UNITS,
      "pass.missing = pass.missing + 1",
