@@ -531,6 +531,304 @@ do
     end
 end
 
+    -- ================================================== 11 QM-127 content rows
+    -- The vendor panel's rows take Main.RowBox's CONTENT height (QM-095, the
+    -- shape QM-120 gave UI/Auction.lua): the two-line block hangs from the
+    -- row's TOP (topPad), the icon and its quality border ride the NAME line,
+    -- the stack's value rides the NAME line right-aligned with the label's
+    -- right bound at the value's box, and the "N items" count sits in the
+    -- header band. Every number here is a RESOLVED panel-local rect read from
+    -- the anchors AS WRITTEN (LEFT/RIGHT name the vertical MIDDLE, TOP family
+    -- the top edge, BOTTOM family the bottom edge), at 1 row, 2 rows and a
+    -- scrolling count, at four scales. QM-078's checks [1]-[10] above keep
+    -- their own resolver (`box`); this block needs the STRINGS' verticals (the
+    -- line box), so it carries its own resolver with the stub's measured ink.
+    do
+        local SC = { 0.50, 0.64, 0.75, 1.00 }
+        local HEAD_H, FOOT_H, EDGE, PAD, LIST_MAX, ROW_GAP = 30, 22, 1, 10, 380, 2
+
+        -- The stub's vertical-scroll methods are nil-returning no-ops, so the
+        -- wheel proof below shadows them on the scroll object and reads what
+        -- the handler would have set. The world: a 2-row list at 0.64.
+        local nsW = openVendor(files, 2, 0.64)
+        local sc = scroll()
+        local stepped, wheelErr = nil, nil
+        sc.SetVerticalScroll = function(s, v) stepped = v end
+        sc.GetVerticalScroll = function() return 0 end
+        sc.GetVerticalScrollRange = function() return 500 end
+        sc.GetHeight = function() return 200 end
+        local wRowH = nsW.Main.RowBox()
+        -- delta -1 (a wheel-down notch): from scroll 0 the step is +one pitch;
+        -- a delta of +1 at scroll 0 clamps straight to 0 and proves nothing.
+        local okWheel, werr = pcall(function() return sc.__scripts.OnMouseWheel(sc, -1) end)
+        wheelErr = werr
+        check("[11] the wheel handler runs without error (nothing drove the wheel before)",
+            okWheel, tostring(wheelErr))
+        check("[11] ...one wheel notch moves exactly one pitch (2 rows)",
+            okWheel and stepped ~= nil
+                and math.abs(stepped - (wRowH + ROW_GAP) * 2) < 0.01,
+            ("stepped %s vs pitch %s"):format(tostring(stepped), tostring((wRowH + ROW_GAP) * 2)))
+        okWheel = pcall(function() return sc.__scripts.OnMouseWheel(sc, -100) end)
+        check("[11] ...a big notch clamps at the scroll range",
+            okWheel and stepped == 500, tostring(stepped))
+
+        -- A resolver for the anchors AS WRITTEN (ahpanel block [9]'s shape):
+        -- memoised, panel-local (the panel's top-left is the origin, y
+        -- downward NEGATIVE). Reads the instrument's {pt, rel, rpt, x, y}
+        -- arrays first, the base stub's {pt=, ...} dicts second.
+        local RM = {}
+        local function rinClear() RM = {} end
+        local function rinSize(w)
+            local ww, hh = w:GetWidth(), w:GetHeight()
+            if type(ww) ~= "number" or type(hh) ~= "number" then
+                local sz = rawget(w, "__size")
+                if type(sz) == "table" then
+                    if type(ww) ~= "number" then ww = tonumber(sz[1]) end
+                    if type(hh) ~= "number" then hh = tonumber(sz[2]) end
+                end
+            end
+            return tonumber(ww), tonumber(hh)
+        end
+        local function rinPt(p)
+            if p[1] ~= nil then return p[1], p[2], p[3], tonumber(p[4]) or 0, tonumber(p[5]) or 0 end
+            return p.pt, p.rel, p.rpt, tonumber(p.x) or 0, tonumber(p.y) or 0
+        end
+        local function rinAnchor(r, rpt, x, y)
+            local ax, ay
+            if rpt:find("LEFT", 1, true) then ax = r.left + x
+            elseif rpt:find("RIGHT", 1, true) then ax = r.right + x
+            else ax = (r.left + r.right) / 2 + x end
+            if rpt:find("TOP", 1, true) then ay = r.top + y
+            elseif rpt:find("BOTTOM", 1, true) then ay = r.bottom + y
+            else ay = (r.top + r.bottom) / 2 + y end
+            return ax, ay
+        end
+        local function rinRect(w)
+            if w == nil then return nil end
+            if RM[w] ~= nil then return RM[w] or nil end
+            if w == _G.FacteurVendorPanel then
+                local ph = select(2, rinSize(w)) or 240
+                RM[w] = { left = 0, top = 0, right = 300, bottom = -ph, w = 300, h = ph }
+                return RM[w]
+            end
+            local pts = rawget(w, "__pts") or rawget(w, "__points") or {}
+            if #pts == 0 then
+                local pr = rinRect(rawget(w, "__parent"))
+                RM[w] = pr and { left = pr.left, top = pr.top, right = pr.right,
+                    bottom = pr.bottom, w = pr.w, h = pr.h } or false
+                return RM[w] or nil
+            end
+            local gw, gh = rinSize(w)
+            gw, gh = gw or 0, gh or 0
+            local pt, rel, rpt, x, y = rinPt(pts[1])
+            local rr = rinRect(rel)
+            if not rr then RM[w] = false; return nil end
+            local ax, ay = rinAnchor(rr, rpt, x, y)
+            local left, top
+            if pt:find("LEFT", 1, true) then left = ax
+            elseif pt:find("RIGHT", 1, true) then left = ax - gw
+            else left = ax - gw / 2 end
+            if pt:find("TOP", 1, true) then top = ay
+            elseif pt:find("BOTTOM", 1, true) then top = ay + gh
+            else top = ay + gh / 2 end
+            local right, bottom = left + gw, top - gh
+            for i = 2, #pts do
+                local pt2, rel2, rpt2, x2, y2 = rinPt(pts[i])
+                local r2 = rinRect(rel2)
+                if r2 then
+                    local ax2, ay2 = rinAnchor(r2, rpt2, x2, y2)
+                    if pt2:find("LEFT", 1, true) then left = ax2
+                    elseif pt2:find("RIGHT", 1, true) then right = ax2 end
+                    if pt2:find("TOP", 1, true) then top = ay2
+                    elseif pt2:find("BOTTOM", 1, true) then bottom = ay2 end
+                end
+            end
+            RM[w] = { left = left, right = right, top = top, bottom = bottom,
+                w = right - left, h = top - bottom }
+            return RM[w]
+        end
+        local function rinInside(p, r)
+            return p <= r.top + 0.01 and p >= r.bottom - 0.01
+        end
+        local function rinOverlap(a, b)
+            return (a and b and a.left < b.right and b.left < a.right
+                and a.bottom < b.top and b.bottom < a.top) or false
+        end
+        local function rinSub()
+            for _, k in ipairs(rawget(panel(), "__children") or {}) do
+                if rawget(k, "__kind") == "FontString" then
+                    local t = k:GetText()
+                    if type(t) == "string" and t:match("%d+ items?") then return k end
+                end
+            end
+        end
+
+        -- (a)-(f) on one drawn state; `tag` names the fixture in the detail.
+        local function checkGeometry(ns, scale, tag)
+            rinClear()
+            local rows = rows()
+            local rowH, labelBox, lineGap, hintBox, topPad = ns.Main.RowBox()
+            for i, r in ipairs(rows) do
+                local rr = rinRect(r)
+                -- (a) the row is the CONTENT height (the 30 floor stands only
+                -- where the content is smaller).
+                check(("[11] row height == RowBox at %s (row %d, scale %.2f)")
+                        :format(tag, i, scale),
+                    rr and math.abs(rr.h - rowH) < 0.01,
+                    ("row h %.3f vs RowBox h %.3f"):format(rr and rr.h or -1, rowH))
+                -- (b) the block hangs from the row's TOP: the label's top is
+                -- topPad below the row's top, the hint's bottom stays inside
+                -- the row, and the two lines never overlap.
+                local lr, hr = rinRect(r.label), rinRect(r.hint)
+                check(("[11] block hangs from the row top at %s (row %d, scale %.2f)")
+                        :format(tag, i, scale),
+                    lr and hr and rr
+                        and lr.top <= rr.top + 0.01
+                        and hr.bottom >= rr.bottom - 0.01
+                        and hr.top <= lr.bottom + 0.01,
+                    ("label.top %.2f vs row.top %.2f; hint.bottom %.2f vs row.bottom %.2f; "
+                        .. "hint.top %.2f vs label.bottom %.2f")
+                        :format(lr and lr.top or -999, rr and rr.top or -999,
+                            hr and hr.bottom or -999, rr and rr.bottom or -999,
+                            hr and hr.top or -999, lr and lr.bottom or -999))
+                -- (c) icon and quality border are centred on the NAME line
+                -- (the label's own resolved mid) and inside the row.
+                local ir, br = rinRect(r.icon), rinRect(r.iconBorder)
+                local labelMid = lr and (lr.top + lr.bottom) / 2 or 0
+                local iconMid = ir and (ir.top + ir.bottom) / 2 or 0
+                local borderMid = br and (br.top + br.bottom) / 2 or 0
+                check(("[11] name line at %s (row %d, scale %.2f)"):format(tag, i, scale),
+                    math.abs(iconMid - labelMid) < 0.05
+                        and math.abs(borderMid - labelMid) < 0.05
+                        and ir and rinInside(iconMid, rr),
+                    ("icon mid %.2f border mid %.2f vs label mid %.2f (row %.2f..%.2f)")
+                        :format(iconMid, borderMid, labelMid,
+                            rr and rr.top or -999, rr and rr.bottom or -999))
+                -- (d) the value rides the NAME line, right-aligned, inside the
+                -- row, and the label's box stops short of it (6 units of air).
+                local vr = rinRect(r.value)
+                local valueMid = vr and (vr.top + vr.bottom) / 2 or 0
+                check(("[11] value on the name line at %s (row %d, scale %.2f)")
+                        :format(tag, i, scale),
+                    vr and math.abs(valueMid - labelMid) < 0.05
+                        and rinInside(valueMid, rr)
+                        and lr and (vr.left - lr.right) >= 5.99,
+                    ("value mid %.2f vs label mid %.2f; gap %.3f (want >= 6); "
+                        .. "value y %.2f..%.2f in %.2f..%.2f")
+                        :format(valueMid, labelMid, (lr and vr) and (vr.left - lr.right) or -1,
+                            vr and vr.top or -999, vr and vr.bottom or -999,
+                            rr and rr.top or -999, rr and rr.bottom or -999))
+            end
+            -- (e) consecutive rows are exactly rowH + ROW_GAP apart, and the
+            -- content and the panel carry the same rowH.
+            for i = 2, #rows do
+                local a, b = rinRect(rows[i - 1]), rinRect(rows[i])
+                check(("[11] pitch/viewport at %s (rows %d-%d, scale %.2f)")
+                        :format(tag, i - 1, i, scale),
+                    a and b and math.abs((a.top - b.top) - (rowH + ROW_GAP)) < 0.01,
+                    ("pitch %.3f vs rowH %s + gap %d")
+                        :format(a and b and (a.top - b.top) or -1, tostring(rowH), ROW_GAP))
+            end
+            local n = #rows
+            local blocks = (n > 0) and (n * rowH + (n - 1) * ROW_GAP) or 0
+            local viewH = math.min(math.max(blocks, rowH), LIST_MAX)
+            local _, ch = rinSize(content())
+            check(("[11] pitch/viewport at %s (content, scale %.2f)"):format(tag, scale),
+                math.abs((ch or -1) - (blocks + PAD)) < 0.01,
+                ("content h %.3f vs blocks %s + pad %d")
+                    :format(ch or -1, tostring(blocks), PAD))
+            local fr = rinRect(panel())
+            check(("[11] pitch/viewport at %s (panel, scale %.2f)"):format(tag, scale),
+                fr and math.abs((fr.h or -1)
+                    - (HEAD_H + FOOT_H + 2 * EDGE + 2 * PAD + viewH)) < 0.01,
+                ("panel h %.3f vs %d+%d+%d+%d+view %s"):format(fr and fr.h or -1,
+                    HEAD_H, FOOT_H, 2 * EDGE, 2 * PAD, tostring(viewH)))
+            -- (f) the count lives in the header band, clear of every row/value.
+            local sub = rinSub()
+            local sr = sub and rinRect(sub) or nil
+            local bandOK = sr and sr.top <= 0.01 and sr.bottom >= -HEAD_H - 0.01
+                and sr.top >= -HEAD_H - 0.01 and sr.bottom <= 0.01
+            local clash = nil
+            for _, r in ipairs(rows) do
+                local rr, vr = rinRect(r), rinRect(r.value)
+                if sr and (rinOverlap(sr, rr) or rinOverlap(sr, vr)) then
+                    clash = r
+                end
+            end
+            check(("[11] count label in the header at %s (scale %.2f)"):format(tag, scale),
+                bandOK and not clash,
+                ("sub y %.2f..%.2f band 0..-%d; clash=%s"):format(sr and sr.top or -999,
+                    sr and sr.bottom or -999, HEAD_H,
+                    clash and tostring(rawget(clash, "__name")) or "no"))
+        end
+
+        -- Two rows: the pair the player sees on any vendor pile.
+        for _, scale in ipairs(SC) do
+            local ns = openVendor(files, 2, scale)
+            check(("fixture [11]: two rows drawn at scale %.2f"):format(scale),
+                #rows() == 2, tostring(#rows()))
+            checkGeometry(ns, scale, "2 rows")
+        end
+
+        -- One row.
+        for _, scale in ipairs(SC) do
+            local ns = openVendor(files, 1, scale)
+            check(("fixture [11]: one row drawn at scale %.2f"):format(scale),
+                #rows() == 1, tostring(#rows()))
+            checkGeometry(ns, scale, "1 row")
+        end
+
+        -- A scrolling count: 13 vendor rows -> blocks 414 > LIST_MAX 380, so
+        -- the viewport caps and the last row must still be laid out whole.
+        local nsM = openVendor(files, 13, 0.64)
+        check("fixture [11]: 13 scrolling rows drawn at 0.64", #rows() == 13, tostring(#rows()))
+        checkGeometry(nsM, 0.64, "13 rows")
+
+        -- (g) a uiScale change re-lays the POOLED rows: draw at 0.64, switch
+        -- the cvar to 0.5, fire UI_SCALE_CHANGED, and the SAME frames carry
+        -- 0.5 geometry (Skin's own watcher refreshed the scale + fonts first;
+        -- the panel had NO UI_SCALE_CHANGED branch before QM-127).
+        local nsG = openVendor(files, 2, 0.64)
+        local pooled = rows()
+        check("fixture [11] scale change: two pooled rows at 0.64",
+            #pooled == 2 and math.abs((select(2, rinSize(pooled[1]))) - 30) < 0.01,
+            ("rows %d, row h %.1f"):format(#pooled,
+                (pooled[1] and select(2, rinSize(pooled[1]))) or -1))
+        override("C_CVar", { GetCVar = function(k)
+            if k == "uiScale" then return "0.5" end
+            return nil
+        end })
+        for _, r in ipairs(pooled) do
+            for _, c in ipairs({ r.icon, r.iconBorder, r.label, r.value, r.hint }) do
+                rawset(c, "__pts", nil)
+            end
+        end
+        fireEvent("UI_SCALE_CHANGED")
+        local gRowH, gLabel = nsG.Main.RowBox()
+        check("[11] scale change re-lays the pool (RowBox follows the new scale)",
+            math.abs(gRowH - 35) < 0.01 and math.abs(gLabel - 16) < 0.01,
+            ("RowBox h %.3f label %.3f (want 35 / 16 at 0.5)")
+                :format(gRowH, gLabel))
+        for i, r in ipairs(pooled) do
+            rinClear()
+            local rr, lr, hr = rinRect(r), rinRect(r.label), rinRect(r.hint)
+            local ir, br, vr = rinRect(r.icon), rinRect(r.iconBorder), rinRect(r.value)
+            local labelMid = lr and (lr.top + lr.bottom) / 2 or 0
+            local iconMid = ir and (ir.top + ir.bottom) / 2 or 0
+            local valueMid = vr and (vr.top + vr.bottom) / 2 or 0
+            check(("[11] scale change re-lays pooled row %d (h, block, name line, value)")
+                    :format(i),
+                rr and math.abs(rr.h - gRowH) < 0.01
+                    and hr and rr and hr.bottom >= rr.bottom - 0.01
+                    and math.abs(iconMid - labelMid) < 0.05
+                    and math.abs(valueMid - labelMid) < 0.05,
+                ("row h %.2f (want %.2f) hint.bottom %.2f vs %.2f icon mid %.2f vs %.2f "
+                    .. "value mid %.2f vs %.2f")
+                    :format(rr and rr.h or -1, gRowH, hr and hr.bottom or -999,
+                        rr and rr.bottom or -999, iconMid, labelMid, valueMid, labelMid))
+        end
+    end
+
     out(("== vendorpad.lua :: %d PASS / %d FAIL =="):format(passes, failures))
     if failures > 0 then error("vendorpad failures: " .. failures) end
 end

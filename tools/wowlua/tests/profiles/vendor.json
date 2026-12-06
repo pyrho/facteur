@@ -1,0 +1,10 @@
+{
+  "character": { "name": "Amelia", "class": "PALADIN", "race": "Human", "level": 20 },
+  "items": {
+    "7001": { "name": "Tattered Rag", "classID": 15, "subclassID": 0, "quality": 0, "itemLevel": 1, "sellPrice": 40 },
+    "7002": { "name": "Distended Skewers of Gnomish Degeneracy", "classID": 15, "subclassID": 0, "quality": 0, "itemLevel": 1, "sellPrice": 1234567 }
+  },
+  "bags": {
+    "0": { "slots": 16, "items": { "1": { "id": 7001, "count": 5 }, "2": { "id": 7002, "count": 23 } } }
+  }
+}

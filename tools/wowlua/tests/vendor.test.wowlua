@@ -1,0 +1,133 @@
+-- Facteur's vendor panel, in the emulated WoW Forever client (real Blizzard UI,
+-- real click path). QM-127: the panel's rows take Main.RowBox's CONTENT height
+-- (the second line sits INSIDE its row), the icon and its quality border ride
+-- the NAME line, the stack's value rides the NAME LINE right-aligned (this
+-- panel has no chip and no "-> toon"), and the "N items" count sits in the
+-- header band -- the same shapes QM-095 gave the main window and QM-120 gave
+-- the AH helper panel.
+--
+-- The world (tests/profiles/vendor.json): two piles of vendor trash (classID
+-- 15, quality 0, a sell price), one with a LONG name and a LARGE value -- the
+-- two shapes that stress the name line.
+--
+-- Blizzard's merchant frame is a LAZY global the emulator never loads, so the
+-- panel opens PARKED at the screen edge (the same fallback the retry covers);
+-- that is fine here: this file is about the panel's own rows, not its place.
+--
+-- Rules (the layer's lessons): the tests of one file share ONE client -- the
+-- panel is opened by the first test and stays open; every test ends with
+-- expect(#mock.errors()).toBe(0); a screenshot golden is only blessed after
+-- someone LOOKED at it (BLESS=1 writes it, then vision-check the PNG).
+
+import test, expect, config from "wowlua:test"
+import * as mock from "wowlua:mock"
+
+config({ profile = "vendor" })
+
+local function panel()
+    return _G.FacteurVendorPanel
+end
+
+local function content()
+    return _G.FacteurVendorContent
+end
+
+-- The shown item rows of the list, top to bottom.
+local function rows()
+    local list = {}
+    local c = content()
+    if not c then return list end
+    for _, k in ipairs({ c:GetChildren() }) do
+        if k.IsShown and k:IsShown() and k.icon then list[#list + 1] = k end
+    end
+    table.sort(list, function(a, b) return a:GetTop() > b:GetTop() end)
+    return list
+end
+
+local function rowByName(needle)
+    for _, r in ipairs(rows()) do
+        if r.label and r.label.GetText and (r.label:GetText() or ""):find(needle, 1, true) then
+            return r
+        end
+    end
+end
+
+local function countLabel()
+    for _, r in ipairs({ panel():GetRegions() }) do
+        if r.GetObjectType and r:GetObjectType() == "FontString" and r.GetText
+            and (r:GetText() or ""):match("%d+ items?") then
+            return r
+        end
+    end
+end
+
+@test("MERCHANT_SHOW opens the panel with the two pile rows")
+local function opens()
+    mock.fireEvent("MERCHANT_SHOW")
+    expect(panel()).toBeShown()
+    expect(#rows()).toBe(2)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("row 1 is the long-name pile, row 2 the short one, both vendor trash")
+local function rowTexts()
+    local long = rowByName("Distended Skewers")
+    local short = rowByName("Tattered Rag")
+    expect(long).never.toBe(nil)
+    expect(short).never.toBe(nil)
+    -- The hint carries the stack split and the vendor reason.
+    expect((long.hint:GetText() or ""):find("1 stack", 1, true)).never.toBe(nil)
+    expect((long.hint:GetText() or ""):find("Vendor", 1, true)).never.toBe(nil)
+    -- The value is what the PILE is worth, on the row.
+    expect((long.value:GetText() or ""):find("2839g", 1, true)).never.toBe(nil)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("the count sits in the header band, clear of the rows")
+local function countInHeader()
+    local sub = countLabel()
+    expect(sub).never.toBe(nil)
+    local top = panel():GetTop()
+    -- The header band is the panel's top 30 units; the label hangs -10 from it.
+    expect(sub:GetTop()).toBeLessThan(top + 0.01)
+    expect(sub:GetBottom()).toBeGreaterThan(top - 30.01)
+    for _, r in ipairs(rows()) do
+        -- No row's span reaches the header band.
+        expect(r:GetTop()).toBeLessThan(top - 30.01)
+    end
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("each row holds its two lines: hint inside, icon AND value on the name line")
+local function rowGeometry()
+    for i, r in ipairs(rows()) do
+        local label, hint, icon, border, value = r.label, r.hint, r.icon, r.iconBorder, r.value
+        expect(label).never.toBe(nil)
+        -- (b) the block hangs from the row's TOP: the hint's bottom stays
+        -- inside the row (the QM-120 report was the second line BELOW it).
+        expect(hint:GetBottom() >= r:GetBottom() - 0.01).toBe(true)
+        expect(label:GetTop() <= r:GetTop() + 0.01).toBe(true)
+        -- (c) the icon and its quality border are centred on the NAME line.
+        local labelMid = (label:GetTop() + label:GetBottom()) / 2
+        local iconMid = (icon:GetTop() + icon:GetBottom()) / 2
+        local borderMid = (border:GetTop() + border:GetBottom()) / 2
+        expect(math.abs(iconMid - labelMid) < 0.05).toBe(true)
+        expect(math.abs(borderMid - labelMid) < 0.05).toBe(true)
+        -- (d) the vendor row's value rides the NAME LINE, right-aligned --
+        -- not the hint line (that is the AH panel's "-> toon", not this one).
+        local valueMid = (value:GetTop() + value:GetBottom()) / 2
+        expect(math.abs(valueMid - labelMid) < 0.05).toBe(true)
+        -- (a) the row is at least its content: label + gap + hint of text.
+        expect(r:GetHeight() >= (label:GetTop() - label:GetBottom())
+            + (hint:GetTop() - hint:GetBottom()) + 1).toBe(true)
+        expect(i <= 2).toBe(true)   -- keeps the loop honest if a stray row appears
+    end
+    expect(#rows()).toBe(2)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("the rows are drawn right (golden)")
+local function golden()
+    expect(panel()).toMatchScreenshot("vendor two rows")
+    expect(#mock.errors()).toBe(0)
+end
