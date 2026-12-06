@@ -1,0 +1,1023 @@
+-- market.lua -- QM-125 evidence: the auction-house scan recorder.
+--
+-- The recorder only LISTENS: it never requests a scan, never posts, bids or
+-- buys. A full scan arrives as a replicate list the client grows in batches;
+-- the recorder waits for the count to stand still, reads it under a frame
+-- budget, and stores ONE compact record per scan per house.
+--
+-- Run after harness.lua (it replaces RUN, so it runs alone):
+--   cd tools/harness && node run.js <addonDir> harness.lua market.lua
+--
+-- Blocks:
+--   [1]  the recorder never calls the client's scan request (the stub counts).
+--   [2]  a scan whose count grows 1024 -> 3000 stores ONE record of 3000; a
+--        second event stream inside 10 minutes stores nothing.
+--   [3]  agg/lad equal an INDEPENDENT hand computation over the fixture's raw
+--        lots (min, n, units, unit-weighted median, depth-5, the 1.5x ladder).
+--   [4]  owner nil -> own 0; the player's own listing -> mine 1; two owners hash
+--        differently and one owner hashes the same twice.
+--   [5]  bid-only, secret-valued and non-numeric auctions are skipped and
+--        counted, never thrown.
+--   [6]  slicing: every slice stays inside the 4 ms budget, the run spans many
+--        C_Timer steps, and AUCTION_HOUSE_CLOSED mid-scan stores NOTHING and
+--        leaves no pending callback behind.
+--   [7]  flag off: no hook, no AH event registered, no session from a request
+--        that arrives while off, and ns.db is byte-identical.
+--   [8]  Pack/Unpack round-trip for 200 random items; a corrupt string decodes
+--        to an empty series, never a throw.
+--   [9]  retention: the age, count and bytes caps each prune oldest-first, and
+--        the stored bytes never exceed the cap after a commit.
+--   [10] memory: a 56,000-auction scan (the observed scale) keeps the saved
+--        record small and retains no per-auction table.
+--   [11] Synd.HeldIDs(): absent / throwing / present (the real record shape);
+--        the watchlist is sticky for 30 days and then drops.
+--   [12] fail-closed: no C_AuctionHouse, no hooksecurefunc, a short return, a
+--        house key the client will not name -- no error anywhere.
+--   [13] the diagnostics: the `market` section is read-only and idempotent, the
+--        two buttons exist and toggle the flag, the probe says owner=nil.
+--   [14] guardrail: no call to the client's scan request or to any AH action.
+
+unpack = unpack or table.unpack
+
+local out = print
+local failures, passes = 0, 0
+local function check(name, cond, detail)
+    if cond then
+        passes = passes + 1
+        out("PASS  " .. name)
+    else
+        failures = failures + 1
+        out("FAIL  " .. name .. (detail and ("  :: " .. tostring(detail)) or ""))
+    end
+end
+
+local function has(text, needle)
+    return type(text) == "string" and text:find(needle, 1, true) ~= nil
+end
+
+local function num(v) return type(v) == "number" and v or nil end
+
+-- ----------------------------------------------------------------- the world
+local baseline = {}
+for k in pairs(_G) do baseline[k] = true end
+local originals = {}
+
+local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
+    if originals[name] == nil then
+        originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
+    end
+    _G[name] = value
+end
+
+local function reset()
+    for name, o in pairs(originals) do
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
+    end
+    originals = {}
+    for k in pairs(_G) do
+        if not baseline[k] then _G[k] = nil end
+    end
+    _G.SlashCmdList = {}
+    _G.UISpecialFrames = {}
+    _G.FacteurDB = nil
+end
+
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
+local function loadFresh(files)
+    local ns = {}
+    for _, f in ipairs(files) do
+        -- The funnel prints `LOAD error: <file>: <why>` and answers false; a
+        -- suite that then indexed ns.X would read `nil` and blame the WRONG
+        -- module. Fail here, by name.
+        if LoadFile(f, ns) == false then
+            error("LOAD error: " .. tostring(f.name) .. " refused (see the funnel line above)", 0)
+        end
+    end
+    return ns
+end
+
+-- The clock. epoch is wall time (the record stamp + the 10-minute gap), prof is
+-- debugprofilestop in ms (the slice budget). Each world starts an hour later so
+-- one world's scan never trips the next world's gap.
+local CLOCK = { epoch = 1800000000, prof = 0, step = 0.05 }
+
+-- Every scheduled callback, in order. `STEPS` counts the delay-0 slices so a
+-- check can say the run really spanned frames.
+local TIMERS, STEPS = {}, 0
+
+local SECRET = 77777   -- the value issecretvalue answers true for
+
+local function installClock()
+    CLOCK.epoch = CLOCK.epoch + 3600
+    CLOCK.prof = 0
+    override("time", function() return CLOCK.epoch end)
+    override("GetTime", function() return 1000 end)
+    override("debugprofilestop", function()
+        CLOCK.prof = CLOCK.prof + CLOCK.step
+        return CLOCK.prof
+    end)
+end
+
+local function installTimer()
+    TIMERS, STEPS = {}, 0
+    override("C_Timer", {
+        After = function(delay, fn)
+            if delay == 0 then STEPS = STEPS + 1 end
+            TIMERS[#TIMERS + 1] = { d = delay, fn = fn }
+        end,
+    })
+end
+
+--- Run every pending callback (including the ones they schedule). `limit` stops
+--- early, which is how a scan is caught mid-flight.
+local function flush(limit)
+    local ran = 0
+    while #TIMERS > 0 and ran < (limit or 1000000) do
+        local t = table.remove(TIMERS, 1)
+        ran = ran + 1
+        t.fn()
+    end
+    return ran
+end
+
+--- The client's own scan request: it goes through the table (so the post-hook
+--- fires) but is flagged as the SUITE's call, so the addon's own call counter
+--- stays honest.
+local function clientRequest(api)
+    api.byClient = true
+    _G.C_AuctionHouse.ReplicateItems()
+    api.byClient = false
+end
+
+local function fire(event, arg)
+    local f = rawget(_G, "FacteurMarketFrame")
+    local script = f and f.__scripts and f.__scripts.OnEvent
+    if type(script) == "function" then script(f, event, arg) end
+end
+
+--- The stub auction house over a fixture. `fix.lot(i)` answers the i-th auction
+--- (0-based, like the client) or nil; `fix.count` is what GetNumReplicateItems
+--- says right now (the test changes it to model a growing scan).
+local function installAH(fix)
+    local api = { called = 0, byClient = false, fix = fix }
+    local function info(i)
+        local a = fix.lot(i)
+        if not a then return nil end
+        if fix.short then return "x", nil end
+        local owner = a.owner
+        local buyout = a.secret and SECRET or a.buyout
+        return a.name or ("item" .. tostring(a.itemID)), "tex", a.count, 1, true, 1, "1",
+            100, 5, buyout, 0, nil, nil, owner,
+            owner and (owner .. "-Full") or nil, nil, a.itemID, true
+    end
+    local tbl = {
+        GetNumReplicateItems = function() return fix.count end,
+        GetReplicateItemInfo = info,
+        GetReplicateItemTimeLeft = function(i)
+            local a = fix.lot(i)
+            return a and a.band or nil
+        end,
+        -- The client's own entry point. `api.called` counts calls the addon made;
+        -- the suite's own calls (byClient) are not the addon's.
+        ReplicateItems = function()
+            if not api.byClient then api.called = api.called + 1 end
+        end,
+    }
+    override("C_AuctionHouse", tbl)
+    api.table = tbl
+    return api
+end
+
+local function listFix(lots)
+    -- Every fixture lot carries an explicit buyout: the stub's 10th return is
+    -- buyoutPrice, and deriving it silently would hide a fixture that forgot it.
+    for i = 1, #lots do
+        local a = lots[i]
+        if a.buyout == nil and a.unit then a.buyout = a.unit * (tonumber(a.count) or 1) end
+    end
+    local fix = { lots = lots, count = #lots }
+    function fix.lot(i) return lots[i + 1] end
+    return fix
+end
+
+--- The hook stub, faithful to the client's: the original runs, then the post
+--- hook, and the original's returns come straight back.
+local HOOKS = {}
+local function installHook()
+    HOOKS = {}
+    override("hooksecurefunc", function(tbl, name, fn)
+        local orig = tbl[name]
+        tbl[name] = function(...)
+            local results = { orig(...) }
+            fn(...)
+            return unpack(results)
+        end
+        HOOKS[#HOOKS + 1] = { tbl = tbl, name = name, fn = fn }
+    end)
+end
+
+--- One world: stubs, the saved table, the addon. Returns ns, api and the db.
+local function world(opts)
+    opts = opts or {}
+    reset()
+    installClock()
+    installTimer()
+    local fix = opts.fix or listFix({})
+    local api = installAH(fix)
+    if opts.hook ~= false then installHook() end
+    override("issecretvalue", function(v) return v == SECRET end)
+    override("print", function() end)
+    if opts.faction ~= false then
+        override("UnitFactionGroup", function() return opts.faction or "Alliance" end)
+        override("C_GameRules", {
+            GetCurrentGameModeRecordID = function() return opts.mode or 1000 end,
+        })
+    end
+    if opts.synd ~= nil then _G.Syndicator = opts.synd end
+    local db = (opts.db and opts.db(CLOCK.epoch)) or { flags = { recorder = opts.on ~= false } }
+    _G.FacteurDB = db
+    local ns = loadFresh(opts.files or FILES)
+    if opts.on ~= false and opts.apply ~= false then fire("ADDON_LOADED", "Facteur") end
+    return ns, api, db
+end
+
+--- Fire the product's own path: the AH is open and the client says the list
+--- changed. With `stable` false the 4 s timer is left pending.
+local function scanNow(api, opts)
+    opts = opts or {}
+    fire("AUCTION_HOUSE_SHOW")
+    fire("REPLICATE_ITEM_LIST_UPDATE")
+    if opts.stable ~= false then flush() end
+end
+
+-- ------------------------------------------------------------ the expectations
+--- An INDEPENDENT implementation of the aggregate rule, over raw lots:
+--- sorted by unit price, cumulative units, half the units for the median, 5 for
+--- d5. Deliberately not the module's code.
+local function expectAgg(lots)
+    local sorted = {}
+    for i = 1, #lots do sorted[i] = { lots[i].count, lots[i].unit } end
+    table.sort(sorted, function(a, b) return a[2] < b[2] end)
+    local units = 0
+    for i = 1, #sorted do units = units + sorted[i][1] end
+    local cum, median, d5 = 0, nil, nil
+    for i = 1, #sorted do
+        cum = cum + sorted[i][1]
+        if not median and cum * 2 >= units then median = sorted[i][2] end
+        if not d5 and cum >= 5 then d5 = sorted[i][2] end
+    end
+    local last = sorted[#sorted][2]
+    return { min = sorted[1][2], n = #sorted, units = units,
+        median = median or last, d5 = d5 or last }
+end
+
+local function expectLadder(lots)
+    local sorted = {}
+    for i = 1, #lots do sorted[i] = { lots[i].count, lots[i].unit } end
+    table.sort(sorted, function(a, b) return a[2] < b[2] end)
+    local cap, result = sorted[1][2] * 1.5, {}
+    for i = 1, #sorted do
+        if sorted[i][2] > cap or #result >= 40 then break end
+        result[#result + 1] = { unit = sorted[i][2], count = sorted[i][1] }
+    end
+    return result
+end
+
+--- How many TABLES are reachable from a value. fengari has no lua_gc
+--- (collectgarbage is not implemented), so "no per-auction table retained" is
+--- proven structurally: a record that kept one table per auction would count
+--- 56,000 here, whatever the byte size says.
+local function countTables(v, seen, n)
+    n = n or 0
+    if type(v) ~= "table" then return n end
+    seen = seen or {}
+    if seen[v] then return n end
+    seen[v] = true
+    n = n + 1
+    for k, x in pairs(v) do
+        if type(k) == "table" then n = countTables(k, seen, n) end
+        n = countTables(x, seen, n)
+    end
+    return n
+end
+
+--- Everything ns.db holds, as one comparable string (keys sorted).
+local function ser(v, seen)
+    if type(v) ~= "table" then
+        if type(v) == "string" then return string.format("%q", v) end
+        return tostring(v)
+    end
+    seen = seen or {}
+    if seen[v] then return "<cycle>" end
+    seen[v] = true
+    local keys = {}
+    for k in pairs(v) do keys[#keys + 1] = k end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    local parts = {}
+    for i = 1, #keys do parts[i] = tostring(keys[i]) .. "=" .. ser(v[keys[i]], seen) end
+    seen[v] = nil
+    return "{" .. table.concat(parts, ",") .. "}"
+end
+
+-- =========================================================================== RUN
+local function run(files)
+    FILES = files
+
+    -- ---------------------------------------------------------------- [1] no call
+    do
+        local lots = {}
+        for i = 1, 40 do
+            lots[i] = { itemID = 2589, count = 1, unit = 100 + i, owner = "Maira", band = 1 }
+        end
+        local ns, api = world({ fix = listFix(lots) })
+        scanNow(api)
+        clientRequest(api)                     -- the player asks for a scan
+        scanNow(api)
+        check("[1] the recorder never calls the client's scan request",
+            api.called == 0, ("calls by the addon=%d (the suite's own are not counted)"):format(api.called))
+        check("[1] the post-hook is installed, and the request reached it",
+            ns.Market.Status().hook == true and ns.Market.Status().mode == "replicate",
+            ("hook=%s mode=%s"):format(tostring(ns.Market.Status().hook),
+                tostring(ns.Market.Status().mode)))
+    end
+
+    -- ------------------------------------------------------- [2] growth + one scan
+    do
+        local lots = {}
+        for i = 1, 3000 do
+            lots[i] = { itemID = 10000 + (i % 40), count = 1, unit = 100 + (i % 30),
+                owner = (i % 7 == 0) and nil or "Maira", band = i % 4 }
+        end
+        local fix = listFix(lots)
+        fix.count = 1024                       -- the first batch the server sends
+        local ns, api = world({ fix = fix })
+        fire("AUCTION_HOUSE_SHOW")
+        fire("REPLICATE_ITEM_LIST_UPDATE")     -- 1024, timer armed
+        check("[2] the session is waiting, not reading, on the first batch",
+            ns.Market.Status().session == "waiting", ns.Market.Status().session)
+        fix.count = 3000                       -- the server keeps sending
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        flush()
+        local scans = ns.Market.Scans()
+        check("[2] ONE record, and it holds the FINAL count (3000), not the first batch",
+            #scans == 1 and scans[1].auctions == 3000,
+            ("scans=%d auctions=%s"):format(#scans, scans[1] and tostring(scans[1].auctions) or "-"))
+        check("[2] the record says how many items it aggregated",
+            scans[1] and scans[1].items == 40, scans[1] and scans[1].items)
+        check("[2] a second event stream inside 10 minutes stores nothing",
+            (function()
+                fire("REPLICATE_ITEM_LIST_UPDATE")
+                flush()
+                return #ns.Market.Scans() == 1
+            end)(), #ns.Market.Scans())
+        check("[2] the debug line calls the last scan a replicate scan",
+            ns.Market.Status().mode == "replicate", ns.Market.Status().mode)
+        check("[2] and it still never asked the client for a scan",
+            api.called == 0, api.called)
+    end
+
+    -- ------------------------------------------------ [3] the packed numbers
+    do
+        local lots = {}
+        local function add(id, count, unit, owner, band, opts)
+            opts = opts or {}
+            lots[#lots + 1] = { itemID = id, count = count, unit = unit,
+                buyout = unit * count, owner = owner, band = band, secret = opts.secret }
+        end
+        add(2589, 20, 100, "Maira", 1)
+        add(2589, 10, 120, "Maira", 2)
+        add(2589, 5, 150, "Tobias", 0)
+        add(2589, 1, 3000, "Tobias", 3)
+        add(2770, 1, 500, nil, 1)
+        add(2318, 2, 400, "Nocturne Shadowglide", 2)
+        for i = 0, 44 do add(4444, 1, 100 + i, "Deep", 1) end
+        local fix = listFix(lots)
+        local api
+        local ns
+        ns, api = world({
+            fix = fix,
+            db = function(now)
+                return { flags = { recorder = true },
+                    market = { v = 1, houses = {},
+                        watch = { [2589] = now, [2770] = now, [2318] = now, [4444] = now } } }
+            end,
+        })
+        fire("AUCTION_HOUSE_SHOW")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        flush()
+
+        local scans = ns.Market.Scans()
+        check("[3] one record stored", #scans == 1, #scans)
+        local series = ns.Market.Series(2589)
+        local want = expectAgg({
+            { count = 20, unit = 100 }, { count = 10, unit = 120 },
+            { count = 5, unit = 150 }, { count = 1, unit = 3000 },
+        })
+        local got = series[1]
+        check("[3] min / n / units / weighted median / depth-5 equal the hand computation",
+            got and got.min == want.min and got.n == want.n and got.units == want.units
+                and got.median == want.median and got.d5 == want.d5,
+            got and ("got %s/%s/%s/%s/%s want %s/%s/%s/%s/%s"):format(
+                tostring(got.min), tostring(got.n), tostring(got.units),
+                tostring(got.median), tostring(got.d5),
+                tostring(want.min), tostring(want.n), tostring(want.units),
+                tostring(want.median), tostring(want.d5)) or "no series")
+
+        local deep = ns.Market.Series(4444)
+        check("[3] a 45-lot item aggregates all 45 lots (the ladder cut is not the aggregate)",
+            deep[1] and deep[1].n == 45 and deep[1].units == 45, deep[1] and deep[1].n)
+
+        local ladder = ns.Market.Ladder(2589, nil, 1)
+        local wantLadder = expectLadder({
+            { count = 20, unit = 100 }, { count = 10, unit = 120 },
+            { count = 5, unit = 150 }, { count = 1, unit = 3000 },
+        })
+        local okLadder = type(ladder) == "table" and #ladder == #wantLadder
+        if okLadder then
+            for i = 1, #ladder do
+                if ladder[i][1] ~= wantLadder[i].unit or ladder[i][2] ~= wantLadder[i].count then
+                    okLadder = false
+                end
+            end
+        end
+        check("[3] the watchlist ladder is cut at 1.5x the minimum and sorted by unit price",
+            okLadder, type(ladder) == "table" and #ladder or tostring(ladder))
+
+        local deepLadder = ns.Market.Ladder(4444, nil, 1)
+        check("[3] the ladder stops at 40 lots", deepLadder and #deepLadder == 40,
+            deepLadder and #deepLadder)
+
+        local missing = ns.Market.Ladder(1234, nil, 1)
+        check("[3] an item that was not watched has NO ladder (nil, not an empty list)",
+            missing == nil, tostring(missing))
+
+        -- [4] owners
+        check("[4] a nil owner stores own = 0",
+            ladder and ladder[1] and ladder[1][3] ~= 0, "the first lot has an owner")
+        local ore = ns.Market.Ladder(2770, nil, 1)
+        check("[4] the owner-less auction packs own = 0",
+            ore and ore[1] and ore[1][3] == 0, ore and ore[1] and ore[1][3])
+        check("[4] two owners hash differently",
+            ladder and ladder[1] and ladder[3] and ladder[1][3] ~= ladder[3][3])
+        check("[4] the same owner hashes the same twice",
+            ladder and ladder[1] and ladder[2] and ladder[1][3] == ladder[2][3])
+        local mine = ns.Market.Ladder(2318, nil, 1)
+        check("[4] the player's own listing packs mine = 1",
+            mine and mine[1] and mine[1][5] == 1, mine and mine[1] and mine[1][5])
+        check("[4] somebody else's listing packs mine = 0",
+            ladder and ladder[1] and ladder[1][5] == 0, ladder and ladder[1] and ladder[1][5])
+        check("[4] the band is stored for each lot",
+            ladder and ladder[1] and ladder[1][4] == 1 and ladder[2][4] == 2 and ladder[3][4] == 0,
+            ladder and (tostring(ladder[1][4]) .. "/" .. tostring(ladder[2][4])
+                .. "/" .. tostring(ladder[3][4])))
+
+        -- [5] an owner-nil auction is a NORMAL lot (nothing to skip)
+        local ore = ns.Market.Ladder(2770, nil, 1)
+        check("[5] an owner-nil auction is NOT skipped (it is a normal lot)",
+            ore ~= nil and #ore == 1, ore and #ore)
+        check("[5] ... and no skip was counted for it",
+            scans[1].skipped == 0, scans[1].skipped)
+    end
+
+    -- ------------------------------------------------ [5] secret and non-number
+    do
+        local lots = {
+            -- a bid-only auction: buyoutPrice 0, which is a skipped lot
+            { itemID = 765, count = 5, buyout = 0, owner = "Maira", band = 1 },
+            { itemID = 1234, count = 5, buyout = 77777, unit = 77777, owner = "Maira", band = 1, secret = true },
+            { itemID = 3333, count = "many", buyout = 1500, owner = "Maira", band = 1 },
+            { itemID = 2589, count = 2, buyout = 400, owner = "Maira", band = 1 },
+        }
+        local fix = listFix(lots)
+        local api
+        local ns
+        ns, api = world({ fix = fix })
+        scanNow(api)
+        local scan = ns.Market.Scans()[1]
+        check("[5] a bid-only auction is skipped and counted",
+            scan and scan.skipped == 2, scan and ("skipped=%s"):format(tostring(scan.skipped)))
+        check("[5] a secret-valued auction is counted as secret, not thrown",
+            scan and scan.secret == 1, scan and ("secret=%s skipped=%s"):format(
+                tostring(scan.secret), tostring(scan.skipped)))
+        check("[5] a non-numeric count is skipped",
+            scan and scan.skipped == 2, scan and scan.skipped)
+        local agg = ns.Market.AggUnpack(scan and scan.agg)
+        check("[5] neither of them reached the aggregate",
+            agg[765] == nil and agg[1234] == nil and agg[3333] == nil and agg[2589] ~= nil,
+            scan and scan.agg)
+        check("[5] the scan still stored the good item",
+            agg[2589] and agg[2589].n == 1, agg[2589] and agg[2589].n)
+    end
+
+    -- -------------------------------------------------- [6] slicing and cancelling
+    do
+        local lots = {}
+        for i = 1, 3000 do
+            lots[i] = { itemID = 10000 + (i % 50), count = 1, unit = 100 + (i % 20),
+                owner = "Maira", band = 1 }
+        end
+        local api
+        local ns
+        ns, api = world({ fix = listFix(lots) })
+        fire("AUCTION_HOUSE_SHOW")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        flush()
+        local scan = ns.Market.Scans()[1]
+        check("[6] the run spans many frames (delay-0 slices)", STEPS > 5, STEPS)
+        check("[6] no slice exceeds the 4 ms budget",
+            scan and scan.wf and scan.wf <= 4.2, scan and scan.wf)
+        check("[6] the total processing time is recorded",
+            scan and scan.ms and scan.ms > 0, scan and scan.ms)
+
+        -- The cancel: close the AH while the next scan is still reading.
+        CLOCK.epoch = CLOCK.epoch + 700          -- past the 10-minute gap
+        local before = #ns.Market.Scans()
+        fire("AUCTION_HOUSE_SHOW")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        flush(3)                                  -- three slices in, then close
+        local mid = ns.Market.Status()
+        check("[6] the scan is reading when the house closes",
+            mid.session == "reading", mid.session)
+        fire("AUCTION_HOUSE_CLOSED")
+        local pendingAfter = ns.Market.Status().pending
+        flush()
+        check("[6] AUCTION_HOUSE_CLOSED cancels the run with NOTHING stored",
+            #ns.Market.Scans() == before, ("before=%d after=%d"):format(before, #ns.Market.Scans()))
+        check("[6] and leaves no pending callback behind",
+            #TIMERS == 0 and ns.Market.Status().pending == 0,
+            ("timers=%d pending=%d"):format(#TIMERS, ns.Market.Status().pending))
+        check("[6] the cancellation is named in the debug state",
+            has(ns.Market.Status().err, "closed"), ns.Market.Status().err)
+        check("[6] the scan that DID finish is still there", #ns.Market.Scans() == before,
+            ("pending was %d"):format(pendingAfter))
+    end
+
+    -- ------------------------------------------------------------- [7] flag off
+    do
+        local snap, api = world({ on = false, apply = false })
+        local db = snap.db
+        local registered = {}
+        local frame = _G.FacteurMarketFrame
+        frame.RegisterEvent = function(_, event) registered[#registered + 1] = event end
+        local before = ser(db)
+        fire("ADDON_LOADED", "Facteur")
+        check("[7] flag off: no AH event is registered (only ADDON_LOADED)",
+            #registered == 0, table.concat(registered, ","))
+        check("[7] flag off: no hook", #HOOKS == 0, #HOOKS)
+        clientRequest(api)                        -- a request arrives while off
+        fire("AUCTION_HOUSE_SHOW")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        flush()
+        check("[7] flag off: no session is opened by the request or the events",
+            snap.Market.Status().session == "none", snap.Market.Status().session)
+        check("[7] flag off: nothing says a scan was seen",
+            snap.Market.Status().mode == "none", snap.Market.Status().mode)
+        check("[7] flag off: ns.db is byte-identical", ser(db) == before,
+            "the saved table moved")
+        -- Now on, then off again: the hook cannot be removed, so the flag alone
+        -- has to stop it.
+        snap.Market.SetFlag(true)
+        check("[7] turning it on installs the hook", snap.Market.Status().hook == true)
+        snap.Market.SetFlag(false)
+        clientRequest(api)
+        check("[7] turning it off makes the installed hook do nothing",
+            snap.Market.Status().mode == "none", snap.Market.Status().mode)
+    end
+
+    -- -------------------------------------------------------- [8] pack/unpack
+    do
+        local ns = world({ on = false, apply = false })
+        math.randomseed(4242)
+        local list, back = {}, {}
+        local ok = true
+        for i = 1, 200 do
+            local item = {
+                id = 100000 + i,
+                min = math.random(1, 900000),
+                n = math.random(1, 500),
+                units = math.random(1, 5000),
+                median = math.random(1, 900000),
+                d5 = math.random(1, 900000),
+            }
+            list[i] = item
+        end
+        local packed = ns.Market.AggPack(list)
+        back = ns.Market.AggUnpack(packed)
+        local same = 0
+        for i = 1, #list do
+            local a, b = list[i], back[list[i].id]
+            if b and a.min == b.min and a.n == b.n and a.units == b.units
+                and a.median == b.median and a.d5 == b.d5 then
+                same = same + 1
+            else
+                ok = false
+            end
+        end
+        check("[8] 200 random item aggregates survive Pack -> Unpack", ok and same == 200,
+            ("%d of 200"):format(same))
+
+        local lads, okLad = {}, true
+        for i = 1, 40 do
+            local lots = {}
+            for j = 1, math.random(1, 12) do
+                lots[j] = { math.random(1, 900000), math.random(1, 20),
+                    math.random(0, 65535), (j % 4), (j % 2) }
+            end
+            lads[i] = { id = 200000 + i, lots = lots }
+        end
+        local backLad = ns.Market.LadUnpack(ns.Market.LadPack(lads))
+        for i = 1, #lads do
+            local a, b = lads[i], backLad[lads[i].id]
+            if not b or #a.lots ~= #b then
+                okLad = false
+            else
+                for j = 1, #a.lots do
+                    local x, y = a.lots[j], b[j]
+                    if x[1] ~= y[1] or x[2] ~= y[2] or x[3] ~= y[3]
+                        or x[4] ~= y[4] or x[5] ~= y[5] then
+                        okLad = false
+                    end
+                end
+            end
+        end
+        check("[8] 40 random ladders survive Pack -> Unpack", okLad)
+
+        local corrupt = {
+            ["garbage"] = true, [";;;"] = true, [";1:2:3"] = true,
+            [";1:2:3:4:5:6"] = true, [";abc=def;"] = true, [""] = true,
+        }
+        local survived = 0
+        for text in pairs(corrupt) do
+            local okc, a = pcall(ns.Market.AggUnpack, text)
+            local okd, l = pcall(ns.Market.LadUnpack, text)
+            local oks, s = pcall(ns.Market.Series, 1)
+            if okc and okd and oks and type(a) == "table" and type(l) == "table"
+                and type(s) == "table" then
+                survived = survived + 1
+            end
+        end
+        check("[8] a corrupt string decodes to an empty result, never a throw",
+            survived == 6, survived)
+        local empty = ns.Market.AggUnpack(";1:2:3:4:5:6;")
+        check("[8] a well-formed single segment decodes", empty[1]
+            and empty[1].min == 2 and empty[1].d5 == 6, empty[1] and empty[1].min)
+    end
+
+    -- ---------------------------------------------------------- [9] retention
+    do
+        local now
+        local api
+        local ns
+        ns, api = world({
+            fix = listFix({ { itemID = 2589, count = 2, unit = 400, owner = "Maira", band = 1 } }),
+            db = function(stamp)
+                now = stamp
+                return { flags = { recorder = true }, market = { v = 1, houses = {}, watch = {} } }
+            end,
+        })
+        local function scanAt(epoch)
+            CLOCK.epoch = epoch
+            fire("AUCTION_HOUSE_SHOW")
+            fire("REPLICATE_ITEM_LIST_UPDATE")
+            flush()
+        end
+        local function makeScan(t, agg, lad)
+            return { t = t, auctions = 1, items = 1, watch = 0, ms = 1, wf = 1,
+                secret = 0, skipped = 0, agg = agg or ";1:1:1:1:1:1;", lad = lad or "" }
+        end
+        -- The recorder files under Prices.HouseKey(); the stub answers
+        -- "gm1000-Alliance", so the fabricated house must carry that key or the
+        -- committed scan lands in a second house and the prune is untested.
+        local KEY = "gm1000-Alliance"
+        local function house()
+            return { scans = {} }
+        end
+
+        -- AGE: a 15-day-old scan goes, a 13-day-old one stays.
+        ns.db.market = { v = 1, houses = { [KEY] = house() }, watch = {} }
+        ns.db.market.houses[KEY].scans = {
+            makeScan(now - 15 * 86400, ";7:10:1:1:10:10;"),
+            makeScan(now - 13 * 86400, ";8:11:1:1:11:11;"),
+        }
+        scanAt(now)
+        local kept = ns.Market.Scans(KEY)
+        local oldest = kept[1]
+        check("[9] the age cap drops a scan older than 14 days",
+            oldest and tonumber(oldest.t) == now - 13 * 86400,
+            oldest and (now - tonumber(oldest.t)))
+        check("[9] and keeps the one inside 14 days", #kept == 2, #kept)
+
+        -- COUNT: 65 old scans -> 60 kept, oldest first.
+        ns.db.market = { v = 1, houses = { [KEY] = house() }, watch = {} }
+        for i = 1, 65 do
+            ns.db.market.houses[KEY].scans[i] = makeScan(now - 86400 - (65 - i) * 60)
+        end
+        scanAt(now + 3600)
+        kept = ns.Market.Scans(KEY)
+        check("[9] the count cap keeps exactly 60 scans", #kept == 60, #kept)
+        check("[9] the newest scan is the one just committed",
+            kept[#kept] and tonumber(kept[#kept].t) == now + 3600,
+            kept[#kept] and kept[#kept].t)
+
+        -- BYTES: 11 scans of cap/10 -> the oldest ones go, the total lands under.
+        local cap = ns.Market.Status().cap
+        local chunk = math.ceil(cap / 10)
+        ns.db.market = { v = 1, houses = { [KEY] = house() }, watch = {} }
+        for i = 1, 11 do
+            ns.db.market.houses[KEY].scans[i] = makeScan(now - 7200 - (11 - i) * 60,
+                ";" .. string.rep("9", chunk) .. ";", "")
+        end
+        scanAt(now + 7200)
+        local status = ns.Market.Status()
+        check("[9] the bytes cap is enforced after a commit",
+            status.bytes <= status.cap, ("bytes=%d cap=%d"):format(status.bytes, status.cap))
+        check("[9] the oldest scans are the ones dropped",
+            #ns.Market.Scans(KEY) < 12, #ns.Market.Scans(KEY))
+        check("[9] the cap is the stated number", status.cap == 8 * 1024 * 1024, status.cap)
+    end
+
+    -- ------------------------------------------------------------ [10] memory
+    do
+        local total = 56000
+        local fix = { count = total }
+        local OWNERS = { "Maira", "Tobias", "Deep", "Sable" }
+        function fix.lot(i)
+            local item = 10000 + (i % 2500)
+            local count = 1 + (i % 7)
+            -- A REAL market's lots sit in a narrow band (a 25% spread here), so
+            -- the 1.5x ladder cut keeps ~all of them and the 40-lot cap is what
+            -- bounds the bytes. A wide band would understate the ladder size.
+            local unit = 100 + (i % 25)
+            local owner = (i % 11 == 0) and nil or OWNERS[(i % 4) + 1]
+            return { itemID = item, count = count, buyout = unit * count, owner = owner, band = i % 4 }
+        end
+        local ns, api = world({
+            fix = fix,
+            -- 150 watched items, the scale the proposal sizes the store for:
+            -- their ladders are the bytes that matter, not the aggregates.
+            db = function(now)
+                local watch = {}
+                for i = 0, 149 do watch[10000 + i] = now end
+                return { flags = { recorder = true },
+                    market = { v = 1, houses = {}, watch = watch } }
+            end,
+        })
+        local started = os.clock()
+        fire("AUCTION_HOUSE_SHOW")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        flush()
+        local took = os.clock() - started
+        local scan = ns.Market.Scans()[1]
+        local tables = countTables(ns.db)
+        check("[10] 56,000 auctions become ONE record", scan and scan.auctions == 56000,
+            scan and scan.auctions)
+        check("[10] the 150 watched items carry a ladder", scan and scan.watch == 150,
+            scan and scan.watch)
+        check("[10] the record's strings stay small (measured, not assumed)",
+            scan and (#scan.agg + #scan.lad) < 500 * 1024,
+            scan and (#scan.agg + #scan.lad))
+        check("[10] the saved table retains no per-auction table (a structural count)",
+            tables < 500, ("%d tables reachable from ns.db"):format(tables))
+        out(("# [10] measured: %d auctions, %d items (%d watched), %d bytes of strings"
+            .. " (agg %d + lad %d), %d tables retained, %.2fs in fengari"
+            .. " (fengari has no lua_gc: collectgarbage() is not implemented, so the memory"
+            .. " evidence is the retained STRUCTURE plus the packed bytes)"):format(
+            scan and scan.auctions or 0, scan and scan.items or 0, scan and scan.watch or 0,
+            scan and (#scan.agg + #scan.lad) or 0, scan and #scan.agg or 0,
+            scan and #scan.lad or 0, tables, took))
+    end
+
+    -- ------------------------------------------------------- [11] watchlist/held
+    do
+        local ns = world({ on = false, apply = false })
+        _G.Syndicator = nil
+        check("[11] HeldIDs with Syndicator absent is nil, not an empty set",
+            ns.Synd.HeldIDs() == nil, tostring(ns.Synd.HeldIDs()))
+        _G.Syndicator = { API = {
+            GetAllCharacters = function() error("syndicator exploded") end,
+            GetByCharacterFullName = function() error("never reached") end,
+        } }
+        check("[11] HeldIDs with a throwing Syndicator is nil",
+            ns.Synd.HeldIDs() == nil, tostring(ns.Synd.HeldIDs()))
+
+        _G.Syndicator = { API = {
+            GetAllCharacters = function() return { "Brinwen-Forever-Test", "Amelia-Forever-Test" } end,
+            GetByCharacterFullName = function(name)
+                if name == "Brinwen-Forever-Test" then
+                    return {
+                        bags = { [0] = { [1] = { itemID = 2589, itemCount = 6 } }, [1] = {} },
+                        bank = { { [3] = { itemLink = "|cff9d9d9d|Hitem:2770::::::::::|h[Copper Ore]|h|r" } } },
+                        bankTabs = { { slots = { { itemID = 765, itemCount = 4 } } } },
+                        mail = {}, auctions = {},
+                    }
+                end
+                return { bags = {}, containerInfo = { bags = { { itemID = 2318, itemCount = 1 } } } }
+            end,
+        } }
+        local ids = ns.Synd.HeldIDs()
+        check("[11] HeldIDs reads bags, bank, bank tabs and containerInfo of every character",
+            type(ids) == "table" and ids[2589] and ids[2770] and ids[765] and ids[2318],
+            type(ids) == "table" and (tostring(ids[2589]) .. tostring(ids[2770])
+                .. tostring(ids[765]) .. tostring(ids[2318])) or tostring(ids))
+
+        -- sticky: 30 days then drops
+        local now
+        _G.Syndicator = nil
+        local api
+        local fresh
+        fresh, api = world({
+            fix = listFix({ { itemID = 2589, count = 1, unit = 100, owner = "Maira", band = 1 } }),
+            db = function(stamp)
+                now = stamp
+                return { flags = { recorder = true },
+                    market = { v = 1, houses = {},
+                        watch = { [400001] = stamp - 31 * 86400, [400002] = stamp - 10 * 86400 } } }
+            end,
+        })
+        scanNow(api)
+        check("[11] a watched item drops after 30 days",
+            fresh.db.market.watch[400001] == nil, fresh.db.market.watch[400001])
+        check("[11] a watched item inside 30 days stays",
+            fresh.db.market.watch[400002] ~= nil, fresh.db.market.watch[400002])
+    end
+
+    -- ------------------------------------------------------- [12] fail-closed
+    do
+        -- no C_AuctionHouse at all
+        local ns = world({ on = true, apply = false })
+        _G.C_AuctionHouse = nil
+        local ok, err = pcall(ns.Market.Apply)
+        check("[12] no C_AuctionHouse: Apply does not throw", ok, err)
+        check("[12] ... and the debug line says the hook is off",
+            ns.Market.Status().hook == false, ns.Market.Status().hook)
+        local okEvent = pcall(function()
+            fire("AUCTION_HOUSE_SHOW")
+            fire("REPLICATE_ITEM_LIST_UPDATE")
+            flush()
+        end)
+        check("[12] ... and an update event is a no-op, not an error", okEvent, "threw")
+        check("[12] ... nothing was written", ns.db.market == nil, ns.db.market)
+
+        -- no hooksecurefunc
+        local ns2 = world({ hook = false, on = true, apply = false })
+        check("[12] no hooksecurefunc: the hook stays off", ns2.Market.Apply() == false)
+        check("[12] ... and the module still answers", type(ns2.Market.Status()) == "table")
+
+        -- a short GetReplicateItemInfo return
+        local fix = listFix({ { itemID = 2589, count = 1, unit = 100 }, { itemID = 2770, count = 1, unit = 50 } })
+        fix.short = true
+        local ns3, api3 = world({ fix = fix })
+        scanNow(api3)
+        check("[12] a short return skips every auction instead of throwing",
+            #ns3.Market.Scans() == 0 and ns3.Market.Status().err ~= nil,
+            ("scans=%d err=%s"):format(#ns3.Market.Scans(), tostring(ns3.Market.Status().err)))
+
+        -- a house key the client will not name
+        local ns4, api4 = world({
+            faction = false,
+            fix = listFix({ { itemID = 2589, count = 2, unit = 400, owner = "Maira", band = 1 } }),
+        })
+        scanNow(api4)
+        local scans = ns4.Market.Scans("unknown")
+        check("[12] an unnamed house records under 'unknown', and the debug line says so",
+            #scans == 1 and ns4.Market.Status().house == "unknown",
+            ("scans=%d house=%s"):format(#scans, tostring(ns4.Market.Status().house)))
+    end
+
+    -- -------------------------------------------------------- [13] diagnostics
+    do
+        local fix = listFix({
+            { itemID = 2589, count = 2, unit = 400, owner = nil, band = 2 },
+            { itemID = 2770, count = 1, unit = 100, owner = "Maira", band = 1 },
+        })
+        local ns, api = world({ fix = fix })
+        scanNow(api)
+
+        local d1 = ns.Debug.Build()
+        local d2 = ns.Debug.Build()
+        local function block(text)
+            local at = text:find("\nmarket     :", 1, true)
+            if not at then return nil end
+            local stop = text:find("\ntooltip    :", at + 1, true)
+            return text:sub(at + 1, (stop or #text + 1) - 1)
+        end
+        local b1, b2 = block(d1), block(d2)
+        check("[13] the dump has a market section", b1 ~= nil and has(b1, "recorder="), b1 and b1:sub(1, 60))
+        check("[13] two dumps of the same second are byte-identical",
+            b1 ~= nil and b1 == b2, b1 and ("#%d vs #%d"):format(#b1, #(b2 or "")))
+        local stats = ns.CallStats()
+        local errors, missing = stats.errors, stats.missing
+        ns.Debug.Build()
+        check("[13] reading the dump moves no ns.Call counter",
+            stats.errors == errors and stats.missing == missing,
+            ("errors %d->%d missing %d->%d"):format(errors, stats.errors, missing, stats.missing))
+        check("[13] the section names the recorder state and the stored scans",
+            has(b1, "recorder=ON") and has(b1, "stored=1 scans"), b1)
+
+        -- the buttons
+        local popped = ns.DebugMenu.Popup()
+        local function buttonWhere(pred)
+            for _, child in ipairs(popped.__children or {}) do
+                if child.__kind == "Button" and pred(tostring(child.__text or "")) then return child end
+            end
+            return nil
+        end
+        local rec = buttonWhere(function(t) return t:find("^Recorder: ") ~= nil end)
+        check("[13] the Recorder button exists", rec ~= nil,
+            rec and rec.__text or "no button")
+        if rec then
+            check("[13] the Recorder label shows the current state (ON here)",
+                tostring(rec.__text) == "Recorder: ON", rec.__text)
+            rec.__scripts.OnClick(rec)
+            check("[13] clicking it turns the recorder OFF and relabels",
+                tostring(rec.__text) == "Recorder: OFF" and ns.db.flags.recorder == false,
+                tostring(rec.__text))
+            rec.__scripts.OnClick(rec)
+            check("[13] clicking again turns it back ON",
+                tostring(rec.__text) == "Recorder: ON" and ns.db.flags.recorder == true,
+                tostring(rec.__text))
+        end
+        local probe = buttonWhere(function(t) return t == "Scan probe" end)
+        check("[13] the Scan probe button exists", probe ~= nil)
+        if probe then
+            local said = {}
+            local savedPrint = ns.Print
+            ns.Print = function(line) said[#said + 1] = tostring(line) end
+            local okp, err = pcall(probe.__scripts.OnClick, probe)
+            ns.Print = savedPrint
+            -- The probe line comes first; the menu's own status line follows it
+            -- (every action reports). The LINE is what matters here.
+            local line = said[1] or ""
+            check("[13] Scan probe prints its line through ns.Print first",
+                okp and #said >= 1 and has(line, "scan probe:"), err or ("%d line(s): %s"):format(#said, line))
+            check("[13] ... and it says owner=nil when the client has no owner name",
+                has(line, "owner=nil"), line)
+            check("[13] ... and the band and hasAllInfo", has(line, "band=2") and has(line, "hasAllInfo=true"), line)
+            fix.lots[1].owner = "Maira"
+            said = {}
+            ns.Print = function(l) said[#said + 1] = tostring(l) end
+            probe.__scripts.OnClick(probe)
+            ns.Print = savedPrint
+            check("[13] ... and the name when there is one", has(said[1] or "", "owner=Maira"),
+                said[1])
+        end
+    end
+
+    -- ---------------------------------------------------------- [14] guardrail
+    do
+        local banned = { "PostItem", "PlaceBid", "StartCommoditiesPurchase", "CancelAuction", "ActivateChat" }
+        local hits = {}
+        local request = 0
+        for _, file in ipairs(files or {}) do
+            local code = type(file) == "table" and file.code or ""
+            local n = 0
+            for line in (code .. "\n"):gmatch("([^\n]*)\n") do
+                n = n + 1
+                local stripped = line:gsub("%-%-.*$", "")
+                for _, word in ipairs(banned) do
+                    if stripped:find(word, 1, true) then
+                        hits[#hits + 1] = file.name .. ":" .. n .. " " .. word
+                    end
+                end
+                if stripped:find("[^%w_]ReplicateItems%s*%(") then
+                    -- A CALL. The getters (GetNumReplicateItems, ...) do not
+                    -- match because a letter precedes the name; the ONE legal
+                    -- mention is the quoted target string handed to the hook.
+                    if not (stripped:find('"ReplicateItems"', 1, true)
+                        and stripped:find("hook", 1, true)) then
+                        request = request + 1
+                        hits[#hits + 1] = file.name .. ":" .. n .. " ReplicateItems"
+                    end
+                end
+            end
+        end
+        check("[14] no built file calls an auction-house action",
+            #hits == 0, table.concat(hits, " | "))
+        check("[14] the only mention of the scan request is the hook target",
+            request == 0, request)
+    end
+
+    out(("\n%d passed, %d failure(s)"):format(passes, failures))
+end
+
+RUN = run

@@ -33,7 +33,7 @@ local DebugMenu = {}
 -- for every function in this file and the Lua 5.1 budget is 60 per function.
 local state = {
     frame = nil, edit = nil, scroll = nil, status = nil,
-    buttons = {}, text = "", arg = nil, page = nil,
+    buttons = {}, text = "", arg = nil, page = nil, recorder = nil,
 }
 
 local W, H = 260, 340        -- the popup: ~260px wide per the card
@@ -41,7 +41,13 @@ local PAD = 10
 local HEAD_H = 26
 local FOOT_H = 26
 local ROW_H = 20
+local ROW_GAP = 4
 local LINE_H = 13
+-- QM-125: the actions are two rows now. Both rows are LAYOUT, not literals in
+-- the draw calls: the list starts under the last row, so a third button row
+-- cannot land on top of the text.
+local ROW_STEP = ROW_H + ROW_GAP
+local LIST_TOP = HEAD_H + 6 + 2 * ROW_STEP + 6
 
 -- ------------------------------------------------------------------ helpers
 
@@ -207,12 +213,49 @@ local function ActCopy()
     Report(msg)
 end
 
+--- QM-125: the market recorder's switch, as a BUTTON (the standing rule: no
+--- slash line to type). The label always says what the flag currently is, so
+-- the state is readable without pressing it.
+local function RecorderLabel()
+    local db = ns.db
+    local on = type(db) == "table" and type(db.flags) == "table" and db.flags.recorder == true
+    return on and "Recorder: ON" or "Recorder: OFF", on
+end
+
+local function ActRecorder()
+    local market = ns.Market
+    if type(market) ~= "table" or type(market.SetFlag) ~= "function" then
+        return Report("the market module is not loaded (Logic/Market.lua)")
+    end
+    local _, on = RecorderLabel()
+    local ok, now = Quiet(market.SetFlag, not on)
+    if not ok then return Report("the recorder refused the flag: " .. tostring(now)) end
+    local label, isOn = RecorderLabel()
+    if state.recorder then state.recorder:SetText(label) end
+    Report(isOn
+        and "market recorder ON - it will record the next full Auctionator scan"
+        or "market recorder OFF - nothing is read or stored")
+end
+
+--- QM-125: one line about auction 0 of the current replicate list. This is how
+--- the player answers "is owner filled in on this client" without typing.
+local function ActProbe()
+    local market = ns.Market
+    if type(market) ~= "table" or type(market.Probe) ~= "function" then
+        return Report("the market module is not loaded (Logic/Market.lua)")
+    end
+    local ok, line = Quiet(market.Probe)
+    if not ok then return Report("the scan probe failed: " .. tostring(line)) end
+    Render({ tostring(line or "scan probe: nothing to read") }, "probe")
+    Report("scan probe - the line is in the box")
+end
+
 -- -------------------------------------------------------------------- frame
 
-local function MakeButton(parent, label, width, x, onClick)
+local function MakeButton(parent, label, width, x, onClick, y)
     local btn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     btn:SetSize(width, ROW_H)
-    btn:SetPoint("TOPLEFT", x, -(HEAD_H + 6))
+    btn:SetPoint("TOPLEFT", x, y or -(HEAD_H + 6))
     btn:SetText(label)
     btn:SetScript("OnClick", onClick)
     if ns.Eui and ns.Eui.Button then ns.Eui.Button(btn) end
@@ -271,12 +314,16 @@ local function Build()
     MakeButton(f, "Dump", 74, PAD, ActDump)
     MakeButton(f, "Mail", 74, PAD + 80, ActMail)
     MakeButton(f, "Self-test", 88, PAD + 160, ActTest)
+    -- QM-125: the market recorder, on its own row under the three actions.
+    local label = RecorderLabel()
+    state.recorder = MakeButton(f, label, 118, PAD, ActRecorder, -(HEAD_H + 6) - ROW_STEP)
+    MakeButton(f, "Scan probe", 96, PAD + 124, ActProbe, -(HEAD_H + 6) - ROW_STEP)
 
     -- The list: a multi-line, read-only EditBox inside a scroll frame -- the
     -- same pair Logic/Debug.lua's copy window uses, proven on this client.
     local scroll = CreateFrame("ScrollFrame", "FacteurDebugMenuScroll", f,
         "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", PAD, -(HEAD_H + 32))
+    scroll:SetPoint("TOPLEFT", PAD, -LIST_TOP)
     scroll:SetPoint("BOTTOMRIGHT", -PAD - 12, FOOT_H + 6)
 
     local edit = CreateFrame("EditBox", "FacteurDebugMenuEdit", scroll)

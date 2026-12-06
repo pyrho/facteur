@@ -276,6 +276,105 @@ function Synd:Annotate(rows)
     return hinted
 end
 
+-- ------------------------------------------------------------- QM-125: held ids
+-- The market recorder needs the WATCHLIST: every item id any character holds.
+-- There is no "list my items" API, so this walks the character records
+-- Syndicator publishes, through its own API door (never SYNDICATOR_DATA
+-- directly -- the file's rule):
+--   Syndicator.API.GetAllCharacters()            -> { "Name-NormalizedRealm", ... }
+--   Syndicator.API.GetByCharacterFullName(name)  -> the character record
+-- The record's shape, read out of the installed addon (v293):
+--   Tracking/BagCache.lua:36-46   bags[b][slot] / bank[b][slot] =
+--                                 { itemID, itemCount, itemLink, quality, ... }
+--   Tracking/BagCache.lua:256-276 bankTabs[t].slots = the same shape
+--   Tracking/AuctionCacheModern.lua:146-154  mail / auctions = arrays of the same
+--   Core: containerInfo.{bags,bank,characterBank} = arrays of the same
+-- (The ACCOUNT bank is deliberately not walked: its items belong to no
+-- character, and QM-125's watchlist is "what a character holds".)
+-- One walk per call; callers do it once at session start, never per auction.
+
+--- Add one held item's id to the set. `itemID` first, the link as the fallback
+--- (a very old record may carry only the link).
+local function AddHeld(ids, item)
+    if type(item) ~= "table" then return end
+    local id = tonumber(item.itemID)
+    if not id and type(item.itemLink) == "string" then
+        id = tonumber(item.itemLink:match("item:(%d+)"))
+    end
+    if id and id > 0 then ids[id] = true end
+end
+
+--- Walk one flat list of item records (mail, auctions, containerInfo's bags).
+local function AddHeldList(ids, list)
+    if type(list) ~= "table" then return end
+    if list.itemID then AddHeld(ids, list) end
+    for _, item in pairs(list) do
+        if type(item) == "table" then AddHeld(ids, item) end
+    end
+end
+
+--- Walk a BAG BOOK: bag index -> slot -> item record (the shape both `bags` and
+--- `bank` carry). One extra level down from AddHeldList.
+local function AddHeldBags(ids, book)
+    if type(book) ~= "table" then return end
+    if book.itemID then AddHeld(ids, book) end
+    for _, bag in pairs(book) do
+        if type(bag) == "table" then
+            if bag.itemID then AddHeld(ids, bag) end
+            for _, item in pairs(bag) do
+                if type(item) == "table" then AddHeld(ids, item) end
+            end
+        end
+    end
+end
+
+local function AddHeldCharacter(ids, details)
+    AddHeldBags(ids, details.bags)
+    AddHeldBags(ids, details.bank)
+    local tabs = details.bankTabs
+    if type(tabs) == "table" then
+        for _, tab in pairs(tabs) do
+            if type(tab) == "table" then AddHeldList(ids, tab.slots) end
+        end
+    end
+    AddHeldList(ids, details.mail)
+    AddHeldList(ids, details.auctions)
+    local info = details.containerInfo
+    if type(info) == "table" then
+        AddHeldList(ids, info.bags)
+        AddHeldList(ids, info.bank)
+        AddHeldList(ids, info.characterBank)
+    end
+end
+
+--- QM-125: every item id any character holds, as a set `{ [itemID] = true }`.
+--- bags + bank + bank tabs + mail + auctions + equipped, over every character
+--- Syndicator knows. nil when Syndicator cannot answer (absent, its API threw,
+--- or it has no such functions) -- "no watchlist" must be tellable from "an empty
+--- one". Read-only: one silent pcall per character, no write into SYNDICATOR_*.
+function Synd.HeldIDs()
+    local all = Resolve("Syndicator.API.GetAllCharacters")
+    local one = Resolve("Syndicator.API.GetByCharacterFullName")
+        or Resolve("Syndicator.API.GetCharacter")
+    if not all or not one then return nil end
+    local ok, ids = pcall(function()
+        local got = {}
+        local okAll, names = ns.Silent(all)
+        if not okAll or type(names) ~= "table" then return nil end
+        for i = 1, #names do
+            if type(names[i]) == "string" and names[i] ~= "" then
+                local okOne, details = ns.Silent(one, names[i])
+                if okOne and type(details) == "table" then
+                    AddHeldCharacter(got, details)
+                end
+            end
+        end
+        return got
+    end)
+    if not ok or type(ids) ~= "table" then return nil end
+    return ids
+end
+
 ns.Synd = Synd
 
 -- Facteur loads before Syndicator, so the answer given at load time is

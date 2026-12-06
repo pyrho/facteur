@@ -508,10 +508,19 @@ local function run(files)
         check("[9] ...and keeps the ledger in the save (db.purses)",
             has(gold, "db.purses") and has(gold, "PurseRead"))
         local byName = false
+        local whereName = {}
         for _, f in ipairs(type(SRC_TEXT) == "table" and SRC_TEXT or {}) do
-            if f.code:find("GetByCharacterFullName", 1, true) then byName = true end
+            if f.code:find("GetByCharacterFullName", 1, true) then
+                byName = true
+                whereName[#whereName + 1] = f.name
+            end
         end
-        check("[9] no shipped file calls GetByCharacterFullName any more", not byName)
+        -- QM-125 re-pin: the item-hint module reads a character record to
+        -- enumerate the items it HOLDS (the market recorder's watchlist). The
+        -- gold read is still gone: no other file may do it.
+        check("[9] only the item-hint module reads a character record (items, never a purse)",
+            byName and #whereName == 1 and whereName[1] == "Logic/Syndicator.lua",
+            table.concat(whereName, ","))
         local toc = srcText("Facteur.toc") or ""
         local _, once = toc:gsub("Logic\\Credits%.lua", "")
         check("[9] the toc still ships Gold before Credits, once each",

@@ -1091,6 +1091,44 @@ local function OrdersLine()
     return lines, line
 end
 
+-- ------------------------------------------------------------------ QM-125: market
+--- The scan recorder: is it on, is the post-hook in, what the last session saw,
+--- and what is stored. READ-ONLY and idempotent: Market.Status() reads module
+--- state and ns.db.market only -- it asks the client nothing, so two dumps of
+--- the same second are byte-identical and no counter moves.
+local function MarketLine()
+    local market = ns.Market
+    if type(market) ~= "table" or type(market.Status) ~= "function" then
+        return { "recorder module not loaded (Logic/Market.lua)" }
+    end
+    local ok, st = pcall(market.Status)
+    if not ok or type(st) ~= "table" then
+        return { "unreadable (" .. T(st, 80) .. ")" }
+    end
+    local lines = {}
+    lines[1] = ("recorder=%s  house=%s  hook=%s"):format(
+        st.on and "ON" or "OFF",
+        st.house and T(st.house) or "unknown (the client did not name a house)",
+        st.hook and "installed" or "off")
+    lines[2] = ("session=%s  seen=%s  pending=%s%s"):format(
+        T(st.session), T(st.seen), T(st.pending),
+        st.err and ("  last: " .. T(st.err)) or "")
+    local last = st.last
+    if type(last) == "table" then
+        lines[3] = ("last scan=%s ago  auctions=%s  items=%s  watchlist=%s  ms=%s  worst=%sms  secret=%s  skipped=%s"):format(
+            st.age and Age(st.age) or "?", T(last.auctions), T(last.items), T(last.watch),
+            T(last.ms), T(last.wf), T(last.secret), T(last.skipped))
+    else
+        lines[3] = "last scan=none recorded"
+    end
+    lines[4] = ("stored=%s scans  %s/%s bytes  watch=%s"):format(
+        T(st.scans), T(st.bytes), T(st.cap), T(st.watch))
+    lines[5] = "last scan mode=" .. (st.mode == "replicate" and "replicate"
+        or "none seen (Auctionator summary mode?)")
+    return lines, ("recorder=%s house=%s scans=%s bytes=%s/%s session=%s"):format(
+        st.on and "ON" or "OFF", T(st.house), T(st.scans), T(st.bytes), T(st.cap), T(st.session))
+end
+
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
     { "keep", Keep }, { "minimums", Minimums }, { "stock", Stock }, { "scan", Scan }, { "verdicts", Verdicts }, { "de", DisenchantNumbers }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
@@ -1098,6 +1136,7 @@ local SECTIONS = {
     { "orders", OrdersLine },
     { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "ahpanel", AuctionPanel }, { "money", Money },
     { "gold", GoldSource }, { "goldgraph", GoldGraphLine },
+    { "market", MarketLine },
     { "tooltip", TooltipState }, { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },
 }
 

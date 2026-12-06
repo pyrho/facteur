@@ -2174,8 +2174,17 @@ local function run(files)
             and hintSet["Credits.lua"] == nil and hintSet["GoldGraph.lua"] == nil
             and hintSet["Main.lua"] == nil and hintSet["Debug.lua"] == nil, hintWhere)
         local byName, whereByName = count("GetByCharacterFullName")
-        check("[18] ...and no shipped file calls GetByCharacterFullName (the gold read is gone)",
-            byName == 0, whereByName)
+        -- QM-125 re-pin: Logic/Syndicator.lua now reads each character's record
+        -- to enumerate the items they HOLD (the market recorder's watchlist).
+        -- The rule this check exists for is unchanged -- the GOLD path reads no
+        -- other character's record -- so every file BUT the hint module must
+        -- still be clean.
+        local onlyHintModule = byName > 0
+        for name in whereByName:gmatch("[^,]+") do
+            if not name:match("^Syndicator%.lua:") then onlyHintModule = false end
+        end
+        check("[18] ...and only the item-hint module reads a character record (items, never a purse)",
+            onlyHintModule, whereByName)
         -- the old write keys are still gone
         local goldKey, whereKey = count("db%.gold[^%w_]")
         check("[18] no file reads or writes ns.db.gold any more", goldKey == 0, whereKey)
