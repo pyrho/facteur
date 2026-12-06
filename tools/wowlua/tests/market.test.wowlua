@@ -130,10 +130,16 @@ local function menu()
     -- QM-126's third row: the own-auction log's probe.
     local posts = buttonWhere(_G["FacteurDebugMenu"], function(t) return t == "Posts probe" end)
     expect(posts).toBeVisible()
+    -- QM-128: the tooltip block's switch, on that same third row.
+    local mtip = buttonWhere(_G["FacteurDebugMenu"], function(t)
+        return t:find("^Market tip: ") ~= nil
+    end)
+    expect(mtip).toBeVisible()
+    expect(mtip:GetText()).toBe("Market tip: OFF")     -- the profile does not set it
     -- The label must FIT the button, and the button must sit inside the popup:
     -- the player's complaint this menu has to survive is a clipped control.
     local menu = _G["FacteurDebugMenu"]
-    for _, btn in ipairs({ rec, probe, posts }) do
+    for _, btn in ipairs({ rec, probe, posts, mtip }) do
         local fs = btn:GetFontString()
         expect(fs:GetStringWidth()).toBeLessThan(btn:GetWidth() - 4)
         expect(btn:GetLeft()).toBeGreaterThan(menu:GetLeft())
@@ -159,7 +165,7 @@ local function menu()
             expect(overlap).toBe(false)
         end
     end
-    expect(#action).toBe(7)          -- 3 actions + 3 probe/recorder buttons + Copy
+    expect(#action).toBe(8)          -- 3 actions + 4 switch/probe buttons + Copy
     expect(#mock.errors()).toBe(0)
 end
 
@@ -238,3 +244,11 @@ local function posts()
     expect(#Facteur.Market.Posts()).toBe(1)
     expect(#mock.errors()).toBe(0)
 end
+
+-- QM-128: NO emulator test for the market tooltip block, and here is why.
+-- `GameTooltip:SetItemByID(2589)` draws the name and the emulator's own F6 line,
+-- but the addon's item post-call NEVER fires there even though the hook is
+-- installed (TooltipDataProcessor is a table, Enum.TooltipDataType.Item is 0):
+-- `Facteur.Tooltip.State()` still reads `fires=0`. The layer has no hover that
+-- reaches TooltipDataProcessor, so the block's client half stays the player's
+-- screenshot; the stub suite owns the arithmetic.

@@ -31,9 +31,21 @@ local Tooltip = {}
 local MAX_SHORT = 3      -- names the floor line carries before "+N"
 local MAX_LINES = 4      -- header + decision + destination + floor
 
+-- QM-128: the market debug block. It is NOT advice -- no verdict word, no
+-- recommendation -- it just says what the recorder (Logic/Market.lua) holds for
+-- the hovered item, in numbers, so the data can be judged against the AH.
+local MARKET_MAX_LINES = 4
+local MARKET_HEADER = "market (debug)"
+local MARKET_NO_SCAN = "market: recorder ON, no scan recorded yet (open the AH and scan)"
+local MARKET_NO_ITEM = "market: recorder ON, no scan has seen this item"
+local MARKET_UNREADABLE = "market: recorder ON, the scan data is unreadable"
+local STALE_SECS = 24 * 3600
+
 local fires = 0          -- item tooltips the hook saw while enabled
 local drawn = 0          -- blocks that were actually added
 local hookState = "unhooked"
+local marketLines = 0    -- content lines the last market block drew (QM-128)
+local marketItem = nil   -- the item id it drew them for
 
 -- ---------------------------------------------------------------- the setting
 
@@ -54,10 +66,31 @@ function Tooltip.Set(on)
     return true
 end
 
+--- QM-128: the market block's own switch (absent = OFF, so a fresh save never
+--- changes a tooltip by itself). It is a SECOND flag on purpose: the recorder
+--- can be filling the saved table without every hover paying for the read.
+function Tooltip.MarketEnabled()
+    local db = ns.db
+    local flags = type(db) == "table" and db.flags
+    return type(flags) == "table" and flags.markettip == true
+end
+
+--- Write ns.db.flags.markettip. Returns the new state (false when there is no
+--- saved table to write).
+function Tooltip.SetMarket(on)
+    local db = ns.db
+    if type(db) ~= "table" then return false end
+    if type(db.flags) ~= "table" then db.flags = {} end
+    db.flags.markettip = on and true or false
+    return db.flags.markettip
+end
+
 --- /fac debug: the state, the hook and its counters. READ-ONLY.
 function Tooltip.State()
-    return ("%s hook=%s fires=%d blocks=%d"):format(
-        Tooltip.Enabled() and "on" or "off", hookState, fires, drawn)
+    return ("%s hook=%s fires=%d blocks=%d markettip=%s lines=%d lastItem=%s"):format(
+        Tooltip.Enabled() and "on" or "off", hookState, fires, drawn,
+        Tooltip.MarketEnabled() and "on" or "off", marketLines,
+        marketItem and tostring(marketItem) or "-")
 end
 
 -- ------------------------------------------------------------------- helpers
@@ -267,6 +300,181 @@ local function Place(tooltip, lines)
     return true
 end
 
+-- ------------------------------------------------------------ market (QM-128)
+
+--- Wall clock at HOVER time: the scan age is read when the tooltip is built, so
+--- hovering twice in the same second prints the same text.
+local function Now()
+    local fn = rawget(_G, "time")
+    if type(fn) == "function" then
+        local ok, t = pcall(fn)
+        if ok and tonumber(t) then return math.floor(tonumber(t)) end
+    end
+    return 0
+end
+
+--- Copper through the addon's ONE money formatter ("1g 47s"). A missing Prices
+--- module answers raw copper, which is still true -- never invented.
+local function Money(copper)
+    local n = tonumber(copper) or 0
+    local prices = ns.Prices
+    if type(prices) == "table" and type(prices.Money) == "function" then
+        local ok, text = pcall(prices.Money, n)
+        if ok and type(text) == "string" and text ~= "" then return text end
+    end
+    return ("%dc"):format(math.floor(n))
+end
+
+--- At most ONE decimal, and no ".0" tail: 12, 12.4, -8.3. The trend's sign and
+--- the median's hours both come through here, so neither can print two places.
+local function OneDecimal(v, signed)
+    local fmt = signed and "%+.1f" or "%.1f"
+    local s = fmt:format(tonumber(v) or 0)
+    if s:sub(-2) == ".0" then s = s:sub(1, -3) end
+    return s
+end
+
+--- Seconds as a count and its unit: (2, "h"). One rule for ages and spans.
+local function SplitTime(secs)
+    secs = math.floor(tonumber(secs) or 0)
+    if secs < 0 then secs = 0 end
+    if secs < 60 then return secs, "s" end
+    if secs < 3600 then return math.floor(secs / 60), "m" end
+    if secs < 86400 then return math.floor(secs / 3600), "h" end
+    return math.floor(secs / 86400), "d"
+end
+
+--- "2h ago" (no space: it rides inside a long line), "26 h" (a span).
+local function AgeText(secs)
+    local n, unit = SplitTime(secs)
+    return ("%d%s ago"):format(n, unit)
+end
+
+local function SpanText(secs)
+    local n, unit = SplitTime(secs)
+    return ("%d %s"):format(n, unit)
+end
+
+--- Does the block run at all? Both flags are read from the saved table, never
+--- from the market module, so "off" costs zero reader calls (and a hover pays
+--- nothing for a feature the player did not ask for).
+local function MarketGate()
+    local db = ns.db
+    local flags = type(db) == "table" and db.flags
+    if type(flags) ~= "table" then return false end
+    return flags.markettip == true and flags.recorder == true
+end
+
+--- The market content lines (no header), through the readers ONLY: Logic/
+--- Market.lua owns the storage, and nothing here parses a packed string.
+local function BuildMarket(itemID)
+    local M = ns.Market
+    if type(M) ~= "table" then return {} end   -- feature absent: draw nothing
+    local house = nil
+    local prices = ns.Prices
+    if type(prices) == "table" and type(prices.HouseKey) == "function" then
+        local okH, key = pcall(prices.HouseKey)
+        if okH and type(key) == "string" then house = key end
+    end
+    local series = M.Series(itemID, house)
+    if type(series) ~= "table" then return {} end
+    local n = #series
+    if n == 0 then
+        local scans = M.Scans(house)
+        if type(scans) == "table" and #scans > 0 then return { MARKET_NO_ITEM } end
+        return { MARKET_NO_SCAN }
+    end
+    local out = {}
+    local last = series[n]
+    local age = Now() - (tonumber(last.t) or 0)
+    local line = ("min %s · %d units in %d lots · median %s · 5th unit at %s · scan %s"):format(
+        Money(last.min), math.floor(tonumber(last.units) or 0),
+        math.floor(tonumber(last.n) or 0), Money(last.median), Money(last.d5), AgeText(age))
+    if age > STALE_SECS then
+        line = line .. (" (stale: %d h)"):format(math.floor(age / 3600))
+    end
+    out[#out + 1] = line
+
+    -- the trend: first vs last min over the scans that SAW the item, no look-ahead
+    if n >= 2 then
+        local first = series[1]
+        local pct = ""
+        local fm = tonumber(first.min)
+        if fm and fm > 0 then
+            pct = ("  (%s%%)"):format(
+                OneDecimal(((tonumber(last.min) or 0) - fm) / fm * 100, true))
+        end
+        out[#out + 1] = ("min %s -> %s over %d scans / %s%s"):format(
+            Money(first.min), Money(last.min), n,
+            SpanText((tonumber(last.t) or 0) - (tonumber(first.t) or 0)), pct)
+    end
+
+    -- the ladder: the lots within the recorder's 1.5x band, at the LATEST scan
+    local ladder = M.Ladder(itemID, house, n)
+    if type(ladder) == "table" and #ladder > 0 then
+        local cap, own, sellers, unknown = 0, 0, 0, 0
+        local seen = {}
+        for i = 1, #ladder do
+            local lot = ladder[i]
+            local unit = tonumber(lot[1]) or 0
+            if unit > cap then cap = unit end
+            if (tonumber(lot[5]) or 0) == 1 then
+                own = own + 1
+            else
+                local hash = tonumber(lot[3]) or 0
+                if hash == 0 then
+                    unknown = unknown + 1
+                elseif not seen[hash] then
+                    seen[hash] = true
+                    sellers = sellers + 1
+                end
+            end
+        end
+        local text = ("ladder: %d lots <= %s, your own: %d · sellers: %d"):format(
+            #ladder, Money(cap), own, sellers)
+        if unknown > 0 then text = text .. (", %d owner unknown"):format(unknown) end
+        out[#out + 1] = text
+    end
+
+    -- your own history for this item, from the own-auction log
+    local st = M.Stats(itemID)
+    if type(st) == "table" then
+        local closed = (tonumber(st.sold) or 0) + (tonumber(st.expired) or 0)
+            + (tonumber(st.cancelled) or 0) + (tonumber(st.gone) or 0)
+        if closed > 0 then
+            local text = ("you: %d posted · %d sold · %d expired"):format(
+                math.floor(tonumber(st.posted) or 0), math.floor(tonumber(st.sold) or 0),
+                math.floor(tonumber(st.expired) or 0))
+            if (tonumber(st.cancelled) or 0) > 0 then
+                text = text .. (" · %d cancelled"):format(math.floor(st.cancelled))
+            end
+            text = text .. (" · %d gone"):format(math.floor(tonumber(st.gone) or 0))
+            local hours = tonumber(st.medianHoursToSell)
+            if hours then text = text .. (" · median %s h to sell"):format(OneDecimal(hours)) end
+            out[#out + 1] = text
+        end
+    end
+    return out
+end
+
+--- The whole market block as { text, r, g, b } lines, header first, or nil when
+--- the switch is off / the module is absent. A throw anywhere inside the readers
+--- becomes ONE line -- a tooltip is never worth a Lua error on the player's
+--- screen.
+local function MarketLines(itemID)
+    if not MarketGate() then return nil end
+    local ok, content = pcall(BuildMarket, itemID)
+    if not ok then content = { MARKET_UNREADABLE } end
+    if type(content) ~= "table" or #content == 0 then return nil end
+    local dr, dg, db = ns.Shade(ns.Ink("textDim"))
+    local lines = { { MARKET_HEADER, dr, dg, db } }
+    for i = 1, math.min(#content, MARKET_MAX_LINES) do
+        lines[#lines + 1] = { content[i], dr, dg, db }
+    end
+    marketLines, marketItem = #lines - 1, itemID
+    return lines
+end
+
 --- The post-call. Enabled is read FIRST: off means no verdict, no cache read and
 --- no tooltip touch. `busy` is the re-entry guard: judging an item that is not
 --- in the bags runs the real verdict, which can probe Disenchant Buddy -- and
@@ -288,8 +496,16 @@ local function OnItemTooltip(tooltip)
     if not itemID then return end
     busy = true
     local okBlock, lines = pcall(Block, itemID, link)
+    local okMarket, market = pcall(MarketLines, itemID)
     busy = false
     if not okBlock or type(lines) ~= "table" then return end
+    -- QM-128: the market block rides the SAME list, so the one Place rewrites
+    -- the whole run in place -- a second block would leave blank rows behind the
+    -- moment the decision block shrinks (Place blanks everything past its own
+    -- new end).
+    if okMarket and type(market) == "table" then
+        for i = 1, #market do lines[#lines + 1] = market[i] end
+    end
     local okPlace, appended = pcall(Place, tooltip, lines)
     if okPlace and appended then drawn = drawn + 1 end
 end

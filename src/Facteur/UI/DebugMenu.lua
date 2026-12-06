@@ -253,6 +253,41 @@ end
 
 -- -------------------------------------------------------------------- frame
 
+--- QM-128: the market debug block's switch. Same pattern as the recorder's --
+--- the label IS the state -- and the chat line names the other gate, because
+--- two flags must both be on before a line appears.
+local function MarketTipLabel()
+    local db = ns.db
+    local flags = type(db) == "table" and db.flags
+    local on = type(flags) == "table" and flags.markettip == true
+    -- The label says the SWITCH and nothing else: "Market tip: ON (recorder off)"
+    -- measures ~184 px of ink in a 118 px button (the emulator's own numbers at
+    -- 0.65) and clips. The second gate is a chat line, not a label.
+    return on and "Market tip: ON" or "Market tip: OFF", on
+end
+
+local function ActMarketTip()
+    local tip = ns.Tooltip
+    if type(tip) ~= "table" or type(tip.SetMarket) ~= "function" then
+        return Report("the tooltip module is not loaded (UI/Tooltip.lua)")
+    end
+    local _, on = MarketTipLabel()
+    local ok, now = Quiet(tip.SetMarket, not on)
+    if not ok then return Report("the tooltip refused the flag: " .. tostring(now)) end
+    local label, isOn = MarketTipLabel()
+    if state.markettip then state.markettip:SetText(label) end
+    local db = ns.db
+    local flags = type(db) == "table" and db.flags
+    local rec = type(flags) == "table" and flags.recorder == true
+    if not isOn then
+        Report("market lines OFF - the tooltip is unchanged")
+    elseif rec then
+        Report("market lines ON - the next hover reads the recorder's numbers")
+    else
+        Report("market lines ON, but the recorder is OFF - turn Recorder: ON too")
+    end
+end
+
 --- QM-126: ONE line about the owned-auction list -- which `status` values it
 --- carries, whether timeLeftSeconds is filled, and what the two mail-subject
 --- format strings say. Read-only: it stores nothing.
@@ -335,6 +370,9 @@ local function Build()
     MakeButton(f, "Scan probe", 96, PAD + 124, ActProbe, -(HEAD_H + 6) - ROW_STEP)
     -- QM-126: the own-auction log's probe, on a third row (LIST_TOP follows ROWS).
     MakeButton(f, "Posts probe", 96, PAD, ActPostsProbe, -(HEAD_H + 6) - 2 * ROW_STEP)
+    -- QM-128: the tooltip block's switch, right of the posts probe (96 + 6 gap).
+    state.markettip = MakeButton(f, MarketTipLabel(), 118, PAD + 102, ActMarketTip,
+        -(HEAD_H + 6) - 2 * ROW_STEP)
 
     -- The list: a multi-line, read-only EditBox inside a scroll frame -- the
     -- same pair Logic/Debug.lua's copy window uses, proven on this client.
