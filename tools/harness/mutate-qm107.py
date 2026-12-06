@@ -43,9 +43,9 @@ COMPARE_LINK = "    local quote = Prices.Quote(entry.itemID, entry.link)"
 ID_BLOCK = ("    -- 2. the bare id, through the public v1 API (GetAuctionPrice.lua:1) when the")
 LINK_ANSWER = '            price, via, answered = value, "link", true'
 
-AUCTION = "[8] the suffix green is auction, not vendor"
-NO_LINK = "[8] without a link the bare id row still prices it (22s 63c)"
-SUFFIX_REASON = "[8] the reason names the SUFFIX net 62s 69c and the suffix unit 65s 99c ea"
+AUCTION = "[7] the suffix green is auction, not vendor"
+NO_LINK = "[7] without a link the bare id row still prices it (22s 63c)"
+SUFFIX_REASON = "[7] the reason names the SUFFIX net 62s 69c and the suffix unit 65s 99c ea"
 
 # (tag, what, [(old, new), ...], needles that must appear in FAIL lines of prices.lua)
 MUTANTS = [
