@@ -269,7 +269,9 @@ local function suggestedRow()
         return out
     end
     local said = table.concat(texts(_G["FacteurOrderAdd"]), "|")
-    expect("fields=" .. said .. "|EOF").toBe("fields=2589|24||||EOF")  -- item + qty prefilled
+    -- QM-123: a prefill is a PICK, and a pick shows the item's NAME (ADD reads
+    -- the id -- see the stub suite's `[20a] clicking a row picks THAT item`).
+    expect("fields=" .. said .. "|EOF").toBe("fields=Linen Cloth|24||||EOF")
     expect(Facteur.Orders.Row("Nocturne", LINEN) == nil).toBe(true)   -- nothing saved yet
     expect(#mock.errors()).toBe(0)
 end
@@ -382,5 +384,61 @@ local function ordersPageLayout()
     expect(srow.fsTag:GetText():match("^%d+$") ~= nil).toBe(true)
 
     expect(_G["FacteurOrders"]).toMatchScreenshot("orders-layout")
+    expect(#mock.errors()).toBe(0)
+end
+
+-- QM-123: the ITEM field is a SEARCH field. The name is typed through the
+-- client's own path (mock.typeText fires OnTextChanged(true) -- the same signal
+-- a keystroke delivers), the list opens under the field, and the row click is
+-- HIT-TESTED: it must land on the ROW, not on the QTY field the list covers.
+-- The emulator's slider floor is 0.65 (0.64 is rejected), so this test draws at
+-- the profile's uiScale 0.65 -- the stub suite covers 0.50/0.64/0.75/1.0.
+@test("the + ORDER item field searches by name, and a row click picks the item")
+local function itemSearch()
+    seed()
+    _G["Auctionator"] = _G["Auctionator"] or {}
+    mock.defineItem(1251, { name = "Linen Bandage" })
+    Facteur.Orders.Add("Brinwen", LINEN, 20)
+    mock.slash("/facteur")
+    mock.click(buttonWhere(FacteurFrame, function(t) return t == "ORDERS" end))
+    mock.click(buttonWhere(FacteurFrame, function(t) return t == "+ ORDER" end))
+    local pop = _G["FacteurOrderAdd"]
+    expect(pop).toBeVisible()
+    local box = pop.boxes.item
+    expect(box).toBeTruthy()
+    -- the field may hold the last test's prefill: reset it, which keeps this
+    -- test independent of the order the file runs them in.
+    box:SetText("")
+    mock.typeText(box, "lin")
+    local list = _G["FacteurOrderSearchList"]
+    expect(list).toBeVisible()
+    local row = rowWhere(list, function(t) return t == "Linen Cloth" end)
+    expect(row).toBeVisible()
+    mock.click(row)                                    -- hit-tested on the ROW
+    expect(pop.boxes.item:GetText()).toBe("Linen Cloth")
+    expect(Facteur.OrdersUI.PickedID()).toBe(LINEN)    -- a NUMBER, not the text
+    expect(list:IsShown()).toBe(false)
+    expect(pop.boxes.qty:HasFocus()).toBe(true)
+    -- spec 5d: the client's own entry exists and the listener is on it (the
+    -- SHIFT-CLICK itself is only the player's client to prove -- QM-123 handoff)
+    expect(Facteur.OrdersUI.InsertLinkHooked()).toBe(true)
+    expect(#mock.errors()).toBe(0)
+end
+
+-- The search list as drawn: the popup with two matching rows under its ITEM
+-- field (no row may draw through the QTY/CAP fields it covers).
+@test("the item search list, as drawn")
+local function itemSearchShot()
+    seed()
+    _G["Auctionator"] = _G["Auctionator"] or {}
+    mock.defineItem(1251, { name = "Linen Bandage" })
+    Facteur.Orders.Add("Brinwen", LINEN, 20)
+    mock.slash("/facteur")
+    mock.click(buttonWhere(FacteurFrame, function(t) return t == "ORDERS" end))
+    mock.click(buttonWhere(FacteurFrame, function(t) return t == "+ ORDER" end))
+    _G["FacteurOrderAdd"].boxes.item:SetText("")
+    mock.typeText(_G["FacteurOrderAdd"].boxes.item, "lin")
+    expect(_G["FacteurOrderSearchList"]).toBeVisible()
+    expect(_G["FacteurOrderAdd"]).toMatchScreenshot("orders-item-search")
     expect(#mock.errors()).toBe(0)
 end

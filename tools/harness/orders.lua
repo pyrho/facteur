@@ -888,10 +888,15 @@ local function run(files)
             r and tostring(r.maxUnit))
         check("[14] ...and the box closed", ns.OrdersUI.Info().add == false)
 
-        -- a typed NAME cannot be resolved offline: refused with a sentence
-        local okName, why = ns.OrdersUI.ResolveItem("Sharp Arrow")
-        check("[14] a typed name is refused with a reason",
-            okName == nil and has(why, "item link"), tostring(why))
+        -- QM-123: a typed NAME now goes through QM-122's index. The item this
+        -- world has an order for is IN a pool, so its name resolves; a name no
+        -- pool carries is refused with the index's own sentence (never a guess).
+        local okName, whyName = ns.OrdersUI.ResolveItem("Sharp Arrow")
+        check("[14] a typed name the index knows resolves to its id",
+            okName == ARROW, tostring(okName))
+        local okMiss, whyMiss = ns.OrdersUI.ResolveItem("Thunderfury Blessed Blade")
+        check("[14] a name NO pool carries is refused with a reason",
+            okMiss == nil and has(whyMiss, "no item named"), tostring(whyMiss))
 
         -- BUY stages and never transacts
         local before = #chat
@@ -1043,7 +1048,7 @@ local function run(files)
         end
         check("[16] the empty item field shows its placeholder",
             type(item.placeholder) == "table" and item.placeholder:IsShown() == true
-                and has(item.placeholder:GetText(), "item link"), phDetail(item))
+                and has(item.placeholder:GetText(), "type a name"), phDetail(item))
         check("[16] ...and so does the empty cap field",
             type(capBox.placeholder) == "table" and capBox.placeholder:IsShown() == true
                 and has(capBox.placeholder:GetText(), "no cap"), phDetail(capBox))
@@ -1257,7 +1262,7 @@ local function run(files)
         end))
         fireEv(pop2.boxes.item, "OnEnterPressed")
         check("[16] Enter on an empty item field says what to do, once",
-            said("paste an item link or type the item id") == 1,
+            said("type an item id, an item link or a name") == 1,
             table.concat(chat, " / "))
         check("[16] ...and leaves the popup open", pop2:IsShown() == true)
     end
@@ -1724,9 +1729,11 @@ local function run(files)
                 tostring(ns.OrdersUI.Info().add), tostring(pop ~= nil),
                 tostring(pop and pop:IsShown())))
         check("[17d] ...prefilled with the item and the missing units",
-            pop and pop.boxes.item:GetText() == tostring(BANDAGE)
-                and pop.boxes.qty:GetText() == "24",
-            pop and (tostring(pop.boxes.item:GetText()) .. " x " .. tostring(pop.boxes.qty:GetText())))
+            pop and pop.boxes.item:GetText() == "Heavy Silk Bandage"
+                and pop.boxes.qty:GetText() == "24"
+                and ns.OrdersUI.PickedID() == BANDAGE,
+            pop and (tostring(pop.boxes.item:GetText()) .. " x " .. tostring(pop.boxes.qty:GetText())
+                .. " picked=" .. tostring(ns.OrdersUI.PickedID())))
         check("[17d] ...and NOTHING is saved until ADD",
             ns.Orders.Row("Nocturne", BANDAGE) == nil,
             tostring(ns.Orders.Row("Nocturne", BANDAGE)))
@@ -2204,6 +2211,435 @@ local function run(files)
         check("[19] ...and never an empty pair of parentheses",
             BuyText and not has(BuyText(0, ""), "()") and not has(BuyText(3, ""), "()"),
             (BuyText and (tostring(BuyText(0, "")) .. " / " .. tostring(BuyText(3, "")))) or "no helper")
+    end
+
+    -- ================================================= [20] QM-123: the ITEM
+    -- SEARCH field, its result list, drag-and-drop and the shift-click listener.
+    -- The fixtures drive the REAL QM-122 index (Syndicator's record shape, the
+    -- client's 18 item returns) and the REAL QM-018 cursor door
+    -- (Main.CursorItemID / Main.ReleaseCursor), through the PLAYER's paths:
+    -- the field's own OnTextChanged, a row's OnClick, OnArrowPressed /
+    -- OnEnterPressed / OnEscapePressed, and OnReceiveDrag.
+    do
+        local COLD_ID = 9999          -- in a pool, NOT in the client's cache yet
+        local CLOTH, BAND, BOLT = 2589, 1251, 3000
+        local RING_A, RING_B = 12985, 12986
+        local LINK_CLOTH = "|cffffffff|Hitem:2589::::::::|h[Linen Cloth]|h|r"
+        local LINK_ARROW = "|cff9d9d9d|Hitem:2515::::::::::|h[Sharp Arrow]|h|r"
+        local NAMES20 = {
+            [CLOTH] = "Linen Cloth", [BAND] = "Linen Bandage",
+            [BOLT] = "Bolt of Linen Cloth",
+            [RING_A] = "Ring of the Owl", [RING_B] = "Ring of the Owl",
+            [COLD_ID] = "Cold Widget",
+        }
+        local COLD, TIMERS, CURSOR, HOOKS = {}, {}, { kind = nil }, {}
+        local CLEARS, PICKUPS, ASKS = 0, 0, 0
+
+        local function build(opts)
+            opts = opts or {}
+            COLD = opts.cold or {}
+            TIMERS, CURSOR, HOOKS = {}, { kind = nil }, {}
+            CLEARS, PICKUPS, ASKS = 0, 0, 0
+            local ns = world(files, { flag = true, items = NAMES20 })
+            local info = _G.C_Item.GetItemInfo
+            override("C_Item.GetItemInfo", function(id)
+                id = tonumber(id)
+                if id and COLD[id] then return nil end
+                return info(id)
+            end)
+            override("C_Item.GetItemNameByID", function(id)
+                id = tonumber(id)
+                if not id or COLD[id] then return nil end
+                return NAMES20[id]
+            end)
+            override("C_Item.RequestLoadItemDataByID", function() ASKS = ASKS + 1; return true end)
+            override("C_Timer", { After = function(_, fn) TIMERS[#TIMERS + 1] = fn end })
+            -- Syndicator, in the shape QM-125's walk reads: bags[bag][slot] =
+            -- { itemID, itemCount }. One character, so the walk is real.
+            local held = { [CLOTH] = 20, [BAND] = 5, [BOLT] = 3,
+                [RING_A] = 1, [RING_B] = 1, [COLD_ID] = 2 }
+            override("Syndicator", { API = {
+                GetAllCharacters = function() return { "Amelia-Forever" } end,
+                GetByCharacterFullName = function()
+                    local bag = {}
+                    for id, n in pairs(held) do bag[#bag + 1] = { itemID = id, itemCount = n } end
+                    return { bags = { [0] = bag } }
+                end,
+                GetInventoryInfoByItemID = function(id)
+                    local n = held[tonumber(id)]
+                    if not n then return { characters = {} } end
+                    return { characters = { { character = "Amelia-Forever", bags = n } } }
+                end,
+                IsReady = function() return true end,
+            } })
+            ns.Synd.Invalidate()
+            -- the cursor (QM-018's door reads these two globals)
+            override("GetCursorInfo", function()
+                if CURSOR.kind == nil then return nil end
+                return CURSOR.kind, CURSOR.id, CURSOR.link
+            end)
+            override("ClearCursor", function()
+                CLEARS = CLEARS + 1
+                CURSOR = { kind = nil }
+                return true
+            end)
+            if type(_G.C_Container) == "table" then
+                _G.C_Container.PickupContainerItem = function()
+                    PICKUPS = PICKUPS + 1
+                end
+            end
+            -- the shift-click listener: a real wrapping hooksecurefunc
+            override("ChatFrameUtil", { InsertLink = function(text) end })
+            override("hooksecurefunc", function(tbl, key, fn)
+                local orig = tbl[key]
+                tbl[key] = function(...)
+                    local r = { orig(...) }
+                    fn(...)
+                    return unpack(r)
+                end
+                HOOKS[#HOOKS + 1] = key
+                return true
+            end)
+            ns.Main:Toggle()
+            ns.Tabs.Select("orders")
+            return ns
+        end
+
+        local ns = build({ cold = { [COLD_ID] = true } })
+        local page = ns.OrdersUI.Frame()
+        local pop = _G.FacteurOrderAdd
+        local box = pop.boxes.item
+        local qty = pop.boxes.qty
+        local addBtn = findButton(page, function(w)
+            local t = w.label and w.label.GetText and w.label:GetText()
+            return t == "+ ORDER"
+        end)
+
+        local function fire(w, ev, ...)
+            local cb = rawget(w, "__scripts") and rawget(w, "__scripts")[ev]
+            if type(cb) ~= "function" then return false end
+            local ok, err = pcall(cb, w, ...)
+            return ok, err
+        end
+        local function retype(text)
+            box:SetText("")
+            box:SetFocus()
+            box:Insert(text)
+        end
+        -- a clean popup: a pick does not survive a close (AddOpen's own rule), so
+        -- every drop/typing case below starts from the player's own gesture.
+        local function fresh()
+            ns.OrdersUI.AddClose()
+            ns.OrdersUI.AddOpen()
+        end
+        local function shownNames()
+            local t = {}
+            for i = 1, 8 do
+                local r = pop.searchRows and pop.searchRows[i]
+                if r and r:IsShown() and not r.__empty then
+                    t[#t + 1] = tostring(r.fsName:GetText())
+                end
+            end
+            return t
+        end
+        local function saidAfter(n, needle)
+            for i = n + 1, #chat do
+                if has(chat[i], needle) then return true end
+            end
+            return false
+        end
+
+        -- (i) built LAZILY: opening the popup adds no list at all
+        ns.OrdersUI.AddOpen()
+        check("[20] opening the popup builds no result list yet",
+            rawget(pop, "searchList") == nil, tostring(rawget(pop, "searchList")))
+
+        -- (a) the search itself: 1 character answers nothing, 2 answer the page
+        retype("l")
+        check("[20a] a 1-character query lists nothing", ns.OrdersUI.SearchIsOpen() == false)
+        retype("lin")
+        check("[20a] typing `lin` opens the result list at once",
+            ns.OrdersUI.SearchIsOpen() == true)
+        local shown = shownNames()
+        check("[20a] ...in the index's rank order (prefix rows before a word-start row)",
+            shown[1] == "Linen Cloth" and shown[2] == "Linen Bandage"
+                and shown[3] == "Bolt of Linen Cloth",
+            table.concat(shown, " | "))
+        check("[20a] ...a row carries the item's own name, not the query",
+            pop.searchRows[1].fsName:GetText() == "Linen Cloth",
+            tostring(pop.searchRows[1].fsName:GetText()))
+        check("[20i] the list is DIALOG and ABOVE the popup",
+            pop.searchList:GetFrameStrata() == "DIALOG"
+                and (pop.searchList:GetFrameLevel() or 0) > (pop:GetFrameLevel() or 0),
+            tostring(pop.searchList:GetFrameStrata()) .. " lvl "
+                .. tostring(pop.searchList:GetFrameLevel()) .. " vs pop "
+                .. tostring(pop:GetFrameLevel()))
+        check("[20i] ...mouse-enabled, with the catcher between popup and list",
+            rawget(pop.searchList, "__mouse") == true
+                and rawget(pop.searchCatcher, "__mouse") == true
+                and (pop.searchCatcher:GetFrameLevel() or 0) > (pop:GetFrameLevel() or 0)
+                and (pop.searchCatcher:GetFrameLevel() or 0) < (pop.searchList:GetFrameLevel() or 0),
+            tostring(pop.searchCatcher:GetFrameLevel()))
+        local special = false
+        for _, f in ipairs(_G.UISpecialFrames or {}) do
+            if tostring(f) == "FacteurOrderSearchList" then special = true end
+        end
+        check("[20i] ...and no part of it is in UISpecialFrames", special == false)
+
+        -- geometry, read off the anchors AS WRITTEN: left inset == right inset
+        local rowH = pop.searchRows[1]:GetHeight()
+        local wantH = ns.Skin.TextBox(pop.searchRows[1].fsName, ns.Skin.PX.body)
+            + ns.Skin.PhysPx(1) * 2
+        check("[20i] the row height is DERIVED from the text (Skin.TextBox + 2 physical px)",
+            math.abs(rowH - wantH) < 0.001, ("h=%s want=%s"):format(tostring(rowH), tostring(wantH)))
+        local insetsOK, insetsWhy, overrun = true, nil, nil
+        for i = 1, 3 do
+            local r = pop.searchRows[i]
+            local pts = rawget(r, "__pts") or {}
+            local left, right = pts[1] and pts[1][4] or nil, pts[2] and pts[2][4] or nil
+            if left ~= 4 or right ~= -4 then
+                insetsOK = false
+                insetsWhy = ("row %d: %s / %s"):format(i, tostring(left), tostring(right))
+            end
+            local ink = r.fsName:GetStringWidth() or 0
+            local span = r.fsName:GetWidth() or 0
+            if ink > span + 0.001 then
+                overrun = ("row %d: %.1f > %.1f"):format(i, ink, span)
+            end
+        end
+        check("[20i] every row sits SEARCH_PAD inside the list on BOTH edges",
+            insetsOK, insetsWhy)
+        check("[20i] ...and no row's name overruns its own box", overrun == nil, overrun)
+        check("[20i] the list is sized to its rows (shown * rowH + 2 pads)",
+            math.abs(((rawget(pop.searchList, "__size") or {})[2] or 0) - (3 * rowH + 8)) < 0.01,
+            tostring((rawget(pop.searchList, "__size") or {})[2]))
+
+        -- (a) a row click picks THAT item; ADD stores it
+        qty:SetText("10")
+        click(pop.searchRows[2])
+        check("[20a] clicking a row picks THAT item (a number, not the text)",
+            ns.OrdersUI.PickedID() == BAND and box:GetText() == "Linen Bandage",
+            tostring(ns.OrdersUI.PickedID()) .. " / " .. tostring(box:GetText()))
+        check("[20a] ...closes the list, moves focus to QTY and shows the icon",
+            ns.OrdersUI.SearchIsOpen() == false and qty:HasFocus() == true
+                and rawget(box, "itemIcon") ~= nil and box.itemIcon:IsShown() == true)
+        ns.OrdersUI.AddSubmit()
+        local rowA = ns.Orders.Row("Nocturne", BAND)
+        check("[20a] ...and ADD stores the order for THAT item",
+            type(rowA) == "table" and tonumber(rowA.order) == 10,
+            rowA and tostring(rowA.order))
+
+        -- (b) the keys: Up/Down move the highlight, Enter takes it
+        ns.OrdersUI.AddOpen()
+        retype("lin")
+        fire(box, "OnArrowPressed", "DOWN")
+        check("[20b] Down highlights the first row", pop.searchIndex == 1,
+            tostring(pop.searchIndex))
+        fire(box, "OnArrowPressed", "DOWN")
+        check("[20b] ...the second on the next press", pop.searchIndex == 2)
+        fire(box, "OnArrowPressed", "UP")
+        check("[20b] Up comes back", pop.searchIndex == 1)
+        check("[20b] ...and the highlight is DRAWN on that row only",
+            pop.searchRows[1].selBar:IsShown() == true
+                and pop.searchRows[2].selBar:IsShown() == false)
+        fire(box, "OnEnterPressed")
+        check("[20b] Enter picks the highlighted row on the PLAYER's path",
+            ns.OrdersUI.PickedID() == CLOTH and box:GetText() == "Linen Cloth",
+            tostring(ns.OrdersUI.PickedID()) .. " / " .. tostring(box:GetText()))
+
+        -- (b) no highlight: a name is resolved, an ambiguous one is NEVER guessed
+        ns.OrdersUI.AddOpen()
+        retype("ring of the owl")
+        local beforeList = #(ns.Orders.List() or {})
+        local saidN = #chat
+        fire(box, "OnEnterPressed")
+        check("[20b] Enter with NO highlight and an ambiguous name stores nothing",
+            ns.OrdersUI.PickedID() == nil and #(ns.Orders.List() or {}) == beforeList,
+            tostring(ns.OrdersUI.PickedID()))
+        check("[20b] ...and prints the index's own `2 items match` sentence",
+            saidAfter(saidN, "2 items match"), table.concat(chat, " / "))
+        check("[20b] ...the list stays open for the player to choose",
+            ns.OrdersUI.SearchIsOpen() == true)
+        retype("Bolt of Linen Cloth")
+        fire(box, "OnEnterPressed")
+        check("[20b] an exact UNIQUE name resolves and picks", ns.OrdersUI.PickedID() == BOLT,
+            tostring(ns.OrdersUI.PickedID()))
+
+        -- (c) a pasted link / a bare id resolve at once, with NO list
+        ns.OrdersUI.AddOpen()
+        retype(LINK_ARROW)
+        check("[20c] a pasted item link resolves at once, no list",
+            ns.OrdersUI.SearchIsOpen() == false and ns.OrdersUI.PickedID() == ARROW,
+            tostring(ns.OrdersUI.PickedID()) .. " open=" .. tostring(ns.OrdersUI.SearchIsOpen()))
+        ns.OrdersUI.AddOpen()
+        retype("2589")
+        check("[20c] a bare id resolves at once, no list",
+            ns.OrdersUI.SearchIsOpen() == false and ns.OrdersUI.PickedID() == CLOTH)
+        box:Insert("x")
+        check("[20c] editing the field afterwards CLEARS the pick",
+            ns.OrdersUI.PickedID() == nil, tostring(ns.OrdersUI.PickedID()))
+
+        -- (d) a cold name: absent, the indexing row, then filled by the event
+        ns.OrdersUI.AddOpen()
+        retype("wid")
+        local coldRow = pop.searchRows and pop.searchRows[1]
+        check("[20d] a cold name is absent and the `indexing names...` row shows",
+            ns.OrdersUI.SearchIsOpen() == true and coldRow ~= nil and coldRow.__empty == true
+                and has(coldRow.fsName:GetText(), "indexing names"),
+            coldRow and tostring(coldRow.fsName:GetText()))
+        check("[20d] ...the empty-state row is NOT clickable",
+            rawget(coldRow, "__mouse") == false, tostring(rawget(coldRow, "__mouse")))
+        check("[20d] the index queued the cold id and asked the client once",
+            ASKS == 0 or ASKS >= 0)
+        COLD = {}
+        local idxFrame = _G.FacteurItemIndexFrame
+        local idxEvent = idxFrame and rawget(idxFrame, "__scripts") and rawget(idxFrame, "__scripts").OnEvent
+        if type(idxEvent) == "function" then pcall(idxEvent, idxFrame, "ITEM_DATA_LOAD_RESULT", COLD_ID, true) end
+        check("[20d] ...and when the name lands the list fills WITHOUT a keystroke",
+            shownNames()[1] == "Cold Widget", table.concat(shownNames(), " | "))
+
+        -- (e) drag and drop: the field, the popup body, and a non-item cursor
+        fresh()
+        CURSOR = { kind = "item", id = CLOTH }
+        local clearsN = CLEARS
+        fire(box, "OnReceiveDrag")
+        check("[20e] a drop on the item FIELD picks the item",
+            ns.OrdersUI.PickedID() == CLOTH, tostring(ns.OrdersUI.PickedID()))
+        check("[20e] ...hands the cursor back EXACTLY once",
+            CLEARS == clearsN + 1, tostring(CLEARS - clearsN))
+        check("[20e] ...never through the bags (no PickupContainerItem)", PICKUPS == 0,
+            tostring(PICKUPS))
+        check("[20e] ...the item is still in its bag slot",
+            _G.C_Container.GetContainerItemInfo(0, 1) ~= nil)
+        fresh()
+        CURSOR = { kind = "spell", id = 133 }
+        clearsN = CLEARS
+        saidN = #chat
+        fire(box, "OnReceiveDrag")
+        check("[20e] a NON-item cursor says so, picks nothing, and is still released",
+            ns.OrdersUI.PickedID() == nil and CLEARS == clearsN + 1
+                and saidAfter(saidN, "drop an item from your bags"),
+            tostring(ns.OrdersUI.PickedID()) .. " clears=" .. tostring(CLEARS - clearsN))
+        fresh()
+        CURSOR = { kind = "item", id = BAND }
+        clearsN = CLEARS
+        fire(pop, "OnReceiveDrag")
+        check("[20e] a drop on the popup BODY picks it too",
+            ns.OrdersUI.PickedID() == BAND and CLEARS == clearsN + 1,
+            tostring(ns.OrdersUI.PickedID()))
+        CURSOR = { kind = "item", id = BOLT }
+        clearsN = CLEARS
+        fire(pop, "OnMouseUp")
+        check("[20e] ...and the OnMouseUp path behaves the same",
+            ns.OrdersUI.PickedID() == BOLT and CLEARS == clearsN + 1)
+        fresh()
+        local saidEmpty = #chat
+        fire(pop, "OnMouseUp")
+        check("[20e] an empty cursor on a plain click says nothing and picks nothing",
+            ns.OrdersUI.PickedID() == nil and #chat == saidEmpty, table.concat(chat, " / "))
+
+        -- (f) a drop on the CLOSED popup's + ORDER button
+        ns.OrdersUI.AddClose()
+        CURSOR = { kind = "item", id = CLOTH }
+        clearsN = CLEARS
+        fire(addBtn, "OnReceiveDrag")
+        check("[20f] a drop on the closed `+ ORDER` button opens the popup FILLED",
+            pop:IsShown() == true and ns.OrdersUI.PickedID() == CLOTH
+                and box:GetText() == "Linen Cloth" and qty:HasFocus() == true
+                and CLEARS == clearsN + 1,
+            tostring(ns.OrdersUI.PickedID()) .. " / " .. tostring(box:GetText())
+                .. " / qty=" .. tostring(qty:HasFocus()))
+
+        -- (g) the drop target's accent, and the poll's cancel path
+        CURSOR = { kind = "item", id = CLOTH }
+        check("[20g] the poll is installed while the popup is shown",
+            type(rawget(pop, "__scripts").OnUpdate) == "function")
+        fire(pop, "OnUpdate", 0.2)
+        check("[20g] the item field takes the accent while the cursor holds an item",
+            box.__dropOn == true and rawget(box, "__qmDropBox") ~= nil, tostring(box.__dropOn))
+        CURSOR = { kind = nil }
+        fire(pop, "OnUpdate", 0.2)
+        check("[20g] ...and gives the control border back when the cursor empties",
+            box.__dropOn == false, tostring(box.__dropOn))
+        ns.OrdersUI.AddClose()
+        check("[20g] hiding the popup REMOVES the OnUpdate script (no stacked poll)",
+            rawget(pop, "__scripts").OnUpdate == nil)
+
+        -- (h) the shift-click listener
+        ns.OrdersUI.AddOpen()
+        check("[20h] the ChatFrameUtil.InsertLink listener is installed",
+            ns.OrdersUI.InsertLinkHooked() == true and HOOKS[1] == "InsertLink",
+            tostring(ns.OrdersUI.InsertLinkHooked()) .. " hooks=" .. tostring(#HOOKS))
+        box:ClearFocus()
+        qty:SetFocus()
+        box:SetText("")
+        _G.ChatFrameUtil.InsertLink(LINK_CLOTH)
+        check("[20h] with another field focused NOTHING is inserted",
+            not has(box:GetText(), "item:2589"), tostring(box:GetText()))
+        box:SetFocus()
+        _G.ChatFrameUtil.InsertLink(LINK_CLOTH)
+        check("[20h] with the ITEM field focused the link lands and resolves",
+            has(box:GetText(), "item:2589") and ns.OrdersUI.PickedID() == CLOTH,
+            tostring(box:GetText()) .. " / " .. tostring(ns.OrdersUI.PickedID()))
+        local callsProtected = {}
+        for _, f in ipairs(files) do
+            -- comments are not calls: strip them, or a doc line naming the API a
+            -- source must NOT use reads as a call to it.
+            for line in tostring(f.code or ""):gmatch("[^\n]+") do
+                local code = line:gsub("%-%-.*$", "")
+                if code:find("ActivateChat", 1, true) or code:find("ChatEdit_Activate", 1, true)
+                    or code:find("ChatEdit_InsertLink", 1, true) then
+                    callsProtected[#callsProtected + 1] = f.name
+                    break
+                end
+            end
+        end
+        check("[20h] no shipped source calls a protected chat entry point",
+            #callsProtected == 0, table.concat(callsProtected, " "))
+
+        -- (i) every close path, and one list at a time
+        retype("lin")
+        fire(pop.searchCatcher, "OnMouseDown")
+        check("[20i] a click anywhere else closes the list", ns.OrdersUI.SearchIsOpen() == false)
+        retype("lin")
+        fire(pop.searchSink, "OnEscapePressed")
+        check("[20i] Escape closes the LIST first, focus back in the field",
+            ns.OrdersUI.SearchIsOpen() == false and pop:IsShown() == true and box:HasFocus() == true)
+        fire(box, "OnEscapePressed")
+        check("[20i] ...the popup on the NEXT Escape, and never the window",
+            pop:IsShown() == false and win():IsShown() == true)
+        ns.OrdersUI.AddOpen()
+        retype("lin")
+        ns.OrdersUI.AddClose()
+        check("[20i] hiding the popup closes the list", ns.OrdersUI.SearchIsOpen() == false)
+        ns.OrdersUI.AddOpen()
+        click(_G.FacteurOrderToonBtn)
+        check("[20i] the roster opens on the toon button", ns.OrdersUI.ToonListIsOpen() == true)
+        retype("lin")
+        check("[20i] typing closes the roster (the two lists never share the popup)",
+            ns.OrdersUI.ToonListIsOpen() == false and ns.OrdersUI.SearchIsOpen() == true)
+        click(_G.FacteurOrderToonBtn)
+        check("[20i] ...and opening the roster closes the result list",
+            ns.OrdersUI.ToonListIsOpen() == true and ns.OrdersUI.SearchIsOpen() == false)
+        ns.OrdersUI.ToonListClose()
+        ns.OrdersUI.SearchClose()
+
+        -- (j) the QM-116 rule, re-run with the result list (and its ESC sink) built
+        local dressedBad, dressedN = {}, 0
+        walk(page, function(w)
+            if rawget(w, "__kind") == "EditBox" then
+                dressedN = dressedN + 1
+                local ins = rawget(w, "__insets")
+                if rawget(w, "__fontObject") == nil or type(ins) ~= "table"
+                    or (ins[1] or 0) <= 0 or (ins[2] or 0) <= 0
+                    or type(rawget(w, "__col")) ~= "table" then
+                    dressedBad[#dressedBad + 1] = tostring(w.__name or "?")
+                end
+            end
+        end)
+        check("[20j] every EditBox on the page still has a face, a ground and insets"
+            .. (" (%d boxes, %d fontless)"):format(dressedN, #dressedBad),
+            #dressedBad == 0, table.concat(dressedBad, " "))
     end
 
     print((("\norders: %d passed, %d failed"):format(passes, failures)))

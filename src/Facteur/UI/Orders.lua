@@ -932,6 +932,11 @@ function UI.BuildPage(parent, width, height, pageLevel)
         add:SetScript("OnMouseDown", function() ns.Skin.ChipPress(add) end)
     end
     add:SetScript("OnClick", function() UI.AddOpen() end)
+    -- QM-123 5b: an item dropped on the closed popup's door opens it already
+    -- filled (the drop is the player's; the code only reads the cursor and hands
+    -- the item back).
+    add:SetScript("OnReceiveDrag", function() UI.AddDropOpen() end)
+    add:SetScript("OnMouseUp", function() UI.AddDropOpen() end)
     S.buttons.add = add
 
     -- `ORDERS · FILL`: mails everything in `ready` (the existing mail path)
@@ -1097,25 +1102,180 @@ local function CoinOf(text)
 end
 UI.CoinOf = CoinOf
 
+-- --------------------------------------------------- QM-123: the ITEM search
+-- The ITEM field is a SEARCH field now. A typed name is answered by
+-- ns.ItemIndex (QM-122) with a result list under the field; a pasted link or a
+-- bare id still resolves at once; an item dragged in from the bags, dropped on
+-- the `+ ORDER` button or shift-clicked while the field has focus is a pick with
+-- no typing at all. Nothing here writes an order: a pick is `S.add.itemID` (a
+-- NUMBER, never hidden text) and ADD is still the only write.
+--
+-- Why the pick is STATE and not the box's text: the box may hold a name, a link
+-- or an id, and UI.ResolveItem must answer the same id for all three. The next
+-- edit clears the pick, so a stale id can never ride along with new text.
+local SEARCH_MIN_CHARS = 2     -- one character answers nothing (too many rows)
+local SEARCH_VIEW_ROWS = 8     -- at most 8 rows visible; the wheel pages beyond
+local SEARCH_PAGE = 48         -- what one Search call may bring back
+local SEARCH_PAD = 4           -- ONE pad, a POSITION on both edges (QM-078)
+local SEARCH_ICON_PX = 16      -- a row's icon, in DEVICE pixels
+local FIELD_INSET = 6          -- Field's own text inset
+local DROP_POLL = 0.1          -- the cursor poll while the popup is shown
+
+--- Item quality -> the ink the name wears. The palette Main and Vendor state
+--- (GetItemInfo's 3rd return); poor/common keep the field's own ink.
+local function QualityColor(quality)
+    local q = tonumber(quality)
+    if q == 2 then return { 0.118, 1.000, 0.000 } end
+    if q == 3 then return { 0.000, 0.439, 0.867 } end
+    if q == 4 then return { 0.639, 0.208, 0.933 } end
+    if q == 5 then return { 1.000, 0.502, 0.000 } end
+    if q == 6 then return { 0.902, 0.800, 0.502 } end
+    if q == 7 then return { 0.000, 0.800, 1.000 } end
+    return nil
+end
+
+--- name, icon, quality for one id, from the client's own 18 returns.
+local function ItemInfo(id)
+    local name, _, quality, _, _, _, _, _, _, icon =
+        ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, id)
+    return (type(name) == "string" and name ~= "") and name or nil,
+        (type(icon) == "string" or type(icon) == "number") and icon or nil,
+        tonumber(quality)
+end
+
+--- The pick, as a number or nil.
+local function PickedID()
+    local pop = S.add
+    if type(pop) ~= "table" then return nil end
+    local id = tonumber(pop.itemID)
+    if id and id > 0 then return math.floor(id) end
+    return nil
+end
+UI.PickedID = PickedID
+
+--- Drop the pick. The box's text is the player's business -- an edit keeps it.
+local function PickClear(pop)
+    pop = pop or S.add
+    if type(pop) ~= "table" then return end
+    pop.itemID, pop.itemName = nil, nil
+    local box = type(pop.boxes) == "table" and pop.boxes.item or nil
+    if type(box) ~= "table" then return end
+    local icon = rawget(box, "itemIcon")
+    if icon then icon:Hide() end
+    box:SetTextInsets(FIELD_INSET, 6, 0, 0)
+    if type(box.SyncHint) == "function" then box.SyncHint() end
+end
+
+--- Store a pick: the id is the answer, the name and icon are what the player
+--- sees. Never rewrites the text -- a paste keeps the link the player pasted,
+--- a row click writes the name through PickLabel below.
+local function PickSet(pop, id, name, icon)
+    pop = pop or S.add
+    id = tonumber(id)
+    if type(pop) ~= "table" or not id or id <= 0 then return false end
+    pop.itemID = math.floor(id)
+    pop.itemName = (type(name) == "string" and name ~= "") and name or nil
+    local box = type(pop.boxes) == "table" and pop.boxes.item or nil
+    if type(box) ~= "table" then return true end
+    local tex = rawget(box, "itemIcon")
+    if tex then
+        if icon ~= nil then
+            tex:SetTexture(icon)
+            tex:Show()
+            local inset = FIELD_INSET
+            if type(ns.Skin) == "table" and type(ns.Skin.PhysPx) == "function" then
+                inset = ns.Skin.PhysPx(SEARCH_ICON_PX) + FIELD_INSET
+            end
+            box:SetTextInsets(inset, 6, 0, 0)
+        else
+            tex:Hide()
+            box:SetTextInsets(FIELD_INSET, 6, 0, 0)
+        end
+    end
+    return true
+end
+
+--- Show the pick in the box: the item's NAME (spec 2).
+local function PickLabel(pop)
+    pop = pop or S.add
+    if type(pop) ~= "table" or not pop.itemID then return false end
+    local box = type(pop.boxes) == "table" and pop.boxes.item or nil
+    if type(box) ~= "table" then return false end
+    pop.__syncing = true
+    box:SetText(pop.itemName or tostring(pop.itemID))
+    pop.__syncing = nil
+    if type(box.SyncHint) == "function" then box.SyncHint() end
+    return true
+end
+
+--- QM-123 5d: shift-click inserts an item LINK into whatever has focus. The
+--- client's entry is ChatFrameUtil.InsertLink; ChatEdit_InsertLink does not
+--- exist on this client and ActivateChat is PROTECTED (the client refuses an
+--- addon's call with ADDON_ACTION_FORBIDDEN and no Lua error, so pcall cannot
+--- make it safe). This is a POST-hook that only LISTENS -- nothing here switches
+--- the chat frame's mode or focus. Absent API = the feature simply is not there.
+local insertHooked = false
+local function EnsureInsertHook()
+    if insertHooked then return true end
+    local util = rawget(_G, "ChatFrameUtil")
+    local fn = type(util) == "table" and rawget(util, "InsertLink") or nil
+    local hook = rawget(_G, "hooksecurefunc")
+    if type(fn) ~= "function" or type(hook) ~= "function" then return false end
+    local ok = pcall(hook, util, "InsertLink", function(text)
+        local pop = S.add
+        local box = type(pop) == "table" and type(pop.boxes) == "table"
+            and pop.boxes.item or nil
+        if type(box) ~= "table" or type(text) ~= "string" or text == "" then return end
+        if type(box.HasFocus) ~= "function" or not box:HasFocus() then return end
+        pop.__syncing = true
+        box:SetText(text)
+        pop.__syncing = nil
+        UI.SearchChanged(box, true)     -- a paste: resolves at once, no list
+    end)
+    insertHooked = ok
+    return ok
+end
+--- What /fac debug and the suite read: was the listening hook installed?
+function UI.InsertLinkHooked() return insertHooked end
+
 --- Open the + ORDER popup. `prefill` (optional) is { itemID = n, qty = n }: the
 --- SUGGESTED block's click hands its row to THIS popup, so there is one popup
 --- path and nothing is written until ADD (UI.AddSubmit -> O.Add).
 function UI.AddOpen(prefill)
     if not S.add then return false end
-    if not S.add:IsShown() then
+    local pop = S.add
+    if not pop:IsShown() then
         if S.copy and S.copy:IsShown() then UI.CopyClose() end   -- both sit at the page's top right
-        S.add:Show()
+        pop:Show()
         -- QM-121: the character select resets on EVERY open -- button mode, the
         -- playing toon selected, any open list closed. The old blank-means-me rule
         -- is gone (there is no blank), and a stale pick must not survive into the
         -- next order.
         UI.ToonReset()
+        -- QM-123: the same rule for the item -- a pick from the last order is not
+        -- this order's item. The TEXT stays (it is the player's), but the id is
+        -- dropped, so nothing stale rides along: whatever the box holds is
+        -- resolved again from scratch on the next ADD.
+        PickClear(pop)
+        UI.SearchClose()
     end
+    -- QM-123 5c: the drop target reads the cursor ONLY while the popup is up;
+    -- UI.AddClose (through the popup's OnHide) removes the poll again.
+    if type(pop.SetScript) == "function" then pop:SetScript("OnUpdate", UI.DropPoll) end
+    -- QM-123 5d: install the InsertLink listener once, if the client has one.
+    EnsureInsertHook()
     -- QM-130: the prefill is an EDIT of the fields, not a second popup: the
     -- player still presses ADD, so a suggestion can never write an order.
-    local boxes = S.add.boxes
+    local boxes = pop.boxes
     if type(prefill) == "table" and type(boxes) == "table" then
-        if prefill.itemID and boxes.item then boxes.item:SetText(tostring(prefill.itemID)) end
+        if prefill.itemID and boxes.item then
+            -- QM-123: a prefill is a PICK -- the box shows the item's name and
+            -- ADD reads the id (not the id as text, which the search field would
+            -- re-resolve on the next keystroke).
+            local name, icon = ItemInfo(prefill.itemID)
+            PickSet(pop, prefill.itemID, name, icon)
+            PickLabel(pop)
+        end
         if prefill.qty and boxes.qty then boxes.qty:SetText(tostring(prefill.qty)) end
     end
     -- QM-116: a hidden popup takes its children's shown flags with it, so the
@@ -1134,9 +1294,24 @@ function UI.AddClose()
     if S.add then S.add:Hide() end
 end
 
---- Resolve the order box: an item link, or a numeric id. nil + a sentence.
+--- Resolve the order box: the PICK first (a row, a drop, a shift-click or a
+--- paste -- QM-123), then ns.ItemIndex (a name exactly ONE item carries, a
+--- numeric id, an item link), then the pre-index sentence. A typed name is never
+--- answered with a guess: the index's own sentence is passed through.
 function UI.ResolveItem(text)
     text = tostring(text or "")
+    local picked = PickedID()
+    if picked then return picked end
+    local index = ns.ItemIndex
+    if type(index) == "table" and type(index.Resolve) == "function" then
+        local ok, id, why = pcall(index.Resolve, text)
+        if ok then
+            if tonumber(id) then return math.floor(tonumber(id)) end
+            if type(why) == "string" and why ~= "" then return nil, why end
+        end
+    end
+    -- the pre-index path, and the soft-dependency answer when QM-122's module is
+    -- absent (disabled or an older install): an id or a link still works.
     local id = tonumber(text)
     if not id then id = tonumber(text:match("item:(%d+)")) end
     if not id then return nil, "paste an item link or type the item id" end
@@ -1442,6 +1617,9 @@ end
 function UI.ToonListOpen()
     local pop = S.add
     if type(pop) ~= "table" or pop:IsShown() ~= true then return false end
+    -- QM-123: the two lists never share the popup (the search list closes it in
+    -- the other direction, in SearchOpen).
+    if UI.SearchIsOpen() then UI.SearchClose() end
     ToonEnsureList(pop)
     pop.toonModel = ToonSnapshot(pop)
     pop.toonOffset = 0
@@ -1548,6 +1726,508 @@ function UI.ToonScaleChanged()
     end
 end
 
+-- ------------------------------------------------- QM-123: the result list
+-- The list hangs off the ITEM field, covers the QTY/CAP row while it is open,
+-- and is built LAZILY on the first search (a world that never types gains no
+-- frames). It follows the QM-121 TOON roster's shape: its own strata above the
+-- popup, a full-screen catcher under it, an invisible ESC sink, a row pool, and
+-- no entry in UISpecialFrames (one ESC must never close the window). The two
+-- lists are mutually exclusive: opening one closes the other.
+--
+-- Repaint is driven by ns.ItemIndex.OnReady, so a name that lands in the cold
+-- cache fills its row without a keystroke.
+
+local SearchEnsureList, SearchRepaint, SearchClose, SearchOpen
+
+--- A row's icon, in UI units (the physical-pixel rule: 16 DEVICE px).
+local function SearchIconPx()
+    local skin = ns.Skin
+    if type(skin) == "table" and type(skin.PhysPx) == "function" then
+        return skin.PhysPx(SEARCH_ICON_PX)
+    end
+    return SEARCH_ICON_PX
+end
+
+--- Fit one string into `width` by MEASURING it (the client answers
+--- GetStringWidth), never by counting characters: an overrun wraps, and a
+--- wrapped row is a row whose second line is clipped.
+local function FitText(fs, text, width)
+    if type(fs) ~= "table" or type(text) ~= "string" then return text end
+    fs:SetText(text)
+    if type(width) ~= "number" or width <= 0 or type(fs.GetStringWidth) ~= "function" then
+        return text
+    end
+    if (fs:GetStringWidth() or 0) <= width then return text end
+    for i = #text - 1, 1, -1 do
+        local cut = text:sub(1, i) .. "..."
+        fs:SetText(cut)
+        if (fs:GetStringWidth() or 0) <= width then return cut end
+    end
+    fs:SetText("...")
+    return "..."
+end
+
+--- The dim tags on a row's right: units held, then which pools know the item.
+local function SearchTags(hit)
+    local parts = {}
+    local held = tonumber(hit.held)
+    if held and held > 0 then parts[#parts + 1] = ("held %d"):format(held) end
+    local src = type(hit.sources) == "table" and hit.sources or {}
+    for _, key in ipairs({ "recipe", "order", "ah" }) do
+        for _, s in ipairs(src) do
+            if s == key then
+                parts[#parts + 1] = (key == "ah") and "AH" or key
+                break
+            end
+        end
+    end
+    return table.concat(parts, " \194\183 ")
+end
+
+--- Build the list ONCE, on the first search: the frame, the catcher (below it,
+--- above the popup), the ESC sink and the row pool.
+SearchEnsureList = function(pop)
+    if rawget(pop, "searchList") then return pop.searchList end
+    local popLevel = (pop.GetFrameLevel and pop:GetFrameLevel() or 1)
+    local field = type(pop.boxes) == "table" and pop.boxes.item or nil
+    local fieldW = 376
+    if type(field) == "table" and field.GetWidth and field:GetWidth() then
+        fieldW = field:GetWidth()
+    end
+
+    local list = CreateFrame("Frame", "FacteurOrderSearchList", pop)
+    -- ABOVE the popup: the TOON list's rule (same strata, level + 20), so the
+    -- QTY/CAP row under it never draws through a result row.
+    list:SetFrameStrata("DIALOG")
+    list:SetFrameLevel(popLevel + 20)
+    if type(field) == "table" then
+        list:SetPoint("TOPLEFT", field, "BOTTOMLEFT", 0, -2)
+    else
+        list:SetPoint("TOPLEFT", pop, "TOPLEFT", 12, -92)
+    end
+    list:SetSize(fieldW, 20)
+    list:EnableMouse(true)
+    list:EnableMouseWheel(true)
+    local ground = Solid(list, "BACKGROUND", -4, C.panel or C.bg, 1)
+    ground:SetAllPoints(list)
+    if type(ns.Skin) == "table" and type(ns.Skin.Border) == "function" then
+        ns.Skin.Border(list, C.borderControl or C.border, 1)
+    end
+
+    -- the catcher: a click anywhere else closes the list (below the list, above
+    -- the popup, so the click itself is eaten and the next one lands normally)
+    local catcher = CreateFrame("Frame", "FacteurOrderSearchCatcher", pop)
+    catcher:SetFrameStrata("DIALOG")
+    catcher:SetFrameLevel(popLevel + 10)
+    catcher:EnableMouse(true)
+    local uiParent = rawget(_G, "UIParent")
+    if uiParent then
+        catcher:SetPoint("TOPLEFT", uiParent, "TOPLEFT", 0, 0)
+        catcher:SetPoint("BOTTOMRIGHT", uiParent, "BOTTOMRIGHT", 0, 0)
+    end
+    catcher:SetScript("OnMouseDown", function() SearchClose() end)
+
+    -- the ESC sink: a dressed EditBox (Field is the one builder) inside the
+    -- list, focused while the list is open. Its Escape closes the LIST and hands
+    -- focus back to the item field, where the NEXT Escape closes the popup.
+    local sink = Field(list, 12, 12)
+    sink:SetAlpha(0)
+    sink:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", 2, 2)
+    sink:SetScript("OnEscapePressed", function(self)
+        self:ClearFocus()
+        SearchClose()
+        if type(pop.boxes) == "table" and pop.boxes.item then pop.boxes.item:SetFocus() end
+    end)
+
+    pop.searchRows = {}
+    local iconPx = SearchIconPx()
+    for i = 1, SEARCH_VIEW_ROWS do
+        local row = CreateFrame("Button", nil, list)
+        row:SetPoint("TOPLEFT", list, "TOPLEFT", SEARCH_PAD, -SEARCH_PAD)
+        row:SetPoint("TOPRIGHT", list, "TOPRIGHT", -SEARCH_PAD, -SEARCH_PAD)
+        row:EnableMouse(true)
+        row.selBar = Solid(row, "BACKGROUND", -5, C.accent or C.panelAlt, 1)
+        row.selBar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+        row.selBar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+        row.selBar:SetWidth(2)
+        row.selBar:Hide()
+        row.icon = row:CreateTexture(nil, "ARTWORK")
+        row.icon:SetSize(iconPx, iconPx)
+        row.icon:SetPoint("LEFT", row, "LEFT", 4, 0)
+        row.icon:Hide()
+        row.fsName = FS(row, "GameFontNormalSmall", "body")
+        row.fsName:SetPoint("LEFT", row, "LEFT", 4 + iconPx + 4, 0)
+        row.fsName:SetJustifyH("LEFT")
+        row.fsTags = FS(row, "GameFontNormalSmall", "meta")
+        row.fsTags:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+        row.fsTags:SetJustifyH("RIGHT")
+        ns.PaintText(row.fsName, Ink("text"))
+        ns.PaintText(row.fsTags, Ink("textDim"))
+        local hl = row:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetTexture(WHITE8X8)
+        hl:SetAllPoints(row)
+        ns.PaintTex(hl, C.hover or C.panelAlt, 0.35)
+        row:SetScript("OnClick", function() UI.SearchPick(i) end)
+        pop.searchRows[i] = row
+    end
+
+    list:SetScript("OnMouseWheel", function(_, delta) UI.SearchScroll(delta) end)
+    list:Hide()
+    catcher:Hide()
+    pop.searchList, pop.searchCatcher, pop.searchSink = list, catcher, sink
+
+    -- QM-122's report hook: a name that lands repaints an OPEN list, so a cold
+    -- cache fills in without retyping. Registered once, with the frame.
+    local index = ns.ItemIndex
+    if type(index) == "table" and type(index.OnReady) == "function" then
+        pcall(index.OnReady, function() if UI.SearchIsOpen() then SearchRepaint() end end)
+    end
+    return list
+end
+
+--- Paint the page the list is showing. `pop.searchHits` is the page the row
+--- clicks read, so a scrolled row always picks what its label says.
+SearchRepaint = function()
+    local pop = S.add
+    if type(pop) ~= "table" then return end
+    local list = rawget(pop, "searchList")
+    if type(list) ~= "table" then return end
+    local query = tostring(pop.searchQuery or "")
+    local hits, pending = {}, 0
+    local index = ns.ItemIndex
+    if type(index) == "table" then
+        if type(index.Search) == "function" then
+            local ok, got = pcall(index.Search, query, SEARCH_PAGE)
+            if ok and type(got) == "table" then hits = got end
+        end
+        if type(index.Status) == "function" then
+            local ok, st = pcall(index.Status)
+            if ok and type(st) == "table" then pending = tonumber(st.pending) or 0 end
+        end
+    end
+    pop.searchHits = hits
+    local rows = type(pop.searchRows) == "table" and pop.searchRows or {}
+    if not rows[1] then return end
+    local rowH = ToonRowH(rows[1].fsName)
+    local off = tonumber(pop.searchOffset) or 0
+    local maxOff = #hits - SEARCH_VIEW_ROWS
+    if maxOff < 0 then maxOff = 0 end
+    if off > maxOff then off = maxOff end
+    if off < 0 then off = 0 end
+    pop.searchOffset = off
+
+    local shown = math.min(#hits, SEARCH_VIEW_ROWS)
+    local emptyText
+    if #hits == 0 then
+        -- the empty state is a SENTENCE, not a result row: not clickable, and
+        -- it says whether the index is still filling or the query is wrong.
+        if pending > 0 then
+            emptyText = ("indexing names... %d left"):format(pending)
+        else
+            emptyText = ("no item matches \"%s\" - paste a link or an id"):format(query)
+        end
+        shown = 1
+    end
+
+    local iconPx = SearchIconPx()
+    local listW = list:GetWidth() or 376
+    local nameX = 4 + iconPx + 4
+    for i = 1, SEARCH_VIEW_ROWS do
+        local row = rows[i]
+        if not row then break end
+        if i <= shown then
+            row:ClearAllPoints()
+            row:SetHeight(rowH)
+            row:SetPoint("TOPLEFT", list, "TOPLEFT", SEARCH_PAD, -SEARCH_PAD - (i - 1) * rowH)
+            row:SetPoint("TOPRIGHT", list, "TOPRIGHT", -SEARCH_PAD, -SEARCH_PAD - (i - 1) * rowH)
+            local hit = (#hits > 0) and hits[off + i] or nil
+            if hit then
+                row.__empty = nil
+                row:EnableMouse(true)
+                local col = QualityColor(hit.quality)
+                ns.PaintText(row.fsName, col or Ink("text"))
+                row.icon:SetSize(iconPx, iconPx)
+                if hit.icon ~= nil then
+                    row.icon:SetTexture(hit.icon)
+                    row.icon:Show()
+                else
+                    row.icon:Hide()
+                end
+                local tags = SearchTags(hit)
+                row.fsTags:SetText(tags)
+                local tagsW = 0
+                if tags ~= "" then tagsW = (row.fsTags:GetStringWidth() or 0) + 8 end
+                local nameW = listW - 2 * SEARCH_PAD - nameX - 6 - tagsW
+                FitText(row.fsName, tostring(hit.name or "?"), nameW)
+                row.fsName:SetWidth(nameW)
+                if tonumber(pop.searchIndex) == off + i then
+                    row.selBar:Show()
+                    row.__selAccent = true
+                else
+                    row.selBar:Hide()
+                    row.__selAccent = nil
+                end
+            else
+                row.__empty = true
+                row:EnableMouse(false)
+                row.icon:Hide()
+                row.fsTags:SetText("")
+                row.selBar:Hide()
+                row.__selAccent = nil
+                ns.PaintText(row.fsName, Ink("textDim"))
+                row.fsName:SetWidth(listW - 2 * SEARCH_PAD - 6)
+                row.fsName:SetText(emptyText or "")
+            end
+            row:Show()
+        else
+            row:Hide()
+        end
+    end
+    list:SetSize(listW, shown * rowH + 2 * SEARCH_PAD)
+end
+
+SearchClose = function()
+    local pop = S.add
+    if type(pop) ~= "table" then return end
+    if rawget(pop, "searchSink") then pop.searchSink:ClearFocus() end
+    if rawget(pop, "searchList") then pop.searchList:Hide() end
+    if rawget(pop, "searchCatcher") then pop.searchCatcher:Hide() end
+    pop.searchIndex = nil
+end
+UI.SearchClose = SearchClose
+
+SearchOpen = function(query)
+    local pop = S.add
+    if type(pop) ~= "table" or pop:IsShown() ~= true then return false end
+    if UI.ToonListIsOpen() then UI.ToonListClose() end     -- one list at a time
+    SearchEnsureList(pop)
+    pop.searchQuery = query
+    pop.searchIndex = nil
+    pop.searchOffset = 0
+    SearchRepaint()
+    pop.searchList:Show()
+    pop.searchCatcher:Show()
+    return true
+end
+UI.SearchOpen = SearchOpen
+
+function UI.SearchIsOpen()
+    local pop = S.add
+    return type(pop) == "table" and rawget(pop, "searchList") ~= nil
+        and pop.searchList:IsShown() == true
+end
+
+--- One row was clicked (the PLAYER path: the button's OnClick). Slot i resolves
+--- through the page offset, so a scrolled row picks what its label says.
+function UI.SearchPick(i)
+    local pop = S.add
+    if type(pop) ~= "table" then return false end
+    local hits = type(pop.searchHits) == "table" and pop.searchHits or {}
+    local hit = hits[(tonumber(pop.searchOffset) or 0) + (tonumber(i) or 0)]
+    if type(hit) ~= "table" or not tonumber(hit.itemID) then return false end
+    PickSet(pop, hit.itemID, hit.name, hit.icon)
+    PickLabel(pop)
+    SearchClose()
+    if type(pop.boxes) == "table" and pop.boxes.qty then pop.boxes.qty:SetFocus() end
+    return true
+end
+
+--- The wheel: one row per notch, clamped to the page.
+function UI.SearchScroll(delta)
+    local pop = S.add
+    if type(pop) ~= "table" or not UI.SearchIsOpen() then return end
+    local hits = type(pop.searchHits) == "table" and pop.searchHits or {}
+    local maxOff = #hits - SEARCH_VIEW_ROWS
+    if maxOff < 0 then maxOff = 0 end
+    local off = (tonumber(pop.searchOffset) or 0) - (tonumber(delta) or 0)
+    if off < 0 then off = 0 end
+    if off > maxOff then off = maxOff end
+    pop.searchOffset = off
+    SearchRepaint()
+end
+
+--- Up/Down while the field has focus: move the highlight, page it into view.
+function UI.SearchArrow(box, key)
+    local pop = S.add
+    if type(pop) ~= "table" or not UI.SearchIsOpen() then return false end
+    local hits = type(pop.searchHits) == "table" and pop.searchHits or {}
+    local n = #hits
+    if n == 0 then return false end
+    local off = tonumber(pop.searchOffset) or 0
+    local cur = tonumber(pop.searchIndex)
+    if key == "UP" then
+        cur = (cur or (off + 1)) - 1
+        if cur < 1 then cur = 1 end
+    else
+        cur = (cur or off) + 1
+        if cur > n then cur = n end
+    end
+    pop.searchIndex = cur
+    if cur < off + 1 then pop.searchOffset = cur - 1 end
+    if cur > off + SEARCH_VIEW_ROWS then pop.searchOffset = cur - SEARCH_VIEW_ROWS end
+    if pop.searchOffset < 0 then pop.searchOffset = 0 end
+    SearchRepaint()
+    return true
+end
+
+--- Enter in the item field. Highlighted row first; with NO highlight the text
+--- is resolved (a unique name, an id, a link) and an ambiguous one prints the
+--- index's own sentence -- never a guess. With the list closed: ADD, as before.
+function UI.SearchEnter(box)
+    local pop = S.add
+    if type(pop) ~= "table" then return false end
+    if UI.SearchIsOpen() then
+        local idx = tonumber(pop.searchIndex)
+        if idx then
+            return UI.SearchPick(idx - (tonumber(pop.searchOffset) or 0))
+        end
+        local id, why = UI.ResolveItem(tostring(box and box.GetText and box:GetText() or ""))
+        if id then
+            local name, icon = ItemInfo(id)
+            PickSet(pop, id, name, icon)
+            PickLabel(pop)
+            SearchClose()
+            if type(pop.boxes) == "table" and pop.boxes.qty then pop.boxes.qty:SetFocus() end
+            return true
+        end
+        ns.Print("order: " .. tostring(why))
+        return false
+    end
+    if box and type(box.ClearFocus) == "function" then box:ClearFocus() end
+    return UI.AddSubmit()
+end
+
+--- Escape in the item field: the LIST first, the popup on the next press --
+--- never the window. Returns which one it closed, so the suite can say so.
+function UI.SearchEscape(box)
+    if UI.SearchIsOpen() then
+        SearchClose()
+        if box and type(box.SetFocus) == "function" then box:SetFocus() end
+        return "list"
+    end
+    if box and type(box.ClearFocus) == "function" then box:ClearFocus() end
+    UI.AddClose()
+    return "popup"
+end
+
+--- Every text change of the item field. A user edit clears the pick; a pasted
+--- link or a bare id resolves at once (no list); 2+ characters open the list.
+function UI.SearchChanged(box, userInput)
+    local pop = S.add
+    if type(pop) ~= "table" or type(box) ~= "table" then return end
+    if rawget(pop, "__syncing") then return end
+    if userInput == false then return end        -- SetText, never the player
+    if pop.itemID then PickClear(pop) end
+    local text = tostring(box:GetText() or ""):match("^%s*(.-)%s*$") or ""
+    local pasted = tonumber(text) or text:match("item:(%d+)")
+    if pasted then
+        local id = math.floor(tonumber(pasted))
+        local name, icon = ItemInfo(id)
+        PickSet(pop, id, name, icon)
+        SearchClose()
+        return
+    end
+    if #text < SEARCH_MIN_CHARS then
+        SearchClose()
+        return
+    end
+    SearchOpen(text)
+end
+
+--- Read the cursor and pick the item it holds. `ns.Main` is QM-018's door (this
+--- file loads BEFORE UI/Main.lua, so it is read at call time): CursorItemID is
+--- GetCursorInfo (type, itemID, link) with the C_Cursor fallback, and
+--- ReleaseCursor is ClearCursor -- the item goes back to its own slot. The
+--- cursor is ALWAYS released, whatever it held: an item must never be stuck.
+function UI.ItemDrop()
+    local pop = S.add
+    local main = ns.Main
+    local id, kind
+    if type(main) == "table" and type(main.CursorItemID) == "function" then
+        local ok, got, what = pcall(main.CursorItemID)
+        if ok then id, kind = tonumber(got), what end
+    end
+    if id then
+        if type(pop) == "table" then
+            local name, icon = ItemInfo(id)
+            PickSet(pop, id, name, icon)
+            PickLabel(pop)
+            SearchClose()
+            if type(pop.boxes) == "table" and pop.boxes.qty then pop.boxes.qty:SetFocus() end
+        end
+    elseif kind ~= nil and kind ~= "none" and kind ~= "?" then
+        ns.Print("drop an item from your bags")
+    end
+    if type(main) == "table" and type(main.ReleaseCursor) == "function" then
+        pcall(main.ReleaseCursor)
+    end
+    return id ~= nil
+end
+
+--- A drop on the page-level `+ ORDER` button while the popup is CLOSED: open it
+--- already filled, focus on QTY. Same rules as the field's drop.
+function UI.AddDropOpen()
+    local main = ns.Main
+    local id, kind
+    if type(main) == "table" and type(main.CursorItemID) == "function" then
+        local ok, got, what = pcall(main.CursorItemID)
+        if ok then id, kind = tonumber(got), what end
+    end
+    if id then
+        UI.AddOpen({ itemID = id })
+        local boxes = type(S.add) == "table" and S.add.boxes or nil
+        if type(boxes) == "table" and boxes.qty then boxes.qty:SetFocus() end
+    elseif kind ~= nil and kind ~= "none" and kind ~= "?" then
+        ns.Print("drop an item from your bags")
+    end
+    if type(main) == "table" and type(main.ReleaseCursor) == "function" then
+        pcall(main.ReleaseCursor)
+    end
+    return id ~= nil
+end
+
+--- QM-123 5c: while the popup is shown, a cursor that holds an item paints the
+--- item field as the drop target (Skin.DropTarget: one accent outline, one faint
+--- wash -- the QM-018 job). Throttled, and removed with the popup.
+function UI.DropPoll(pop, elapsed)
+    pop = pop or S.add
+    if type(pop) ~= "table" then return end
+    if pop:IsShown() ~= true then return end
+    pop.__pollAcc = (tonumber(pop.__pollAcc) or 0) + (tonumber(elapsed) or 0)
+    if pop.__pollAcc < DROP_POLL then return end
+    pop.__pollAcc = 0
+    local main = ns.Main
+    local id
+    if type(main) == "table" and type(main.CursorItemID) == "function" then
+        local ok, got = pcall(main.CursorItemID)
+        if ok then id = tonumber(got) end
+    end
+    local on = id ~= nil
+    if pop.__dropOn == on then return end
+    pop.__dropOn = on
+    local box = type(pop.boxes) == "table" and pop.boxes.item or nil
+    if type(box) == "table" and type(ns.Skin) == "table"
+        and type(ns.Skin.DropTarget) == "function" then
+        pcall(ns.Skin.DropTarget, box, on)
+    end
+end
+
+--- Cancel path: the popup hid, so nothing polls and the target is restored.
+function UI.DropPollStop(pop)
+    pop = pop or S.add
+    if type(pop) ~= "table" then return end
+    if type(pop.SetScript) == "function" then pop:SetScript("OnUpdate", nil) end
+    pop.__pollAcc = nil
+    if pop.__dropOn then
+        pop.__dropOn = nil
+        local box = type(pop.boxes) == "table" and pop.boxes.item or nil
+        if type(box) == "table" and type(ns.Skin) == "table"
+            and type(ns.Skin.DropTarget) == "function" then
+            pcall(ns.Skin.DropTarget, box, false)
+        end
+    end
+end
+
 -- --------------------------------------------------------- QM-082: the boxes
 --- "4" / "4 crafts" / "4 items" -> count, mode ("crafts" | "items").
 --- nil + the sentence the player sees. A zero-craft order is refused HERE, with
@@ -1636,7 +2316,18 @@ function UI.BuildAdd(page)
     pop:Hide()
     -- QM-121: when the popup goes, the roster list goes with it (pick, Escape
     -- and the catcher each close it earlier; this is the backstop).
-    pop:SetScript("OnHide", function() UI.ToonListClose() end)
+    pop:SetScript("OnHide", function()
+        UI.ToonListClose()
+        -- QM-123: the result list and the cursor poll go with the popup
+        -- (UI.DropPollStop also restores the field's own border).
+        UI.SearchClose()
+        UI.DropPollStop(pop)
+    end)
+    -- QM-123 5a: an item let go anywhere on the popup is a pick. OnReceiveDrag is
+    -- 16001's own drop script; OnMouseUp covers the click the client sometimes
+    -- delivers instead. Both go through ONE handler (an empty cursor is a no-op).
+    pop:SetScript("OnReceiveDrag", function() UI.ItemDrop() end)
+    pop:SetScript("OnMouseUp", function() UI.ItemDrop() end)
     local ground = Solid(pop, "BACKGROUND", -4, C.panel or C.bg, 1)
     ground:SetAllPoints(pop)
     if type(ns.Skin) == "table" and type(ns.Skin.Border) == "function" then
@@ -1644,8 +2335,11 @@ function UI.BuildAdd(page)
     end
 
     local fields = {
+        -- QM-123: the ITEM field is a SEARCH field. The label keeps its old text
+        -- (a relabel is a layout change nobody asked for); the placeholder says
+        -- what the box takes now.
         { key = "item", label = "ITEM LINK / ID", y = -56, by = -72, w = 376,
-          hint = "paste an item link, or type the item id" },
+          hint = "type a name, paste a link, or drop an item here" },
         { key = "qty", label = "QTY", y = -102, by = -118, w = 90 },
         { key = "cap", label = "CAP (s/unit)", y = -102, by = -118, w = 150, x = 114,
           hint = "blank = no cap" },
@@ -1672,6 +2366,29 @@ function UI.BuildAdd(page)
         end)
         pop.boxes[f.key] = box
     end
+
+    -- QM-123: the ITEM field answers keys, a drop and a shift-click. Its icon
+    -- (the left inset) is what a pick shows; the pick itself is state
+    -- (S.add.itemID), never the text.
+    local itemBox = pop.boxes.item
+    local itemIcon = itemBox:CreateTexture(nil, "ARTWORK")
+    itemIcon:SetSize(SearchIconPx(), SearchIconPx())
+    itemIcon:SetPoint("LEFT", itemBox, "LEFT", FIELD_INSET, 0)
+    itemIcon:Hide()
+    itemBox.itemIcon = itemIcon
+    -- the placeholder's own OnTextChanged stays (it hides the hint); the search
+    -- handler runs after it, and only for the PLAYER's edits.
+    local hintChanged = itemBox:GetScript("OnTextChanged")
+    itemBox:SetScript("OnTextChanged", function(self, userInput)
+        if type(hintChanged) == "function" then hintChanged(self, userInput) end
+        UI.SearchChanged(self, userInput)
+    end)
+    itemBox:SetScript("OnEnterPressed", function(self) UI.SearchEnter(self) end)
+    itemBox:SetScript("OnEscapePressed", function(self) UI.SearchEscape(self) end)
+    itemBox:SetScript("OnArrowPressed", function(self, key) UI.SearchArrow(self, key) end)
+    -- 5a: a drop on the FIELD (the popup's own scripts cover the rest of it)
+    itemBox:SetScript("OnReceiveDrag", function() UI.ItemDrop() end)
+    itemBox:SetScript("OnMouseUp", function() UI.ItemDrop() end)
 
     -- QM-121: the TOON control. The label keeps the old field's spot; the
     -- button keeps the field's exact rect (TOON_LIST_W x TOON_H at 12,-28,
