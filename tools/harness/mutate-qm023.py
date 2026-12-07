@@ -13,13 +13,22 @@
 # Copies land in scratch/qm023/mut/<tag>.
 import os, shutil, subprocess, sys
 
-REPO = "C:/Users/black/wow-addons/quartermaster"
-SRC = REPO + "/src/Facteur"
-HARNESS = REPO + "/tools/harness"
-SCR = "C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch"
-OUT = os.path.join(os.environ.get("QM_MUT", SCR + "/qm-mut"), "qm023")
-NODE = os.environ.get("QM_NODE", "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe")
-env = dict(os.environ, NODE_PATH="C:/Users/black/.local/facteur-tooling/node_modules")
+IS_WIN = (os.name == "nt")
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_DEFAULT = ("C:/Users/black/wow-addons/quartermaster" if IS_WIN
+                else os.path.dirname(os.path.dirname(HERE)))
+REPO = os.environ.get("QM_REPO") or REPO_DEFAULT
+SRC = os.path.join(REPO, "src", "Facteur")
+HARNESS = os.path.join(REPO, "tools", "harness")
+OUT = os.path.join(os.environ.get("QM_MUT")
+                   or os.path.join(REPO, "scratch", "qm-mut-qm023"), "qm023")
+NODE = (os.environ.get("QM_NODE") or shutil.which("node")
+        or ("C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
+            if IS_WIN else "node"))
+MODULES = (os.environ.get("NODE_PATH")
+           or ("C:/Users/black/.local/facteur-tooling/node_modules" if IS_WIN
+               else "/home/pyrho/.local/facteur-tooling/node_modules"))
+env = dict(os.environ, NODE_PATH=MODULES)
 
 J = "Logic/Judge.lua"
 # (tag, what, file, old, new, [suites that must FAIL])

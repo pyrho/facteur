@@ -31,14 +31,23 @@ import shutil
 import subprocess
 import sys
 
-REPO = os.environ.get("QM_REPO", "C:/Users/black/wow-addons/quartermaster")
-HARNESS = os.environ.get("QM_HARNESS", REPO + "/tools/harness")
-SRC = os.environ.get("QM_SRC", REPO + "/src/Facteur")
-MUT = os.path.join(os.environ.get("QM_MUT", REPO + "/scratch/qm-mut-qm117"), "qm117")
-NODE = os.environ.get("QM_NODE", "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe")
+IS_WIN = (os.name == "nt")
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_DEFAULT = ("C:/Users/black/wow-addons/quartermaster" if IS_WIN
+                else os.path.dirname(os.path.dirname(HERE)))
+REPO = os.environ.get("QM_REPO") or REPO_DEFAULT
+HARNESS = os.environ.get("QM_HARNESS") or os.path.join(REPO, "tools", "harness")
+SRC = os.environ.get("QM_SRC") or os.path.join(REPO, "src", "Facteur")
+MUT = os.path.join(os.environ.get("QM_MUT")
+                   or os.path.join(REPO, "scratch", "qm-mut-qm117"), "qm117")
+NODE = (os.environ.get("QM_NODE") or shutil.which("node")
+        or ("C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
+            if IS_WIN else "node"))
 # QM-117: fengari/luaparse live OUTSIDE the 24 h scratch prune now; honour a
 # caller's NODE_PATH first so a frozen export keeps working.
-NODE_PATH = os.environ.get("NODE_PATH", "C:/Users/black/.local/facteur-tooling/node_modules")
+NODE_PATH = (os.environ.get("NODE_PATH")
+             or ("C:/Users/black/.local/facteur-tooling/node_modules" if IS_WIN
+                 else "/home/pyrho/.local/facteur-tooling/node_modules"))
 
 MAIN = "UI/Main.lua"
 
