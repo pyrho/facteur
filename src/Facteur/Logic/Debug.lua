@@ -1393,6 +1393,13 @@ local function MailBlock()
             add("bound", ("refusedBound=%s%s"):format(Floor(fill.refusedBound),
                 fill.boundWhy and ("  " .. T(fill.boundWhy)) or ""))
         end
+        -- QM-159: the player's rule -- a conjured row is refused at the gate and
+        -- never attached. The count is THIS SESSION's total (it lives on the
+        -- module, so the next fill overwriting lastFill cannot hide it); the
+        -- sentence is the last one that fired. Read-only.
+        local conjuredSession = tonumber(ns.Mail and ns.Mail.conjuredRefused) or 0
+        add("conjured", ("refusedConjured=%s this session%s"):format(Floor(conjuredSession),
+            fill.conjuredWhy and ("  last: " .. T(fill.conjuredWhy)) or ""))
         for _, step in ipairs(type(fill.steps) == "table" and fill.steps or {}) do
             local where = step.bag and ("bag %s slot %s"):format(T(step.bag), T(step.slot))
                 or "no stack found"

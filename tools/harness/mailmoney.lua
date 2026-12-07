@@ -1176,6 +1176,150 @@ local function run(files)
         out("      [28h] chat: " .. table.concat(chat, " | "))
     end
 
+    -- ================================================================= 14
+    -- QM-159: the player's rule -- conjured items are NEVER mailed. The gate is
+    -- Mail:Fill's last line of defence (the verdict keeps its opinion), so this
+    -- world is the same cut-down Fill model as [13], with bag 0 holding a proven
+    -- conjured stack (slot 1), a normal stack (slot 2), and an item the client
+    -- cannot name at all (slot 3: no link, no C_Item.GetItemInfo answer) -- the
+    -- "cannot prove conjured" case, which must still mail.
+    local WATER_LINK = "|cffffffff|Hitem:5350::::::::10:::::|h[Conjured Spring Water]|h|r"
+    local CONJURED_SENTENCE = "conjured item in the pile: Conjured Spring Water"
+        .. " - never mailed, it belongs to the caster's session"
+    local function conjWorld()
+        world()
+        local w = mailPage()
+        local timers = {}
+        local cursor = nil
+        local bags = { [0] = { size = 4, slots = {
+            [1] = { id = 5350, count = 5 },     -- proven conjured
+            [2] = { id = 2589, count = 5 },     -- a normal stack
+            [3] = { id = 99001, count = 1 },    -- cold cache: the client cannot name it
+        } } }
+        local LINKS = { [5350] = WATER_LINK, [2589] = LINEN_LINK }
+        local NAMES = { [5350] = "Conjured Spring Water", [2589] = "Linen Cloth" }
+        override("C_Timer", { After = function(_, fn) timers[#timers + 1] = fn end })
+        override("CursorHasItem", function() return cursor ~= nil end)
+        override("ClearCursor", function() cursor = nil end)
+        -- An empty C_Item: GetItemInfo answers nothing for 99001, so the gate has
+        -- no name to prove -- exactly the nil case the rule must not refuse.
+        override("C_Item", {})
+        override("C_Container", {
+            GetContainerNumSlots = function(b) return bags[b] and bags[b].size or 0 end,
+            GetContainerNumFreeSlots = function() return 0, 0 end,
+            GetContainerItemLink = function(b, s)
+                local st = bags[b] and bags[b].slots[s]
+                return st and LINKS[st.id] or nil
+            end,
+            GetContainerItemInfo = function(b, s)
+                local st = bags[b] and bags[b].slots[s]
+                if not st then return nil end
+                return { itemID = st.id, stackCount = st.count, isLocked = false }
+            end,
+            PickupContainerItem = function(b, s)
+                local st = bags[b] and bags[b].slots[s]
+                if not st or cursor then return end
+                cursor = { bag = b, slot = s, id = st.id, count = st.count }
+            end,
+            SplitContainerItem = function() end,
+        })
+        override("ClickSendMailItemButton", function(i)
+            if not cursor or w.letter[i] then return end
+            w.letter[i] = { id = cursor.id, count = cursor.count, name = NAMES[cursor.id] or "?" }
+            bags[cursor.bag].slots[cursor.slot] = nil
+            cursor = nil
+        end)
+        w.bags = bags
+        w.pump = function(maxTicks)
+            for _ = 1, (maxTicks or 80) do
+                local fn = table.remove(timers, 1)
+                if not fn then return end
+                fn()
+            end
+        end
+        return w
+    end
+
+    -- (a) + (b) one mixed pile: the conjured stack is left behind and named, the
+    -- normal stack in the SAME batch still rides (no over-refusal).
+    do
+        local w = conjWorld()
+        local ns = loadFresh(files)
+        me = "Nocturne"
+        local ok = ns.Mail:Fill({ to = "Brigid", items = {
+            { link = WATER_LINK, itemID = 5350, count = 5, bag = 0, slot = 1 },
+            { link = LINEN_LINK, itemID = 2589, count = 5, bag = 0, slot = 2 },
+        } })
+        w.pump()
+        check("[29] a mixed fill does not abort on the conjured stack", ok == true, tostring(ok))
+        check("[29] ...the normal stack in the same batch still mails",
+            #w.letter == 1 and w.letter[1].id == 2589 and w.letter[1].count == 5,
+            #w.letter .. " attached, first id=" .. tostring(w.letter[1] and w.letter[1].id))
+        check("[29] ...the conjured stack is left in its bag slot, never attached",
+            w.bags[0].slots[1] ~= nil and w.letter[2] == nil,
+            tostring(w.bags[0].slots[1] and "still in bag" or "GONE"))
+        check("[29] ...and chat says the refusal sentence at press time",
+            chatHas(CONJURED_SENTENCE), table.concat(chat, " | "))
+        check("[29] ...the attempt records refusedConjured=1 and its sentence",
+            ns.Mail.lastFill.refusedConjured == 1 and ns.Mail.lastFill.conjuredWhy == CONJURED_SENTENCE,
+            tostring(ns.Mail.lastFill.refusedConjured) .. " / " .. tostring(ns.Mail.lastFill.conjuredWhy))
+        local text = ns.Debug.Build("mail")
+        check("[29] /fac debug counts the session's conjured refusals (1)",
+            has(text, "refusedConjured=1 this session"), text:match("conjured%s*: ([^\n]*)"))
+        check("[29] ...and names the last sentence it refused",
+            has(text, CONJURED_SENTENCE), text:match("conjured%s*: ([^\n]*)"))
+        out("      [29ab] chat: " .. table.concat(chat, " | "))
+    end
+
+    -- (c) an item the client cannot name is NOT proven conjured -- it mails.
+    world()
+    do
+        local w = conjWorld()
+        local ns = loadFresh(files)
+        me = "Nocturne"
+        local ok = ns.Mail:Fill({ to = "Brigid", items = {
+            { itemID = 99001, count = 1, bag = 0, slot = 3 },
+        } })
+        w.pump()
+        check("[29] a nil-flag item (no name to prove) still mails",
+            ok == true and #w.letter == 1 and w.letter[1].id == 99001,
+            tostring(ok) .. " / " .. #w.letter .. " attached")
+        check("[29] ...and no conjured refusal is recorded for it",
+            ns.Mail.lastFill.refusedConjured == nil and ns.Mail.conjuredRefused == nil,
+            tostring(ns.Mail.lastFill.refusedConjured) .. " / " .. tostring(ns.Mail.conjuredRefused))
+    end
+
+    -- (d') an ALL-conjured delivery is refused with the sentence and the page is
+    -- never written; the session count still counts it.
+    world()
+    do
+        local w = conjWorld()
+        local ns = loadFresh(files)
+        me = "Nocturne"
+        local ok, why = ns.Mail:Fill({ to = "Brigid", items = {
+            { link = WATER_LINK, itemID = 5350, count = 5, bag = 0, slot = 1 },
+        } })
+        w.pump()
+        check("[29] an all-conjured delivery is refused with the sentence",
+            ok == false and why == CONJURED_SENTENCE, tostring(ok) .. " / " .. tostring(why))
+        check("[29] ...nothing is attached and the mail page was not written",
+            #w.letter == 0 and _G.SendMailNameEditBox:GetText() == "",
+            #w.letter .. " / " .. tostring(_G.SendMailNameEditBox:GetText()))
+        check("[29] ...the attempt says why",
+            ns.Mail.lastFill.refusedConjured == 1
+            and has(tostring(ns.Mail.lastFill.result), "nothing attached"),
+            tostring(ns.Mail.lastFill.result))
+        check("[29] ...and the session count still counts it",
+            ns.Mail.conjuredRefused == 1, tostring(ns.Mail.conjuredRefused))
+        -- The count is the SESSION's: a later clean fill must not reset it.
+        w.bags[0].slots[2] = { id = 2589, count = 5 }
+        ns.Mail:Fill({ to = "Brigid", items = { linen(5, 2) } })
+        w.pump()
+        local text = ns.Debug.Build("mail")
+        check("[29] ...and a later clean fill does not reset the session count",
+            has(text, "refusedConjured=1 this session"), text:match("conjured%s*: ([^\n]*)"))
+    end
+
     _G.print = realPrint
     reset()
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
