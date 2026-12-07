@@ -43,7 +43,7 @@ PREFLIGHT = "    local ok, why, plan = B.PreFlight(itemID, want)"
 BUY_SEND = ('            okCall, res = ns.PCall("C_AuctionHouse.StartCommoditiesPurchase", '
             'itemID, r.quantity)')
 REFUSAL = ('    if ok ~= true or type(plan) ~= "table" then\n'
-           '        local said = tostring(why or "the pre-flight refused it")')
+           '        -- QM-157: a planless row -- one drawn with no live quote -- refuses')
 PARTIAL = ('        local n = Cover(why)\n'
            '        if n and n > 0 and n < want then')
 COMBAT = ('    if InCombat() then\n'
@@ -66,7 +66,7 @@ MUTANTS = [
       '        if q then ok, plan = true, q end\n'
       '    end\n'
       '    if ok ~= true or type(plan) ~= "table" then\n'
-      '        local said = tostring(why or "the pre-flight refused it")'),
+      '        -- QM-157: a planless row -- one drawn with no live quote -- refuses'),
      "[13] (b) a pre-flight refusal returns false and buys NOTHING"),
     ("ME", "a partial market buys nothing instead of what exists", PARTIAL,
      '        local n = Cover(why)\n        if false then',

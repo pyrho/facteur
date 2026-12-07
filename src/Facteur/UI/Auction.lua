@@ -755,8 +755,10 @@ end
 --- this toon is not the bank alt or the buy module is absent -- the panel then
 --- draws exactly what it drew before QM-147.
 --- Returns rows, the ids of short items NOBODY has quoted yet (the caller pumps
---- one search for them: without it no row could ever appear), and how many short
---- items have no row.
+--- one search for them: without it the row could never gain a live quote), and
+--- how many of the DRAWN rows have no live quote yet (QM-157: every short item
+--- the query lists draws a row, quoted or not -- `missing` counts the unquoted
+--- rows, never the rows not drawn).
 --- READ-ONLY: B.Quote reads the client's cached listings and issues no query;
 --- B.Ask is the one read that does, and Panel.PumpAsk paces it.
 function Panel.Shortfalls()
@@ -786,13 +788,25 @@ function Panel.Shortfalls()
                         if part then plan, cover = part, n end
                     end
                 end
+                -- QM-157: the recorder's newest line, read for BOTH halves of
+                -- the block (a quoted row keeps it exactly as before; a
+                -- planless row needs it for its own "last scan" sentence).
+                local line
+                if type(B.MarketLine) == "function" then
+                    local okL, l = pcall(B.MarketLine, id)
+                    if okL and type(l) == "table" then line = l end
+                end
+                local name, link, icon, quality = ItemFace(id)
+                -- QM-157: the gate sentence a planless row carries -- the
+                -- query's own `why` (B.List read it from the recorder) first,
+                -- the quote's refusal second, nil when neither has one.
+                local rowWhy = nil
+                if type(r.why) == "string" and r.why ~= "" then
+                    rowWhy = r.why
+                elseif type(why) == "string" and why ~= "" then
+                    rowWhy = why
+                end
                 if plan then
-                    local line
-                    if type(B.MarketLine) == "function" then
-                        local okL, l = pcall(B.MarketLine, id)
-                        if okL and type(l) == "table" then line = l end
-                    end
-                    local name, link, icon, quality = ItemFace(id)
                     out[#out + 1] = {
                         itemID = id, want = left, floor = tonumber(r.floor) or 0,
                         bought = bought, plan = plan, cover = cover, line = line,
@@ -801,10 +815,24 @@ function Panel.Shortfalls()
                         text = Panel.BuySentence(left, plan, line, bought, cover),
                     }
                 else
+                    -- QM-157: no live quote is no reason to drop the row. The
+                    -- query LISTED this item; the row says so in its own
+                    -- sentence ("no live quote yet", or the recorder's last
+                    -- scan) and carries the gate sentence that would refuse
+                    -- the purchase today -- the query's own `why` first, the
+                    -- quote's refusal second -- for the press and the hover.
                     missing = missing + 1
                     if type(why) == "string" and why:find("no live listings", 1, true) then
                         unquoted[#unquoted + 1] = id
                     end
+                    out[#out + 1] = {
+                        itemID = id, want = left, floor = tonumber(r.floor) or 0,
+                        bought = bought, plan = nil, cover = left, line = line,
+                        name = name or ("item " .. tostring(id)),
+                        link = link, icon = icon, quality = quality,
+                        text = Panel.BuySentence(left, nil, line, bought, nil),
+                        why = rowWhy,
+                    }
                 end
             end
         end
@@ -1886,6 +1914,9 @@ function Panel:HoverBuy(row)
         GameTooltip:AddLine(("One press buys %d for %s %s cheapest %s ea."):format(
             d.plan.units, Money(d.plan.cost), DOT, Money(d.plan.minUnit)),
             ns.Shade(C.textDim))
+    elseif type(d.why) == "string" and d.why ~= "" then
+        -- QM-157: a planless row says on its hover why the press would refuse.
+        GameTooltip:AddLine("BUY refused: " .. d.why, ns.Shade(C.textMuted), true)
     end
     if InCombat() then
         GameTooltip:AddLine("Disabled in combat: nothing can be bought.",
@@ -1951,7 +1982,14 @@ function Panel:BuyRow(row)
         end
     end
     if ok ~= true or type(plan) ~= "table" then
-        local said = tostring(why or "the pre-flight refused it")
+        -- QM-157: a planless row -- one drawn with no live quote -- refuses
+        -- with the gate sentence IT was drawn carrying when it has one; only
+        -- a row without one falls back to today's pre-flight words.
+        local rowWhy = nil
+        if d.plan == nil and type(d.why) == "string" and d.why ~= "" then
+            rowWhy = d.why
+        end
+        local said = tostring(rowWhy or why or "the pre-flight refused it")
         state.lastBuy = { itemID = itemID, name = name, ok = false, why = said,
             want = want, at = Now() }
         return Refuse(said, "Buy refused: " .. said)
