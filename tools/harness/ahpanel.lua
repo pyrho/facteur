@@ -1960,7 +1960,7 @@ local function run(files)
             return table.concat(t, "\n")
         end
         local nsOff = openAH(files, { bags = { [0] = { 2770, 8888 } } })
-        local reference = signature()          -- recorder OFF: today's panel
+        local reference = signature()          -- the view OFF: the pre-0.29.8 panel
         local nsH = openAH(files, { bags = { [0] = { 2770, 8888 } } })
         plant(nsH, rising(4), { panelmarket = false })
         local calls = 0
@@ -1969,23 +1969,53 @@ local function run(files)
         nsH.Market.Scans = function(...) calls = calls + 1; return realScans(...) end
         nsH.AuctionPanel.Draw()
         local switchedOff = signature()
-        check("[10] (h) the OFF switch draws the recorder-OFF panel, byte for byte",
+        check("[10] (h) the OFF switch draws the pre-market panel, byte for byte",
             reference == switchedOff, "\n" .. reference .. "\n--- vs ---\n" .. switchedOff)
         check("[10] (h) ...and no M.* reader was called", calls == 0, calls)
         check("[10] (h) ...the ahpanel debug line says market=off bars=0 lines=0",
             has(nsH.Debug.Build(), "market=off bars=0 lines=0"), (nsH.Debug.Build():match("ahpanel%s+:[^\n]*")))
 
-        -- The other gate: panelmarket ON but the recorder OFF changes nothing.
+        -- QM-166: the RECORDER IS NOT THIS SWITCH. The view reads the STORED
+        -- scans, so recording OFF (QM-162's CPU workaround: do not read the AH
+        -- list) must still draw every strip and price line the saved history can
+        -- fill; the recorder's flag gates recording and nothing else. This is
+        -- the pin 0.29.25 was missing -- the panel was blank with 14 scans on
+        -- disk and ONE condition (`recorder == true`) explained it, so no check
+        -- could tell "the gate is wrong" from "the data never arrived".
+        local nsON = openAH(files, { bags = { [0] = { 2770, 8888 } } })
+        plant(nsON, rising(4))
+        clearPts(ahRows())
+        nsON.AuctionPanel.Draw()
+        local withHistory = signature()
+        check("[10] (h) fixture: recording ON, four stored scans -> strip and line drawn",
+            rowFor(2770) ~= nil and rowFor(2770).strip:IsShown() == true
+                and #shownBars(rowFor(2770)) == 4
+                and (marketTextOf(rowFor(2770)) or "") ~= "",
+            ("strip=%s bars=%d text=%q"):format(
+                tostring(rowFor(2770) and rowFor(2770).strip:IsShown()),
+                #shownBars(rowFor(2770)), tostring(marketTextOf(rowFor(2770)))))
+
         local nsR = openAH(files, { bags = { [0] = { 2770, 8888 } } })
         plant(nsR, rising(4), { panelmarket = true })
-        nsR.db.flags.recorder = false
-        calls = 0
-        local realSeriesR, realScansR = nsR.Market.Series, nsR.Market.Scans
-        nsR.Market.Series = function(...) calls = calls + 1; return realSeriesR(...) end
-        nsR.Market.Scans = function(...) calls = calls + 1; return realScansR(...) end
+        nsR.db.flags.recorder = false                  -- the player's 0.29.25 state
+        clearPts(ahRows())
         nsR.AuctionPanel.Draw()
-        check("[10] (h) recorder OFF: the same panel and still no reader call",
-            signature() == reference and calls == 0, calls)
+        local rowR = rowFor(2770)
+        check("[10] (h) QM-166 recording OFF: a row with stored scans still DRAWS its strip",
+            rowR ~= nil and rowR.strip:IsShown() == true and #shownBars(rowR) == 4,
+            ("strip=%s bars=%d"):format(tostring(rowR and rowR.strip:IsShown()), #shownBars(rowR)))
+        check("[10] (h) ...and the whole panel is byte-identical to the recorder-ON one",
+            withHistory == signature(), "\n" .. withHistory .. "\n--- vs ---\n" .. signature())
+        local rowNo = rowFor(8888)
+        check("[10] (h) ...a row with no record keeps no strip, no bars and no line",
+            rowNo ~= nil and rowNo.strip:IsShown() == false and #shownBars(rowNo) == 0
+                and (marketTextOf(rowNo) or "") == "",
+            ("strip=%s bars=%d text=%q"):format(
+                tostring(rowNo and rowNo.strip:IsShown()), #shownBars(rowNo),
+                tostring(marketTextOf(rowNo))))
+        check("[10] (h) ...and the debug line counts the drawn bars with the recorder OFF",
+            has(nsR.Debug.Build(), "market=on bars=4 lines=1"),
+            (nsR.Debug.Build():match("ahpanel%s+:[^\n]*")))
 
         -- (i) the strip tooltip lists every scan, oldest first -----------------
         local tipLines = {}
@@ -3357,6 +3387,37 @@ local function run(files)
         check("[14] (b) ...and its strip stays hidden (there are no bars to draw)",
             rowFor(2770) ~= nil and rowFor(2770).strip:IsShown() == false,
             rowFor(2770) and rowFor(2770).strip:IsShown())
+
+        -- (f) QM-166: the shell rule survives the RECORDER being OFF -------------
+        -- Recording OFF is not "no scan": the observer answers whatever the
+        -- recorder thinks (QM-141), and the panel's market view now reads the
+        -- STORED scans instead of going blank. So in ONE draw, with the flag
+        -- off and a scan live, the row with history keeps its bars AND its age
+        -- marker, and the row with no record still draws the empty line with no
+        -- strip. Break either half and this is a named FAIL, not a screenshot.
+        local nsF = openAH(files, { bags = { [0] = { 2770, 2589 } }, scan = { count = 400 } })
+        plant(nsF, { { t = NOW - 600, auctions = 1200,
+            items = { [2770] = at(2770, 300, 10, 2) } } })
+        nsF.db.flags.recorder = false                 -- the CPU workaround, ON
+        _G.C_AuctionHouse.ReplicateItems()            -- the player's Scan button
+        check("[14] (f) fixture: a scan is live and the recorder is OFF",
+            nsF.Market.ScanActive() == true and nsF.AuctionPanel.Scanning() == true
+                and nsF.db.flags.recorder == false,
+            ("phase=%s scanning=%s recorder=%s"):format(
+                tostring(select(2, nsF.Market.ScanActive())),
+                tostring(nsF.AuctionPanel.Scanning()), tostring(nsF.db.flags.recorder)))
+        local rowF = rowFor(2770)
+        check("[14] (f) recording OFF + a live scan: the row with history keeps its strip",
+            rowF ~= nil and rowF.strip:IsShown() == true
+                and marketTextOf(rowF) ~= "" and has(marketTextOf(rowF), "last scan"),
+            ("%q strip=%s"):format(tostring(marketTextOf(rowF)),
+                tostring(rowF and rowF.strip:IsShown())))
+        local rowF0 = rowFor(2589)
+        check("[14] (f) ...and the row with no record draws the empty line, strip hidden",
+            marketTextOf(rowF0) == EMPTY and rowF0 ~= nil
+                and rowF0.strip:IsShown() == false,
+            ("%q strip=%s"):format(tostring(marketTextOf(rowF0)),
+                tostring(rowF0 and rowF0.strip:IsShown())))
 
         -- (e) the marker obeys QM-139's width rule: cut to fit, never overdraw ---
         local nsW = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } },

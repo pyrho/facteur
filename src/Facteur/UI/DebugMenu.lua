@@ -356,7 +356,9 @@ local function ActPanelMarket()
     elseif rec then
         Report("AH panel market view ON - a row with a recorded scan shows its strip")
     else
-        Report("AH panel market view ON, but the recorder is OFF - turn Recorder: ON too")
+        -- QM-166: the view reads the STORED scans, so recording OFF is not a
+        -- blocker any more -- it only means the history stops growing.
+        Report("AH panel market view ON - stored scans; recording OFF only stops new ones")
     end
 end
 

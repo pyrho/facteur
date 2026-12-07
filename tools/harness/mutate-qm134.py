@@ -12,7 +12,7 @@ replacement in a copy of src; tools/harness/ahpanel.lua must print a real
   MC  the flat-series path divides by zero (hi - lo) instead of halving
   MD  the `stale N h` suffix is dropped past 24 h
   ME  the third line is written on a row with NO scan
-  MF  the panelmarket switch is ignored (recorder alone turns the view on)
+  MF  the panelmarket switch is ignored (the panel draws with it OFF)
   MG  the third line's row height is the literal 11 instead of the shim's line
   MI  the scan's commit never redraws the open panel (the 6 s settle arm dropped)
   MJ  the scan's rising edge never redraws the panel (QM-152's marker draw gone)
@@ -59,7 +59,8 @@ NO_DATA_MUT = ('            rawset(row, "__markettext", nil)\n'
                '            row.market:SetText("min - - 0 in 0 lots - 1 scan")')
 HIDE_MARKET = "        row.strip:Hide()\n        row.market:Hide()"
 HIDE_MARKET_MUT = "        row.strip:Hide()\n        row.market:Show()   -- MUTANT ME"
-GATE = "    return flags.recorder == true and flags.panelmarket ~= false"
+GATE = "    return flags.panelmarket ~= false"
+GATE_MUT = "    return true   -- MUTANT MF: the panelmarket switch is ignored"
 LINE_H = "    if mk then rowH = rowH + hintBox + lineGap end"
 WINDOW = "    for i = math.max(1, n - BAR_BARS + 1), n do"
 
@@ -81,9 +82,9 @@ MUTANTS = [
         (AUCTION, NO_DATA, NO_DATA_MUT),
         (AUCTION, HIDE_MARKET, HIDE_MARKET_MUT),
     ], "[10] (d) the item with no scan has no strip and no third line"),
-    ("MF", "the panelmarket switch is ignored: the recorder alone turns the view on", GATE,
-     "    return flags.recorder == true",
-     "[10] (h) the OFF switch draws the recorder-OFF panel"),
+    ("MF", "the panelmarket switch is ignored: the panel draws with it OFF", GATE,
+     GATE_MUT,
+     "[10] (h) the OFF switch draws the pre-market panel"),
     ("MG", "the third line's row height is the literal 11, not the shim's line", LINE_H,
      "    if mk then rowH = rowH + 11 end",
      "[10] (e) the row WITH the line is RowBox + one hint line"),
