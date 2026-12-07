@@ -716,11 +716,18 @@ local function run(files)
 
     -- ============================= [12] the guardrail: no automation
     do
-        local banned = { "BuyItem", "PostItem", "PlaceBid", "StartAuctions" }
+        local banned = { "BuyItem", "PostItem", "PlaceBid", "StartAuctions",
+            -- QM-147: the AH panel's one-press shortfall BUY sends these too, so
+            -- the guardrail names them before it allows them in ONE file.
+            "StartCommoditiesPurchase", "ConfirmCommoditiesPurchase" }
         -- QM-132: PostItem may be a CALL in Logic/Posting.lua only -- the one
         -- file a click on a Facteur button may spend money from (QM-133). The
         -- Orders files are never that file, so the check below still holds.
         local POSTING_FILES = { ["Logic/Posting.lua"] = true }
+        -- QM-147: ONE file may BUY, and it is the AH panel's own press
+        -- (tools/harness/ahpanel.lua [13] pins that it is the only one). The
+        -- Orders files are never that file either.
+        local BUY_FILES = { ["UI/Auction.lua"] = true }
         local function code(line)
             -- comments are not code: "SendMailFrame_Reset() on it" is prose
             return (line:gsub("%-%-.*$", ""))
@@ -728,11 +735,15 @@ local function run(files)
         local hits, sendHits = {}, {}
         for _, f in ipairs(type(SRC_TEXT) == "table" and SRC_TEXT or {}) do
             local posting = POSTING_FILES[f.name] == true
+            local buying = BUY_FILES[f.name] == true
             for line in (f.code .. "\n"):gmatch("([^\n]*)\n") do
                 local c = code(line)
                 for _, name in ipairs(banned) do
                     if c:find(name, 1, true) then
-                        if not (posting and name == "PostItem") then
+                        local allowed = (posting and name == "PostItem")
+                            or (buying and (name == "PlaceBid" or name == "StartCommoditiesPurchase"
+                            or name == "ConfirmCommoditiesPurchase"))
+                        if not allowed then
                             hits[#hits + 1] = f.name .. ": " .. name
                         end
                     end

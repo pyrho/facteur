@@ -2295,6 +2295,380 @@ local function run(files)
         end
     end
 
+    -- ==================================== 13 QM-147 the shortfall buy (bank alt)
+    -- One row per floored item the account is SHORT of and the client can
+    -- quote, on the bank alt only, with ONE press per row. Every purchase is
+    -- made by the stub and counted, so "bought nothing" is a number; the press
+    -- is driven through the row's own BUY button, never the module function.
+    do
+        local ITEM = 2601                     -- a reagent no bag in the fixture holds
+        local FLOOR = 20
+        local CLOCK = 1000 + 3 * 3600         -- plantPrices' clock (age 0)
+
+        -- The roster: the toon playing IS the bank alt (harness UnitName =
+        -- Nocturne), it holds `bank` of the item, Cedric is short 3 and
+        -- Demetrius short 4 -> demand 7, routable `bank`, want 7 - bank.
+        local function stock(bank)
+            return {
+                [ITEM] = {
+                    { character = "Nocturne", bags = bank, bank = 0, mail = 0 },
+                    { character = "Cedric", bags = 17, bank = 0, mail = 0 },
+                    { character = "Demetrius", bags = 16, bank = 0, mail = 0 },
+                },
+            }
+        end
+
+        local AH13
+        local function installAH13(spec)
+            local function key(id) return { itemID = id, itemLevel = 0, itemSuffix = 0 } end
+            local function commodities(id) return (spec.commodity or {})[id] or {} end
+            local function items(id) return (spec.item or {})[id] or {} end
+            override("C_AuctionHouse", {
+                SendSearchQuery = function(k)
+                    AH13.sent = AH13.sent + 1
+                    AH13.asked[#AH13.asked + 1] = k and k.itemID
+                    return true
+                end,
+                IsThrottledMessageSystemReady = function() return true end,
+                MakeItemKey = key,
+                GetNumCommoditySearchResults = function(id) return #commodities(id) end,
+                GetCommoditySearchResultInfo = function(id, i)
+                    local r = commodities(id)[i]
+                    if not r then return nil end
+                    return { itemID = id, auctionID = r[1], quantity = r[2],
+                        unitPrice = r[3], owners = {} }
+                end,
+                GetNumItemSearchResults = function(k) return #items(k and k.itemID or 0) end,
+                GetItemSearchResultInfo = function(k, i)
+                    local r = items(k and k.itemID or 0)[i]
+                    if not r then return nil end
+                    return { itemKey = k, auctionID = r[1], quantity = r[2],
+                        buyoutAmount = r[3] }
+                end,
+                HasSearchResults = function(k)
+                    return (spec.has or {})[k and k.itemID or 0] == true
+                end,
+                -- The purchase calls: COUNTED, so a press that buys nothing and
+                -- a press that buys everything are different numbers.
+                StartCommoditiesPurchase = function(id, qty)
+                    AH13.starts[#AH13.starts + 1] = { id = id, qty = qty }
+                    return spec.refuse ~= true
+                end,
+                ConfirmCommoditiesPurchase = function(id, qty)
+                    AH13.confirms[#AH13.confirms + 1] = { id = id, qty = qty }
+                    return spec.refuse ~= true
+                end,
+                PlaceBid = function(auctionID, amount)
+                    AH13.bids[#AH13.bids + 1] = { auctionID = auctionID, amount = amount }
+                    return spec.refuse ~= true
+                end,
+            })
+        end
+
+        --- One recorder scan, so B.MarketLine answers: the cap is 3 x its d5.
+        local function market(ns, d5)
+            local agg = ns.Market.AggPack({ { id = ITEM, min = d5, n = 2, units = 20,
+                median = d5, d5 = d5 } })
+            ns.db.market = { houses = { unknown = { scans = { { t = CLOCK, agg = agg,
+                auctions = 20 } } } } }
+        end
+
+        --- opts: bank ("Nocturne" | another toon | false = nobody), holding, floor,
+        --- commodity/item/has/refuse (the AH spec), scale, combat.
+        local function world(opts)
+            opts = opts or {}
+            AH13 = { sent = 0, asked = {}, starts = {}, confirms = {}, bids = {} }
+            local bankRole = opts.bank == nil and "Nocturne" or opts.bank
+            local ns = openAH(files, { noShow = true, scale = opts.scale,
+                bank = bankRole or false, combat = opts.combat })
+            local held = stock(opts.holding or 5)
+            override("Syndicator", { API = {
+                GetInventoryInfoByItemID = function(id)
+                    return { characters = held[id] or {} }
+                end,
+                GetAllCharacters = function() return { "Nocturne", "Cedric", "Demetrius" } end,
+                IsReady = function() return true end,
+            } })
+            ns.Synd.Invalidate()               -- the stub is planted: re-probe
+            ns.Judge:SetMinimum(ITEM, opts.floor or FLOOR)
+            market(ns, opts.d5 or 100)
+            installAH13(opts)
+            fireEvent("AUCTION_HOUSE_SHOW")
+            return ns
+        end
+
+        --- The shortfall rows the last draw laid out, top to bottom (their own
+        --- marker: a pile row's `__itemID` must never answer for one of these).
+        local function shortRows()
+            local list = {}
+            local content = _G.FacteurAuctionContent
+            if not content then return list end
+            for _, k in ipairs(rawget(content, "__children") or {}) do
+                if rawget(k, "__shown") and rawget(k, "__buyID") then list[#list + 1] = k end
+            end
+            table.sort(list, function(a, b)
+                local pa, pb = rawget(a, "__pts") or {}, rawget(b, "__pts") or {}
+                return (pa[1] and tonumber(pa[1][5]) or 0) > (pb[1] and tonumber(pb[1][5]) or 0)
+            end)
+            return list
+        end
+
+        local function captionText()
+            local content = _G.FacteurAuctionContent
+            for _, k in ipairs(rawget(content, "__children") or {}) do
+                local get = type(k) == "table" and k.GetText or nil
+                if type(get) == "function" then
+                    local ok, t = pcall(get, k)
+                    if ok and type(t) == "string" and t:find("FLOOR SHORTFALL", 1, true) then
+                        return t
+                    end
+                end
+            end
+            return nil
+        end
+
+        --- The player's press: the BUY button's own OnClick, LeftButton.
+        local function press(row)
+            local h = row and row.buy and scriptOf(row.buy, "OnClick")
+            if not h then return nil end
+            return h(row.buy, "LeftButton")
+        end
+
+        local function lastSaid() return said[#said] or "" end
+
+        -- (a1) the row exists, for the short item, priced at the live quote ----
+        local COMMODITY = { [ITEM] = { { 11, 5, 120 } } }   -- 5 units at 1s 20c
+        local ns = world({ commodity = COMMODITY })
+        local rows = shortRows()
+        local info = ns.AuctionPanel.Info()
+        check("[13] (a) the bank alt gets ONE shortfall row for the short item",
+            #rows == 1 and info.buyRows == 1,
+            ("rows=%d buyRows=%s"):format(#rows, tostring(info.buyRows)))
+        check("[13] (a) ...named from the client's item cache",
+            rows[1] and labelOf(rows[1]) == ITEMS[ITEM].name,
+            rows[1] and labelOf(rows[1]) or "-")
+        check("[13] (a) ...with the shortfall and the live quote in its sentence",
+            rows[1] and hintOf(rows[1]) == "AH 1s 20c ea - 2 for 2s 40c",
+            rows[1] and hintOf(rows[1]) or "-")
+        check("[13] (a) ...under a caption that counts it",
+            captionText() == "FLOOR SHORTFALL " .. "\194\183" .. " 1 item", tostring(captionText()))
+        -- The pile is the fixture's own judged bag (three rows); the shortfall
+        -- block must not add one to it and the shortfall row must not BE one.
+        local pileBank = #ahRows()
+        check("[13] (a) ...as its own block: the row is not a pile row",
+            rows[1] ~= nil and rawget(rows[1], "__itemID") == nil,
+            rows[1] and tostring(rawget(rows[1], "__itemID")) or "-")
+        check("[13] (a) ...the row carries exactly one press, and it registers the LEFT button",
+            rows[1] and type(scriptOf(rows[1].buy, "OnClick")) == "function"
+                and (function()
+                    local regs = {}
+                    for _, b in ipairs(rawget(rows[1].buy, "__clicks") or {}) do regs[b] = true end
+                    return regs.LeftButtonUp == true and regs.RightButtonUp == nil
+                end)(),
+            rows[1] and table.concat(rawget(rows[1].buy, "__clicks") or {}, ",") or "-")
+
+        -- (a2) the two gates on the row: bank alt, and a SHORTFALL -------------
+        ns = world({ bank = "Coppergate", commodity = COMMODITY })
+        check("[13] (a) a NON-bank toon draws no shortfall row, asks nothing, and the pile is unchanged",
+            #shortRows() == 0 and captionText() == nil and AH13.sent == 0
+                and #ahRows() == pileBank,
+            ("rows=%d asked=%d pile=%d/bank=%d"):format(#shortRows(), AH13.sent, #ahRows(), pileBank))
+        ns = world({ holding = 9, commodity = COMMODITY })
+        check("[13] (a) a covered floor (the bank holds 9 of the 7 wanted) draws no row",
+            #shortRows() == 0 and captionText() == nil, ("rows=%d"):format(#shortRows()))
+
+        -- (a3) no quote: no row, and the ONE search that makes one possible ----
+        ns = world({})
+        check("[13] (a) a short item with no cached listing draws no row", #shortRows() == 0,
+            ("rows=%d"):format(#shortRows()))
+        check("[13] (a) ...and the panel asks the house for it ONCE",
+            AH13.sent == 1 and AH13.asked[1] == ITEM,
+            ("sent=%d first=%s"):format(AH13.sent, tostring(AH13.asked[1])))
+        check("[13] (a) ...(a draw is not a purchase)", #AH13.starts + #AH13.confirms + #AH13.bids == 0)
+        ns = world({ has = { [ITEM] = true } })
+        check("[13] (a) a search that came back EMPTY draws no row and asks nothing",
+            #shortRows() == 0 and AH13.sent == 0, ("rows=%d asked=%d"):format(#shortRows(), AH13.sent))
+
+        -- (b) a refusal buys NOTHING and prints the gate's sentence ------------
+        ns = world({ commodity = { [ITEM] = { { 51, 5, 400 } } } })  -- 4s vs a 3s cap
+        rows = shortRows()
+        check("[13] (b) fixture: the row quotes a lot above the 3x market line", #rows == 1,
+            ("rows=%d"):format(#rows))
+        local pressed = press(rows[1])
+        check("[13] (b) a pre-flight refusal returns false and buys NOTHING",
+            pressed == false and #AH13.starts + #AH13.confirms + #AH13.bids == 0,
+            ("res=%s starts=%d confirms=%d bids=%d"):format(tostring(pressed),
+                #AH13.starts, #AH13.confirms, #AH13.bids))
+        check("[13] (b) ...and the chat line IS the gate's own sentence",
+            has(lastSaid(), "Buy refused: the cheapest unit 4s 00c is over the 3x cap 3s 00c"),
+            lastSaid())
+        check("[13] (b) ...and the panel remembers it (/fac debug)",
+            ns.AuctionPanel.Info().lastBlock ==
+                "the cheapest unit 4s 00c is over the 3x cap 3s 00c (market line 1s 00c)"
+                and ns.AuctionPanel.Info().lastBuy and ns.AuctionPanel.Info().lastBuy.ok == false,
+            tostring(ns.AuctionPanel.Info().lastBlock))
+
+        -- (c) a GO: exactly the shortfall, cheapest listing first ---------------
+        ns = world({ commodity = { [ITEM] = { { 11, 1, 100 }, { 12, 5, 200 } } } })
+        rows = shortRows()
+        pressed = press(rows[1])
+        check("[13] (c) the press returns true", pressed == true, tostring(pressed))
+        check("[13] (c) it buys EXACTLY the 2 units, cheapest listing first",
+            #AH13.starts == 2 and AH13.starts[1].qty == 1 and AH13.starts[2].qty == 1
+                and AH13.starts[2].id == ITEM,
+            ("starts=%d q=[%s,%s]"):format(#AH13.starts,
+                tostring(AH13.starts[1] and AH13.starts[1].qty),
+                tostring(AH13.starts[2] and AH13.starts[2].qty)))
+        check("[13] (c) ...each one confirmed by the client's own confirm call",
+            #AH13.confirms == 2 and AH13.confirms[1].qty == 1 and AH13.confirms[2].qty == 1,
+            ("confirms=%d"):format(#AH13.confirms))
+        local name = ITEMS[ITEM].name
+        -- The panel's own money voice (Prices.Money, the one every other surface
+        -- uses) spells a whole silver as "1s 0c"; the logic layer's internal
+        -- formatter zero-pads. Pin the PANEL's voice, not the logic's.
+        check("[13] (c) ...one pasteable line per listing bought",
+            has(said[#said - 2] or "", "bought " .. name .. " x1 @ 1s 0c = 1s 0c")
+                and has(said[#said - 1] or "", "bought " .. name .. " x1 @ 2s 0c = 2s 0c"),
+            (said[#said - 2] or "-") .. " | " .. (said[#said - 1] or "-"))
+        check("[13] (c) ...then the total, and nothing about a shortfall",
+            has(lastSaid(), "bought 2 of the 2 wanted for 3s 0c"), lastSaid())
+        check("[13] (c) ...and the row leaves: nothing is still to buy",
+            #shortRows() == 0 and (ns.AuctionPanel.Info().bought == 2),
+            ("rows=%d bought=%s"):format(#shortRows(), tostring(ns.AuctionPanel.Info().bought)))
+        check("[13] (c) ...the press never bid on an item auction", #AH13.bids == 0)
+
+        -- (c2) a whole item stack: one bid for the stack's buyout ---------------
+        ns = world({ item = { [ITEM] = { { 41, 5, 600 } } } })
+        rows = shortRows()
+        -- The row's FULL sentence keeps the overshoot; the fitted line is cut at
+        -- the live width (the panel's own rule, the hover shows all of it).
+        check("[13] fixture: an item auction draws a row with the overshoot named",
+            #rows == 1 and type(rawget(rows[1], "__short")) == "table"
+                and has(rawget(rows[1], "__short").text, "a whole stack overshoots")
+                and has(hintOf(rows[1]), "AH 1s 20c ea"),
+            rows[1] and (tostring(rawget(rows[1], "__short") and rawget(rows[1], "__short").text)
+                .. " | fitted: " .. tostring(hintOf(rows[1]))) or "-")
+        press(rows[1])
+        check("[13] a whole stack is bought as ONE bid for its buyout",
+            #AH13.bids == 1 and AH13.bids[1].auctionID == 41 and AH13.bids[1].amount == 600
+                and #AH13.starts == 0,
+            ("bids=%d amount=%s"):format(#AH13.bids, tostring(AH13.bids[1] and AH13.bids[1].amount)))
+
+        -- (d) a partial market: buy what exists, say what is still short ------
+        ns = world({ commodity = { [ITEM] = { { 31, 1, 120 } } } })  -- one unit only
+        rows = shortRows()
+        check("[13] (d) a market that cannot cover the want still draws a row",
+            #rows == 1, ("rows=%d"):format(#rows))
+        check("[13] (d) ...its sentence says how many the market has",
+            rows[1] and has(hintOf(rows[1]), "the market has 1"), rows[1] and hintOf(rows[1]) or "-")
+        press(rows[1])
+        check("[13] (d) ...the press buys the ONE unit that exists",
+            #AH13.starts == 1 and AH13.starts[1].qty == 1, ("starts=%d"):format(#AH13.starts))
+        check("[13] (d) ...and the chat says how much is STILL short",
+            has(lastSaid(), "1 still to buy of " .. name)
+                and has(lastSaid(), "the market had only 1"),
+            lastSaid())
+        check("[13] (d) ...and the row stays, showing the unit still to buy",
+            #shortRows() == 1 and has(hintOf(shortRows()[1]), "1 bought, in the mail"),
+            shortRows()[1] and hintOf(shortRows()[1]) or "-")
+
+        -- (e) combat: the press is inert, and says why on its hover -----------
+        ns = world({ commodity = COMMODITY, combat = true })
+        rows = shortRows()
+        check("[13] (e) fixture: the rows still draw in combat", #rows == 1,
+            ("rows=%d"):format(#rows))
+        pressed = press(rows[1])
+        check("[13] (e) in combat the BUY press buys NOTHING",
+            #AH13.starts + #AH13.confirms + #AH13.bids == 0,
+            ("starts=%d confirms=%d bids=%d"):format(#AH13.starts, #AH13.confirms, #AH13.bids))
+        check("[13] (e) ...says so in chat and remembers it",
+            has(lastSaid(), "Not while in combat")
+                and ns.AuctionPanel.Info().lastBlock == "in combat",
+            lastSaid() .. " / " .. tostring(ns.AuctionPanel.Info().lastBlock))
+        local tip = {}
+        override("GameTooltip", {
+            SetOwner = function() end,
+            SetHyperlink = function() end,
+            AddLine = function(_, t) tip[#tip + 1] = tostring(t) end,
+            Show = function() end,
+            Hide = function() end,
+        })
+        local enter = scriptOf(rows[1].buy, "OnEnter")
+        if enter then enter(rows[1].buy) end
+        check("[13] (e) ...and the reason is on the press's own hover",
+            has(table.concat(tip, "/"), "Disabled in combat"), table.concat(tip, "/"))
+
+        -- (f) the client refuses: its own words, never a silent nothing -------
+        ns = world({ commodity = COMMODITY, refuse = true })
+        rows = shortRows()
+        press(rows[1])
+        check("[13] a refused purchase prints the client's own answer",
+            has(lastSaid(), "the client refused: the client refused it - 0 of 2 units went through"),
+            lastSaid())
+        check("[13] ...and the panel holds it as a failed press",
+            ns.AuctionPanel.Info().lastBuy and ns.AuctionPanel.Info().lastBuy.ok == false,
+            tostring(ns.AuctionPanel.Info().lastBuy and ns.AuctionPanel.Info().lastBuy.why))
+
+        -- (g) geometry: the row and its press, resolved, at four scales --------
+        -- The row is RowBox's height, the press ends on the row's inner edge and
+        -- stays inside it, and both strings end one BUY_BTN_AIR (8) before the
+        -- press -- the QM-139/QM-120 rules, read from the anchors AS WRITTEN.
+        local SC = { 0.50, 0.64, 0.75, 1.00 }
+        for _, scale in ipairs(SC) do
+            local nsG = world({ scale = scale, commodity = COMMODITY })
+            geoReset()
+            local r = shortRows()[1]
+            local rr, br = rectIn(r), rectIn(r and r.buy)
+            local lrR, hrR = rectIn(r and r.label), rectIn(r and r.hint)
+            local rowH = nsG.Main.RowBox()
+            local okRow = rr and math.abs(rr.h - rowH) < 0.01
+            check(("[13] geometry at %.2f: the row is RowBox's content height"):format(scale),
+                okRow, ("row h %.3f vs RowBox %.3f"):format(rr and rr.h or -1, rowH))
+            local okEdge = br and rr and math.abs(br.right - (rr.right - 2)) < 0.05
+            check(("[13] geometry at %.2f: the press ends on the row's inner edge"):format(scale),
+                okEdge, ("press right %.3f vs row right-2 %.3f")
+                    :format(br and br.right or -999, rr and (rr.right - 2) or -999))
+            local okIn = br and rr and br.top <= rr.top + 0.01 and br.bottom >= rr.bottom - 0.01
+            check(("[13] geometry at %.2f: the press stays inside the row"):format(scale),
+                okIn, ("press %.3f..%.3f in row %.3f..%.3f"):format(
+                    br and br.top or -999, br and br.bottom or -999,
+                    rr and rr.top or -999, rr and rr.bottom or -999))
+            local okName = lrR and br and math.abs(lrR.right - (br.left - 8)) < 0.05
+            check(("[13] geometry at %.2f: the name ends 8 before the press"):format(scale),
+                okName, ("label right %.3f vs press left-8 %.3f")
+                    :format(lrR and lrR.right or -999, br and (br.left - 8) or -999))
+            local okHint = hrR and br and math.abs(hrR.right - (br.left - 8)) < 0.05
+            check(("[13] geometry at %.2f: the sentence shares that room"):format(scale),
+                okHint, ("hint right %.3f vs press left-8 %.3f")
+                    :format(hrR and hrR.right or -999, br and (br.left - 8) or -999))
+        end
+
+        -- (h) wiring: the module exports the pieces the card promises ---------
+        local S = (world({})).AuctionPanel
+        local missing = {}
+        for _, k in ipairs({ "Shortfalls", "BuySentence", "Cover", "OnBank", "BuyRow",
+            "HoverBuy", "PumpAsk" }) do
+            if type(S[k]) ~= "function" then missing[#missing + 1] = k end
+        end
+        check("[13] every shortfall entry point is a function", #missing == 0,
+            table.concat(missing, ","))
+        check("[13] the logic layer still makes no purchase call of its own",
+            (function()
+                local body = (srcText("Logic/Buy.lua") or ""):gsub("%-%-[^\n]*", "")
+                return not body:find("PlaceBid%s*%(")
+                    and not body:find("StartCommoditiesPurchase%s*%(")
+            end)(), "a purchase call is in Logic/Buy.lua")
+        check("[13] ...the one press lives in the panel, and it is the only one",
+            (function()
+                local body = (srcText("UI/Auction.lua") or ""):gsub("%-%-[^\n]*", "")
+                local n = 0
+                for _ in body:gmatch("C_AuctionHouse%.PlaceBid") do n = n + 1 end
+                for _ in body:gmatch("C_AuctionHouse%.StartCommoditiesPurchase") do n = n + 1 end
+                for _ in body:gmatch("C_AuctionHouse%.ConfirmCommoditiesPurchase") do n = n + 1 end
+                return n == 3
+            end)(), "the press does not spell the three purchase calls exactly once each")
+    end
+
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
     if failures > 0 then error("ahpanel failures: " .. failures) end
 end

@@ -22,6 +22,18 @@
 --   * In combat the drag and the right-click refuse, and /fac debug
 --     (`ahpanel:`) says why.
 --
+-- QM-147: on the BANK ALT (and only there, QM-029's rule) the panel also
+-- answers the player's own question -- "A needs 3 potions, B needs 4, the bank
+-- holds 5, so buy the 2 missing" -- with one row per floored item the account is
+-- short of AND the client holds a live quote for, and ONE press per row. The
+-- arithmetic is not re-derived here: Logic/Buy.lua (QM-146) answers the
+-- shortfall, the quote and the pre-flight, one stable sentence per gate. A press
+-- asks B.PreFlight FIRST -- a refusal prints its sentence and buys nothing --
+-- and only then makes the calls the plan names, one per planned listing. No
+-- queue, no timer that buys, no loop over items. A purchase arrives by MAIL, so
+-- the floor stays short until it lands: the row counts down what is still to buy
+-- for this session (`state.bought`) instead of pretending the floor moved.
+--
 -- The price and the route are READ off the judged row (row.reason, and
 -- Judge.DeliveryTo), never recomputed: this file asks the price module nothing.
 --
@@ -98,6 +110,17 @@ local STRIP_GAP = 6            -- between the name line and the strip (QM-142: t
                                -- the name's gap, not the old chip's)
 local STALE_SECS = 24 * 3600   -- the same 24 h rule the market tooltip uses
 local ROW_INSET = 2            -- the row's right inset for the strip / the name
+
+-- QM-147: the shortfall block. The button's box and the air around it are
+-- PHYSICAL pixels (turned into UI units through Px at layout time, the QM-061
+-- rule); the gaps are the pile's own so the two blocks stack in one pitch.
+local BUY_BTN_PAD = 8          -- air inside the button, either side of BUY
+local BUY_BTN_H = 16           -- the button's box height, PHYSICAL px
+local BUY_BTN_AIR = 8          -- between the row's ink and the button
+local BUY_TITLE_GAP = 4        -- under the block's caption
+local BUY_SECTION_GAP = 10     -- between the block and the pile
+local ASK_GAP = 5              -- seconds before an unquoted item is asked again
+local ASK_MAX = 4              -- search queries one draw may issue
 
 -- QM-139: the LIVE width. Every layout and placement site reads THIS (ListW,
 -- SetSize, the placement, emptyFS) -- never a constant -- so a measured need
@@ -483,6 +506,11 @@ local frame, scroll, content, titleFS, subFS, hintFS, emptyFS
 -- QM-141: the scan spinner's two header strings (built with the panel).
 local scanGlyph, scanFS
 local pool = {}                -- row buttons, reused
+-- QM-147: the shortfall rows are their OWN pool -- they carry the BUY press the
+-- pile rows must not have (ahpanel [4] pins "the only Button on a pile row is
+-- the market strip"), and the two blocks stack independently.
+local shortPool = {}
+local buyCaption                -- the block's caption string, built with the panel
 local panelH = 240
 local refreshQueued = false
 
@@ -491,7 +519,11 @@ local refreshQueued = false
 local state = { rows = {}, shown = false, side = nil, anchored = nil, moved = false,
     picked = 0, recat = 0, refused = 0, clicks = 0,
     bars = 0, lines = 0,     -- QM-134: the last draw's strip/line counts
-    lastBlock = nil, lastPick = nil, lastRecat = nil }
+    lastBlock = nil, lastPick = nil, lastRecat = nil,
+    -- QM-147: the shortfall block. `shorts` is what the last draw drew, `bought`
+    -- the units this session has paid for per item (they arrive by mail, so the
+    -- floor's own number does not move), `askedAt` the per-item search clock.
+    shorts = {}, bought = {}, askedAt = {}, asked = 0, lastBuy = nil }
 
 -- QM-061: every string states its size in PHYSICAL pixels (Skin.PX role), the
 -- template only picks the face.
@@ -640,6 +672,181 @@ function Panel.Collect()
     return out
 end
 
+-- ------------------------------------------- QM-147: the shortfall block
+-- The bank alt's half of the panel. It OWNS no arithmetic and takes no decision
+-- the logic layer has not already taken: Logic/Buy.lua (QM-146) answers the
+-- shortfall, the live quote and the pre-flight, one stable sentence per gate.
+-- This half asks, draws, and -- on the player's press -- makes the calls the
+-- plan names. The press itself lives with the other two verbs (below), after
+-- Refuse: a refusal has to go through the SAME one sentence and counter the
+-- drag and the right-click use.
+
+--- Am I the toon the account buys from? QM-029's rule, spelled the way Judge's
+--- stock pass spells it: the stored role name and the playing name compare
+--- through ns.SameToon, so "Brinwen" and "Brinwen Stonecursed" are one toon.
+--- A panel that cannot tell answers NO -- no role means no rows and no press.
+local function OnBank()
+    local alts = ns.Alts
+    if type(alts) ~= "table" or type(alts.Bank) ~= "function" then return false end
+    local ok, name = pcall(alts.Bank, alts)
+    if not ok or type(name) ~= "string" or name == "" then return false end
+    return ns.SameToon(name, ns.PlayerName())
+end
+Panel.OnBank = OnBank
+
+--- One item's face, from the client's own item cache: name, link, icon, quality.
+--- READ-ONLY and fail-open: the shortfall number is the fact, the face is
+--- decoration, and C_Item.GetItemInfo answers nil until the id is cached
+--- (ITEM_DATA_LOAD_RESULT brings the panel back with the name).
+local function ItemFace(id)
+    local name, link, quality, _, _, _, _, _, _, icon =
+        ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, id)
+    if type(name) ~= "string" or name == "" then name = nil end
+    if type(link) ~= "string" or link == "" then link = nil end
+    if type(icon) ~= "string" or icon == "" then icon = nil end
+    return name, link, icon, tonumber(quality)
+end
+
+--- The N in B.Quote's short-market refusal ("the market lists only N of the M
+--- units"), or nil. The logic layer REFUSES a market that cannot cover the whole
+--- want instead of returning a partial plan, so this is the one sentence the
+--- panel reads as a NUMBER -- and only to offer "buy what exists", which is what
+--- the player asked for. A reworded sentence simply stops matching: the row then
+--- offers no partial buy and nothing invents units. Pinned by ahpanel [13].
+local function Cover(why)
+    if type(why) ~= "string" then return nil end
+    local n = why:match("the market lists only (%d+) of the %d+ units")
+    return tonumber(n)
+end
+Panel.Cover = Cover
+
+--- The price sentence on a shortfall row. PURE: numbers in, one sentence out, so
+--- the suite pins every branch without inventing a row.
+---   AH 1s 20c ea - 3 for 3s 60c                   (a live quote that covers)
+---   AH 1s 20c ea - 3 for 3s 60c - the market has 3 (a partial market)
+---   AH 1s 20c ea - 5 for 6s 00c - a whole stack overshoots
+---   last scan 1s 20c ea - no live listings        (no quote: the estimate)
+---   no live quote yet                             (nothing to say)
+--- plus "N bought, in the mail" once this session has bought some, because a
+--- purchase is delivered by MAIL and the floor stays short until it lands.
+function Panel.BuySentence(want, plan, line, bought, cover)
+    local parts = {}
+    if plan then
+        parts[1] = ("AH %s ea - %d for %s"):format(
+            Money(plan.minUnit), plan.units, Money(plan.cost))
+        if cover and cover < (tonumber(want) or 0) then
+            parts[2] = ("the market has %d"):format(cover)
+        end
+        if plan.overshoot then parts[#parts + 1] = "a whole stack overshoots" end
+    elseif line then
+        parts[1] = ("last scan %s ea"):format(Money(line.unit))
+        parts[2] = "no live listings"
+    else
+        parts[1] = "no live quote yet"
+    end
+    if (tonumber(bought) or 0) > 0 then
+        parts[#parts + 1] = ("%d bought, in the mail"):format(bought)
+    end
+    return table.concat(parts, " " .. DOT .. " ")
+end
+
+--- Every item the account's floors are short of right now, with what the client
+--- can quote for it and how many units the market can actually cover. nil when
+--- this toon is not the bank alt or the buy module is absent -- the panel then
+--- draws exactly what it drew before QM-147.
+--- Returns rows, the ids of short items NOBODY has quoted yet (the caller pumps
+--- one search for them: without it no row could ever appear), and how many short
+--- items have no row.
+--- READ-ONLY: B.Quote reads the client's cached listings and issues no query;
+--- B.Ask is the one read that does, and Panel.PumpAsk paces it.
+function Panel.Shortfalls()
+    if not OnBank() then return nil, {}, 0 end
+    local B = ns.Buy
+    if type(B) ~= "table" or type(B.Status) ~= "function"
+        or type(B.Quote) ~= "function" then return nil, {}, 0 end
+    local ok, st = pcall(B.Status)
+    if not ok or type(st) ~= "table" or type(st.rows) ~= "table" then return nil, {}, 0 end
+    local out, unquoted, missing = {}, {}, 0
+    for i = 1, #st.rows do
+        local r = st.rows[i]
+        local id = type(r) == "table" and tonumber(r.id) or nil
+        local want = type(r) == "table" and tonumber(r.want) or 0
+        if id and want > 0 then
+            -- What is STILL to buy this session: the units already paid for
+            -- belong to the mail, not to the market.
+            local bought = tonumber(state.bought[id]) or 0
+            local left = math.floor(want) - bought
+            if left > 0 then
+                local plan, why = B.Quote(id, left)
+                local cover = left
+                if not plan then
+                    local n = Cover(why)
+                    if n and n > 0 and n < left then
+                        local part = B.Quote(id, n)
+                        if part then plan, cover = part, n end
+                    end
+                end
+                if plan then
+                    local line
+                    if type(B.MarketLine) == "function" then
+                        local okL, l = pcall(B.MarketLine, id)
+                        if okL and type(l) == "table" then line = l end
+                    end
+                    local name, link, icon, quality = ItemFace(id)
+                    out[#out + 1] = {
+                        itemID = id, want = left, floor = tonumber(r.floor) or 0,
+                        bought = bought, plan = plan, cover = cover, line = line,
+                        name = name or ("item " .. tostring(id)),
+                        link = link, icon = icon, quality = quality,
+                        text = Panel.BuySentence(left, plan, line, bought, cover),
+                    }
+                else
+                    missing = missing + 1
+                    if type(why) == "string" and why:find("no live listings", 1, true) then
+                        unquoted[#unquoted + 1] = id
+                    end
+                end
+            end
+        end
+    end
+    return out, unquoted, missing
+end
+
+--- The ONE search the panel issues. A short item the client was never asked
+--- about has no cached listings to quote, so its row could not exist: B.Ask is a
+--- SEARCH (never a purchase), paced per item by ASK_GAP and bounded per draw by
+--- ASK_MAX, because the client allows 100 queries a minute. Every refusal it
+--- makes (throttled house, combat, closed house) is its own and harmless.
+local function PumpAsk(ids)
+    local B = ns.Buy
+    if type(B) ~= "table" or type(B.Ask) ~= "function" then return 0 end
+    local now, sent = Now(), 0
+    for i = 1, #ids do
+        local id = ids[i]
+        local at = state.askedAt[id]
+        -- One attempt per OPEN when the clock is unreadable (an unmeasurable
+        -- retry would hammer the client's 100/min search budget), and one per
+        -- ASK_GAP otherwise.
+        if at == nil or (now > 0 and (now - at) >= ASK_GAP) then
+            if B.Ask(id) == true then
+                -- Stamped ONLY when the query was really issued: a refusal
+                -- ("asked a moment ago", a throttled house, combat) must not
+                -- cost the item its place in the queue for a whole ASK_GAP.
+                state.askedAt[id] = now
+                sent = sent + 1
+            else
+                -- The client is not taking queries this instant: stop the draw
+                -- instead of trying (and stamping) the rest of the list.
+                break
+            end
+            if sent >= ASK_MAX then break end
+        end
+    end
+    state.asked = state.asked + sent
+    return sent
+end
+Panel.PumpAsk = PumpAsk
+
 -- ---------------------------------------------------------------- the drawing
 
 local function Build()
@@ -757,6 +964,17 @@ local function Build()
     hintFS:SetNonSpaceWrap(false)
     ns.PaintText(hintFS, C.textMuted)
     hintFS:SetText("Drag to the sell box " .. DOT .. " right-click: not for the AH")
+
+    -- QM-147: the shortfall block's caption. Built with the panel and shown only
+    -- when the block has rows, in the same muted meta ink as the footer, so the
+    -- block reads as a section of THIS list rather than a new surface.
+    buyCaption = FS(content, "GameFontNormalSmall", "meta")
+    buyCaption:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
+    buyCaption:SetJustifyH("LEFT")
+    buyCaption:SetWordWrap(false)
+    buyCaption:SetNonSpaceWrap(false)
+    ns.PaintText(buyCaption, C.textMuted)
+    buyCaption:Hide()
 
     return frame
 end
@@ -1060,6 +1278,218 @@ local function QualityColor(quality)
     return nil
 end
 
+-- --------------------------------------------- QM-147: the shortfall rows
+
+--- QM-147: one reusable shortfall row. It is NOT a pile row: those carry a
+--- verdict, a stack to pick up and a right-click verb, and none of that is true
+--- here -- while this row carries the one control the pile must not have (the
+--- BUY press). Same geometry and same inks, so the two blocks read as one list.
+local function BuyRowAt(i)
+    local row = shortPool[i]
+    if row then return row end
+    row = CreateFrame("Button", nil, content)
+
+    local hl = row:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE8X8)
+    ns.PaintTex(hl, C.hover)
+    hl:SetAllPoints(row)
+
+    row.iconBorder = Solid(row, "BORDER", 0, { 1, 1, 1, 1 })
+    row.iconBorder:SetSize(18, 18)                  -- anchored by BuyLayout
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(16, 16)                        -- anchored by BuyLayout
+    row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+
+    row.label = FS(row, "GameFontNormalSmall", "body")
+    row.label:SetJustifyH("LEFT")
+    row.label:SetWordWrap(false)
+    row.label:SetNonSpaceWrap(false)
+    ns.PaintText(row.label, C.text)
+
+    row.hint = FS(row, "GameFontNormalSmall", "meta")
+    row.hint:SetJustifyH("LEFT")
+    row.hint:SetWordWrap(false)
+    row.hint:SetNonSpaceWrap(false)
+    ns.PaintText(row.hint, C.textMuted)
+
+    -- The press. LEFT button only, and it registers NO drag: the row's own
+    -- gestures belong to the pile, and this control does exactly one thing.
+    local buy = CreateFrame("Button", nil, row)
+    buy:RegisterForClicks("LeftButtonUp")
+    local ground = Solid(buy, "BACKGROUND", -4, C.panelAlt)
+    ground:SetAllPoints(buy)
+    if ns.Skin and type(ns.Skin.Border) == "function" then
+        ns.Skin.Border(buy, C.borderControl, Px(1))
+    end
+    local bhl = buy:CreateTexture(nil, "HIGHLIGHT")
+    bhl:SetTexture(WHITE8X8)
+    ns.PaintTex(bhl, C.hover)
+    bhl:SetAllPoints(buy)
+    buy.text = FS(buy, "GameFontNormalSmall", "meta")
+    buy.text:SetAllPoints(buy)
+    buy.text:SetJustifyH("CENTER")
+    buy.text:SetWordWrap(false)
+    buy.text:SetNonSpaceWrap(false)
+    ns.PaintText(buy.text, C.text)
+    buy.text:SetText("BUY")
+    if ns.Skin and type(ns.Skin.ChipPress) == "function" then
+        pcall(ns.Skin.ChipPress, buy)
+    end
+    buy:SetScript("OnClick", function(self, button)
+        if button ~= nil and button ~= "LeftButton" then return end
+        return Panel:BuyRow(row)
+    end)
+    buy:SetScript("OnEnter", function() return Panel:HoverBuy(row) end)
+    buy:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+    row.buy = buy
+
+    row:SetScript("OnEnter", function() return Panel:HoverBuy(row) end)
+    row:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+
+    shortPool[i] = row
+    return row
+end
+
+--- QM-147: the width one shortfall row needs, from the row's OWN strings and the
+--- button it drew -- the same arithmetic RowNeed does for a pile row (icon
+--- column 33, the button and its air, the row's right inset, the list's pads).
+local function BuyNeed(row)
+    local btn = (tonumber(rawget(row, "__btnW")) or 0) + BUY_BTN_AIR
+    local label = 33 + Ink(row.label) + btn + ROW_INSET
+    local hint = 33 + Ink(row.hint) + btn + ROW_INSET
+    local need = label
+    if hint > need then need = hint end
+    return need + 2 * EDGE + 2 * PAD
+end
+
+--- QM-147: a shortfall row's geometry, applied on EVERY call -- the pool outlives
+--- a uiScale change, and the height is content (Main.RowBox's, the pile's own).
+--- Same shape as a pile row: the icon and its quality border ride the NAME line,
+--- both strings hang from the row's TOP, and the BUY press sits against the
+--- row's right edge, vertically centred. Returns the height to stack after.
+local function BuyLayout(row)
+    local rowH = RowH(nil)
+    local _, labelBox, lineGap, hintBox, topPad = RowBox()
+    row:SetSize(ListW(), rowH)
+    local nameY = rowH / 2 - topPad - labelBox / 2
+    row.iconBorder:ClearAllPoints()
+    row.iconBorder:SetPoint("LEFT", row, "LEFT", PAD - 2, nameY)
+    row.icon:ClearAllPoints()
+    row.icon:SetPoint("LEFT", row, "LEFT", PAD - 1, nameY)
+    local btnW = tonumber(rawget(row, "__btnW")) or Px(34)
+    local btnH = math.min(Px(BUY_BTN_H), rowH - 2 * Px(2))
+    if btnH < Px(10) then btnH = Px(10) end
+    row.buy:SetSize(btnW, btnH)
+    row.buy:ClearAllPoints()
+    row.buy:SetPoint("RIGHT", row, "RIGHT", -ROW_INSET, 0)
+    local room = btnW + BUY_BTN_AIR
+    row.label:ClearAllPoints()
+    row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 33, -topPad)
+    row.label:SetPoint("RIGHT", row, "RIGHT", -(ROW_INSET + room), 0)
+    row.hint:ClearAllPoints()
+    row.hint:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -lineGap)
+    row.hint:SetPoint("RIGHT", row, "RIGHT", -(ROW_INSET + room), 0)
+    return rowH
+end
+
+--- QM-147: the caption's own box height (the string's line box, rounded up, the
+--- QM-070 rule) -- a literal here clipped the descenders of the block above a
+--- list once already.
+local function CaptionBox()
+    local skin = ns.Skin
+    if buyCaption and type(skin) == "table" and type(skin.TextBox) == "function" then
+        local px = (type(skin.PX) == "table" and skin.PX.meta) or 7
+        local ok, h = pcall(skin.TextBox, buyCaption, px)
+        if ok and type(h) == "number" and h > 0 then return h end
+    end
+    return Px(11)
+end
+Panel.CaptionBox = CaptionBox
+
+--- QM-147 PASS 1: bind every shortfall row, write its FULL text and measure the
+--- width it needs. Returns the block's height and its width need; the caller
+--- adds both to the pile's own. A pool slot no longer used is hidden here, and
+--- an empty block hides the caption (the panel is then the pre-QM-147 one).
+local function BindShorts(shorts)
+    local need, h = 0, 0
+    local rowH = RowH(nil)
+    for i = 1, #shorts do
+        local d = shorts[i]
+        local row = BuyRowAt(i)
+        rawset(row, "__short", d)
+        rawset(row, "__buyID", d.itemID)
+        rawset(row, "__name", d.name)
+        rawset(row, "__market", nil)
+        row.label:SetText(d.name)
+        row.hint:SetText(d.text)
+        -- The button's width is its own label's ink plus BUY_BTN_PAD either
+        -- side: a word, a box, and the same two numbers the need pass reads.
+        rawset(row, "__btnW", Ink(row.buy.text) + 2 * Px(BUY_BTN_PAD))
+        local rn = BuyNeed(row)
+        if rn > need then need = rn end
+        h = h + rowH + ROW_GAP
+    end
+    for i = #shorts + 1, #shortPool do shortPool[i]:Hide() end
+    if #shorts > 0 then
+        buyCaption:SetText(("FLOOR SHORTFALL %s %d %s"):format(DOT, #shorts,
+            #shorts == 1 and "item" or "items"))
+        buyCaption:Show()
+        h = h - ROW_GAP + BUY_TITLE_GAP + CaptionBox() + BUY_SECTION_GAP
+    else
+        buyCaption:Hide()
+    end
+    return h, need
+end
+Panel.BindShorts = BindShorts
+
+--- QM-147 PASS 2: cut the shortfall rows' text to the live width (the hover
+--- keeps the full sentence), stack them under the caption and return the y the
+--- pile starts at. The caption is measured at the same width, so a long line
+--- cannot run past the list's inner edge.
+local function LayShorts(shorts, Wr)
+    local y = 0
+    local n = #shorts
+    if n == 0 then return y end
+    local rowH = RowH(nil)
+    buyCaption:SetWidth(Wr)
+    y = CaptionBox() + BUY_TITLE_GAP
+    for i = 1, n do
+        local d, row = shorts[i], shortPool[i]
+        local cut = {}
+        local avail = Wr - 41 - BUY_BTN_AIR - (tonumber(rawget(row, "__btnW")) or 0)
+        if avail < 1 then avail = 1 end
+        if FitName(row.label, d.name, "", avail) then cut[#cut + 1] = d.name end
+        local _, ch = FitText(row.hint, d.text, avail)
+        if ch then cut[#cut + 1] = d.text end
+        rawset(row, "__cut", (#cut > 0) and cut or nil)
+        BuyLayout(row)
+        row:Show()
+        row.icon:Show()
+        row.iconBorder:Show()
+        row.label:Show()
+        row.hint:Show()
+        row.buy:Show()
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -y)
+        y = y + rowH + ROW_GAP
+        local q = QualityColor(d.quality)
+        row.iconBorder:SetVertexColor(q and q[1] or 1, q and q[2] or 1, q and q[3] or 1,
+            q and 1 or 0.18)
+        if type(d.icon) == "string" and d.icon ~= "" then
+            row.icon:SetTexture(d.icon)
+        else
+            row.icon:SetTexture(134400)
+        end
+        if ns.Skin and type(ns.Skin.RowStripe) == "function" then ns.Skin.RowStripe(row, i) end
+    end
+    return y - ROW_GAP + BUY_SECTION_GAP
+end
+Panel.LayShorts = LayShorts
+
 --- QM-139: the room a side has for the panel, in UI units (negative = none).
 local function SideRoom(ah, screen, side)
     if side == "RIGHT" then return (screen.right - 2) - (ah.right + GAP) end
@@ -1178,8 +1608,10 @@ end
 --- QM-139 PASS 2: cut each row's text to the live width (the hover keeps the
 --- full sentence) and lay the rows out at that width. Returns the number of
 --- rows that had to be cut. Split out of Draw so its upvalue count stays low.
-local function Lay(list, n, Wr)
-    local clipped, y = 0, 0
+--- QM-147: `y0` is where the pile starts -- under the shortfall block when the
+--- bank alt has one, at the top otherwise (the pre-QM-147 call).
+local function Lay(list, n, Wr, y0)
+    local clipped, y = 0, tonumber(y0) or 0
     for i = 1, n do
         local d, row = list[i], pool[i]
         local mk = rawget(row, "__market")
@@ -1269,6 +1701,19 @@ function Panel.Draw()
     -- are content and do not depend on the width, so the placement can be
     -- decided before anything is laid out at it.
     local blocks, shownCount, need = 0, 0, 0
+    -- QM-147: the bank alt's shortfall block is measured FIRST -- its height
+    -- pushes the pile down and its width can widen the panel like any other row.
+    -- `unquoted` is the ids no one has searched for yet: one paced search each,
+    -- because without a cached listing no row could exist at all.
+    local shorts, unquoted = Panel.Shortfalls()
+    state.shorts = shorts or {}
+    local shortH = 0
+    if shorts then
+        local h, sn = BindShorts(shorts)
+        shortH = h
+        if sn > need then need = sn end
+        PumpAsk(unquoted or {})
+    end
     for i = 1, n do
         local d = list[i]
         local row = RowAt(i)
@@ -1301,6 +1746,7 @@ function Panel.Draw()
     end
     for i = n + 1, #pool do pool[i]:Hide() end
     if shownCount > 0 then blocks = blocks - ROW_GAP end   -- the last row needs no gap
+    blocks = blocks + shortH
     state.bars, state.lines = bars, lines
 
     needW = need
@@ -1323,7 +1769,9 @@ function Panel.Draw()
     -- PASS 2: cut what the live width cannot show (the hover keeps the full
     -- text), then lay the rows out at that width.
     local Wr = ListW()
-    local clipped = Lay(list, n, Wr)
+    local y0 = 0
+    if shorts and #shorts > 0 then y0 = LayShorts(shorts, Wr) end
+    local clipped = Lay(list, n, Wr, y0)
 
     content:SetSize(Wr, math.max(blocks + PAD, 1))
     emptyFS:SetWidth(Wr)
@@ -1333,8 +1781,16 @@ function Panel.Draw()
     state.width, state.need, state.cap, state.clipped = panelW, needW, capW, clipped
 
     titleFS:SetText("AUCTION HOUSE")
-    subFS:SetText(("%d %s"):format(n, n == 1 and "item" or "items"))
-    emptyFS:SetShown(n == 0)
+    -- QM-147: the header count is the PILE's (what this panel has always
+    -- counted). The shortfall block says its own count on its caption, so a
+    -- visitor never reads "0 items" above two rows.
+    if shorts and #shorts > 0 then
+        subFS:SetText(("%d %s %s %d to buy"):format(n, n == 1 and "item" or "items",
+            DOT, #shorts))
+    else
+        subFS:SetText(("%d %s"):format(n, n == 1 and "item" or "items"))
+    end
+    emptyFS:SetShown(n == 0 and not (shorts and #shorts > 0))
     -- QM-141: a draw during a scan must not paint the numbers as fresh, and a
     -- draw is the ONE place the label is re-measured at the new width.
     SyncScan(true)
@@ -1410,6 +1866,159 @@ local function RowName(row, itemID)
     return name
 end
 
+-- ------------------------------------------------- QM-147: the BUY press
+
+--- The hover on a shortfall row (and on its BUY press): what the press will do,
+--- or why it cannot. Reads the row's own data; never asks the client.
+function Panel:HoverBuy(row)
+    if not GameTooltip then return end
+    local d = type(row) == "table" and rawget(row, "__short") or nil
+    if type(d) ~= "table" then return end
+    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+    if type(d.link) == "string" then
+        GameTooltip:SetHyperlink(d.link)
+    else
+        GameTooltip:AddLine(tostring(d.name or "?"), 1, 1, 1)
+    end
+    GameTooltip:AddLine(("The floors are short %d of it."):format(tonumber(d.want) or 0),
+        ns.Shade(C.textDim))
+    if type(d.plan) == "table" then
+        GameTooltip:AddLine(("One press buys %d for %s %s cheapest %s ea."):format(
+            d.plan.units, Money(d.plan.cost), DOT, Money(d.plan.minUnit)),
+            ns.Shade(C.textDim))
+    end
+    if InCombat() then
+        GameTooltip:AddLine("Disabled in combat: nothing can be bought.",
+            ns.Shade(C.textMuted))
+    else
+        GameTooltip:AddLine("BUY: this item's shortfall, pre-flighted first. One press, one item.",
+            ns.Shade(C.textDim))
+    end
+    local cut = rawget(row, "__cut")
+    if type(cut) == "table" then
+        for i = 1, #cut do
+            GameTooltip:AddLine(tostring(cut[i]), ns.Shade(C.textDim), true)
+        end
+    end
+    GameTooltip:Show()
+end
+
+--- QM-147: ONE press = one item's shortfall. Every gate that can refuse runs
+--- FIRST (B.PreFlight's own gates, and the combat gate read here as well so a
+--- press in combat never even reaches the logic): a refusal prints its sentence
+--- and buys NOTHING. A GO sends one call per planned listing -- a commodity lot
+--- in part, an item auction as its whole-stack buyout, which is what the plan
+--- already decided -- prints one pasteable line per listing, and redraws: the
+--- row then says what is still to buy, and a partial market says so.
+--- There is no queue, no timer and no loop over items.
+function Panel:BuyRow(row)
+    local d = type(row) == "table" and rawget(row, "__short") or nil
+    local itemID = type(d) == "table" and tonumber(d.itemID) or nil
+    if not itemID then
+        return Refuse("row lost its item id", "That row lost its item id.")
+    end
+    local name = tostring(d.name or ("item " .. tostring(itemID)))
+    local want = math.floor(tonumber(d.want) or 0)
+    if InCombat() then
+        state.lastBuy = { itemID = itemID, name = name, ok = false, why = "in combat" }
+        return Refuse("in combat", "Not while in combat: nothing was bought.")
+    end
+    local B = ns.Buy
+    if type(B) ~= "table" or type(B.PreFlight) ~= "function" then
+        state.lastBuy = { itemID = itemID, name = name, ok = false,
+            why = "the buy logic is not loaded" }
+        return Refuse("the buy logic is not loaded",
+            "Buy refused: the buy logic is not loaded.")
+    end
+    if want <= 0 then
+        state.lastBuy = { itemID = itemID, name = name, ok = false, why = "nothing to buy" }
+        return Refuse("nothing to buy", "Buy refused: nothing to buy.")
+    end
+    -- The pre-flight, and --- for a market that cannot cover the whole want ---
+    -- the SECOND one the logic layer's own sentence asks for ("the market lists
+    -- only N of the M units"): buy what exists, and say what is still short.
+    local ok, why, plan = B.PreFlight(itemID, want)
+    local cover = want
+    if not ok then
+        local n = Cover(why)
+        if n and n > 0 and n < want then
+            local ok2, why2, plan2 = B.PreFlight(itemID, n)
+            if ok2 then
+                ok, why, plan, cover = true, nil, plan2, n
+            else
+                why = why2 or why
+            end
+        end
+    end
+    if ok ~= true or type(plan) ~= "table" then
+        local said = tostring(why or "the pre-flight refused it")
+        state.lastBuy = { itemID = itemID, name = name, ok = false, why = said,
+            want = want, at = Now() }
+        return Refuse(said, "Buy refused: " .. said)
+    end
+    local client = rawget(_G, "C_AuctionHouse")
+    if type(client) ~= "table" then
+        state.lastBuy = { itemID = itemID, name = name, ok = false,
+            why = "no auction house API on this client" }
+        return Refuse("no auction house API on this client",
+            "Buy refused: no auction house API on this client.")
+    end
+    local got, spent, lines, failed, dialog = 0, 0, {}, nil, false
+    for i = 1, #plan.rows do
+        local r = plan.rows[i]
+        local okCall, res
+        if r.kind == "commodity" then
+            okCall, res = ns.PCall("C_AuctionHouse.StartCommoditiesPurchase", itemID, r.quantity)
+            if okCall and res ~= false then
+                dialog = true
+                okCall, res = ns.PCall("C_AuctionHouse.ConfirmCommoditiesPurchase", itemID, r.quantity)
+            end
+        else
+            okCall, res = ns.PCall("C_AuctionHouse.PlaceBid", r.auctionID, r.total)
+        end
+        if not okCall then
+            failed = tostring(res)
+            break
+        elseif res == false then
+            failed = "the client refused it"
+            break
+        end
+        got = got + r.quantity
+        spent = spent + (tonumber(r.total) or 0)
+        lines[#lines + 1] = ("bought %s x%d @ %s = %s"):format(
+            name, r.quantity, Money(r.unit), Money(r.total))
+    end
+    for i = 1, #lines do ns.Print(lines[i]) end
+    if failed then
+        -- Never a silent nothing: the client's own words, and the half-state
+        -- named (a refused confirm leaves Blizzard's buy dialog up).
+        ns.Print(("the client refused: %s - %d of %d units went through")
+            :format(failed, got, plan.units))
+        if dialog then
+            ns.Print("if the auction house's buy dialog is open, close it: nothing more is sent.")
+        end
+    end
+    local left = math.max(0, want - got)
+    if got > 0 then
+        state.bought[itemID] = (tonumber(state.bought[itemID]) or 0) + got
+        state.lastBuy = { itemID = itemID, name = name, ok = true, want = want,
+            units = got, cost = spent, rows = #lines, short = left,
+            cover = cover, why = failed, at = Now() }
+        state.lastBlock = failed
+        ns.Print(("bought %d of the %d wanted for %s"):format(got, want, Money(spent)))
+        if left > 0 then
+            ns.Print(("%d still to buy of %s: the market had only %d")
+                :format(left, name, got))
+        end
+    else
+        state.lastBuy = { itemID = itemID, name = name, ok = false,
+            why = failed or "the client took nothing", want = want, at = Now() }
+        state.lastBlock = failed or "the client took nothing"
+    end
+    Panel.Draw()
+    return got > 0
+end
+
 --- Drag start: pick the row's own stack up onto the cursor. Never posts: the drop
 --- on Blizzard's sell frame is Blizzard's. Refused in combat. The slot is re-read
 --- first, so a stack that moved since the row was drawn is not picked up blind.
@@ -1474,6 +2083,10 @@ end
 --- The panel is plain display + drag, so it opens in combat too.
 function Panel:Open()
     Build()
+    -- QM-147: a new visit may face a market that moved while the window was
+    -- shut, so each short item is asked about once more (B.Ask's own per-item
+    -- gap and the client's rate limit still apply).
+    state.askedAt = {}
     Panel.Draw()
     frame:Show()
     state.shown = true
@@ -1507,6 +2120,14 @@ function Panel:Close()
     SyncScan(true)
     StopRetry()            -- a hidden panel gets no OnUpdate; drop the loop anyway
     return true
+end
+
+--- QM-147: units this session has paid for, all items together (the Dump's
+--- number). READ-ONLY: reads the session table, never the client.
+local function BoughtUnits()
+    local n = 0
+    for _, v in pairs(state.bought) do n = n + (tonumber(v) or 0) end
+    return n
 end
 
 --- Read-only, for /fac debug.
@@ -1549,6 +2170,13 @@ function Panel.Info()
         scanning = scanning,
         scanphase = phase,
         scantext = (scanFS and scanFS:IsShown()) and (scanFS:GetText() or "") or "",
+        -- QM-147: the shortfall block. Read from what the last draw drew and what
+        -- this session did, so a press that bought nothing is visible without a
+        -- screenshot. Every reader here is a read.
+        buyRows = #(state.shorts or {}),
+        bought = BoughtUnits(),
+        buyAsked = state.asked or 0,
+        lastBuy = state.lastBuy,
     }
 end
 
@@ -1569,6 +2197,12 @@ pcall(boot.RegisterEvent, boot, "ITEM_DATA_LOAD_RESULT")
 -- QM-134: the AH replicate list moving means a scan is streaming; the panel
 -- redraws once, after the recorder has committed it.
 pcall(boot.RegisterEvent, boot, "REPLICATE_ITEM_LIST_UPDATE")
+-- QM-147: the client's own search results are what a shortfall row is quoted
+-- from. They land after B.Ask's one query; the panel then re-draws once (the
+-- handler's tail queues it, collapsing a burst of rows into one draw).
+pcall(boot.RegisterEvent, boot, "ITEM_SEARCH_RESULTS_ADDED")
+pcall(boot.RegisterEvent, boot, "COMMODITY_SEARCH_RESULTS_RECEIVED")
+pcall(boot.RegisterEvent, boot, "AUCTION_HOUSE_NEW_RESULTS_RECEIVED")
 boot:SetScript("OnEvent", function(_, event, itemID, success)
     if event == "AUCTION_HOUSE_SHOW" then
         Panel:Open()
