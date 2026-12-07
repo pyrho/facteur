@@ -1844,7 +1844,7 @@ SearchRepaint = function()
     local list = rawget(pop, "searchList")
     if type(list) ~= "table" then return end
     local query = tostring(pop.searchQuery or "")
-    local hits, pending = {}, 0
+    local hits, pending, known = {}, 0, 0
     local index = ns.ItemIndex
     if type(index) == "table" then
         if type(index.Search) == "function" then
@@ -1853,7 +1853,10 @@ SearchRepaint = function()
         end
         if type(index.Status) == "function" then
             local ok, st = pcall(index.Status)
-            if ok and type(st) == "table" then pending = tonumber(st.pending) or 0 end
+            if ok and type(st) == "table" then
+                pending = tonumber(st.pending) or 0
+                known = tonumber(st.known) or 0
+            end
         end
     end
     pop.searchHits = hits
@@ -1872,10 +1875,14 @@ SearchRepaint = function()
     if #hits == 0 then
         -- the empty state is a SENTENCE, not a result row: not clickable, and
         -- it says whether the index is still filling or the query is wrong.
+        -- QM-161: the honest limit -- a name Facteur has never seen cannot be
+        -- found, and the sentence quotes HOW MANY names the index does know, so
+        -- "not in my index" never reads as "not in the game".
         if pending > 0 then
             emptyText = ("indexing names... %d left"):format(pending)
         else
-            emptyText = ("no item matches \"%s\" - paste a link or an id"):format(query)
+            emptyText = ("no match for \"%s\" in %d known names - paste a link or an id")
+                :format(query, known)
         end
         shown = 1
     end

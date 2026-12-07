@@ -1284,6 +1284,9 @@ end
 -- ------------------------------------------------------------ QM-122: item index
 --- The name index's own state: what each pool produced, how many names are
 --- cached, what is still waiting for the client, and what a build/tick costs.
+--- QM-161: `known=` is the number of names the + ORDER search can match right
+--- now (the count its no-match sentence quotes), and the ah pool reads ON by
+--- default -- its provenance (Auctionator's price keys) sits on the pools line.
 --- READ-ONLY and idempotent: Index.Status() reads module state and the saved
 --- table, never the client, so a second dump is byte-identical and no ns.Call
 --- counter moves (the `use:` line lesson).
@@ -1298,12 +1301,13 @@ local function ItemIndexLine()
     end
     local pools = type(st.pools) == "table" and st.pools or {}
     local lines = {}
-    lines[1] = ("built=%s  indexed=%s  names=%s/%s  pending=%s  dropped=%s  pruned=%s"):format(
-        st.built and "yes" or "no", T(st.indexed), T(st.names), T(st.cap),
+    lines[1] = ("built=%s  indexed=%s  names=%s/%s  known=%s  pending=%s  dropped=%s  pruned=%s"):format(
+        st.built and "yes" or "no", T(st.indexed), T(st.names), T(st.cap), T(st.known),
         T(st.pending), T(st.dropped), T(st.pruned))
     lines[2] = ("pools  bags=%s  recipe=%s  order=%s  ah=%s  (%s)"):format(
         T(pools.bags), T(pools.recipe), T(pools.order), T(pools.ah),
-        st.auc and "ah pool ON (Auctionator)" or "ah pool off")
+        st.auc and "ah pool ON (Auctionator price keys, default)"
+            or "ah pool off (itemindex_auc=false)")
     lines[3] = ("worker  asks=%s/tick each %ss  last build=%sms  worst tick=%sms  (harness clock is not the client's)"):format(
         T(st.perTick), T(st.tick), T(st.lastBuildMs), T(st.worstFrameMs))
     local notes = type(st.notes) == "table" and table.concat(st.notes, "; ") or ""
