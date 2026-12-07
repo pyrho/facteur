@@ -846,16 +846,63 @@ local function OnBank()
 end
 Panel.OnBank = OnBank
 
+--- QM-165: the "?" a shortfall row draws while the client's item cache is still
+--- filling. INV_Misc_QuestionMark; the row keeps its name and its sentence, so
+--- the placeholder is about the ICON only, never the row.
+local QUESTION_ICON = 134400
+
+--- QM-165: the ids the last draw could not put an icon on -- [itemID] = true
+--- while the row waits for ITEM_DATA_LOAD_RESULT. Rebuilt by every draw (its
+--- BindShorts pass), so /fac debug's count is the last draw's truth and a
+--- resolved id stops waiting.
+local iconWait = {}
+--- QM-165: ids the client REFUSED to load (ITEM_DATA_LOAD_RESULT's success ==
+--- false). The "?" is final for the session there, and re-asking on every draw
+--- would be the poll this card forbids.
+local iconDead = {}
+local iconAsked = 0            -- load requests issued this session (/fac debug)
+
+--- QM-165: how many drawn rows are waiting for their icon (read-only).
+local function WaitCount()
+    local n = 0
+    for _ in pairs(iconWait) do n = n + 1 end
+    return n
+end
+
+--- QM-165: ask the client to cache ONE item's data. The call is
+--- C_Item.RequestLoadItemDataByID -- the client's own name, taken from this
+--- tree's proven uses (Logic/Market.lua:957's QM-131 repair, Logic/ItemIndex.lua:455
+--- paces it), never from Classic memory. Fail-open: no API, no request, "?" stays.
+local function AskIcon(id)
+    id = tonumber(id)
+    if not id or iconDead[id] then return false end
+    local item = rawget(_G, "C_Item")
+    local fn = type(item) == "table" and rawget(item, "RequestLoadItemDataByID")
+    if type(fn) ~= "function" then return false end
+    local ok = pcall(fn, id)
+    if ok then iconAsked = iconAsked + 1 end
+    return ok
+end
+
 --- One item's face, from the client's own item cache: name, link, icon, quality.
 --- READ-ONLY and fail-open: the shortfall number is the fact, the face is
 --- decoration, and C_Item.GetItemInfo answers nil until the id is cached
---- (ITEM_DATA_LOAD_RESULT brings the panel back with the name).
+--- (ITEM_DATA_LOAD_RESULT brings the panel back with the face).
+--- QM-165: the icon on 16001 is a texture FILE ID -- a NUMBER -- not the string
+--- path a Classic-era client answered, so the string-only read this used to do
+--- threw the icon away while the name came through: the player's "?" on every
+--- shortfall row. The name falls back to the client's own name index, so a row
+--- whose ICON is still in flight still reads as the item, never as "item 1234".
 local function ItemFace(id)
     local name, link, quality, _, _, _, _, _, _, icon =
         ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, id)
+    if type(name) ~= "string" or name == "" then
+        name = ns.Call({ "C_Item.GetItemNameByID" }, id)
+    end
     if type(name) ~= "string" or name == "" then name = nil end
     if type(link) ~= "string" or link == "" then link = nil end
-    if type(icon) ~= "string" or icon == "" then icon = nil end
+    if type(icon) ~= "string" and type(icon) ~= "number" then icon = nil end
+    if icon == "" then icon = nil end
     return name, link, icon, tonumber(quality)
 end
 
@@ -1619,6 +1666,10 @@ Panel.CaptionBox = CaptionBox
 local function BindShorts(shorts)
     local need, h = 0, 0
     local rowH = RowH(nil)
+    -- QM-165: the waiting set belongs to the DRAW -- cleared here so a draw with
+    -- no shortfall block (`shorts` empty, or nil for a non-bank toon) cannot leave
+    -- a stale count for /fac debug to print.
+    iconWait = {}
     for i = 1, #shorts do
         local d = shorts[i]
         local row = BuyRowAt(i)
@@ -1681,16 +1732,40 @@ local function LayShorts(shorts, Wr)
         local q = QualityColor(d.quality)
         row.iconBorder:SetVertexColor(q and q[1] or 1, q and q[2] or 1, q and q[3] or 1,
             q and 1 or 0.18)
-        if type(d.icon) == "string" and d.icon ~= "" then
-            row.icon:SetTexture(d.icon)
+        -- QM-165: the icon, or the honest "?" while the client's cache fills. A
+        -- texture FILE ID is a number on 16001, so BOTH shapes draw; a nil face
+        -- keeps the row (name + sentence) and asks for the item ONCE this draw --
+        -- the load's ITEM_DATA_LOAD_RESULT redraws the panel through the boot
+        -- frame's QueueRefresh, never a frame poll.
+        local icon = d.icon
+        if type(icon) == "string" and icon ~= "" then
+            row.icon:SetTexture(icon)
+        elseif type(icon) == "number" then
+            row.icon:SetTexture(icon)
         else
-            row.icon:SetTexture(134400)
+            row.icon:SetTexture(QUESTION_ICON)
+            if not iconDead[d.itemID] then
+                iconWait[d.itemID] = true
+                AskIcon(d.itemID)
+            end
         end
         if ns.Skin and type(ns.Skin.RowStripe) == "function" then ns.Skin.RowStripe(row, i) end
     end
     return y - ROW_GAP + BUY_SECTION_GAP
 end
 Panel.LayShorts = LayShorts
+
+--- QM-165: the client answered a load request it cannot satisfy
+--- (ITEM_DATA_LOAD_RESULT(id, false)). The row keeps its "?" for the session and
+--- STOPS asking -- a re-request on every later draw would be the poll this card
+--- forbids. Read-only otherwise: nothing else in the draw changes.
+function Panel.IconFailed(id)
+    id = tonumber(id)
+    if not id or not iconWait[id] then return false end
+    iconDead[id] = true
+    iconWait[id] = nil
+    return true
+end
 
 --- QM-139: the room a side has for the panel, in UI units (negative = none).
 local function SideRoom(ah, screen, side)
@@ -2404,6 +2479,10 @@ function Panel.Info()
         bought = BoughtUnits(),
         buyAsked = state.asked or 0,
         lastBuy = state.lastBuy,
+        -- QM-165: the icons still in flight and the load requests asked for.
+        -- Both are reads; the count is the LAST draw's waiting set.
+        iconsPending = WaitCount(),
+        iconsAsked = iconAsked,
     }
 end
 
@@ -2450,6 +2529,14 @@ boot:SetScript("OnEvent", function(_, event, itemID, success)
         if frame and frame:IsShown() then Panel.Draw() end
         return
     end
-    if event == "ITEM_DATA_LOAD_RESULT" and success == false then return end
+    if event == "ITEM_DATA_LOAD_RESULT" then
+        -- QM-165: a FAILED load is the client saying this id has no data to give.
+        -- The shortfall row keeps its "?" for the session and stops asking; no
+        -- redraw is needed (no new face arrived), the next draw prints the count.
+        if success == false then
+            Panel.IconFailed(itemID)
+            return
+        end
+    end
     Panel.QueueRefresh()
 end)
