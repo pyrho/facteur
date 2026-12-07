@@ -198,6 +198,36 @@ local function Rows()
     return list, (okT and total or nil)
 end
 
+--- QM-150: a press ALWAYS answers. `S.rows` is the model the table drew, indexed
+--- by the frame's own slot (`__row`); a pooled frame whose slot no longer holds a
+--- row says so instead of doing nothing.
+local function RowOf(host)
+    local r = S.rows[host.__row or 0]
+    if type(r) ~= "table" then
+        ns.Print("orders: that row is stale - reopen the page")
+        return nil
+    end
+    return r
+end
+
+--- QM-150: call one Logic entry point. A missing module names ITSELF; a throw
+--- says what it said. The functions print their own refusals (one sentence per
+--- gate), so nothing is swallowed here and nothing is said twice.
+local function Fire(module, name, ...)
+    local mod = rawget(ns, module)
+    local fn = type(mod) == "table" and rawget(mod, name) or nil
+    if type(fn) ~= "function" then
+        ns.Print(("orders: %s.%s is missing - reload the interface"):format(module, name))
+        return false
+    end
+    local ok, err = pcall(fn, ...)
+    if not ok then
+        ns.Print(("orders: %s.%s failed - %s"):format(module, name, tostring(err)))
+        return false
+    end
+    return true
+end
+
 --- One pooled row: five text fields on two lines plus three action buttons.
 local function MakeRow(page, i)
     local row = CreateFrame("Button", nil, page)
@@ -265,22 +295,20 @@ local function MakeRow(page, i)
         return b
     end
     row.buy = Action("BUY", -2 * (ACT_W + ACT_GAP), function(host)
-        local r = S.rows[host.__row or 0]
-        if r and type(ns.Orders.Buy) == "function" then pcall(ns.Orders.Buy, r) end
+        local r = RowOf(host)
+        if not r then return end
+        if Fire("Orders", "Buy", r) then UI.Draw() end
     end)
     row.send = Action("SEND", -(ACT_W + ACT_GAP), function(host)
-        local r = S.rows[host.__row or 0]
-        if r and type(ns.Orders.Fill) == "function" then
-            pcall(ns.Orders.Fill)
-            UI.Draw()
-        end
+        local r = RowOf(host)
+        if not r then return end
+        -- QM-150: the row's OWN order, never the page's whole queue.
+        if Fire("Orders", "Fill", nil, r) then UI.Draw() end
     end)
     row.cancel = Action("X", 0, function(host)
-        local r = S.rows[host.__row or 0]
-        if r and type(ns.Orders.Cancel) == "function" then
-            pcall(ns.Orders.Cancel, r.toon, r.itemID)
-            UI.Draw()
-        end
+        local r = RowOf(host)
+        if not r then return end
+        if Fire("Orders", "Cancel", r.toon, r.itemID) then UI.Draw() end
     end)
     return row
 end

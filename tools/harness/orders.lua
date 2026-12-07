@@ -3103,6 +3103,218 @@ local function run(files)
         end
     end
 
+    -- ============================ [23] QM-150: the row buttons tell the truth
+    -- The player's report: "the row buttons don't always work". Three silent
+    -- shapes lived in the click handlers (a stale pooled frame, a missing
+    -- module, a pcall with no sentence on the other side), and row SEND called
+    -- the PAGE-WIDE Fill, so one press mailed the whole queue. Every assertion
+    -- below drives the PLAYER's path -- the button's own OnClick -- and reads
+    -- the chat the player reads.
+    do
+        local function saidCount(txt)
+            local n = 0
+            for _, line in ipairs(chat) do
+                if has(line, txt) then n = n + 1 end
+            end
+            return n
+        end
+        local function lastSaid(txt)
+            for i = #chat, 1, -1 do
+                if has(chat[i], txt) then return chat[i] end
+            end
+            return nil
+        end
+        --- the pooled row frame whose ITEM cell reads `name`, found where the
+        --- player sees it (the frame the buttons are parented to).
+        local function rowFrame(nsX, name)
+            return findButton(nsX.OrdersUI.Frame(), function(w)
+                return w.fsName and w.fsName.GetText and w.fsName:GetText() == name
+            end)
+        end
+        --- one world with TWO ready orders: 200 arrows (500 asked) in the bank
+        --- alt's bags and 20 linen (40 asked), so each row has something to mail.
+        local function twoReady()
+            local nsX = world(files, { flag = true, fill = true,
+                items = { [CLOTH] = "Linen Cloth" },
+                counts = { coppegate = {
+                    [tostring(ARROW)] = { count = 200, at = 1000 },
+                    [tostring(CLOTH)] = { count = 20, at = 1000 } } } })
+            nsX.Main:Toggle()
+            nsX.Tabs.Select("orders")
+            newOrder(nsX, "Nocturne", ARROW, 500)
+            newOrder(nsX, "Nocturne", CLOTH, 40)
+            nsX.OrdersUI.Draw()
+            return nsX
+        end
+
+        -- (a) SEND on one row mails THAT row, never the queue
+        local a = twoReady()
+        local rowA = rowFrame(a, "Sharp Arrow")
+        check("[23a] a ready row carries its SEND button",
+            type(rowA) == "table" and type(rowA.send) == "table",
+            type(rowA) == "table" and tostring(type(rowA.send)) or "no row frame")
+        click(rowA.send)
+        local mailedA = a.__mailed or {}
+        check("[23a] row SEND mails ONE order -- its own", #mailedA == 1, #mailedA)
+        check("[23a] ...200 x Sharp Arrow -> Nocturne",
+            mailedA[1] and mailedA[1].subject == "ORDER: Sharp Arrow x500"
+                and mailedA[1].items[1].count == 200,
+            mailedA[1] and (mailedA[1].subject .. " n=" .. tostring(mailedA[1].items[1].count)))
+        check("[23a] ...the sibling ready order is NOT mailed",
+            saidCount("MAIL ORDER: Linen Cloth") == 0, table.concat(chat, " || "))
+        local linenA
+        for _, r in ipairs(a.Orders.Deficits(nil, { state = "all" })) do
+            if r.itemID == CLOTH then linenA = r end
+        end
+        check("[23a] ...and the linen row is still ready to mail",
+            linenA and linenA.state == "ready" and linenA.buy == 20,
+            linenA and (linenA.state .. " buy=" .. tostring(linenA.buy)) or "no linen row")
+        check("[23a] the aggregate line names what went",
+            saidCount("orders: mailed 200 x Sharp Arrow -> Nocturne") == 1,
+            table.concat(chat, " || "))
+
+        -- (b) every skip and refusal prints its gate AT PRESS TIME, ONE line
+        --     and no "nothing ready to mail" on top of it.
+        do
+            -- the common one: the mailbox is closed (no SendMailNameEditBox).
+            -- The player is Nocturne in this harness, so the order goes to
+            -- Coppegate and the bank alt is a third name -- otherwise
+            -- CanFill's "that is you" gate would answer instead.
+            local b = world(files, { flag = true, bank = "Brigid",
+                counts = { brigid = { [tostring(ARROW)] = { count = 200, at = 1000 } } } })
+            b.Main:Toggle()
+            b.Tabs.Select("orders")
+            newOrder(b, "Coppegate", ARROW, 500)
+            b.OrdersUI.Draw()
+            click(rowFrame(b, "Sharp Arrow").send)
+            check("[23b] a closed mailbox prints its gate at press time",
+                saidCount("orders: Sharp Arrow not mailed - open a mailbox first") == 1,
+                table.concat(chat, " || "))
+            check("[23b] ...and no 'nothing ready to mail' covers it up",
+                saidCount("orders: nothing ready to mail") == 0, table.concat(chat, " || "))
+            check("[23b] ...the debug book still holds the refusal",
+                type(b.Mail.lastFill) == "table"
+                    and b.Mail.lastFill.refused == "open a mailbox first",
+                type(b.Mail.lastFill) == "table" and tostring(b.Mail.lastFill.refused)
+                    or "no record")
+        end
+        do
+            -- the bank alt: it cannot mail to itself, so SEND is HIDDEN on that
+            -- row -- the gate fires on the header's ORDERS . FILL, which walks
+            -- every ready order.
+            local c = world(files, { flag = true, bank = "Nocturne", fill = true,
+                counts = { nocturne = { [tostring(ARROW)] = { count = 200, at = 1000 } } } })
+            c.Main:Toggle()
+            c.Tabs.Select("orders")
+            newOrder(c, "Nocturne", ARROW, 500)
+            c.OrdersUI.Draw()
+            local rowC = rowFrame(c, "Sharp Arrow")
+            check("[23b] the bank alt's own row hides SEND (there is nobody to mail to)",
+                type(rowC) == "table" and rowC.send:IsShown() == false,
+                type(rowC) == "table" and tostring(rowC.send:IsShown()) or "no row frame")
+            local fillC = findButton(c.OrdersUI.Frame(), function(w)
+                local t = w.label and w.label.GetText and w.label:GetText()
+                return t == "ORDERS \194\183 FILL"
+            end)
+            click(fillC)
+            check("[23b] the header FILL names the bank-alt skip",
+                saidCount("orders: Sharp Arrow not mailed - this toon is the bank alt") == 1,
+                table.concat(chat, " || "))
+        end
+        do
+            -- no reading yet: the reading vanished BETWEEN the draw and the
+            -- press (emptied bags), which is the only way a ready row becomes
+            -- unmail-able under a live button.
+            local d = twoReady()
+            local sendD = rowFrame(d, "Sharp Arrow")
+            d.db.counts = nil
+            click(sendD.send)
+            check("[23b] a press whose reading vanished names 'no readings yet'",
+                saidCount("orders: Sharp Arrow not mailed - no readings yet") == 1,
+                table.concat(chat, " || "))
+            check("[23b] ...and it mailed nothing", #(d.__mailed or {}) == 0,
+                #(d.__mailed or {}))
+        end
+
+        -- (c) a stale pooled frame says so and mails nothing
+        do
+            local e = twoReady()
+            local sendE = rowFrame(e, "Sharp Arrow")
+            local before = #(e.__mailed or {})
+            sendE.__row = 0            -- its slot no longer holds a model row
+            click(sendE.send)
+            check("[23c] a stale row click prints the stale sentence",
+                saidCount("orders: that row is stale - reopen the page") == 1,
+                table.concat(chat, " || "))
+            check("[23c] ...and mails nothing", #(e.__mailed or {}) == before,
+                #(e.__mailed or {}))
+        end
+        do
+            -- a missing module names ITSELF instead of swallowing the press
+            local e2 = twoReady()
+            local sendE2 = rowFrame(e2, "Sharp Arrow")
+            local before = #(e2.__mailed or {})
+            local saved = e2.Orders
+            e2.Orders = nil
+            click(sendE2.send)
+            e2.Orders = saved
+            check("[23c] a missing module names itself and mails nothing",
+                saidCount("orders: Orders.Fill is missing - reload the interface") == 1
+                    and #(e2.__mailed or {}) == before,
+                table.concat(chat, " || "))
+        end
+        do
+            -- a row scope that cannot NAME its order must never fall back to the
+            -- page-wide walk: that is the same defect the row button had.
+            local e3 = twoReady()
+            local before = #(e3.__mailed or {})
+            e3.Orders.Fill(nil, { toon = "Nocturne" })     -- no itemID
+            check("[23c] a scope with no itemID refuses instead of mailing the queue",
+                #(e3.__mailed or {}) == before
+                    and saidCount("orders: that row is stale - reopen the page") == 1,
+                table.concat(chat, " || "))
+        end
+
+        -- (d) BUY names the path it took -- and still buys nothing
+        do
+            local f = twoReady()
+            override("Auctionator", {})
+            override("AuctionatorShoppingFrame", { Show = function() f.__tab = true end })
+            click(rowFrame(f, "Sharp Arrow").buy)
+            local saidF = lastSaid("buy 300 x Sharp Arrow")
+            check("[23d] BUY says the shopping tab opened when it did",
+                saidF ~= nil and has(saidF, "Auctionator shopping tab opened")
+                    and f.__tab == true,
+                tostring(saidF) .. " tab=" .. tostring(f.__tab))
+            check("[23d] ...and nothing was bought", _G.__bought == nil,
+                tostring(_G.__bought))
+
+            local g = twoReady()
+            click(rowFrame(g, "Sharp Arrow").buy)
+            local saidG = lastSaid("buy 300 x Sharp Arrow")
+            check("[23d] without Auctionator it tells the player to buy by hand",
+                saidG ~= nil and has(saidG, "open the auction house and buy the stacks yourself"),
+                tostring(saidG))
+        end
+
+        -- (e) the header ORDERS . FILL keeps its page-wide behaviour
+        do
+            local h = twoReady()
+            local fillH = findButton(h.OrdersUI.Frame(), function(w)
+                local t = w.label and w.label.GetText and w.label:GetText()
+                return t == "ORDERS \194\183 FILL"
+            end)
+            click(fillH)
+            local mailedH = h.__mailed or {}
+            check("[23e] the header FILL still fills EVERY ready order",
+                #mailedH == 2, #mailedH)
+            check("[23e] ...both in one aggregate line",
+                saidCount("orders: mailed 20 x Linen Cloth -> Nocturne") == 1
+                    and saidCount("200 x Sharp Arrow -> Nocturne") == 1,
+                table.concat(chat, " || "))
+        end
+    end
+
     print((("\norders: %d passed, %d failed"):format(passes, failures)))
     if failures > 0 then error("orders suite: " .. failures .. " failure(s)") end
 end
