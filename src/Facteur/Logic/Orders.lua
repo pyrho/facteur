@@ -749,16 +749,44 @@ end
 
 --- Cancel an order. The row STAYS (a decision is not garbage) and reads
 --- `cancelled`; only the player can delete it.
+---
+--- QM-168: identity is the TOON KEY + the numeric itemID (`O.Row`), never the
+--- display name -- a row whose item name never resolved ("item 1710", QM-169)
+--- cancels exactly like a named one. And every press answers in ONE chat line,
+--- whichever of the three shapes it lands on:
+---   an order      -> cancelled, `orders: cancelled <name> x<n> for <toon>`
+---   a KEEP floor  -> refused; a floor is not an order, and the X must not
+---                    pretend it cleared one (`row.hold` is the tell)
+---   nothing there -> refused; the save has no order on that item
 function O.Cancel(toon, itemID)
     local row = O.Row(toon, itemID)
-    if type(row) ~= "table" or not row.order then
+    local label = (type(row) == "table" and row.name) or O.Name(itemID)
+    if type(row) ~= "table" then
         -- QM-150: a press that changes nothing says why (a cancelled order can
         -- already be gone; silence reads as a dead button).
-        ns.Print("orders: no order to cancel for that row - reopen the page")
+        ns.Print(("orders: no order to cancel for %s - the save has nothing on that row (reopen the page)")
+            :format(tostring(label)))
+        return false, "no order"
+    end
+    if not row.order then
+        -- QM-168: a KEEP floor row is DRAWN on this page (the QM-150/169 page
+        -- draws every saved row with a hold), but it is not an order: X cannot
+        -- clear it and must say so instead of sending the player to reopen a
+        -- page that will look identical. Where the number lives is the
+        -- minimums (Judge's per-toon floor), not this tab.
+        local floor = math.floor(tonumber(row.hold) or 0)
+        if floor > 0 then
+            ns.Print(("orders: %s is a keep floor (%d), not an order - nothing to cancel here")
+                :format(tostring(label), floor))
+        else
+            ns.Print(("orders: %s has no order on it - nothing to cancel"):format(tostring(label)))
+        end
         return false, "no order"
     end
     row.cancelled = true
     row.cancelledAt = Epoch()
+    ns.Print(("orders: cancelled %s x%d for %s"):format(tostring(label),
+        math.floor(tonumber(row.order) or 0), tostring(row.toon or toon)))
     return true
 end
 
