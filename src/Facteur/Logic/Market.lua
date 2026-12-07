@@ -43,11 +43,18 @@ local K = {
     -- One recorded scan per house per 10 minutes. Duplicate events and a late
     -- second scan request must not store the same market twice.
     gap = 600,
-    -- Slice budget in milliseconds. CJ computes a quarter of the frame time and
-    -- clamps it to 2-6 ms; 16001 has no GetFrameTime (wow_api_diff, flavor
-    -- forever: NOT AVAILABLE), so there is no frame duration to take a share of
-    -- and the clamp's 4 ms default IS the budget. Stated, not guessed.
-    bdefault = 4,
+    -- QM-162: the slice budget is MEASURED, not guessed. CJ takes a quarter of
+    -- the frame time and clamps 2-6 ms; 16001 has no GetFrameTime (wow_api_diff,
+    -- flavor forever: NOT AVAILABLE). The old rule spent a flat 4 ms EVERY
+    -- frame, and the player's own addon CPU profiler attributed the sustained
+    -- ~50% during a scan to the recorder: the cap prevented a freeze but was
+    -- itself the load. Each slice now measures what it spent and the NEXT
+    -- slice aims at `sliceTarget`, clamped to [`sliceFloor`, `sliceCap`].
+    sliceTarget = 1.5,
+    sliceFloor = 0.5,
+    -- The old constant, kept as the CEILING: a slice that is being enlarged
+    -- (it finished under target) never grows past this.
+    sliceCap = 4,
     -- Auctions per slice when the client has no debugprofilestop.
     batch = 300,
     maxAge = 14 * 86400,
@@ -100,6 +107,13 @@ local K = {
     -- less than a minute when it works at all.
     scanStall = 60,
     stalledFor = 5,
+    -- QM-162: the scan-END signal. Auctionator's EventBus says when its own
+    -- full scan finished; the recorder's read starts there instead of 4 s after
+    -- the replicate dump, which expired while Auctionator was still crunching
+    -- its copy (the measured overlap). `endWait` is only the net under a
+    -- listener whose event never arrives (a scan that failed midway): the
+    -- player's scans stream in far under a minute, so 90 s is a safety net.
+    endWait = 90,
 }
 
 --- What is going on right now. One table, so a chunk-local read is one upvalue
@@ -144,6 +158,11 @@ local state = {
     stall = nil,        -- epoch until which ScanActive reports "stalled"
     oevents = nil,      -- the observer's registered event names (read-only, /fac debug)
     watch = nil,        -- the UI's scan notification (M.SetScanWatch), or nil
+    -- QM-162: the read's measured cost and the signal that started it.
+    listen = nil,       -- "complete" once Auctionator's scan-end listener is in
+    scanend = nil,      -- the event name that listener registered for
+    tick = 0,           -- frame-link counter: ONE slice per link, never two
+    lastcost = nil,     -- the read cost of the last session that ended
 }
 
 --- The events the AH side needs. QM-141: they are registered ONCE with the
@@ -217,6 +236,44 @@ local function Clock()
     local ok, v = pcall(fn)
     if ok and tonumber(v) then return fn end
     return nil
+end
+
+-- ---------------------------------------------- QM-162: the read's cost model
+-- Measured, not assumed. The player's profiler attributed ~50% CPU to this
+-- module; a card that answers "it is cheaper now" without a number is a guess.
+-- These three helpers are pure: they read their arguments and the K constants.
+
+--- One session's read cost. `ms`/`rows`/`slices` span every read pass of the
+--- session (a QM-135 repair pass adds to the same numbers), `budget` is the
+--- budget the NEXT slice will use, `spent` the last slice's measured cost and
+--- `wait` the signal that ended the wait ("complete" = Auctionator said so,
+--- "quiet" = the 4 s window, "backstop" = the 90 s net).
+local function CostNew(now)
+    return { t0 = tonumber(now) or 0, ms = 0, rows = 0, slices = 0,
+        budget = K.sliceTarget, spent = 0, wall = 0, defer = 0, wait = nil }
+end
+
+--- Close a session's cost table: the wall time is the session's own clock, and
+--- the live table becomes `lastcost` so /fac debug still reads it afterwards.
+local function CostClose(cost, now)
+    if type(cost) ~= "table" then return nil end
+    local t0, t1 = tonumber(cost.t0) or 0, tonumber(now) or 0
+    if t1 > 0 and t0 > 0 and t1 >= t0 then cost.wall = t1 - t0 end
+    state.lastcost = cost
+    return cost
+end
+
+--- The next slice's budget from the one just measured. Multiplicative: a slice
+--- that spent half the target doubles the next budget, one that spent twice the
+--- target halves it. Clamped to the named floor and cap; a measured 0 (no
+--- clock, or a slice that read nothing) leaves the budget alone.
+local function NextBudget(budget, spent)
+    local b, s = tonumber(budget) or K.sliceTarget, tonumber(spent) or 0
+    if s <= 0 then return b end
+    local nxt = b * (K.sliceTarget / s)
+    if nxt < K.sliceFloor then nxt = K.sliceFloor end
+    if nxt > K.sliceCap then nxt = K.sliceCap end
+    return nxt
 end
 
 --- Is the auction house open? AuctionHouseFrame is a lazy global (nil at
@@ -1448,7 +1505,7 @@ end
 -- QM-141: the scan observer's functions, declared BEFORE their callers (Abort,
 -- Finish, Update and OnRequested all use them): a local defined below its
 -- caller is a nil global at run time, not a forward reference.
-local ScanBegin, ScanTouch, ScanArm, ScanStop, InstallScanHook, Notify
+local ScanBegin, ScanTouch, ScanArm, ScanStop, InstallScanHook, Notify, Listen, ScanEnded
 
 --- A scan session. nil while the recorder is off -- that is the ONE place the
 --- flag is obeyed, so a hook that cannot be removed can never do work.
@@ -1465,7 +1522,9 @@ local function Begin(why)
     state.house = HouseKey()
     state.seq = state.seq + 1
     local s = { id = state.seq, why = why, started = now, epoch = now,
-        state = "waiting", count = 0, inside = RecentScan(now) }
+        state = "waiting", count = 0, inside = RecentScan(now),
+        -- QM-162: how this session is woken (`wait`) and what its read costs.
+        wait = nil, armed = false, cost = CostNew(now) }
     state.session = s
     state.watch = WatchSet(now)
     state.err = nil
@@ -1480,14 +1539,20 @@ local function Abort(s, why)
     if state.session == s then state.session = nil end
     s.state = "cancelled"
     state.err = why
+    -- QM-162: the session ended with what it had read so far -- a cancelled
+    -- read still cost the player CPU, and the number is what /fac debug shows.
+    if s.cost then s.cost.wait = s.wait or s.cost.wait end
+    CostClose(s.cost, Epoch())
     -- QM-141: a session that ended is a scan that ended: the spinner hides.
     ScanStop()
 end
 
---- The frame budget for one slice: 4 ms (see K.bdefault -- 16001 has no
---- GetFrameTime to take a share of).
-local function Budget()
-    return K.bdefault
+--- The frame budget for one slice. QM-162: it is MEASURED -- the budget this
+--- session has arrived at (it starts at K.sliceTarget and each slice moves it;
+--- see NextBudget). 16001 has no GetFrameTime, so there is no frame to take a
+--- share of; this is the number the recorder controls instead.
+local function Budget(run)
+    return tonumber(run and run.budget) or K.sliceTarget
 end
 
 local Finish, Slice, Schedule, Pump, Check, Arm, Install, ArmVerify
@@ -1558,6 +1623,9 @@ Finish = function(s, run)
     if state.session ~= s then return end
     state.session = nil
     s.state = "done"
+    -- QM-162: the session's read is over; freeze its cost numbers for the dump.
+    if s.cost then s.cost.wait = s.wait or s.cost.wait end
+    CostClose(s.cost, Epoch())
     -- QM-141: stored (or nothing to store) IS the end of the scan for the
     -- spinner, even when a verify pass repairs the record 8 s later.
     ScanStop()
@@ -1577,12 +1645,15 @@ end
 --- Schedule the next slice. The token is the session itself: a cancelled
 --- session's callback fires, sees state.session ~= s and does nothing, so no
 --- chain can outlive the scan it belonged to.
+--- QM-162: `state.tick` moves once per link, and a slice stamps it -- that is
+--- what makes "one slice per frame" a fact rather than a hope.
 Schedule = function(s, run)
     local timer = rawget(_G, "C_Timer")
     if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
     state.pending = state.pending + 1
     local ok = pcall(timer.After, 0, function()
         state.pending = state.pending - 1
+        state.tick = state.tick + 1
         Pump(s, run)
     end)
     if not ok then
@@ -1593,13 +1664,24 @@ Schedule = function(s, run)
 end
 
 --- One budgeted slice. Returns true when more auctions remain.
+--- QM-162: the budget is MEASURED (K.sliceTarget between K.sliceFloor and
+--- K.sliceCap), the slice stamps the frame link so two of them can never share
+--- one, and a slice that spent its whole target sets `run.defer`: the next
+--- slice waits for the next link of the SAME token-guarded chain.
 Slice = function(s, run)
     if state.session ~= s or run.id ~= s.id or s.state ~= "reading" then return false end
+    if run.tick == state.tick then
+        -- A caller tried to read twice in one frame. Refuse to stack the cost;
+        -- the caller that got `true` back schedules the next link.
+        run.defer = true
+        return true
+    end
+    run.tick = state.tick
     local clock = Clock()
     local t0 = clock and clock() or nil
+    local budget = Budget(run)
+    local batch = 0
     local ok, err = pcall(function()
-        local budget = Budget()
-        local batch = 0
         while run.i < run.total do
             local i = run.i
             run.i = i + 1
@@ -1621,6 +1703,26 @@ Slice = function(s, run)
     end
     run.ms = run.ms + spent
     if spent > run.worst then run.worst = spent end
+    -- QM-162: this slice's measured cost decides the NEXT slice's budget.
+    run.budget = NextBudget(budget, spent)
+    run.spent = spent
+    -- QM-162: the numbers /fac debug prints, accumulated over the SESSION
+    -- (a QM-135 repair pass adds to the same table: the player paid for both).
+    local cost = s.cost
+    if cost then
+        cost.budget = run.budget
+        cost.spent = spent
+        cost.slices = (tonumber(cost.slices) or 0) + 1
+        cost.ms = (tonumber(cost.ms) or 0) + spent
+        cost.rows = (tonumber(cost.rows) or 0) + batch
+    end
+    if spent >= K.sliceTarget then
+        -- It spent its whole target: the next slice waits for the next frame.
+        run.defer = true
+        if cost then cost.defer = (tonumber(cost.defer) or 0) + 1 end
+    else
+        run.defer = false
+    end
     if not ok then
         Abort(s, "a slice failed: " .. tostring(err))
         return false
@@ -1634,13 +1736,14 @@ Slice = function(s, run)
 end
 
 Pump = function(s, run)
-    while state.session == s and s.state == "reading" do
-        local more = Slice(s, run)
-        if not more then return end
-        if Schedule(s, run) then return end
-        -- No C_Timer on this client: keep reading in this frame rather than
-        -- leaving a half-read scan behind. (The client always has C_Timer.)
-    end
+    if state.session ~= s or s.state ~= "reading" then return end
+    local more = Slice(s, run)
+    if not more then return end
+    if Schedule(s, run) then return end
+    -- No C_Timer on this client: a half-read scan left behind is worse than a
+    -- named failure. (Every 16001 client has C_Timer; the suite proves the
+    -- timer path, so this is the honest dead end, not a silent one.)
+    Abort(s, "no C_Timer for the next slice")
 end
 
 local function StartReading(s, total, pass)
@@ -1656,6 +1759,9 @@ local function StartReading(s, total, pass)
         u = {}, c = {}, o = {}, b = {}, m = {},
         api = Api(), names = OwnNames(), watch = state.watch or {},
         epoch = Epoch(), ms = 0, worst = 0, pass = s.pass,
+        -- QM-162: the slice budget starts AT the target and is measured from
+        -- there; `defer` says the last slice spent its whole target.
+        budget = K.sliceTarget, spent = 0, defer = false,
     }
     if not run.api then
         Abort(s, "no auction house api")
@@ -1765,14 +1871,24 @@ Check = function(s)
     StartReading(s, count)
 end
 
---- Re-arm the stability timer.
+--- Re-arm the session's wait. QM-162: what ends the wait is the session's own
+--- `wait` -- "complete" means Auctionator's scan-end event is in hand and this
+--- timer is only the net under it (K.endWait); otherwise there is no signal on
+--- this client and the quiet window K.stable is the whole rule.
 Arm = function(s)
     local timer = rawget(_G, "C_Timer")
     if type(timer) ~= "table" or type(timer.After) ~= "function" then return false end
+    local delay = (s.wait == "complete") and K.endWait or K.stable
     state.pending = state.pending + 1
-    local ok = pcall(timer.After, K.stable, function()
+    local ok = pcall(timer.After, delay, function()
         state.pending = state.pending - 1
         if state.session ~= s or s.state ~= "waiting" then return end
+        -- The net fired instead of the signal it was waiting for: the dump says
+        -- a scan whose completion was never announced was read anyway.
+        if s.wait == "complete" then
+            s.wait = "backstop"
+            if s.cost then s.cost.wait = "backstop" end
+        end
         Check(s)
     end)
     if not ok then
@@ -1780,6 +1896,74 @@ Arm = function(s)
         return false
     end
     return true
+end
+
+-- ------------------------------------------- QM-162: the scan-END signal
+-- The player's profiler measured the recorder at ~50% CPU during a scan, and
+-- the code read says why: a replicate dump is COMPLETE almost at once, so the
+-- 4 s quiet window elapsed while Auctionator was still crunching its own copy
+-- -- the recorder's read then ran ON TOP of that tail work. Crafter's Journal
+-- waits for the scan to END and measures nothing; that is the design.
+--
+-- Auctionator says so on its EventBus (Arbitrage/ScanListener.lua, another
+-- add-on's published code -- the ModernAH tree this client runs fires
+-- "replicate_scan_complete"):
+--
+--   Auctionator.EventBus:Register(listener, { Auctionator.FullScan.Events.ScanComplete })
+--
+-- The event NAME is read from Auctionator's own table, never typed here: a
+-- renamed constant keeps working, and an absent/odd Auctionator fails closed to
+-- the quiet window (a neighbour is a SOFT dependency -- this module loads and
+-- records without it).
+
+--- Register the scan-end listener, once. Called at load, on ADDON_LOADED for
+--- Auctionator (it may load after us), when the house opens and when a scan is
+--- requested -- every point after which the table can have appeared.
+Listen = function()
+    if state.listen == "complete" then return true end
+    local addon = rawget(_G, "Auctionator")
+    if type(addon) ~= "table" then return false end
+    local bus = addon.EventBus
+    local full = addon.FullScan
+    local events = type(full) == "table" and full.Events or nil
+    local name = type(events) == "table" and events.ScanComplete or nil
+    if type(bus) ~= "table" or type(bus.Register) ~= "function" or type(name) ~= "string" then
+        return false
+    end
+    local listener = {
+        -- Auctionator's EventBus calls this as (listener, eventName, payload).
+        ReceiveEvent = function(_, event)
+            if event ~= name then return end
+            ScanEnded()
+        end,
+    }
+    local ok = pcall(bus.Register, bus, listener, { name })
+    if not ok then return false end
+    state.listen = "complete"
+    state.scanend = name
+    return true
+end
+
+--- Auctionator's own full scan ENDED. A waiting session reads now; one that is
+--- already reading, or a recorder that is off, only ends the observer's
+--- spinner. Deferred by one frame so the first slice never runs inside
+--- Auctionator's own event dispatch -- the very overlap this card is about.
+ScanEnded = function()
+    local s = state.session
+    if type(s) ~= "table" or s.state ~= "waiting" then
+        if not (type(s) == "table" and s.state == "reading") then ScanStop() end
+        return
+    end
+    local timer = rawget(_G, "C_Timer")
+    if type(timer) ~= "table" or type(timer.After) ~= "function" then
+        Check(s)
+        return
+    end
+    local tok = s
+    pcall(timer.After, 0, function()
+        if state.session ~= tok or tok.state ~= "waiting" then return end
+        Check(tok)
+    end)
 end
 
 -- -------------------------------------------------------------------- listening
@@ -1807,6 +1991,21 @@ local function Update()
     end
     if s.state ~= "waiting" then return end
     s.count = count
+    -- QM-162: with Auctionator's scan-end signal in hand the 4 s window is
+    -- WRONG -- it expires while Auctionator is still working on its own copy,
+    -- which is exactly the overlap the player measured. The listener ends this
+    -- wait and `endWait` is only the net under a signal that never arrives;
+    -- without the signal the quiet window is unchanged and is re-armed per
+    -- arrival, as it always was.
+    if Listen() then
+        s.wait = "complete"
+        if s.cost then s.cost.wait = "complete" end
+        if s.armed then return end
+        s.armed = true                    -- ONE net per session, never a re-arm
+    else
+        s.wait = "quiet"
+        if s.cost then s.cost.wait = "quiet" end
+    end
     Arm(s)
 end
 
@@ -1825,6 +2024,9 @@ end
 --- about the scan, not about recording, and it must answer with the flag off.
 local function OnRequested()
     ScanBegin()
+    -- QM-162: the request is the first moment Auctionator's tables are
+    -- certainly up (it just asked the client for the scan), so retry here too.
+    Listen()
     if not M.Enabled() then return end
     state.mode = "replicate"
     state.ah = true
@@ -1999,10 +2201,12 @@ end
 
 local function OnEvent(_, event, a1)
     if event == "ADDON_LOADED" then
-        if a1 == "Facteur" then M.Apply() end
+        if a1 == "Facteur" then M.Apply()
+        elseif a1 == "Auctionator" then Listen() end  -- QM-162: it may load after us
     elseif event == "AUCTION_HOUSE_SHOW" then
         state.ah = true
         InstallScanHook()      -- QM-141: the observer's hook, recorder or not
+        Listen()               -- QM-162: the scan-end signal, retried per visit
         if M.Enabled() then
             Install()
             -- The first read after the window opens is what closes the auctions
@@ -2119,6 +2323,10 @@ function M.Apply()
     -- QM-141: the scan OBSERVER's hook is installed either way -- only the
     -- recording events and the reading follow the flag.
     InstallScanHook()
+    -- QM-162: the scan-end listener is the READ's input, so it goes in with the
+    -- module (flag ON or OFF), exactly like the replicate events; ScanEnded does
+    -- nothing but end the spinner when there is no session to read.
+    Listen()
     if M.Enabled() then return Install() end
     Uninstall()
     return false
@@ -2395,6 +2603,22 @@ function M.Status()
         if now > 0 and t and t > 0 then age = now - t end
     end
     local s = state.session
+    -- QM-162: the read's measured cost -- the live session's table, or the last
+    -- one that ended. Copied out, so a reader can never mutate module state.
+    local cost = (type(s) == "table" and s.cost) or state.lastcost
+    local costOut
+    if type(cost) == "table" then
+        costOut = {
+            ms = tonumber(cost.ms) or 0,
+            rows = tonumber(cost.rows) or 0,
+            slices = tonumber(cost.slices) or 0,
+            budget = tonumber(cost.budget) or K.sliceTarget,
+            spent = tonumber(cost.spent) or 0,
+            wall = tonumber(cost.wall) or 0,
+            defer = tonumber(cost.defer) or 0,
+            wait = cost.wait,
+        }
+    end
     -- QM-135: the refusal/replace counters live in the saved table; a missing
     -- table reads as zeros, and NOTHING here creates it (a dump must not write).
     local stats = Stats(m)
@@ -2421,6 +2645,13 @@ function M.Status()
         replaced = tonumber(stats and stats.replaced) or 0,
         largest = tonumber(stats and stats.largest) or 0,
         grew = tonumber(stats and stats.grew) or 0,
+        -- QM-162: the measured read cost, how the wait ended, and which scan-end
+        -- signal is in hand ("complete" = Auctionator's EventBus, "none" = the
+        -- quiet window is the rule on this client).
+        cost = costOut,
+        wait = (type(s) == "table" and s.wait) or nil,
+        listen = state.listen,
+        scanend = state.scanend,
     }
 end
 
