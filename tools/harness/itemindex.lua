@@ -776,10 +776,16 @@ local function run(files)
     do
         local AH_ONLY = 9801          -- in Auctionator's table, nowhere else
         NAME[AH_ONLY] = "Auction Tabard"
+        -- QM-161 review: a second ah-only name that MATCHES the (b) query, so the
+        -- pin "a bag name still ranks first" can actually see the regression it
+        -- names (no ah-only name matched "linen" before this row existed).
+        local AH_LINEN = 9803         -- in Auctionator's table, nowhere else
+        NAME[AH_LINEN] = "Linen Scrap Bundle"
         local rows = {
             ["2589"] = { m = 100 },                     -- also in the bags (45 held)
             [tostring(AH_ONLY)] = { m = 200 },          -- ah only
             ["gr:9802:Guildmaster's"] = { m = 300 },    -- gr: key -> one id, not nameable
+            [tostring(AH_LINEN)] = { m = 250 },         -- ah only, matches "linen"
         }
         -- a minimal world: two bag ids, no recipes/orders, so every count below is
         -- the fixture's own arithmetic and not a neighbour pool's.
@@ -801,7 +807,7 @@ local function run(files)
         local hits = I.Search("auction tabard")
         st = I.Status()
         check("[10] (c) typing builds the index (built=no -> yes on the first Search)",
-            st.built == true and st.pools.ah == 3 and st.indexed == 4, ser(st))
+            st.built == true and st.pools.ah == 4 and st.indexed == 5, ser(st))
         check("[10] (a) a name ONLY the ah pool knows is found by the + ORDER search",
             #hits == 1 and hits[1].itemID == AH_ONLY
             and has(table.concat(hits[1].sources or {}, ","), "ah"),
@@ -810,10 +816,14 @@ local function run(files)
         -- (b) no regression: the bags' own row still ranks first, and it wears both
         -- pool tags now that the price table also keys it.
         local both = I.Search("linen")
-        local cloth
-        for i = 1, #both do if both[i].itemID == 2589 then cloth = both[i] end end
+        local cloth, ahlinen
+        for i = 1, #both do
+            if both[i].itemID == 2589 then cloth = both[i] end
+            if both[i].itemID == AH_LINEN then ahlinen = both[i] end
+        end
         check("[10] (b) with the ah pool ON a bag name still ranks first",
-            #both > 0 and both[1].itemID == 2589 and (both[1].held or 0) == 45,
+            #both > 0 and both[1].itemID == 2589 and (both[1].held or 0) == 45
+                and ahlinen ~= nil,
             names(both))
         check("[10] (b) ...and the shared item carries BOTH pool tags, not two rows",
             cloth ~= nil and has(table.concat(cloth.sources, ","), "bags")
@@ -823,7 +833,7 @@ local function run(files)
         -- ids: 9802 is a priced key the client cannot name yet, so it is indexed
         -- but NOT searchable until the client answers.
         check("[10] (d) the known-name count is what the search can match, not the id count",
-            st.known == 3 and st.indexed == 4,
+            st.known == 4 and st.indexed == 5,
             ("known=%s indexed=%s"):format(tostring(st.known), tostring(st.indexed)))
         check("[10] (d) ...an id the client cannot name is not a fake hit",
             #I.Search("guildmaster") == 0, names(I.Search("guildmaster")))

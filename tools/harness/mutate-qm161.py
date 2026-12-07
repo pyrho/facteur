@@ -13,6 +13,7 @@ orders.lua must print a real `FAIL  <check name>` line naming the check below.
   MC  the empty state claims a match instead of saying there is none
   MD  the empty state quotes the indexed ID count, not the known NAMES
   ME  Search does not build the index (typing leaves built=no)
+  MF  an ah-only hit outranks the bag row that matches the same query
 
 Run:  python tools/harness/mutate-qm161.py [tag ...]
 CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
@@ -78,6 +79,16 @@ MUTANTS = [
      ('    if #fq < Q.minChars then return {} end\n'
       '    local want = math.floor(tonumber(limit) or Q.limit)'),
      "itemindex.lua", "[10] (c) typing builds the index (built=no -> yes on the first Search)"),
+    # (b) is a no-regression pin: it needs an ah-only name that MATCHES the bag
+    # query, or the "bag row still ranks first" assertion cannot fail. This
+    # mutant promotes exactly that row (the fixture's 9803 "Linen Scrap Bundle").
+    ("MF", "an ah-only hit outranks the bag row that matches the same query", INDEX, SEARCH_HEAD,
+     ('        local name = S.names[id]\n'
+      '        if name then\n'
+      '            local rank = Rank(Fold(name), fq)\n'
+      '            local grec = S.ids[id]\n'
+      '            if rank and grec and grec.ah and not grec.bags then rank = 0 end'),
+     "itemindex.lua", "[10] (b) with the ah pool ON a bag name still ranks first"),
 ]
 
 

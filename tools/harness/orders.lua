@@ -2413,6 +2413,9 @@ local function run(files)
         local CLOTH, BAND, BOLT = 2589, 1251, 3000
         local RING_A, RING_B = 12985, 12986
         local AH_ONLY = 9801          -- QM-161: in Auctionator's price table ONLY
+        -- QM-161 review: a second ah-only name that MATCHES the (b) query, so the
+        -- pin "a bag name still ranks first" can see the displacement it names.
+        local AH_LINEN = 9803         -- in Auctionator's price table ONLY
         local LINK_CLOTH = "|cffffffff|Hitem:2589::::::::|h[Linen Cloth]|h|r"
         local LINK_ARROW = "|cff9d9d9d|Hitem:2515::::::::::|h[Sharp Arrow]|h|r"
         local NAMES20 = {
@@ -2421,6 +2424,7 @@ local function run(files)
             [RING_A] = "Ring of the Owl", [RING_B] = "Ring of the Owl",
             [COLD_ID] = "Cold Widget",
             [AH_ONLY] = "Auction Tabard",
+            [AH_LINEN] = "Linen Scrap Bundle",
         }
         local COLD, TIMERS, CURSOR, HOOKS = {}, {}, { kind = nil }, {}
         local CLEARS, PICKUPS, ASKS = 0, 0, 0
@@ -2470,6 +2474,7 @@ local function run(files)
                 override("Auctionator", { Database = { db = {
                     [tostring(CLOTH)] = { m = 100 },
                     [tostring(AH_ONLY)] = { m = 200 },
+                    [tostring(AH_LINEN)] = { m = 250 }, -- ah only, matches "linen"
                     [tostring(9810)] = { m = 300 },   -- priced, client cannot name it
                 } } })
             end
@@ -2882,17 +2887,22 @@ local function run(files)
 
         -- (b) no regression: the bags' own row still ranks first in the list
         retypeAH("linen")
-        local firstAH
+        local firstAH, linenAH
         for i = 1, 8 do
             local r = popAH.searchRows[i]
-            if r and r:IsShown() and not r.__empty then firstAH = r break end
+            if r and r:IsShown() and not r.__empty then
+                if not firstAH then firstAH = r end
+                if r.fsName:GetText() == "Linen Scrap Bundle" then linenAH = r end
+            end
         end
         check("[20k] (b) with the ah pool ON a bag name still ranks first",
-            firstAH ~= nil and firstAH.fsName:GetText() == "Linen Cloth",
-            firstAH and tostring(firstAH.fsName:GetText()))
+            firstAH ~= nil and firstAH.fsName:GetText() == "Linen Cloth"
+                and linenAH ~= nil,
+            (firstAH and tostring(firstAH.fsName:GetText()) or "nil")
+                .. " / ah-only linen row=" .. tostring(linenAH ~= nil))
 
         -- (d) the honest empty state: the count is the fixture's own known names
-        -- (6 held ids + the one ah-only name), NOT the index's id count.
+        -- (6 held ids + the two ah-only names), NOT the index's id count.
         -- 9810 is a priced key the client cannot name: it sits in the worker queue
         -- (the row above says "indexing names...") until its asks are spent, so
         -- run the stub clock first -- then the count is final.
@@ -2901,13 +2911,13 @@ local function run(files)
             local fn = table.remove(TIMERS, 1)
             pcall(fn)
         end
-        check("[20k] (d) the index knows 7 names to quote (6 held + the one ah-only name)",
-            nsAH.ItemIndex.Status().known == 7, tostring(nsAH.ItemIndex.Status().known))
+        check("[20k] (d) the index knows 8 names to quote (6 held + the two ah-only names)",
+            nsAH.ItemIndex.Status().known == 8, tostring(nsAH.ItemIndex.Status().known))
         check("[20k] (d) ...and the unnamed price key is no longer pending",
             nsAH.ItemIndex.Status().pending == 0, tostring(nsAH.ItemIndex.Status().pending))
         retypeAH("zzzz")
         local emptyAH = popAH.searchRows and popAH.searchRows[1]
-        local wantAH = 'no match for "zzzz" in 7 known names - paste a link or an id'
+        local wantAH = 'no match for "zzzz" in 8 known names - paste a link or an id'
         check("[20k] (d) ...and the no-match row IS that sentence, verbatim",
             emptyAH ~= nil and emptyAH.__empty == true
                 and emptyAH.fsName:GetText() == wantAH,
