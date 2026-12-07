@@ -7,7 +7,7 @@ tools/harness/buy.lua must print a real `FAIL  <check name>` line naming the
 check below. The suite's baseline is run FIRST: a red baseline refuses to score,
 because from there a survivor and a broken check are the same reading.
 
-  MA  the shortfall ignores the bank alt's holding (wants 7, not 2)
+  MA  the shortfall ignores the routable stock (wants 7 even with 5 spare)
   MB  the quote takes the FIRST listing instead of the cheapest
   MC  the guardrail multiple is off by the market line's units (x100)
   MD  the combat gate is dropped
@@ -35,7 +35,7 @@ NODE_PATH = os.environ.get("QM_NODE_MODULES", os.path.expanduser("~/.local/facte
 BUY = "Logic/Buy.lua"
 SUITE = "buy.lua"
 
-BANK_SHARE = "            if bankAdded > 0 then routable = routable + bankAdded end"
+BANK_SHARE = "    local want = demand - routable"
 SORT_UNIT = "        return a.unit < b.unit"
 CAP_RETURN = '    return line.unit * mult, nil, line, text .. "x"'
 COMBAT_GATE = ('        elseif InCombat() then\n'
@@ -45,9 +45,9 @@ CLOSED_GATE = ('            elseif open == false then\n'
 
 # (tag, what, old, new, screen that must be caught)
 MUTANTS = [
-    ("MA", "the shortfall ignores the bank alt's holding", BANK_SHARE,
-     "            if false then routable = routable + bankAdded end",
-     "[2] A short 3 + B short 4 with 5 in the bank: buy 2"),
+    ("MA", "the shortfall ignores the routable stock", BANK_SHARE,
+     "    local want = demand",
+     "[2] 5 SPARE in the bank of the 7 wanted: buy 2"),
     ("MB", "the quote takes the first listing, not the cheapest", SORT_UNIT,
      "        return a.unit > b.unit",
      "[3] the quote takes the CHEAPEST listing, not the first row"),
