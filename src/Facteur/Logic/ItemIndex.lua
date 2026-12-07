@@ -9,7 +9,7 @@
 --   bags    every item id any character holds      (ns.Synd.HeldIDs, QM-125)
 --   recipe  reagents + products of Facteur's recipes (ns.Recipes)
 --   order   every item with an order or a hold      (ns.Orders)
---   ah      Auctionator's price keys                (flag itemindex_auc, OFF)
+--   ah      Auctionator's price keys                (flag itemindex_auc, ON)
 --
 -- Each pool is read in its own function, under pcall: a neighbour that is
 -- absent, throwing or on a changed shape costs its OWN pool and nothing else.
@@ -40,6 +40,7 @@ local Q = {
     pageMax   = 50,
     perTick   = 8,      -- RequestLoadItemDataByID calls one tick may make
     tick      = 0.05,   -- seconds between drains (160 asks/s with perTick=8)
+    sync      = 400,    -- names Build resolves inline; the rest drip through the queue
     qmax      = 500,    -- ids waiting for the client's item cache
     tries     = 2,      -- asks per id per session
     namesCap  = 3000,   -- ns.db.itemNames entries (~100 KB at 30 B a row)
@@ -51,6 +52,8 @@ local S = {
     ids       = {},     -- [itemID] = { bags=?, recipe=?, order=?, ah=? }
     order     = {},     -- itemIDs, in the order the pools produced them
     names     = {},     -- [itemID] = name, this snapshot's answer
+    known     = 0,      -- how many of those names the search can match (QM-161)
+    more      = false,  -- a refill pass left unnamed ids behind (QM-161)
     held      = {},     -- [itemID] = units | false (asked, unknown)
     info      = {},     -- [itemID] = { link, quality, icon }
     pools     = {},     -- bags / recipe / order / ah -> how many ids
@@ -182,6 +185,12 @@ end
 --- Write one name, only when it changed, and only for an id a pool produced.
 local function WriteName(id, name)
     if not S.ids[id] then return false end
+    -- QM-161: an id the AH pool ALONE produced is not persisted. The price table
+    -- carries ~15k keys and the 3000-row budget exists for the inventory names a
+    -- player re-meets every session; an auction name still answers through this
+    -- snapshot and is re-derived from the client's own cache on the next build.
+    local rec = S.ids[id]
+    if rec and rec.ah and not (rec.bags or rec.recipe or rec.order) then return false end
     local book = NamesTable(true)
     if not book then return false end
     if book[id] == name then return false end
@@ -296,11 +305,15 @@ local function OrderSet()
     return set
 end
 
---- Is the Auctionator pool switched on? Absent = OFF on every fresh install.
+--- Is the Auctionator pool switched on? QM-161: ON by default -- the trial the
+--- QM-122 handoff asked for is what put the auction house's item names into the
+--- + ORDER search. An explicit `false` is the opt-out:
+---   /run FacteurDB.flags.itemindex_auc = false
 function I.AucOn()
     local db = type(ns.db) == "table" and ns.db or nil
     local flags = db and db.flags
-    return type(flags) == "table" and flags.itemindex_auc == true
+    if type(flags) ~= "table" then return true end
+    return flags.itemindex_auc ~= false
 end
 
 --- Auctionator's own price table, read-only and shape-checked. Its keys are
@@ -392,6 +405,37 @@ end
 
 local Build, Ensure, Schedule, Step
 
+--- Put one name into the snapshot, keeping `S.known` (what the + ORDER search can
+--- match, and the number its empty state quotes) in step with `S.names`.
+local function Remember(id, name)
+    if S.names[id] == name then return false end
+    if S.names[id] == nil then S.known = S.known + 1 end
+    S.names[id] = name
+    return true
+end
+
+--- QM-161: the queue is capped (Q.qmax), so a 15k-name AH pool leaves ids
+--- REFUSED after one build. Refill the queue from what the pools produced and
+--- the client has not answered yet, once the drain empties: each id still gets
+--- at most Q.tries asks, so a pool the client cannot name costs one scan.
+local function Refill()
+    S.dropped = 0
+    local queued = 0
+    for i = 1, #S.order do
+        if queued >= Q.qmax then break end
+        local id = S.order[i]
+        if not S.names[id] and not S.qset[id] and (S.asks[id] or 0) < Q.tries then
+            S.queue[#S.queue + 1] = id
+            S.qset[id] = true
+            queued = queued + 1
+        end
+    end
+    -- A pass that filled the queue may have work left; a pass that queued
+    -- nothing ends the drip (every id is named, or out of Q.tries asks).
+    S.more = (queued >= Q.qmax)
+    return queued
+end
+
 --- One drain tick: at most Q.perTick load requests, then reschedule while the
 --- queue still holds anything. `tok` is the cancel token: a callback left over
 --- from an earlier schedule (a Stop, a forced rebuild, a /reload) is dead.
@@ -405,8 +449,7 @@ Step = function(tok)
         S.qset[id] = nil
         local name = CachedName(id)
         if name then
-            if S.names[id] ~= name then S.names[id] = name end
-            learned = learned + 1
+            if Remember(id, name) then learned = learned + 1 end
         elseif not S.failed[id] and (S.asks[id] or 0) < Q.tries then
             S.asks[id] = (S.asks[id] or 0) + 1
             ns.PCall("C_Item.RequestLoadItemDataByID", id)
@@ -416,6 +459,7 @@ Step = function(tok)
     local t1 = Ms()
     if t0 and t1 and (t1 - t0) > S.worstFrameMs then S.worstFrameMs = t1 - t0 end
     if learned > 0 then Notify() end
+    if #S.queue == 0 and (S.dropped > 0 or S.more) then Refill() end
     if #S.queue > 0 then Schedule() end
 end
 
@@ -450,6 +494,7 @@ local function Learn(id)
         if #S.queue > 0 then Schedule() end
         return false
     end
+    if S.ids[id] and S.names[id] == nil then S.known = S.known + 1 end
     if S.ids[id] and S.names[id] ~= name then S.names[id] = name end
     Notify()
     if #S.queue > 0 then Schedule() end
@@ -518,11 +563,22 @@ Build = function(stamp)
     S.ids, S.order = pool, order
     local names, pending = {}, 0
     S.names = names
+    S.known = 0
+    -- QM-161: the ah pool can be 15k ids, and this Build runs on the + ORDER
+    -- box's FIRST keystroke. Resolve the head of the order inline (bags, recipes
+    -- and orders come first) and let the rest drip through the worker's 8/tick
+    -- queue -- the box answers from the partial snapshot meanwhile.
+    local inline = 0
     for i = 1, #order do
         local id = order[i]
-        local name = CachedName(id)
+        local name
+        if inline < Q.sync then
+            inline = inline + 1
+            name = CachedName(id)
+        end
         if name then
             names[id] = name
+            S.known = S.known + 1
         else
             Queue(id)
             pending = pending + 1
@@ -612,6 +668,11 @@ end
 --- Search the index. `{}` for a query shorter than Q.minChars, and `{}` when
 --- nothing matches -- never a guess. Sorted: exact name, name-prefix,
 --- word-start, substring; ties by units held, then name.
+---
+--- QM-161: this is the + ORDER box's door, so the FIRST keystroke builds the
+--- index (Ensure) and answers from whatever names are resolved; ids still
+--- waiting for the client drain in at most Q.perTick per tick and the open list
+--- repaints through OnReady, so a cold index is never a dead box.
 function I.Search(query, limit)
     local fq = Fold(Trim(query))
     if #fq < Q.minChars then return {} end
@@ -679,6 +740,7 @@ function I.Status()
         pools = { bags = size("bags"), recipe = size("recipe"),
                   order = size("order"), ah = size("ah") },
         names = names,
+        known = S.known or 0,
         cap = Q.namesCap,
         indexed = #S.order,
         pending = #S.queue,

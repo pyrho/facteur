@@ -2,10 +2,11 @@
 --
 -- The index answers "find <name>" from the pools Facteur already sees: what any
 -- character holds (Syndicator), the reagents/products of Facteur's recipes, the
--- items with an order/hold, and (flag itemindex_auc, OFF by default) every key
--- in Auctionator's price table. Names come from the client's item cache; an id
--- the client cannot name yet is queued for C_Item.RequestLoadItemDataByID and
--- appears when ITEM_DATA_LOAD_RESULT says so.
+-- items with an order/hold, and every key in Auctionator's price table (the ah
+-- pool is ON by default since QM-161 -- an explicit `itemindex_auc = false` is
+-- the opt-out). Names come from the client's item cache; an id the client
+-- cannot name yet is queued for C_Item.RequestLoadItemDataByID and appears when
+-- ITEM_DATA_LOAD_RESULT says so.
 --
 -- Run after harness.lua (it replaces RUN, so it runs alone):
 --   cd tools/harness && node run.js <addonDir> harness.lua itemindex.lua
@@ -32,6 +33,12 @@
 --       ns.Call counter.
 --   [9] performance with 3 x 400 held items and 15,000 Auctionator keys, in the
 --       HARNESS's clock (a synthetic clock: not the client's).
+--   [10] QM-161: the + ORDER search's candidate set. Typing builds the index and
+--       answers from the partial snapshot (progressive); a name ONLY the
+--       Auctionator pool knows is found; a bag name still ranks first; the
+--       no-match count quotes the SNAPSHOT's known names; the search issues NO
+--       auction-house query (a C_AuctionHouse bomb), and an ah-only name is not
+--       persisted into the 3000-row cache.
 
 unpack = unpack or table.unpack
 
@@ -589,7 +596,8 @@ local function run(files)
             ok2 and ns2.ItemIndex.Status().pools.bags == 0
             and ns2.ItemIndex.Status().pools.recipe > 0, ser(ns2.ItemIndex.Status().pools))
 
-        -- Auctionator: OFF by default, and a malformed key/row never throws
+        -- Auctionator (QM-161): the ah pool is ON by default now; an explicit
+        -- `false` is the opt-out, and a malformed key/row never throws
         local rows = {
             ["2589"] = { m = 100 },
             ["gr:9850:of the Owl"] = { m = 200 },
@@ -599,16 +607,26 @@ local function run(files)
         local ns3 = world({ auc = rows })
         local hits3 = ns3.ItemIndex.Search("linen cloth")
         local st3 = ns3.ItemIndex.Status()
-        check("[5] the Auctionator pool is OFF unless the flag is set",
-            st3.pools.ah == 0 and not st3.auc
-            and has(table.concat(st3.notes, "; "), "ah: off"), ser(st3))
+        check("[5] the Auctionator pool reads ON by default (QM-161)",
+            st3.auc == true and st3.pools.ah == 2, ser(st3))
 
         local db3 = defaultDb()
-        db3.flags.itemindex_auc = true
-        local ns4, db4 = world({ auc = rows, db = db3, cold = { [9850] = true } })
+        db3.flags.itemindex_auc = false
+        local ns3b = world({ auc = rows, db = db3 })
+        ns3b.ItemIndex.Search("linen cloth")
+        local st3b = ns3b.ItemIndex.Status()
+        check("[5] ...and an explicit itemindex_auc = false is the opt-out",
+            st3b.auc == false and st3b.pools.ah == 0
+            and has(table.concat(st3b.notes, "; "), "ah: off"), ser(st3b))
+        local dump3b = ns3b.Debug.Build()
+        check("[5] ...and /fac debug names the opt-out, not a silent zero pool",
+            has(dump3b, "ah pool off (itemindex_auc=false)"),
+            (dump3b:match("pools  bags=[^\n]*") or ""))
+
+        local ns4, db4 = world({ auc = rows, db = defaultDb(), cold = { [9850] = true } })
         local ah = ns4.ItemIndex.Search("linen cloth")[1]
         local st4 = ns4.ItemIndex.Status()
-        check("[5] flag on: '2589' and 'gr:9850:of the Owl' collapse to their ids",
+        check("[5] ah ON: '2589' and 'gr:9850:of the Owl' collapse to their ids",
             st4.pools.ah == 2, ser(st4.pools))
         check("[5] ...and those items are searchable through the ah pool",
             ah and ah.itemID == 2589 and has(table.concat(ah.sources, ","), "ah"),
@@ -695,6 +713,9 @@ local function run(files)
         check("[8] ...with the pools, the queue and the cache cap",
             has(first, "pools  bags=") and has(first, "names=") and has(first, "/3000")
             and has(first, "pending=1"), (first:match("itemindex  :[^\n]*\n[^\n]*") or ""))
+        check("[8] ...the pools line says the ah pool is ON by default (QM-161)",
+            has(first, "ah pool ON") and has(first, "Auctionator price keys")
+            and has(first, "known="), (first:match("pools  bags=[^\n]*") or ""))
         check("[8] ...and two dumps are byte-identical", first == second)
         stats = ns.CallStats()
         check("[8] the dump moved no ns.Call counter",
@@ -745,6 +766,122 @@ local function run(files)
         check("[9] the build measured a number (the harness clock, not the client's)",
             type(st.lastBuildMs) == "number" and st.lastBuildMs > 0, tostring(st.lastBuildMs))
         check("[9] ...and so did the drain tick", st.worstFrameMs > 0, tostring(st.worstFrameMs))
+    end
+
+    -- ============================================ [10] QM-161: the + ORDER search
+    -- The player's report: "the + ORDER item search looks up all the items
+    -- available -- currently it only looks at inventory items." The candidate set
+    -- is the NAME index: bags + recipes + orders + the auction house's name pool.
+    -- The box's door is I.Search, so every check here drives that door.
+    do
+        local AH_ONLY = 9801          -- in Auctionator's table, nowhere else
+        NAME[AH_ONLY] = "Auction Tabard"
+        local rows = {
+            ["2589"] = { m = 100 },                     -- also in the bags (45 held)
+            [tostring(AH_ONLY)] = { m = 200 },          -- ah only
+            ["gr:9802:Guildmaster's"] = { m = 300 },    -- gr: key -> one id, not nameable
+        }
+        -- a minimal world: two bag ids, no recipes/orders, so every count below is
+        -- the fixture's own arithmetic and not a neighbour pool's.
+        local synd = {
+            chars = { "Amelia-Forever", "Brinwen-Forever" },
+            records = {
+                ["Amelia-Forever"] = { bags = bagOf({ 2589, 3000 }) },
+                ["Brinwen-Forever"] = { bags = bagOf({ 2589 }) },
+            },
+            held = DEFAULT_SYND.held,
+        }
+        local ns, db = world({ auc = rows, synd = synd, trade = false, db = { flags = {} } })
+        local I = ns.ItemIndex
+        local st = I.Status()
+        check("[10] nothing is built before the box asks (the player's built=no at login)",
+            st.built == false and st.indexed == 0 and st.pools.ah == 0, ser(st))
+
+        -- (a) the first keystroke builds, and a name ONLY the ah pool knows answers
+        local hits = I.Search("auction tabard")
+        st = I.Status()
+        check("[10] (c) typing builds the index (built=no -> yes on the first Search)",
+            st.built == true and st.pools.ah == 3 and st.indexed == 4, ser(st))
+        check("[10] (a) a name ONLY the ah pool knows is found by the + ORDER search",
+            #hits == 1 and hits[1].itemID == AH_ONLY
+            and has(table.concat(hits[1].sources or {}, ","), "ah"),
+            names(hits))
+
+        -- (b) no regression: the bags' own row still ranks first, and it wears both
+        -- pool tags now that the price table also keys it.
+        local both = I.Search("linen")
+        local cloth
+        for i = 1, #both do if both[i].itemID == 2589 then cloth = both[i] end end
+        check("[10] (b) with the ah pool ON a bag name still ranks first",
+            #both > 0 and both[1].itemID == 2589 and (both[1].held or 0) == 45,
+            names(both))
+        check("[10] (b) ...and the shared item carries BOTH pool tags, not two rows",
+            cloth ~= nil and has(table.concat(cloth.sources, ","), "bags")
+            and has(table.concat(cloth.sources, ","), "ah"), ser(cloth and cloth.sources))
+
+        -- (d) the empty state's count is the SNAPSHOT's known names, not the pool
+        -- ids: 9802 is a priced key the client cannot name yet, so it is indexed
+        -- but NOT searchable until the client answers.
+        check("[10] (d) the known-name count is what the search can match, not the id count",
+            st.known == 3 and st.indexed == 4,
+            ("known=%s indexed=%s"):format(tostring(st.known), tostring(st.indexed)))
+        check("[10] (d) ...an id the client cannot name is not a fake hit",
+            #I.Search("guildmaster") == 0, names(I.Search("guildmaster")))
+
+        -- the ah-only name is not PERSISTED: the 3000-row cache stays for inventory
+        -- names, and the auction name still answers from this session's snapshot.
+        local book = type(db.itemNames) == "table" and db.itemNames or {}
+        check("[10] an ah-only name is not written into ns.db.itemNames (the cap is for bags)",
+            book[2589] == "Linen Cloth" and book[AH_ONLY] == nil, ser(book[AH_ONLY]))
+
+        -- (e) NO auction-house query: any read of C_AuctionHouse is a bomb, and the
+        -- rebuild + stamp + search + resolve all run under it.
+        local touched = {}
+        override("C_AuctionHouse", setmetatable({}, { __index = function(_, key)
+            touched[#touched + 1] = tostring(key)
+            return function()
+                error("the search called C_AuctionHouse." .. tostring(key), 0)
+            end
+        end }))
+        local ok, err = pcall(function()
+            I.Refresh()
+            I.Search("auction tabard")
+            I.Resolve("auction tabard")
+        end)
+        check("[10] (e) the search issues NO auction-house query (a C_AuctionHouse bomb)",
+            ok == true and #touched == 0,
+            ("ok=%s touched=%s (%s)"):format(tostring(ok), table.concat(touched, ","), tostring(err)))
+
+        -- (c) progressive: a cold name is absent at the first keystroke, the box
+        -- answers from what it knows, the drain asks, and the row lands while the
+        -- box stays open -- the OnReady repaint is QM-123's own path, pinned in
+        -- the orders suite.
+        local SCRAP = 9501
+        NAME[SCRAP] = "Linen Scrap Bundle"
+        local synd = {
+            chars = { "Amelia-Forever" },
+            records = { ["Amelia-Forever"] = { bags = bagOf({ 2589, SCRAP }) } },
+            held = {},
+        }
+        local ns2 = world({ synd = synd, cold = { [SCRAP] = true },
+                            trade = false, db = { flags = {} } })
+        local I2 = ns2.ItemIndex
+        check("[10] (c) ...a fresh index is not built yet", I2.Status().built == false)
+        local part = I2.Search("linen scrap")
+        local st2 = I2.Status()
+        check("[10] (c) typing builds it and the box answers from the partial snapshot",
+            st2.built == true and #part == 0 and st2.pending == 1 and st2.known == 1,
+            ("built=%s hits=%d pending=%s known=%s"):format(tostring(st2.built), #part,
+                tostring(st2.pending), tostring(st2.known)))
+        check("[10] (c) ...and it says WHICH pool state it is in, not 'no such item'",
+            st2.indexed == 2 and st2.pending == 1, ser(st2))
+        step(1)
+        check("[10] (c) ...the drain asks the client for the cold id once", ASKS[SCRAP] == 1,
+            tostring(ASKS[SCRAP]))
+        answerLoad(ns2, SCRAP, true)
+        local full = I2.Search("linen scrap")
+        check("[10] (c) ...and the SAME query gains the row while the box is open",
+            #full == 1 and full[1].itemID == SCRAP and I2.Status().known == 2, names(full))
     end
 
     out(("checks_ok=%d fail=%d"):format(passes, failures))

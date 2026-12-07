@@ -2412,6 +2412,7 @@ local function run(files)
         local COLD_ID = 9999          -- in a pool, NOT in the client's cache yet
         local CLOTH, BAND, BOLT = 2589, 1251, 3000
         local RING_A, RING_B = 12985, 12986
+        local AH_ONLY = 9801          -- QM-161: in Auctionator's price table ONLY
         local LINK_CLOTH = "|cffffffff|Hitem:2589::::::::|h[Linen Cloth]|h|r"
         local LINK_ARROW = "|cff9d9d9d|Hitem:2515::::::::::|h[Sharp Arrow]|h|r"
         local NAMES20 = {
@@ -2419,6 +2420,7 @@ local function run(files)
             [BOLT] = "Bolt of Linen Cloth",
             [RING_A] = "Ring of the Owl", [RING_B] = "Ring of the Owl",
             [COLD_ID] = "Cold Widget",
+            [AH_ONLY] = "Auction Tabard",
         }
         local COLD, TIMERS, CURSOR, HOOKS = {}, {}, { kind = nil }, {}
         local CLEARS, PICKUPS, ASKS = 0, 0, 0
@@ -2461,6 +2463,16 @@ local function run(files)
                 IsReady = function() return true end,
             } })
             ns.Synd.Invalidate()
+            -- QM-161: the auction house's name pool (Auctionator's price keys) --
+            -- the box's candidate set must cover it, and it is LOCAL data: no
+            -- C_AuctionHouse call exists on this path.
+            if opts.auc then
+                override("Auctionator", { Database = { db = {
+                    [tostring(CLOTH)] = { m = 100 },
+                    [tostring(AH_ONLY)] = { m = 200 },
+                    [tostring(9810)] = { m = 300 },   -- priced, client cannot name it
+                } } })
+            end
             -- the cursor (QM-018's door reads these two globals)
             override("GetCursorInfo", function()
                 if CURSOR.kind == nil then return nil end
@@ -2828,6 +2840,81 @@ local function run(files)
         check("[20j] every EditBox on the page still has a face, a ground and insets"
             .. (" (%d boxes, %d fontless)"):format(dressedN, #dressedBad),
             #dressedBad == 0, table.concat(dressedBad, " "))
+
+        -- (k) QM-161: the box's candidate set is every name the index knows --
+        -- the auction house's price keys included -- and typing is what builds it.
+        local nsAH = build({ auc = true })
+        local popAH = _G.FacteurOrderAdd
+        local boxAH = popAH.boxes.item
+        nsAH.OrdersUI.AddOpen()
+        check("[20k] (c) the box starts on an UNBUILT index (the player's built=no at login)",
+            nsAH.ItemIndex.Status().built == false,
+            tostring(nsAH.ItemIndex.Status().built))
+        -- a bomb: ANY auction-house read under the box fails the run, not queries
+        local touchedAH = {}
+        override("C_AuctionHouse", setmetatable({}, { __index = function(_, key)
+            touchedAH[#touchedAH + 1] = tostring(key)
+            return function()
+                error("the box called C_AuctionHouse." .. tostring(key), 0)
+            end
+        end }))
+        local function retypeAH(text)
+            boxAH:SetText("")
+            boxAH:SetFocus()
+            boxAH:Insert(text)
+        end
+        retypeAH("auction tabard")
+        local ahRows = {}
+        for i = 1, 8 do
+            local r = popAH.searchRows and popAH.searchRows[i]
+            if r and r:IsShown() and not r.__empty then ahRows[#ahRows + 1] = r end
+        end
+        check("[20k] (a) typing BUILDS the index and lists a name ONLY the ah pool knows",
+            nsAH.ItemIndex.Status().built == true and #ahRows == 1
+                and ahRows[1].fsName:GetText() == "Auction Tabard"
+                and nsAH.OrdersUI.SearchIsOpen(),
+            tostring(nsAH.ItemIndex.Status().built) .. " rows=" .. tostring(#ahRows))
+        check("[20k] (a) ...and the row says where the name came from (the `AH` tag)",
+            ahRows[1] ~= nil and has(ahRows[1].fsTags:GetText(), "AH"),
+            ahRows[1] and tostring(ahRows[1].fsTags:GetText()))
+        check("[20k] (e) the box issued NO auction-house query (a C_AuctionHouse bomb)",
+            #touchedAH == 0, table.concat(touchedAH, ","))
+
+        -- (b) no regression: the bags' own row still ranks first in the list
+        retypeAH("linen")
+        local firstAH
+        for i = 1, 8 do
+            local r = popAH.searchRows[i]
+            if r and r:IsShown() and not r.__empty then firstAH = r break end
+        end
+        check("[20k] (b) with the ah pool ON a bag name still ranks first",
+            firstAH ~= nil and firstAH.fsName:GetText() == "Linen Cloth",
+            firstAH and tostring(firstAH.fsName:GetText()))
+
+        -- (d) the honest empty state: the count is the fixture's own known names
+        -- (6 held ids + the one ah-only name), NOT the index's id count.
+        -- 9810 is a priced key the client cannot name: it sits in the worker queue
+        -- (the row above says "indexing names...") until its asks are spent, so
+        -- run the stub clock first -- then the count is final.
+        for _ = 1, 8 do
+            if #TIMERS == 0 then break end
+            local fn = table.remove(TIMERS, 1)
+            pcall(fn)
+        end
+        check("[20k] (d) the index knows 7 names to quote (6 held + the one ah-only name)",
+            nsAH.ItemIndex.Status().known == 7, tostring(nsAH.ItemIndex.Status().known))
+        check("[20k] (d) ...and the unnamed price key is no longer pending",
+            nsAH.ItemIndex.Status().pending == 0, tostring(nsAH.ItemIndex.Status().pending))
+        retypeAH("zzzz")
+        local emptyAH = popAH.searchRows and popAH.searchRows[1]
+        local wantAH = 'no match for "zzzz" in 7 known names - paste a link or an id'
+        check("[20k] (d) ...and the no-match row IS that sentence, verbatim",
+            emptyAH ~= nil and emptyAH.__empty == true
+                and emptyAH.fsName:GetText() == wantAH,
+            emptyAH and tostring(emptyAH.fsName:GetText()))
+        check("[20k] (d) ...the empty row is not clickable (it is a sentence, not a row)",
+            rawget(emptyAH or {}, "__mouse") == false,
+            tostring(rawget(emptyAH or {}, "__mouse")))
 
         -- ============================================ [21] QM-144: the ITEM
         -- field's PICK ICON comes from the FIELD, never from the row's device
