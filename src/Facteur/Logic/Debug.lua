@@ -1247,7 +1247,7 @@ local function PostingLine()
     end
     local cut = math.floor((tonumber(st.cut) or 0) * 100 + 0.5)
     local lines = {}
-    lines[1] = ("switch=%s  toon=%s  price rule=row-undercut  undercut=%s  AH cut=%d%%"):format(
+    lines[1] = ("switch=%s  toon=%s  quote rule=row-undercut  undercut=%s  AH cut=%d%%"):format(
         st.on and "ON" or "OFF", T(st.key), T(st.undercut), cut)
     lines[2] = ("duration set=%s  rule=%s  posts at %sh (index %s)  deposit(1)=%s deposit(3)=%s"):format(
         T(st.set), T(st.rule), T(st.hours), T(st.index),
@@ -1255,8 +1255,29 @@ local function PostingLine()
     lines[3] = ("min price vs vendor=%s  pending post=%s"):format(
         B(st.minVendor), B(st.pending))
     lines[4] = "last pre-flight=" .. (type(st.last) == "string" and st.last or "none yet")
-    return lines, ("posting=%s set=%s rule=%s undercut=%s hours=%s last=%s"):format(
+    -- QM-153: the plan line -- price source, the median it would post at, the
+    -- deposit and every gate that was checked. It is the LAST plan a caller
+    -- computed (Posting.Status carries it): the dump never plans one itself,
+    -- because a plan asks the client for a deposit and a dump asks nothing.
+    local plan = type(st.plan) == "table" and st.plan or nil
+    local cash = (type(ns.Prices) == "table" and type(ns.Prices.Money) == "function")
+        and ns.Prices.Money or function(c) return T(c) .. "c" end
+    if plan then
+        local gates = type(plan.gates) == "table" and table.concat(plan.gates, " | ") or ""
+        lines[5] = ("plan: item=%s x%s at %s per unit  source=%s%s  deposit=%s  at %sh%s  gates: %s"):format(
+            T(plan.itemID), T(plan.units), T(cash(plan.unitPrice)), T(plan.source),
+            plan.staleH and ("  stale " .. T(plan.staleH) .. " h") or "",
+            T(cash(plan.deposit)), T(plan.hours),
+            plan.override and "  (shift override: a money floor was overridden)" or "",
+            gates ~= "" and gates or "none")
+    elseif type(st.planWhy) == "string" then
+        lines[5] = "plan: refused - " .. T(st.planWhy)
+    else
+        lines[5] = "plan: none yet (a caller must plan a row: QM-154's button)"
+    end
+    return lines, ("posting=%s set=%s rule=%s undercut=%s hours=%s plan=%s last=%s"):format(
         st.on and "ON" or "OFF", T(st.set), T(st.rule), T(st.undercut), T(st.hours),
+        plan and T(plan.source) or (type(st.planWhy) == "string" and "refused" or "none"),
         type(st.last) == "string" and T(st.last) or "-")
 end
 
