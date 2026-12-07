@@ -652,7 +652,9 @@ local function run(files)
     -- =================================================================== 7
     -- NO enchanter: the pre-card (HEAD) tree's rows, frozen verbatim. These
     -- strings were READ OFF `git archive HEAD src/Facteur` with this same block,
-    -- not guessed -- the block passes against both trees.
+    -- not guessed -- the block passes against both trees. QM-145 moved exactly
+    -- one of them: the unbound row's parenthetical now names the refusal gate
+    -- ("... for this stack - under the 10s floor"), which is the shipped reason.
     reset()
     do
         plantAH({ [A_UNBOUND] = 500, [A_TRADE] = 200000 })
@@ -670,7 +672,7 @@ local function run(files)
         plantProbe(ns, 2, 4, 31, 812)
         local rows = ns.Judge:Verdicts()
         local HEAD_EXPECT = {
-            [A_UNBOUND] = { "vendor", "Vendor 5c (AH 4s 75c)", "DE ~8s 12c" },
+            [A_UNBOUND] = { "vendor", "Vendor 5c (AH 4s 75c for this stack - under the 10s floor)", "DE ~8s 12c" },
             [A_BOUND]   = { "vendor", "Vendor 5c", "DE ~8s 12c" },
             [A_TRADE]   = { "auction", "AH 38g 0s (20g 0s ea)",
                             "no bank alt set - AH items stay here" },
@@ -698,7 +700,7 @@ local function run(files)
         local bare = rowFor(plain.Judge:Verdicts(), A_UNBOUND)
         check("[7b] no enchanter + Auctionator only: still the vendor row, still no route",
             bare and bare.verdict == "vendor" and bare.to == nil
-            and bare.reason == "Vendor 5c (AH 4s 75c)",
+            and bare.reason == "Vendor 5c (AH 4s 75c for this stack - under the 10s floor)",
             bare and (tostring(bare.verdict) .. "/" .. tostring(bare.to)
                 .. "/" .. tostring(bare.reason)))
         check("[7b] ...the estimate just fills the hint slot the probe could not",

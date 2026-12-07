@@ -1042,9 +1042,21 @@ local function VerdictOf(self, entry)
         -- and the coppers a vendor pays for a stack are not what the player
         -- asked for ("I want to sell all my mats on the AH").
         if vendor > 0 and not tradeGood then
-            -- When the AH had a price and still lost, say what it would have netted.
-            return "vendor", ("Vendor %s%s"):format(ns.Prices.Money(vendor),
-                ahNet and (" (AH %s)"):format(ns.Prices.Money(ahNet)) or ""), nil, hint
+            -- QM-145: when a gate refused the AH quote, the parenthetical is the
+            -- gate's OWN sentence (QM-053's rule: a row with a price on it names
+            -- the gate that refused it). "Vendor 1c (AH 3s 7c)" read as "the
+            -- vendor beat the AH" on a 307x gap, when the real blocker was the
+            -- 10s floor. RefusalText answers nil for no_quote and for an
+            -- unrecognised code, so the bare net stays the fallback and a row
+            -- with no quote at all keeps exactly "Vendor <money>".
+            local refused = ahWhy and Judge.RefusalText(ahWhy, ahNet, ahVendor)
+            local tail = ""
+            if refused then
+                tail = (" (%s)"):format(refused)
+            elseif ahNet then
+                tail = (" (AH %s)"):format(ns.Prices.Money(ahNet))
+            end
+            return "vendor", ("Vendor %s%s"):format(ns.Prices.Money(vendor), tail), nil, hint
         end
     end
     -- 3b. QM-023: a material with no price to sell it on is LEFT ALONE -- the

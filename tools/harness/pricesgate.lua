@@ -46,6 +46,8 @@
 --   [9] a player override to vendor still wins on a reagent
 --  [10] thin_margin on a reagent says "posting anyway", number intact
 --  [11] on the bank alt itself the reagent row does not say "-> bank alt"
+--  [12] QM-145: a REFUSED quote's sentence rides the VENDOR row too (the
+--       player's 1c-vs-3s-7c row named its floor); no quote -> no parenthetical
 
 unpack = unpack or table.unpack
 
@@ -127,6 +129,8 @@ local MILK, AXE_THIN, AXE_FAT, NOPRICE = 1179, 41003, 41004, 41005
 -- QM-079's own fixtures: a consumable (classID 0, NOT a reagent) and a reagent
 -- that carries a keep minimum.
 local HEALING, KIT = 41006, 41007
+-- QM-145: the player's under-floor row and the no-quote control.
+local MRRGGL, PLAIN = 249873, 41008
 local NOW = 1795821523
 local ME, BANK = "Brinwen", "Coppergate"
 
@@ -150,6 +154,12 @@ local ITEMS = {
     -- QM-079: a trade good with a keep minimum set in block [8]. 20 carried,
     -- exactly the floor, so nothing is surplus and the reason stays short.
     [KIT]       = { name = "Basic Campfire Kit", classID = 7, sell = 2,   count = 20 },
+    -- QM-145: the player's own row (2026-12-07, Brinwen): Mrrggl Smrrthle 1x,
+    -- vendor 1c, AH unit 3s 24c -> net 3s 7c, refused by the 10s floor. And a
+    -- consumable with a vendor price and NO quote at all (the no-parenthetical
+    -- control).
+    [MRRGGL]    = { name = "Mrrggl Smrrthle",   classID = 0, sell = 1,    count = 1, unit = 324 },
+    [PLAIN]     = { name = "Refreshing Spring Water", classID = 0, sell = 25, count = 1 },
 }
 
 local function link(id)
@@ -181,21 +191,24 @@ end
 --- The price table, one entry per priced item. QM-124: Auctionator is the only
 --- source (the ONE fixture); QM-079 removed Mageweave from this list on purpose:
 --- it is the no-quote reagent now.
-local function installPrices()
+local function installPrices(extra)
     local prices = {}
     for _, id in ipairs({ OIL, SILK, WOOL, MILK, AXE_THIN, AXE_FAT, HEALING }) do
         prices[tostring(id)] = ITEMS[id].unit
     end
+    -- QM-145: a block may price extra ids without losing the default set.
+    for _, id in ipairs(extra or {}) do prices[tostring(id)] = ITEMS[id].unit end
     override("Auctionator", InstallAuctionator({ prices = prices }))
 end
 
---- `extra` appends item ids to the default bag (QM-079's potion and campfire kit).
-local function buildWorld(extra)
+--- `extra` appends item ids to the default bag (QM-079's potion and campfire kit);
+--- `priced` appends ids to the price table (QM-145: one priced, one not).
+local function buildWorld(extra, priced)
     local ids = {}
     for _, id in ipairs(BAG_IDS) do ids[#ids + 1] = id end
     for _, id in ipairs(extra or {}) do ids[#ids + 1] = id end
     installBags(ids)
-    installPrices()
+    installPrices(priced)
     override("GetTime", function() return NOW end)
     override("time", function() return NOW end)
     override("InCombatLockdown", function() return false end)
@@ -310,8 +323,9 @@ do
     local milk = rowFor(rows, MILK)
     check("[2] Ice Cold Milk 19x (net 3s 24c) still vendors",
         milk.verdict == "vendor", tostring(milk.verdict) .. "/" .. tostring(milk.reason))
-    check("[2] ...\"Vendor 1s 14c (AH 3s 24c)\", exactly as before",
-        milk.reason == "Vendor 1s 14c (AH 3s 24c)", tostring(milk.reason))
+    check("[2] ...\"Vendor 1s 14c (AH 3s 24c for this stack - under the 10s floor)\"",
+        milk.reason == "Vendor 1s 14c (AH 3s 24c for this stack - under the 10s floor)",
+        tostring(milk.reason))
     check("[2] ...and it is never addressed to the bank alt",
         milk.to == nil, tostring(milk.to))
 end
@@ -329,8 +343,9 @@ do
     local thin = rowFor(rows, AXE_THIN)
     check("[3] an axe netting 10s 45c vs a 7s vendor (2x = 14s) -> vendor",
         thin.verdict == "vendor", tostring(thin.verdict) .. "/" .. tostring(thin.reason))
-    check("[3] ...reason \"Vendor 7s 0c (AH 10s 45c)\"",
-        thin.reason == "Vendor 7s 0c (AH 10s 45c)", tostring(thin.reason))
+    check("[3] ...reason \"Vendor 7s 0c (AH nets 10s 45c - under 2x vendor (14s))\"",
+        thin.reason == "Vendor 7s 0c (AH nets 10s 45c - under 2x vendor (14s))",
+        tostring(thin.reason))
 
     local fat = rowFor(rows, AXE_FAT)
     check("[3] an axe netting 10s 45c vs a 5s vendor (2x = 10s) -> auction",
@@ -442,8 +457,9 @@ do
     local potion = rowFor(rows, HEALING)
     check("[7] Healing Potion, quote refused by the floor -> vendor, not auction",
         potion.verdict == "vendor", tostring(potion.verdict) .. "/" .. tostring(potion.reason))
-    check("[7] ...\"Vendor 25c (AH 1s 90c)\" -- the number it lost on, unchanged",
-        potion.reason == "Vendor 25c (AH 1s 90c)", tostring(potion.reason))
+    check("[7] ...\"Vendor 25c (AH 1s 90c for this stack - under the 10s floor)\" -- the gate it lost on",
+        potion.reason == "Vendor 25c (AH 1s 90c for this stack - under the 10s floor)",
+        tostring(potion.reason))
 end
 
 -- ====================================================================== 8
@@ -537,6 +553,34 @@ do
         mage.verdict == "auction" and mage.reason == "reagent -> AH (no Auctionator price yet)"
             and mage.to == nil,
         tostring(mage.verdict) .. "/" .. tostring(mage.reason) .. "/" .. tostring(mage.to))
+end
+
+-- ====================================================================== 12
+-- QM-145: THE REFUSED GATE RIDES THE VENDOR ROW TOO. The player's own row
+-- (2026-12-07, Brinwen): Mrrggl Smrrthle 1x, vendor 1c, AH unit 3s 24c -> net
+-- 3s 7c, refused by the 10s floor, so the row vendors -- and "Vendor 1c (AH 3s
+-- 7c)" read as "the vendor beat the AH" on a 307x gap. QM-053's rule ("a row
+-- with a price on it names the gate that refused it") was only wired into the
+-- reagent and AH branches; the vendor fallback ignored the why-code it held.
+-- The DECISION stands (the player's verdict): only the parenthetical moves.
+-- A row with NO quote at all keeps exactly "Vendor <money>" -- no invented
+-- sentence, no empty parentheses.
+do
+    reset()
+    buildWorld({ MRRGGL, PLAIN }, { MRRGGL })
+    local ns = loadFresh(files)
+    ns.Alts:Set("bank", BANK)
+    local rows = ns.Judge:Verdicts()
+    local mrrggl = rowFor(rows, MRRGGL)
+    check("[12] vendor 1c vs an AH stack netting 3s 7c -> vendor (the decision stands)",
+        mrrggl.verdict == "vendor", tostring(mrrggl.verdict) .. "/" .. tostring(mrrggl.reason))
+    check("[12] ...and the reason names the 10s floor, not a vendor win",
+        mrrggl.reason == "Vendor 1c (AH 3s 7c for this stack - under the 10s floor)",
+        tostring(mrrggl.reason))
+    local plain = rowFor(rows, PLAIN)
+    check("[12] a vendor row with NO quote says exactly \"Vendor 25c\"",
+        plain.verdict == "vendor" and plain.reason == "Vendor 25c",
+        tostring(plain.verdict) .. "/" .. tostring(plain.reason))
 end
 
 out(("== pricesgate.lua :: %d PASS / %d FAIL =="):format(passes, failures))
