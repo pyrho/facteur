@@ -2240,7 +2240,7 @@ local function run(files)
             COLD = opts.cold or {}
             TIMERS, CURSOR, HOOKS = {}, { kind = nil }, {}
             CLEARS, PICKUPS, ASKS = 0, 0, 0
-            local ns = world(files, { flag = true, items = NAMES20 })
+            local ns = world(files, { flag = true, items = NAMES20, scale = opts.scale })
             local info = _G.C_Item.GetItemInfo
             override("C_Item.GetItemInfo", function(id)
                 id = tonumber(id)
@@ -2640,6 +2640,92 @@ local function run(files)
         check("[20j] every EditBox on the page still has a face, a ground and insets"
             .. (" (%d boxes, %d fontless)"):format(dressedN, #dressedBad),
             #dressedBad == 0, table.concat(dressedBad, " "))
+
+        -- ============================================ [21] QM-144: the ITEM
+        -- field's PICK ICON comes from the FIELD, never from the row's device
+        -- px. Player report (0.64): after a pick the icon filled the field and
+        -- crossed its top and bottom borders. The LIST rows are correct and are
+        -- pinned unchanged below; the rects are read off the anchors AS WRITTEN
+        -- (LEFT = the left edge and the vertical MIDDLE, so y = 0 centres).
+        do
+            local SCALES = { 0.50, 0.64, 0.75, 1.00 }
+            local B144 = 1251                  -- Linen Bandage, in NAMES20
+            local rects = {}
+            for _, sc in ipairs(SCALES) do
+                local nsX = build({ scale = sc })
+                local popX = _G.FacteurOrderAdd
+                local boxX = popX.boxes.item
+                -- the PLAYER's path: a suggested row's click hands the item to
+                -- the popup as a prefill -> PickSet + PickLabel.
+                nsX.OrdersUI.AddOpen({ itemID = B144, qty = 1 })
+                local icon = rawget(boxX, "itemIcon")
+                -- the BOX is a frame this suite instrumented (`__size`/`__pts`);
+                -- the ICON is a Texture, so harness.lua's own `__w`/`__h`/
+                -- `__points` record it (the instrument wraps CreateFrame only).
+                local bsz = rawget(boxX, "__size") or {}
+                local boxH = tonumber(bsz[2]) or 0
+                local iconH = tonumber(rawget(icon or {}, "__h")) or 0
+                local border = nsX.Skin.PhysPx(1)      -- Skin.Border's hairline
+                local pts = (icon and rawget(icon, "__points")) or {}
+                local p = pts[1] or {}
+                -- harness.lua records a named point; this suite's own __pts are
+                -- positional. Accept either.
+                local anchored = ((p.pt or p[1]) == "LEFT" and (p.rpt or p[3]) == "LEFT")
+                local iconLeft = tonumber(p.x) or tonumber(p[4]) or 0
+                local iconY = tonumber(p.y) or tonumber(p[5]) or 0
+                local top = boxH / 2 - iconY - iconH / 2
+                local bottom = boxH / 2 - iconY + iconH / 2
+                local insets = rawget(boxX, "__insets") or {}
+                local nameIn = tonumber(insets[1]) or 0
+                local ink = boxX:GetStringWidth() or 0
+                local span = (tonumber(bsz[1]) or 0) - nameIn - (tonumber(insets[2]) or 0)
+                rects[#rects + 1] = ("%.2f box=%.2f icon=%.2f top=%.2f bottom=%.2f inset=%.2f")
+                    :format(sc, boxH, iconH, top, bottom, nameIn)
+                if sc == 0.64 then
+                    -- (a) the defect: 16 DEVICE px is 25 UI units in a 20-unit
+                    -- box, so the icon is taller than the interior and its edges
+                    -- sit on or across the borders.
+                    check("[21a] after a pick at 0.64 the icon fits between the field's borders",
+                        anchored and iconH > 0
+                            and iconH <= boxH - 2 * border - 2 * border + 0.001
+                            and top >= border - 0.001 and bottom <= boxH - border + 0.001,
+                        ("box=%.2f icon=%.2f border=%.2f top=%.2f bottom=%.2f anchored=%s")
+                            :format(boxH, iconH, border, top, bottom, tostring(anchored)))
+                    -- (b) ...and the picked name starts clear of it, with a gap
+                    check("[21b] ...and the picked name clears the icon by a real gap",
+                        nameIn >= iconLeft + iconH + border - 0.001 and ink <= span + 0.001,
+                        ("inset=%.2f iconRight=%.2f ink=%.1f span=%.1f")
+                            :format(nameIn, iconLeft + iconH, ink, span))
+                    -- (d) the LIST rows are NOT this card: the row icon still
+                    -- follows the 16-device-px rule
+                    boxX:SetText("")
+                    boxX:SetFocus()
+                    boxX:Insert("lin")
+                    local row = popX.searchRows and popX.searchRows[1]
+                    local ri = row and row.icon
+                    local riH = tonumber(rawget(ri or {}, "__h")) or 0
+                    check("[21d] the LIST row icon is unchanged (16 device px at 0.64)",
+                        ri ~= nil and math.abs(riH - nsX.Skin.PhysPx(16)) < 0.001,
+                        ri and tostring(riH) or "no row")
+                end
+                if sc == 1.00 then
+                    -- (c) a tall-enough field keeps the row's own icon: the cap
+                    -- shrinks a SHORT field, never the row rule
+                    boxX:SetText("")
+                    boxX:SetFocus()
+                    boxX:Insert("lin")
+                    local row = popX.searchRows and popX.searchRows[1]
+                    local ri = row and row.icon
+                    local riH = tonumber(rawget(ri or {}, "__h")) or 0
+                    check("[21c] at 1.0 the cap holds: the field icon is the row's own icon",
+                        ri ~= nil and math.abs(iconH - riH) < 0.001
+                            and math.abs(iconH - nsX.Skin.PhysPx(16)) < 0.001,
+                        ("icon=%.2f row=%s cap=%.2f"):format(iconH,
+                            ri and tostring(riH) or "no row", nsX.Skin.PhysPx(16)))
+                end
+            end
+            print("[21] QM-144 rects: " .. table.concat(rects, " | "))
+        end
     end
 
     print((("\norders: %d passed, %d failed"):format(passes, failures)))
