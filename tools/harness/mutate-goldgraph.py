@@ -19,16 +19,28 @@ import shutil
 import subprocess
 import sys
 
-REPO = r"C:\Users\black\wow-addons\quartermaster"
+# QM-155: resolve off this file, not one operator's home. A Windows default here
+# made the copies land at C:\c\Users\... on the gateway, and the relocation kept a
+# literal backslash inside the filename (`Logic\Gold.lua`), so the script died on
+# the first mutant before printing a summary. QM_SRC / QM_HARNESS / QM_MUT /
+# QM_NODE / QM_NODE_MODULES still win -- the sweep hands a frozen export in.
+IS_WIN = (os.name == "nt")
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_DEFAULT = ("C:/Users/black/wow-addons/quartermaster" if IS_WIN
+                else os.path.dirname(os.path.dirname(HERE)))
+REPO = os.environ.get("QM_REPO") or REPO_DEFAULT
 SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
-SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
-NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
-MODULES = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-tooling/node_modules")
-MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
+NODE = (os.environ.get("QM_NODE") or shutil.which("node")
+        or ("C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
+            if IS_WIN else "node"))
+MODULES = (os.environ.get("QM_NODE_MODULES")
+           or ("C:/Users/black/.local/facteur-tooling/node_modules" if IS_WIN
+               else "/home/pyrho/.local/facteur-tooling/node_modules"))
+MUTROOT = os.environ.get("QM_MUT") or os.path.join(REPO, "scratch", "qm-mut")
 
-G = r"Logic\Gold.lua"
-U = r"UI\GoldGraph.lua"
+G = "Logic/Gold.lua"
+U = "UI/GoldGraph.lua"
 
 # (name, file, original, replacement, what it breaks)
 # RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
@@ -83,7 +95,7 @@ MUTANTS = [
     # QM-050 removed the old M7 (the account-bank row's contribution to the
     # total): that code is gone on purpose, so the mutant has no pattern left.
     # The sentinel/total promises now live in mutate-qm050.py.
-    ("M8 fill-hook-gold-only", r"Logic\Mail.lua",
+    ("M8 fill-hook-gold-only", "Logic/Mail.lua",
      "            attempt.result = \"gold-only mail (0 items)\"\n            SampleGold()\n",
      "            attempt.result = \"gold-only mail (0 items)\"\n",
      "a finished Fill never samples"),
@@ -129,11 +141,11 @@ MUTANTS = [
      "empty = stats.count < 2,",
      "empty = stats.count < 1,",
      "a single sample draws one lonely bar instead of the empty state"),
-    ("M20 settings-button-open-only", r"UI\Settings.lua",
+    ("M20 settings-button-open-only", "UI/Settings.lua",
      '            tabs.Select("gold")\n',
      '            if type(ns.Tabs.Current) == "function" and ns.Tabs.Current() == "gold" then\n                ns.Tabs.Select("items")   -- MUTANT: a toggle, not a switch\n            else\n                tabs.Select("gold")\n            end\n',
      "the Graph button can never close the window"),
-    ("M21 debug-line-missing", r"Logic\Debug.lua",
+    ("M21 debug-line-missing", "Logic/Debug.lua",
      '{ "gold", GoldSource }, { "goldgraph", GoldGraphLine },',
      '{ "gold", GoldSource },',
      "/fac debug has no goldgraph line"),
@@ -198,10 +210,12 @@ MUTANTS[4] = ("M5 cap-drops-newest", G,
 
 def run_suite(addon_dir):
     env = dict(os.environ)
-    env["PATH"] = NODE + os.pathsep + env.get("PATH", "")
+    node_dir = os.path.dirname(NODE)
+    env["PATH"] = ((node_dir + os.pathsep + env.get("PATH", "")) if node_dir
+                   else env.get("PATH", ""))
     env["NODE_PATH"] = MODULES
     proc = subprocess.run(
-        ["node", "run.js", addon_dir, "harness.lua", "goldgraph.lua"],
+        [NODE, "run.js", addon_dir, "harness.lua", "goldgraph.lua"],
         cwd=HARNESS, env=env, capture_output=True, text=True, timeout=600)
     return proc.stdout + proc.stderr
 

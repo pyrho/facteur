@@ -23,20 +23,36 @@ import shutil
 import subprocess
 import sys
 
-REPO = r"C:/Users/black/wow-addons/quartermaster"
+# QM-155: resolve off this file, not one operator's home. The Windows defaults
+# sent every copy to a path the gateway cannot create, and MUT_ROOT was joined
+# with a literal "/" against a C:\ string, so the script died before a summary.
+# QM_REPO / QM_SRC / QM_HARNESS / QM_MUT / QM_NODE / QM_NODE_MODULES still win.
+IS_WIN = (os.name == "nt")
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = (os.environ.get("QM_REPO")
+        or ("C:/Users/black/wow-addons/quartermaster" if IS_WIN
+            else os.path.dirname(os.path.dirname(HERE))))
 SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
-MUT_ROOT = r"C:/Users/black/AppData/Local/hermes/profiles/mcnabb/cache/scratch/qm-mut"
-NODE_PATH = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-tooling/node_modules")
-NODE = os.environ.get("QM_NODE", "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe")
-# git-bash, NOT `bash` on PATH: a bare "bash" resolves to System32\bash.exe (WSL)
-# when it exists, and WSL cannot see a C:/ path (rc=2 "no toc" on a file that is
-# right there). toccheck must run in the same shell the gate uses.
-GITBASH = r"C:/Users/black/AppData/Local/hermes/tools/git-2.56.1+1-win32-x64/usr/bin/bash.exe"
+MUT_ROOT = os.environ.get("QM_MUT") or os.path.join(REPO, "scratch", "qm-mut")
+NODE_PATH = (os.environ.get("QM_NODE_MODULES")
+             or ("C:/Users/black/.local/facteur-tooling/node_modules" if IS_WIN
+                 else "/home/pyrho/.local/facteur-tooling/node_modules"))
+NODE = (os.environ.get("QM_NODE") or shutil.which("node")
+        or ("C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
+            if IS_WIN else "node"))
+# git-bash, NOT `bash` on PATH, on Windows: a bare "bash" resolves to System32
+# bash.exe (WSL) when it exists, and WSL cannot see a C:/ path (rc=2 "no toc" on
+# a file that is right there). toccheck must run in the same shell the gate uses.
+# The gateway IS the shell the gate uses, so plain bash is right there.
+GITBASH = (r"C:/Users/black/AppData/Local/hermes/tools/git-2.56.1+1-win32-x64/usr/bin/bash.exe"
+           if IS_WIN else (shutil.which("bash") or "bash"))
 
 env = dict(os.environ)
 env["NODE_PATH"] = NODE_PATH
-env["PATH"] = os.path.dirname(NODE) + os.pathsep + env.get("PATH", "")
+node_dir = os.path.dirname(NODE)
+env["PATH"] = ((node_dir + os.pathsep + env.get("PATH", "")) if node_dir
+               else env.get("PATH", ""))
 
 # QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
 # and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
@@ -82,7 +98,7 @@ def main():
     survived = 0
     invalid = 0
     for i, (tag, rel, old, new, kind) in enumerate(MUTANTS, 1):
-        dst = MUT_ROOT + "/qm047-%d/Facteur" % i
+        dst = os.path.join(MUT_ROOT, "qm047-%d" % i, "Facteur")
         copy_tree(dst)
         path = os.path.join(dst, rel)
         with open(path, encoding="utf-8", newline="") as fh:

@@ -18,13 +18,25 @@ import shutil
 import subprocess
 import sys
 
-REPO = r"C:\Users\black\wow-addons\quartermaster"
+# QM-155: resolve off this file, not one operator's home. A Windows default here
+# made the copies land at C:\c\Users\... on the gateway, and the relocation kept a
+# literal backslash inside the filename (`UI\DebugMenu.lua`), so the script died on
+# the first mutant before printing a summary. QM_SRC / QM_HARNESS / QM_MUT /
+# QM_NODE / QM_NODE_MODULES still win -- the sweep hands a frozen export in.
+IS_WIN = (os.name == "nt")
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_DEFAULT = ("C:/Users/black/wow-addons/quartermaster" if IS_WIN
+                else os.path.dirname(os.path.dirname(HERE)))
+REPO = os.environ.get("QM_REPO") or REPO_DEFAULT
 SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
-SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
-NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
-MODULES = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-tooling/node_modules")
-MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
+NODE = (os.environ.get("QM_NODE") or shutil.which("node")
+        or ("C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
+            if IS_WIN else "node"))
+MODULES = (os.environ.get("QM_NODE_MODULES")
+           or ("C:/Users/black/.local/facteur-tooling/node_modules" if IS_WIN
+               else "/home/pyrho/.local/facteur-tooling/node_modules"))
+MUTROOT = os.environ.get("QM_MUT") or os.path.join(REPO, "scratch", "qm-mut")
 
 # (name, file, original, replacement, what it breaks)
 # RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
@@ -46,52 +58,52 @@ SRC = os.environ.get("QM_SRC", SRC)
 HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("A1 render-null",
-     r"UI\DebugMenu.lua",
+     "UI/DebugMenu.lua",
      "        state.edit:SetText(text)",
      '        state.edit:SetText("")',
      "the box no longer shows the dump"),
     ("A2 dump-uses-mail",
-     r"UI\DebugMenu.lua",
+     "UI/DebugMenu.lua",
      "    local ok, text = Quiet(dbg.Build, arg)",
      '    local ok, text = Quiet(dbg.Build, "mail")',
      "plain Dump silently becomes the mail variant"),
     ("A4 copy-on-show",
-     r"UI\DebugMenu.lua",
+     "UI/DebugMenu.lua",
      "    state.frame:Show()\n    return state.frame",
      "    state.frame:Show()\n    CopyText(state.text)\n    return state.frame",
      "the clipboard is touched on show, not on click"),
     ("A5 print-not-restored",
-     r"UI\DebugMenu.lua",
+     "UI/DebugMenu.lua",
      "    ns.Print = saved\n",
      "",
      "every later chat line is swallowed by the capture"),
     ("A6 lines-drop-tail",
-     r"UI\DebugMenu.lua",
+     "UI/DebugMenu.lua",
      "    local text = table.concat(lines, \"\\n\")",
      '    local text = table.concat(lines, "\\n", 1, math.max(1, #lines - 1))',
      "the last dump line is cut off the list"),
     ("A7 never-anchored",
-     r"UI\DebugMenu.lua",
+     "UI/DebugMenu.lua",
      '        f:SetPoint("BOTTOMLEFT", anchor, "TOPLEFT", 0, 6)',
      '        f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)',
      "the popup ignores the button it belongs to"),
     ("A8 toggle-always-hides",
-     r"UI\DebugMenu.lua",
+     "UI/DebugMenu.lua",
      "    if state.frame:IsShown() then",
      "    if true then",
      "the button can never reopen the popup"),
     ("A9 settings-calls-old-window",
-     r"UI\Settings.lua",
+     "UI/Settings.lua",
      "            menu:Toggle(self)",
      "            if ns.Debug then ns.Debug.Run() end",
      "the Diagnostics button opens the old copy window instead"),
     ("A10 copy-copies-nothing",
-     r"UI\DebugMenu.lua",
+     "UI/DebugMenu.lua",
      "    state.text = text\n",
      '    state.text = ""\n',
      "Copy hands an empty string to the clipboard"),
     ("A11 mail-is-plain",
-     r"UI\DebugMenu.lua",
+     "UI/DebugMenu.lua",
      '    local text = Dump("mail")',
      "    local text = Dump(nil)",
      "the Mail button renders the plain dump"),
@@ -100,10 +112,12 @@ MUTANTS = [
 
 def run_suite(addon_dir):
     env = dict(os.environ)
-    env["PATH"] = NODE + os.pathsep + env.get("PATH", "")
+    node_dir = os.path.dirname(NODE)
+    env["PATH"] = ((node_dir + os.pathsep + env.get("PATH", "")) if node_dir
+                   else env.get("PATH", ""))
     env["NODE_PATH"] = MODULES
     proc = subprocess.run(
-        ["node", "run.js", (addon_dir if os.name == "posix" else addon_dir.replace("/", "\\")), "harness.lua", "qm022.lua"],
+        [NODE, "run.js", addon_dir, "harness.lua", "qm022.lua"],
         cwd=HARNESS, env=env, capture_output=True, text=True, timeout=600)
     return proc.stdout + proc.stderr
 

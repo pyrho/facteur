@@ -18,13 +18,25 @@ import shutil
 import subprocess
 import sys
 
-REPO = r"C:\Users\black\wow-addons\quartermaster"
+# QM-155: resolve off this file, not one operator's home. A Windows default here
+# made the copies land at C:\c\Users\... on the gateway, and the relocation kept a
+# literal backslash inside the filename (`Logic\Judge.lua`), so the script died on
+# the first mutant before printing a summary. QM_SRC / QM_HARNESS / QM_MUT /
+# QM_NODE / QM_NODE_MODULES still win -- the sweep hands a frozen export in.
+IS_WIN = (os.name == "nt")
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_DEFAULT = ("C:/Users/black/wow-addons/quartermaster" if IS_WIN
+                else os.path.dirname(os.path.dirname(HERE)))
+REPO = os.environ.get("QM_REPO") or REPO_DEFAULT
 SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
-SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
-NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
-MODULES = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-tooling/node_modules")
-MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
+NODE = (os.environ.get("QM_NODE") or shutil.which("node")
+        or ("C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
+            if IS_WIN else "node"))
+MODULES = (os.environ.get("QM_NODE_MODULES")
+           or ("C:/Users/black/.local/facteur-tooling/node_modules" if IS_WIN
+               else "/home/pyrho/.local/facteur-tooling/node_modules"))
+MUTROOT = os.environ.get("QM_MUT") or os.path.join(REPO, "scratch", "qm-mut")
 
 # (name, file, original, replacement, what it breaks)
 # QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
@@ -34,17 +46,17 @@ SRC = os.environ.get("QM_SRC", SRC)
 HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 MUTANTS = [
     ("A auction-always-local",
-     r"Logic\Judge.lua",
+     "Logic/Judge.lua",
      '    return "auction", reason .. " -> bank alt", bank, hint',
      '    return "auction", reason, nil, hint',
      "the AH category never leaves the bags (no destination, no reason suffix)"),
     ("B routes-on-the-bank-alt",
-     r"Logic\Judge.lua",
+     "Logic/Judge.lua",
      "    if IsMe(bank) then return nil end",
      "    if false then return nil end",
      "the bank alt mails its own AH stock to itself"),
     ("C mailtargets-ignores-auction",
-     r"UI\Main.lua",
+     "UI/Main.lua",
      "        local to = Judge.DeliveryTo(r)",
      '        local to = (VerdictOf(r) == "mail") and Judge.DeliveryTo(r) or nil',
      "MailTargets / Fill forget the routed AH rows (no name, no delivery)"),
@@ -53,10 +65,12 @@ MUTANTS = [
 
 def run_suite(addon_dir):
     env = dict(os.environ)
-    env["PATH"] = NODE + os.pathsep + env.get("PATH", "")
+    node_dir = os.path.dirname(NODE)
+    env["PATH"] = ((node_dir + os.pathsep + env.get("PATH", "")) if node_dir
+                   else env.get("PATH", ""))
     env["NODE_PATH"] = MODULES
     proc = subprocess.run(
-        ["node", "run.js", (addon_dir if os.name == "posix" else addon_dir.replace("/", "\\")), "harness.lua", "qm029.lua"],
+        [NODE, "run.js", addon_dir, "harness.lua", "qm029.lua"],
         cwd=HARNESS, env=env, capture_output=True, text=True, timeout=600)
     return proc.stdout + proc.stderr
 

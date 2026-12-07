@@ -31,14 +31,26 @@ import shutil
 import subprocess
 import sys
 
-REPO = r"C:\Users\black\wow-addons\quartermaster"
+# QM-155: resolve off this file, not one operator's home. The Windows defaults
+# sent every copy to a path the gateway cannot create, so the script died before
+# its first mutant and printed no summary. QM_REPO / QM_SRC / QM_HARNESS /
+# QM_MUT / QM_NODE / QM_NODE_MODULES still win -- the sweep hands a frozen
+# export in through them.
+IS_WIN = (os.name == "nt")
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = (os.environ.get("QM_REPO")
+        or ("C:/Users/black/wow-addons/quartermaster" if IS_WIN
+            else os.path.dirname(os.path.dirname(HERE))))
 SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
-SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
-NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
-HERMES_TOOLS = r"C:\Users\black\AppData\Local\hermes\tools"
-MODULES = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-tooling/node_modules")
-MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
+NODE = (os.environ.get("QM_NODE") or shutil.which("node")
+        or ("C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
+            if IS_WIN else "node"))
+HERMES_TOOLS = (r"C:\Users\black\AppData\Local\hermes\tools" if IS_WIN else "")
+MODULES = (os.environ.get("QM_NODE_MODULES")
+           or ("C:/Users/black/.local/facteur-tooling/node_modules" if IS_WIN
+               else "/home/pyrho/.local/facteur-tooling/node_modules"))
+MUTROOT = os.environ.get("QM_MUT") or os.path.join(REPO, "scratch", "qm-mut")
 
 
 # QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
@@ -49,8 +61,9 @@ HARNESS = os.environ.get("QM_HARNESS", HARNESS)
 def native(p):
     # mutations.sh exports QM_MUT as an MSYS path (/c/Users/...): a native python
     # writes to C:\c\Users\..., which bash's /c/Users/... cannot see, and toccheck
-    # would answer "no toc" (exit 2) -- an INVALID for the wrong reason.
-    if len(p) > 2 and p[0] == "/" and p[1].isalpha() and p[2] == "/":
+    # would answer "no toc" (exit 2) -- an INVALID for the wrong reason. Linux
+    # has no such split, so this is a Windows-only rewrite.
+    if IS_WIN and len(p) > 2 and p[0] == "/" and p[1].isalpha() and p[2] == "/":
         return p[1].upper() + ":" + p[2:]
     return p
 
@@ -90,7 +103,8 @@ def resolve_bash():
     mutant would then read as SURVIVED for the wrong reason. Pin the MSYS/git
     bash the harness was written against; fall back to PATH last.
     """
-    for cand in glob.glob(os.path.join(HERMES_TOOLS, "git-*", "usr", "bin", "bash.exe")):
+    for cand in ((glob.glob(os.path.join(HERMES_TOOLS, "git-*", "usr", "bin", "bash.exe"))
+                  if IS_WIN else [])):
         if os.path.isfile(cand):
             return cand
     return shutil.which("bash") or "bash"
@@ -98,22 +112,23 @@ def resolve_bash():
 
 def env():
     e = dict(os.environ)
-    e["PATH"] = NODE + os.pathsep + e.get("PATH", "")
+    node_dir = os.path.dirname(NODE)
+    e["PATH"] = ((node_dir + os.pathsep + e.get("PATH", "")) if node_dir
+                 else e.get("PATH", ""))
     e["NODE_PATH"] = MODULES
     return e
 
 
 def run_suite(addon_src):
     return subprocess.run(
-        ["node", "run.js", addon_src.replace("\\", "/"), "harness.lua", "media.lua"],
+        [NODE, "run.js", addon_src, "harness.lua", "media.lua"],
         cwd=HARNESS, env=env(), capture_output=True, text=True, timeout=600,
     )
 
 
 def run_toccheck(addon_src):
     return subprocess.run(
-        [resolve_bash(), os.path.join(HARNESS, "toccheck.sh").replace("\\", "/"),
-         addon_src.replace("\\", "/")],
+        [resolve_bash(), os.path.join(HARNESS, "toccheck.sh"), addon_src],
         cwd=REPO, env=env(), capture_output=True, text=True, timeout=120,
     )
 
