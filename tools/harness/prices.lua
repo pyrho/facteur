@@ -548,8 +548,9 @@ do   -- an Auctionator with no v1 link reader: the id path, i.e. the report's ve
     local ns = loadFresh(files)
     local row = rowsFor(ns.Judge:Verdicts(), SUFFIX_ITEM)[1] or {}
     -- 2263 * 0.95 = 2149 net < 2 x 2394 vendor: the thin margin the player saw.
-    check("[7] no link reader -> the id row, and the report's vendor sentence is unchanged",
-        row.verdict == "vendor" and row.reason == "Vendor 23s 94c (AH 21s 49c)",
+    check("[7] no link reader -> the id row, and the report's vendor sentence names the gate",
+        row.verdict == "vendor"
+            and row.reason == "Vendor 23s 94c (AH nets 21s 49c - under 2x vendor (47s 88c))",
         tostring(row.verdict) .. "/" .. tostring(row.reason))
     local status = ns.Prices.Status()
     check("[7] the dump counts that answer as the ID key (via=link:0 id:1)",
