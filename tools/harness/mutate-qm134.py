@@ -14,6 +14,8 @@ replacement in a copy of src; tools/harness/ahpanel.lua must print a real
   ME  the third line is written on a row with NO scan
   MF  the panelmarket switch is ignored (recorder alone turns the view on)
   MG  the third line's row height is the literal 11 instead of the shim's line
+  MI  the scan's commit never redraws the open panel (the 6 s settle arm dropped)
+  MJ  the scan's rising edge never redraws the panel (QM-152's marker draw gone)
 
 Run:  python tools/harness/mutate-qm134.py [tag ...]
 CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
@@ -27,6 +29,7 @@ INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
 -- anchors: UI/Auction.lua: MarketOf
 -- anchors: UI/Auction.lua: MarketOn
 -- anchors: UI/Auction.lua: Panel.Draw
+-- anchors: UI/Auction.lua: ArmScanRefresh, SyncScan
 """
 import os
 import shutil
@@ -87,10 +90,23 @@ MUTANTS = [
     ("MH", "the strip plots the OLDEST 7 scans instead of the newest 7", WINDOW,
      "    for i = 1, math.min(n, BAR_BARS) do",
      "[10] (a) ...the price LINE climbs oldest-left on its own median scale"),
-    ("MI", "a scan that arrives while the panel is open never redraws it",
+    # QM-163: QM-152 added a SECOND redraw on the scan's rising edge (SyncScan),
+    # so a scan now paints the open panel twice: once when the list starts
+    # moving (old numbers, marker on) and once 6 s later, after the commit. MI
+    # drops the settle arm; MJ drops the rising-edge draw. The suite's (m) block
+    # plants the commit AFTER the event precisely so the two are separable.
+    ("MI", "the scan's commit never redraws the open panel (settle arm dropped)",
      "    if event == \"REPLICATE_ITEM_LIST_UPDATE\" then\n        return ArmScanRefresh()",
      "    if event == \"REPLICATE_ITEM_LIST_UPDATE\" then\n        return nil",
      "[10] (m) a scan that lands while the panel is open redraws it once"),
+    ("MJ", "the scan's rising edge never redraws the panel",
+     "    if rose and frame and frame:IsShown() and type(Panel.Draw) == \"function\" then\n"
+     "        Panel.Draw()\n"
+     "    end",
+     "    if false then\n"
+     "        Panel.Draw()\n"
+     "    end",
+     "[10] (m) the scan's rising edge draws the open panel before the commit"),
 ]
 
 

@@ -29,6 +29,7 @@ INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
 -- anchors: Logic/Posting.lua: P.Quote
 -- anchors: Logic/Posting.lua: P.Preflight
 -- anchors: Logic/Posting.lua: P.Probe
+-- anchors: Logic/Posting.lua: FloorCheck
 """
 import os
 import shutil
@@ -55,7 +56,11 @@ PERCENT_BLOCK = ("    if under.kind == \"percent\" then\n"
                  "        unit = quote - under.value\n"
                  "    end\n"
                  "    if unit > quote then unit = quote end")
-VENDOR_FLOOR = "    if minVendor and vendor > 0 and unit < vendor then"
+# QM-153 moved the vendor floor out of Quote's tail and into the shared
+# FloorCheck (Quote and PostPlan both call it). QM-163 re-aimed MD at that gate:
+# `minVendor ~= false` is the player's switch, `vendorValue > 0` keeps unpriced
+# rows out of it, `unit < vendorValue` is the refusal itself.
+VENDOR_FLOOR = "    if minVendor ~= false and vendorValue > 0 and unit < vendorValue then"
 COMBAT_GATE = "    elseif ctx.combat then"
 SCAN_GATE = "    elseif ctx.scanning then"
 PROBE_HEAD = ("    local dur = P.Duration(probed)\n"
