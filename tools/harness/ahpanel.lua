@@ -1476,13 +1476,40 @@ local function run(files)
             return list
         end
 
-        local function shownRisers(row)
+        --- QM-167: the price LINE's SEGMENTS. One per adjacent pair of samples
+        --- (BAR_BARS - 1 at most), each a run of 4 one-pixel columns; a segment
+        --- is ON when its FIRST column is shown (the draw shows or hides all
+        --- four together, so one column is the segment's state).
+        local function shownSegs(row)
             local list = {}
-            for i = 1, 7 do
-                local r = row and row.risers and row.risers[i]
-                if r and r:IsShown() then list[#list + 1] = r end
+            for i = 1, 6 do
+                local seg = row and row.segs and row.segs[i]
+                if seg and seg[1] and seg[1]:IsShown() then list[#list + 1] = i end
             end
             return list
+        end
+
+        --- A shown segment as "left/bottom/height" per column, in physical px off
+        --- the strip's bottom-left corner (uiScale 1 here: 1 unit = 1 px). The
+        --- bottom of column 1 is the older scan's median row; the TOP of column 4
+        --- (bottom + height - 1) is the newer one's -- the vertex pin.
+        local function segCols(row, i)
+            local seg = row and row.segs and row.segs[i]
+            geoReset()
+            local s = rectIn(row.strip)
+            local out = {}
+            for c = 1, 4 do
+                local r = seg and seg[c] and rectIn(seg[c])
+                if not r or not s then
+                    out[c] = "?"
+                else
+                    out[c] = ("%d/%d/%d"):format(
+                        math.floor(r.left - s.left + 0.5),
+                        math.floor(r.bottom - s.bottom + 0.5),
+                        math.floor(r.h + 0.5))
+                end
+            end
+            return table.concat(out, " ")
         end
 
         --- QM-154: the price LINE's value is its points' POSITION, not their 1 px
@@ -1534,6 +1561,19 @@ local function run(files)
         check("[10] (a) three scans draw three bars",
             row3 and #shownBars(row3) == 3 and math.abs((select(1, sizeAs(row3.strip)) or -1) - 11) < 0.01,
             row3 and (#shownBars(row3) .. " bars, strip " .. tostring(select(1, sizeAs(row3.strip)))))
+        -- QM-167: the LINE between scans is a polyline, one segment per adjacent
+        -- pair. This window's medians are 100/200/300 on its OWN 100..300 range,
+        -- i.e. rows 1/7/12 (r = 0/6/11), so every column below is a literal from
+        -- the raster and NOT a re-run of the draw's own helper: segment 1 runs
+        -- from row 0 up to row 6, segment 2 from 6 up to 11, each in 4 one-pixel
+        -- columns (left = 1..4, then 5..8, the (i-1)*4+1 tiling).
+        local segs3 = shownSegs(row3)
+        check("[10] (a) a 3-scan window draws TWO segments (one per adjacent pair)",
+            #segs3 == 2 and segs3[1] == 1 and segs3[2] == 2, table.concat(segs3, ","))
+        local c31, c32 = segCols(row3, 1), segCols(row3, 2)
+        check("[10] (a) ...and each segment ends exactly on the scans' median rows (0->6, 6->11)",
+            c31 == "1/0/3 2/2/2 3/3/3 4/5/2" and c32 == "5/6/2 6/7/3 7/9/2 8/10/2",
+            c31 .. " | " .. c32)
 
         local ns9 = openAH(files, { bags = { [0] = { 2770 } } })
         -- 9 scans whose NEWEST 7 window ({800..200}) has a different shape from
@@ -1606,12 +1646,19 @@ local function run(files)
         local accB = nsB.Skin.T.accent
         local bv = rowB and rowB.bars and rowB.bars[1] and rowB.bars[1].__vc
         local dv = rowB and rowB.dots and rowB.dots[3] and rowB.dots[3].__vc
+        -- QM-167: the bar half of this pin only read the ALPHA, so a bar painted in
+        -- the accent at .55 passed a check whose own sentence says it is white.
+        -- The RGB is read now (C.text is the white ramp step, 1/1/1).
         check("[10] (b) ...the bars are white at .55 and the line is the accent token",
-            bv and bv[4] == 0.55 and dv and dv[4] == 1
+            bv and bv[4] == 0.55
+                and math.abs((bv[1] or -1) - 1) < 1e-6
+                and math.abs((bv[2] or -1) - 1) < 1e-6
+                and math.abs((bv[3] or -1) - 1) < 1e-6
+                and dv and dv[4] == 1
                 and math.abs((dv[1] or -1) - accB[1]) < 1e-6
                 and math.abs((dv[2] or -1) - accB[2]) < 1e-6
                 and math.abs((dv[3] or -1) - accB[3]) < 1e-6,
-            tostring(bv and bv[4]) .. " / " .. tostring(dv and table.concat(dv, ",")))
+            tostring(bv and table.concat(bv, ",")) .. " / " .. tostring(dv and table.concat(dv, ",")))
 
         -- (f) QM-154 redraws the strip's CONTENTS only: the rising-4 row's own
         -- rect, its two text lines, the third line and the strip's frame are the
@@ -1628,26 +1675,13 @@ local function run(files)
         local wantF = "38.0000|44.00|315.60|-57.00|-64.00|336.60|336.60|44.00|336.60|321.60|336.60"
         check("[10] (f) the row, its lines, the third line and the strip's frame did not move",
             sigF == wantF, sigF)
-        -- QM-154: the line is a STAIR -- the 1 px gap between two columns carries
-        -- a riser from the lower point's bottom to the higher point's top. One
-        -- scan alone has no riser (pinned with (e)); a window of four has three.
-        geoReset()
-        local srs = shownRisers(rowB)
-        local srB = rectIn(rowB.strip)
-        local rOK, rDetail = #srs == 3, {}
-        for i, r in ipairs(srs) do
-            local rr = rectIn(r)
-            local bottom = (rr and srB) and (rr.bottom - srB.bottom) or -999
-            local left = (rr and srB) and (rr.left - srB.left) or -999
-            local wantB, wantH = ({ 0, 4, 8 })[i], ({ 5, 5, 4 })[i]
-            rDetail[i] = ("%.1f@%.1f/%.1f"):format(left, bottom, rr and rr.h or -999)
-            if not rr or math.abs(bottom - wantB) > 0.01 or math.abs((rr.h or -1) - wantH) > 0.01
-                or math.abs(left - ((i - 1) * 4 + 3)) > 0.01 then
-                rOK = false
-            end
-        end
-        check("[10] (b) ...and each 1 px gap carries a riser joining the two points (a stair)",
-            rOK, table.concat(rDetail, ","))
+        -- QM-167: one segment per adjacent pair of samples -- the rising-4 row
+        -- has three, and the 1 px gap between two columns is now part of a
+        -- 4-column diagonal rather than a riser on its own.
+        local segsB = shownSegs(rowB)
+        check("[10] (b) ...and the row draws one segment per adjacent pair (3)",
+            #segsB == 3 and segsB[1] == 1 and segsB[2] == 2 and segsB[3] == 3,
+            table.concat(segsB, ","))
         -- (a) QM-154: the bars are scaled to the WINDOW'S OWN VOLUME -- the SAME
         -- 20 units draw a full bar in a 20-max window and a half one in a 40-max
         -- window, with the price held flat so the line cannot answer for them.
@@ -1725,11 +1759,11 @@ local function run(files)
                 and math.abs((select(2, sizeAs(dotA[1])) or -1) - 1) < 0.01,
             dotA[1] and (tostring(select(1, sizeAs(dotA[1]))) .. "x"
                 .. tostring(select(2, sizeAs(dotA[1])))))
-        check("[10] (e) ...and a lone scan shows NO riser",
-            #shownRisers(rowA1) == 0, #shownRisers(rowA1))
+        check("[10] (e) ...and a lone scan shows NO segment",
+            #shownSegs(rowA1) == 0, #shownSegs(rowA1))
 
         -- (c) a scan with no sample for the item is a HOLE: no bar, no point,
-        -- and no riser through it (QM-043's rule -- never an invented zero).
+        -- and no segment through it (QM-043's rule -- never an invented zero).
         local nsHole = openAH(files, { bags = { [0] = { 2770 } } })
         plant(nsHole, {
             { t = NOW - 1800, items = { [2770] = at(2770, 100, 10, 2) } },
@@ -1744,8 +1778,39 @@ local function run(files)
             #holeBars == 2 and sameList(holeBars, { 1, 12 }), table.concat(holeBars, ","))
         check("[10] (c) ...and NO point on the line",
             #holeDots == 2 and sameList(holeDots, { 1, 12 }), table.concat(holeDots, ","))
-        check("[10] (c) ...and no riser crosses the hole",
-            #shownRisers(rowHole) == 0, #shownRisers(rowHole))
+        check("[10] (c) ...and no segment crosses the hole",
+            #shownSegs(rowHole) == 0, #shownSegs(rowHole))
+        -- QM-167: a hole BREAKS the line but does not end it -- with five columns
+        -- and the third one empty, the pairs (1,2) and (4,5) still draw and the
+        -- two pairs that touch the hole do not. A segment spanning the hole (the
+        -- MB mutant) is exactly the invented slope the hole rule forbids.
+        local nsHole5 = openAH(files, { bags = { [0] = { 2770 } } })
+        plant(nsHole5, {
+            { t = NOW - 3600, items = { [2770] = at(2770, 100, 10, 2) } },
+            { t = NOW - 2700, items = { [2770] = at(2770, 200, 10, 2) } },
+            { t = NOW - 1800, items = { [2770] = at(2770, 0, 0, 0, 0, 0) } },
+            { t = NOW - 900, items = { [2770] = at(2770, 250, 10, 2) } },
+            { t = NOW, items = { [2770] = at(2770, 300, 10, 2) } },
+        })
+        nsHole5.AuctionPanel.Draw()
+        local hole5 = shownSegs(rowFor(2770))
+        check("[10] (c) a hole breaks the line and it RESUMES past it (pairs 1 and 4 only)",
+            #hole5 == 2 and hole5[1] == 1 and hole5[2] == 4, table.concat(hole5, ","))
+
+        -- QM-167 (c) the DEGENERATE step: a 2-scan window whose medians are the
+        -- window's floor and ceiling rises 11 rows in 4 columns. No column can
+        -- carry less than a 3-row run there, so the diagonal IS the stair -- the
+        -- limit case the pixel grid allows, pinned as literals (r0=0, r1=11).
+        local nsSteep = openAH(files, { bags = { [0] = { 2770 } } })
+        plant(nsSteep, {
+            { t = NOW - 900, items = { [2770] = at(2770, 100, 10, 2) } },
+            { t = NOW, items = { [2770] = at(2770, 1200, 10, 2) } },
+        })
+        nsSteep.AuctionPanel.Draw()
+        local steepRow = rowFor(2770)
+        local steep1 = segCols(steepRow, 1)
+        check("[10] (c) a steep step degenerates to the stair (4,4,3,4 px runs from row 0 to 11)",
+            #shownSegs(steepRow) == 1 and steep1 == "1/0/4 2/3/4 3/6/3 4/8/4", steep1)
         local holeInfo = nsHole.AuctionPanel.Info()
         check("[10] (c) ...and /fac debug counts the 2 drawn bars, not the 3 columns",
             holeInfo.bars == 2 and holeInfo.lines == 1,

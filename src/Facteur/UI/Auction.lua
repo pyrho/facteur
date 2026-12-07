@@ -106,11 +106,20 @@ local SCAN_GLYPH_W = 10        -- the glyph's box, PHYSICAL px (a stable label x
 -- uiScale change re-lays the same 3px bar instead of scaling the strip.
 local BAR_W, BAR_GAP, BAR_MAX, BAR_BARS = 3, 1, 12, 7
 -- QM-154: the price LINE. One scan's point is a DASH the width of its own bar
--- column and one physical pixel tall; the segment between two scans is a RISER
--- in the 1 px gap between their columns. Both are axis-aligned rectangles: this
--- client has no rotatable texture and no Line object to lean on, so a slope is
--- a stair -- which is also what reads at 12 px of height.
-local LINE_H = 1               -- physical px: the dash's / the riser's thickness
+-- column and one physical pixel tall.
+-- QM-167: the segment between two scans is a CONNECTED POLYLINE, rasterised at
+-- whole physical px on the strip's box: SEG_COLS one-pixel columns from one
+-- vertex to the next, each as tall as the line's rise inside that column. Every
+-- vertex still lands exactly on a scan's median row, so the slope is the DATA --
+-- nothing is averaged between two records. A rotated hairline (QM-017's
+-- SetRotation) would antialias into a wedge at 12 px of height and could not be
+-- pinned in whole px, so the diagonal is drawn by the pixel grid instead; a rise
+-- steeper than one pixel per column degenerates to a vertical run per column,
+-- and that stair is the diagonal's limit, not a smoothing of it.
+local LINE_H = 1               -- physical px: the dash's / a line column's base
+local SEG_COLS = BAR_W + BAR_GAP   -- physical px a segment crosses: the column's
+                                   -- own 3 px plus the 1 px gap to the next
+local VERTEX_X = (BAR_W - 1) / 2   -- a vertex sits on its column's middle pixel
 local BAR_ALPHA = 0.55         -- the volume bar: QM-044's TOP white-ramp step
 local STRIP_GAP = 6            -- between the name line and the strip (QM-142: the
                                -- strip now ends on the row's inner edge, so this is
@@ -572,11 +581,11 @@ local function LayoutRow(row)
         row.strip:ClearAllPoints()
         -- QM-142: the strip ends on the row's inner edge -- no chip to clear.
         row.strip:SetPoint("RIGHT", row, "RIGHT", -ROW_INSET, 0)
-        -- QM-154: one column per scan -- VOLUME as the bar (scaled to the
-        -- window's own volume range), the MEDIAN price as a 1 px dash on its own
-        -- range, joined by a riser in the 1 px gap so the line reads as one
-        -- stair. A scan with no sample draws neither bar nor point (QM-043: a
-        -- hole is a hole, never an invented zero).
+        -- QM-154/QM-167: one column per scan -- VOLUME as the bar (scaled to
+        -- the window's own volume range), the MEDIAN price as a connected
+        -- polyline on its own range. A scan with no sample draws neither bar nor
+        -- point (QM-043: a hole is a hole, never an invented zero) and it BREAKS
+        -- the line: the two segments that would have touched it stay hidden.
         local ph = {}                 -- each column's price height, PHYSICAL px
         for i = 1, n do
             local rec = mk.shown[i]
@@ -584,7 +593,7 @@ local function LayoutRow(row)
             ph[i] = m and Phys(PriceH(mk, m), cap) or nil
         end
         for i = 1, BAR_BARS do
-            local bar, dot, riser = row.bars[i], row.dots[i], row.risers[i]
+            local bar, dot = row.bars[i], row.dots[i]
             local rec = mk.shown[i]
             local v = rec and Sample(rec.units)
             if bar then
@@ -613,18 +622,34 @@ local function LayoutRow(row)
                     dot:Hide()
                 end
             end
-            if riser then
-                local y2 = ph[i + 1]
+        end
+        -- QM-167: the median line BETWEEN two scans. A segment crosses SEG_COLS
+        -- physical columns from one vertex to the next; each column is 1 px wide
+        -- and as tall as the line's rise inside it (a flat segment is a 1 px
+        -- rule, a steep one a vertical run -- the raster's own stair). The first
+        -- column starts on the lower scan's median row and the last one ends on
+        -- the higher's, so the vertices ARE the medians: the line is the data.
+        for i = 1, BAR_BARS - 1 do
+            local seg = row.segs[i]
+            local y, y2 = ph[i], ph[i + 1]
+            if seg then
                 if y and y2 then
-                    local up, down = math.max(y, y2), math.min(y, y2)
-                    riser:SetSize(BAR_GAP * px, (up - down + LINE_H) * px)
-                    riser:ClearAllPoints()
-                    riser:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT",
-                        ((i - 1) * (BAR_W + BAR_GAP) + BAR_W) * px, (down - LINE_H) * px)
-                    ns.PaintTex(riser, C.accent, 1)
-                    riser:Show()
+                    local r0, r1 = y - LINE_H, y2 - LINE_H
+                    local x0 = (i - 1) * (BAR_W + BAR_GAP) + VERTEX_X
+                    for c = 1, SEG_COLS do
+                        local a = math.floor(r0 + (r1 - r0) * (c - 1) / SEG_COLS + 0.5)
+                        local b = math.floor(r0 + (r1 - r0) * c / SEG_COLS + 0.5)
+                        local lo = math.min(a, b)
+                        local t = seg[c]
+                        t:SetSize(px, (math.abs(a - b) + LINE_H) * px)
+                        t:ClearAllPoints()
+                        t:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT",
+                            (x0 + c - 1) * px, lo * px)
+                        ns.PaintTex(t, C.accent, 1)
+                        t:Show()
+                    end
                 else
-                    riser:Hide()
+                    for c = 1, SEG_COLS do seg[c]:Hide() end
                 end
             end
         end
@@ -1454,20 +1479,26 @@ local function RowAt(i)
     end)
     strip:Hide()
     row.strip = strip
-    -- QM-154: three pools -- the VOLUME bar, the PRICE dash and the riser that
-    -- joins two dashes across the 1 px gap. One per column (a riser needs the
-    -- NEXT column's point, so the last one's riser stays hidden). ARTWORK
-    -- sublevels keep the line above the bars in the one place they could touch.
+    -- QM-154/QM-167: the VOLUME bar, the PRICE dash (one per column) and the
+    -- line's SEGMENTS -- SEG_COLS one-pixel columns per adjacent pair of scans,
+    -- six pairs at most (the strip's 7 columns). ARTWORK sublevels keep the line
+    -- above the bars in the one place they could touch.
     row.bars = {}
     row.dots = {}
-    row.risers = {}
+    row.segs = {}
     for i = 1, BAR_BARS do
         row.bars[i] = Solid(strip, "ARTWORK", -1, C.text)
         row.bars[i]:Hide()
         row.dots[i] = Solid(strip, "ARTWORK", 0, C.accent)
         row.dots[i]:Hide()
-        row.risers[i] = Solid(strip, "ARTWORK", 1, C.accent)
-        row.risers[i]:Hide()
+    end
+    for i = 1, BAR_BARS - 1 do
+        local seg = {}
+        for c = 1, SEG_COLS do
+            seg[c] = Solid(strip, "ARTWORK", 1, C.accent)
+            seg[c]:Hide()
+        end
+        row.segs[i] = seg
     end
 
     row.market = FS(row, "GameFontNormalSmall", "meta")
