@@ -130,6 +130,40 @@ function B.Mult()
     return v
 end
 
+--- The house keys the recorder's saved table carries -- the keys only, no scan is
+--- read or touched. nil when the recorder has no table at all.
+--- READ-ONLY: this is the same saved table M.Scans reads, peeked at for its keys
+--- because the recorder exports no "list my houses" reader.
+local function StoredHouses()
+    local db = type(ns.db) == "table" and ns.db or nil
+    local m = type(db) == "table" and db.market
+    local houses = type(m) == "table" and m.houses
+    return type(houses) == "table" and houses or nil
+end
+
+--- The newest series the recorder has for `id`, across the houses it actually
+--- stored. QM-156: M.Series(id) with no house reads houses[state.house or
+--- "unknown"], and a fresh session on the bank alt has state.house = nil -- so a
+--- scan recorded under the house the recorder had resolved was invisible and
+--- every item refused with "the recorder has not scanned it", even though 11
+--- scans (2.4 MB) were sitting in the save. The house it HAS beats the house it
+--- wishes it had: the live house first, then the newest line any house holds.
+local function NewestSeries(market, id)
+    local ok, series = pcall(market.Series, id)
+    if ok and type(series) == "table" and #series > 0 then return series end
+    local houses = StoredHouses()
+    if not houses then return nil end
+    local best, bt
+    for key in pairs(houses) do
+        local okH, s = pcall(market.Series, id, key)
+        if okH and type(s) == "table" and #s > 0 then
+            local t = Num(s[#s].t) or 0
+            if not best or t >= (bt or -1) then best, bt = s, t end
+        end
+    end
+    return best
+end
+
 --- The recorder's market line for one item: the newest scan that saw it, priced
 --- at its 5th unit (what a FEW units cost -- exactly this card's case) with the
 --- cheapest lot as the fallback. nil + a sentence when there is no usable line.
@@ -141,8 +175,8 @@ function B.MarketLine(itemID)
     if type(market) ~= "table" or type(market.Series) ~= "function" then
         return nil, "the market recorder is not loaded"
     end
-    local ok, series = pcall(market.Series, id)
-    if not ok or type(series) ~= "table" or #series == 0 then
+    local series = NewestSeries(market, id)
+    if type(series) ~= "table" or #series == 0 then
         return nil, "no market line for it: the recorder has not scanned it"
     end
     local last = series[#series]
@@ -168,16 +202,21 @@ local function BankName()
 end
 
 --- The quotient behind B.Shortfall: what the floors want, what the account can
---- already route, and the bank alt's holding that the routable sum counted only
---- ABOVE its own floor.
+--- already route, and the bank alt's holding (carried for /fac debug and for the
+--- WINDOW's own sentence, never added to the answer).
 ---
---- QM-129's `routable` subtracts the item floor from EVERY holder, the bank alt
---- included. For stock that is mailed that is right (a toon under its floor does
---- not donate), but the bank alt is the SINK and is never on the short roster
---- (QM-096), so its whole holding is stock the FILL route can send. Counting it
---- below its own floor is what would make the player's own example read "buy 7"
---- while the bank holds 5. So the bank's share is put back in full -- one rule,
---- stated here -- and everything else stays exactly Judge's number.
+--- QM-156: no bank credit is invented here. QM-146 added the bank alt's holding
+--- back into `routable` as `bankHeld - RoutableShare(bankHeld, floor)` -- which is
+--- exactly the part Judge.RoutableShare had DECLINED, the reserve at or below the
+--- item floor. A bank alt holding its own floor's worth of an item therefore
+--- answered "buy 0" while Judge -- i.e. the LOW STOCK notice the player reads --
+--- still said the account was short: the two surfaces disagreed on every item the
+--- bank alt stocks. The bank alt IS a holder in Judge's routable sum (Synd.Names
+--- carries it; QM-096 only keeps it off the SHORT roster, the one place it is
+--- excluded), so its surplus above the floor is already counted. `want` is
+--- therefore Judge's own `missing`: one rule, one place. The player's example
+--- still holds, phrased honestly -- "the bank has 5 SPARE of the 7 wanted" is
+--- 25 held of a floor of 20, and answers 2.
 local function Quotient(itemID)
     local id = tonumber(itemID)
     if not id then return nil, "no item" end
@@ -197,14 +236,15 @@ local function Quotient(itemID)
     local demand = Num(stock.demand) or 0
     local routable = Num(stock.routable) or 0
     local bank = BankName()
-    local bankHeld, bankAdded = nil, 0
+    local bankHeld, bankShare = nil, 0
     local synd = ns.Synd
     if bank and type(synd) == "table" and type(synd.Held) == "function" then
         local okHeld, held = pcall(synd.Held, bank, id)
         if okHeld and Num(held) then
             bankHeld = Num(held)
-            bankAdded = bankHeld - judge.RoutableShare(bankHeld, floor)
-            if bankAdded > 0 then routable = routable + bankAdded end
+            if type(judge.RoutableShare) == "function" then
+                bankShare = judge.RoutableShare(bankHeld, floor)
+            end
         end
     end
     local want = demand - routable
@@ -212,16 +252,18 @@ local function Quotient(itemID)
     return {
         id = id, floor = floor, demand = demand, routable = routable,
         want = math.floor(want), bank = bank, bankHeld = bankHeld,
-        bankAdded = bankAdded, judgeMissing = Num(stock.missing) or 0,
+        bankShare = bankShare, judgeMissing = Num(stock.missing) or 0,
         onHand = Num(stock.onHand) or 0, low = demand > routable,
         roster = type(stock.roster) == "table" and stock.roster or {},
     }
 end
 
---- How many units the account's floors are SHORT of `itemID` after the stock it
---- already holds: what the buy button would need to purchase.
----   A short 3 + B short 4 = 7 wanted; the bank alt holds 5 -> 2 to buy.
----   A bank holding 9 -> 0, nothing to buy.
+--- How many units the account's floors are SHORT of `itemID` -- what the buy
+--- button would need to purchase. This is Judge's own `missing` (demand minus the
+--- units the fill route can actually send), so the number the LOW STOCK notice
+--- prints and the number the buy surface acts on cannot disagree (QM-156).
+---   A short 3 + B short 4 = 7 wanted, 5 of it SPARE in the bank -> 2 to buy.
+---   The bank holding its floor's worth -> the whole 7. Judge's own number.
 --- Returns number|nil, why. nil = "cannot say" (no floor set, or Syndicator is
 --- off), which is never the same answer as 0.
 function B.Shortfall(itemID)
@@ -510,6 +552,43 @@ end
 --- The sentence of the last refusal (nil before the first). Read-only.
 function B.Last() return S.last end
 
+--- EVERY item the account's floors are short of right now -- the buy surface's
+--- ONE list, whatever the market can price (QM-156). One row per floored item the
+--- floors are short of, in the floors' own order:
+---   { id, floor, want, demand, routable, bankHeld, roster, line, why }
+--- `want` is Judge's `missing` (the units to buy). `line` is the recorder's newest
+--- market line for it, or nil. `why` is the gate sentence that would refuse the
+--- purchase today and is nil when nothing stands in the way -- an item the market
+--- cannot price is LISTED with that sentence, never dropped (QM-053's naming
+--- rule); the row's BUY press is what turns the sentence into a refusal.
+--- READ-ONLY and idempotent: it quotes nothing (B.Quote is the reader that moves
+--- the session counters), so a Dump can print it twice byte-identically.
+function B.List()
+    local out = {}
+    local judge = ns.Judge
+    if type(judge) ~= "table" or type(judge.StockPass) ~= "function" then
+        return out, nil
+    end
+    local ok, pass = pcall(judge.StockPass)
+    if not ok or type(pass) ~= "table" or type(pass.items) ~= "table" then
+        return out, type(pass) == "table" and pass or nil
+    end
+    for i = 1, #pass.items do
+        local it = pass.items[i]
+        local q = Quotient(it.id)
+        if q and (q.low or q.want > 0) then
+            local line, lineWhy = B.MarketLine(q.id)
+            out[#out + 1] = {
+                id = q.id, floor = q.floor, want = q.want, demand = q.demand,
+                routable = q.routable, bankHeld = q.bankHeld, roster = q.roster,
+                line = line and type(line) == "table" and line or nil,
+                why = (q.want > 0 and not line) and lineWhy or nil,
+            }
+        end
+    end
+    return out, pass
+end
+
 --- Everything /fac debug says about the buy logic, as data. READ-ONLY and
 --- idempotent: it reads module state and Judge's memoised pass, never the client.
 function B.Status()
@@ -517,26 +596,13 @@ function B.Status()
         asked = S.asked, passes = S.passes, unreadable = S.unreadable,
         last = S.last, lastKind = S.lastKind, quote = S.lastQuote,
         mult = B.Mult(), maxAge = B.LINE_MAX_AGE }
-    local judge = ns.Judge
-    if type(judge) == "table" and type(judge.StockPass) == "function" then
-        local ok, pass = pcall(judge.StockPass)
-        if ok and type(pass) == "table" and type(pass.items) == "table" then
-            for i = 1, #pass.items do
-                local it = pass.items[i]
-                -- The SAME quotient B.Shortfall answers with, so the dump and the
-                -- gate can never disagree about "how many to buy".
-                local q = Quotient(it.id)
-                if q and q.want > 0 then
-                    out.rows[#out.rows + 1] = {
-                        id = q.id, floor = q.floor, want = q.want,
-                        demand = q.demand, routable = q.routable,
-                        bankHeld = q.bankHeld, roster = q.roster,
-                    }
-                end
-            end
-        elseif type(pass) == "table" and Num(pass.unknown) and pass.unknown > 0 then
-            out.unknown = pass.unknown
-        end
+    -- QM-156: the rows ARE B.List, the same list the buy surface reads, so a
+    -- `short items=N` that disagrees with what is drawn cannot be written.
+    local rows, pass = B.List()
+    out.rows = rows
+    out.short = #rows
+    if type(pass) == "table" and Num(pass.unknown) and pass.unknown > 0 then
+        out.unknown = pass.unknown
     end
     return out
 end

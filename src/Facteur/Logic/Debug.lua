@@ -1299,6 +1299,12 @@ end
 --- of and by how many units, the last quote (units, cost, source) and the last
 --- refusal, which names the gate that fired. READ-ONLY and idempotent: it reads
 --- Buy's session state and Judge's memoised stock pass, never the client.
+---
+--- QM-156: `short items=N` counts FLOOR SHORTFALLS (Buy.List, the same rows the
+--- buy surface draws), never "items whose quote happened to succeed" -- the bank
+--- alt printed `short items=0` while the LOW STOCK notice above it said 3 items
+--- and 28 short. Every listed item that cannot be bought right now wears its gate
+--- sentence on the `why:` line, so a refusal is never silent.
 local function BuyLine()
     local buy = ns.Buy
     if type(buy) ~= "table" or type(buy.Status) ~= "function" then
@@ -1309,26 +1315,31 @@ local function BuyLine()
         return { "unreadable (" .. T(st, 80) .. ")" }
     end
     local rows = type(st.rows) == "table" and st.rows or {}
-    local parts = {}
-    for i = 1, math.min(#rows, 6) do
+    local parts, whys, shown = {}, {}, math.min(#rows, 6)
+    for i = 1, shown do
         local r = rows[i]
         parts[#parts + 1] = ("%s short %s of %s"):format(T(r.id), T(r.want), T(r.floor))
+        if type(r.why) == "string" and r.why ~= "" then
+            whys[#whys + 1] = ("%s %s"):format(T(r.id), T(r.why))
+        end
     end
+    if #rows > shown then parts[#parts + 1] = ("+%d more"):format(#rows - shown) end
     local lines = {}
     lines[1] = ("short items=%s  price cap=%sx the market line  line max age=%sd%s"):format(
         T(#rows), T(st.mult), T(math.floor((tonumber(st.maxAge) or 0) / 86400)),
         (tonumber(st.unknown) or 0) > 0 and ("  unknown items=" .. T(st.unknown)) or "")
     lines[2] = "short: " .. (#parts > 0 and table.concat(parts, " | ") or "none")
+    lines[3] = "why: " .. (#whys > 0 and table.concat(whys, " | ") or "none")
     local q = type(st.quote) == "table" and st.quote or nil
     if q then
-        lines[3] = ("last quote: item %s want=%s units=%s cost=%sc via %s rows=%s%s"):format(
+        lines[4] = ("last quote: item %s want=%s units=%s cost=%sc via %s rows=%s%s"):format(
             T(q.itemID), T(q.want), T(q.units), T(q.cost), T(q.source),
             T(#(type(q.rows) == "table" and q.rows or {})),
             q.overshoot and " (a whole stack overshoots)" or "")
     else
-        lines[3] = "last quote: none yet"
+        lines[4] = "last quote: none yet"
     end
-    lines[4] = ("last refusal=%s  (quotes=%s refusals=%s asks=%s passes=%s unreadable rows=%s)"):format(
+    lines[5] = ("last refusal=%s  (quotes=%s refusals=%s asks=%s passes=%s unreadable rows=%s)"):format(
         type(st.last) == "string" and (T(st.lastKind) .. ": " .. st.last) or "none yet",
         T(st.quotes), T(st.refusals), T(st.asked), T(st.passes), T(st.unreadable))
     return lines, ("buy short=%s cap=%sx last=%s"):format(T(#rows), T(st.mult),

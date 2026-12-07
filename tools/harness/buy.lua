@@ -30,6 +30,11 @@
 --   [6]  the `buy` Dump section: present, read-only, byte-identical twice.
 --   [7]  guardrail: no purchase call anywhere in src (the next card owns the
 --        only one), and Buy.lua never spells the Classic window global.
+--   [8]  QM-156, the listing: a floor shortfall is LISTED whether or not the
+--        recorder can price it (with its gate sentence), the stored market line is
+--        found under the house the save actually holds (not the one the live
+--        client would name), the bank alt's own reserve does not eat the row, and
+--        the Dump's `short items=N` IS the list's count (the LOW STOCK notice's).
 
 unpack = unpack or table.unpack
 
@@ -178,11 +183,13 @@ local function installSynd(spec)
 end
 
 --- Plant one recorder scan so Market.Series (and so B.MarketLine) has a line.
---- The house key is the recorder's own "unknown" (no house resolved in the VM).
-local function plantScan(ns, id, d5, min, t)
+--- The house key defaults to the recorder's own "unknown" (no house resolved in
+--- the VM); QM-156 plants a real house key too, to prove the lookup finds the
+--- scans the save actually holds.
+local function plantScan(ns, id, d5, min, t, house)
     local agg = ns.Market.AggPack({ { id = id, min = min, n = 2, units = 20,
         median = d5, d5 = d5 } })
-    ns.db.market = { houses = { unknown = { scans = { { t = t, agg = agg, auctions = 20 } } } } }
+    ns.db.market = { houses = { [house or "unknown"] = { scans = { { t = t, agg = agg, auctions = 20 } } } } }
 end
 
 -- The player's roster: Amelia (you), Brinwen (bank alt), Cedric short 3,
@@ -237,7 +244,8 @@ local function world(opts)
     local ns = loadFresh(FILES)
     ns.Buy.Reset()
     if opts.scan ~= false then
-        plantScan(ns, opts.scanID or 2589, opts.d5 or 100, opts.min or 100, opts.scanAt or CLOCK)
+        plantScan(ns, opts.scanID or 2589, opts.d5 or 100, opts.min or 100, opts.scanAt or CLOCK,
+            opts.house)
     end
     return ns
 end
@@ -269,7 +277,7 @@ local function run(files)
         local ns = world({})
         check("[1] the buy module is wired as ns.Buy",
             type(ns.Buy) == "table", type(ns.Buy))
-        local fns = { "Shortfall", "Detail", "Quote", "PreFlight", "Ask", "MarketLine", "Status" }
+        local fns = { "Shortfall", "Detail", "Quote", "PreFlight", "Ask", "MarketLine", "Status", "List" }
         local missing = {}
         for _, name in ipairs(fns) do
             if type(ns.Buy[name]) ~= "function" then missing[#missing + 1] = name end
@@ -283,29 +291,47 @@ local function run(files)
     end
 
     -- ===================================================================== 2
-    -- The shortfall: the player's own arithmetic.
+    -- The shortfall: Judge's own number, and nothing invented on top of it.
     do
+        -- QM-156: the bank alt's floor is its RESERVE. Holding 5 of a floor of
+        -- 20 is not spare stock, so the floors are still 7 short (this is the
+        -- live bank-alt case that used to answer 0). The whole point: this number
+        -- is what the LOW STOCK notice prints.
         local ns = world({ bank = 5 })
         local want, why = ns.Buy.Shortfall(2589)
-        check("[2] A short 3 + B short 4 with 5 in the bank: buy 2", want == 2,
+        check("[2] A short 3 + B short 4 with 5 in the bank under its floor: 7 to buy", want == 7,
             ("want=%s why=%s"):format(tostring(want), tostring(why)))
         local det = ns.Buy.Detail(2589)
-        check("[2] ...demand is the roster's 7 and the routable stock is the bank's 5",
-            det and det.demand == 7 and det.routable == 5,
+        check("[2] ...demand is the roster's 7 and Judge's routable stock is 0",
+            det and det.demand == 7 and det.routable == 0,
             det and ("demand=%s routable=%s"):format(det.demand, det.routable))
-        check("[2] ...and the bank's whole holding counts, though the floor is 20",
-            det and det.bankHeld == 5 and det.bankAdded == 5,
-            det and ("bankHeld=%s added=%s"):format(tostring(det.bankHeld), det.bankAdded))
-        check("[2] ...Judge's own number is carried beside it (the one documented divergence)",
-            det and det.judgeMissing == 7, det and det.judgeMissing)
+        check("[2] ...the bank's holding is carried, and only its SPARE above the floor would count",
+            det and det.bankHeld == 5 and det.bankShare == 0,
+            det and ("bankHeld=%s share=%s"):format(tostring(det.bankHeld), tostring(det.bankShare)))
+        check("[2] ...which is Judge's own `missing` (the two surfaces cannot disagree)",
+            det and det.judgeMissing == det.want and det.want == 7,
+            det and ("judgeMissing=%s want=%s"):format(det.judgeMissing, det.want))
 
-        ns = world({ bank = 9 })
+        -- The player's example, phrased honestly: 25 held of a floor of 20 is 5
+        -- SPARE of the 7 wanted -> buy 2.
+        ns = world({ bank = 25 })
+        local wantSpare, whySpare = ns.Buy.Shortfall(2589)
+        local detSpare = ns.Buy.Detail(2589)
+        check("[2] 5 SPARE in the bank of the 7 wanted: buy 2", wantSpare == 2,
+            ("want=%s why=%s"):format(tostring(wantSpare), tostring(whySpare)))
+        check("[2] ...and the detail says the spare is what reduced it (routable 5 of demand 7)",
+            detSpare and detSpare.routable == 5 and detSpare.want == 2
+                and detSpare.bankShare == 5,
+            detSpare and ("routable=%s share=%s want=%s"):format(
+                detSpare.routable, detSpare.bankShare, detSpare.want))
+
+        ns = world({ bank = 27 })
         local want9, why9 = ns.Buy.Shortfall(2589)
         local det9 = ns.Buy.Detail(2589)
-        check("[2] the bank holding 9 covers the 7: buy 0", want9 == 0,
+        check("[2] the bank holding 7 spare covers the 7: buy 0", want9 == 0,
             ("want=%s why=%s"):format(tostring(want9), tostring(why9)))
-        check("[2] ...and the detail says why (routable 9 of demand 7)",
-            det9 and det9.routable == 9 and det9.want == 0,
+        check("[2] ...and the detail says why (routable 7 of demand 7)",
+            det9 and det9.routable == 7 and det9.want == 0,
             det9 and ("routable=%s want=%s"):format(det9.routable, det9.want))
 
         ns = world({ bank = 0 })
@@ -447,7 +473,7 @@ local function run(files)
         check("[4] an unreadable floor answer is not `nothing to buy`",
             ok == false and has(why, "Syndicator cannot say who is short"), tostring(why))
 
-        ns = world({ open = true, commodity = commodity, bank = 9 })
+        ns = world({ open = true, commodity = commodity, bank = 27 })
         ok, why = ns.Buy.PreFlight(2589, nil)
         check("[4] want omitted and everybody covered: nothing to buy",
             ok == false and why == "nothing to buy: no floor is short of it", tostring(why))
@@ -521,7 +547,13 @@ local function run(files)
         local section = text:match("\nbuy        : ([^\n]*)") or ""
         check("[6] ...that says how many items are short", has(section, "short items=1"), section)
         local second = text:match("short: ([^\n]*)") or ""
-        check("[6] ...and the per-item shortfall row", has(second, "2589 short 2 of 20"), second)
+        check("[6] ...and the per-item shortfall row", has(second, "2589 short 7 of 20"), second)
+        local whyline = text:match("why: ([^\n]*)") or ""
+        check("[6] ...and a `why:` line that says nothing is standing in the way", has(whyline, "none"),
+            whyline)
+        check("[6] ...which is the SAME list the buy surface reads (Buy.List)",
+            type(ns.Buy.List) == "function" and #ns.Buy.List() == 1,
+            type(ns.Buy.List) == "function" and #ns.Buy.List() or "no Buy.List")
         local ok2, text2 = pcall(ns.Debug.Build)
         check("[6] two dumps of the same second are identical (the buy section is a READ)",
             ok and ok2 and text == text2, "the dump moved between two builds")
@@ -562,6 +594,133 @@ local function run(files)
         check("[7] ...every client read goes through ns.Call / ns.PCall",
             countOf(body, "ns.Call(") >= 7 and countOf(body, "ns.PCall(") == 1,
             ("ns.Call=%d ns.PCall=%d"):format(countOf(body, "ns.Call("), countOf(body, "ns.PCall(")))
+    end
+
+    -- ===================================================================== 8
+    -- QM-156: the LISTING tells the truth. The bank alt printed `short items=0`
+    -- while the LOW STOCK notice above it said "3 items - 28 short": the rows were
+    -- zeroed by the bank alt's own reserve and the dump never said why.
+    do
+        -- (a) a floor shortfall and NO market line: listed WITH its gate sentence.
+        local ns = world({ bank = 20, scan = false })
+        local rows = ns.Buy.List()
+        check("[8] (a) a shortfall the recorder has never priced is LISTED, not dropped",
+            #rows == 1 and rows[1].id == 2589 and rows[1].want == 7,
+            ("rows=%d id=%s want=%s"):format(#rows, rows[1] and rows[1].id or "-",
+                rows[1] and rows[1].want or "-"))
+        check("[8] (a) ...with the gate sentence on the row itself",
+            rows[1] ~= nil and rows[1].line == nil
+                and has(rows[1].why, "no market line for it: the recorder has not scanned it"),
+            rows[1] and tostring(rows[1].why))
+
+        ns = world({ bank = 20, scan = false, open = true,
+            commodity = { [2589] = { { 71, 10, 400 } } } })
+        local ok, why = ns.Buy.PreFlight(2589, 7)
+        check("[8] (a) ...and the press refuses with that SAME sentence, buying nothing",
+            ok == false and has(why, "no market line for it") and (AH.bought or 0) == 0,
+            tostring(why))
+
+        -- (b) the stored line sits under a house key the live client does not
+        -- report (the bank alt's own dump: `house=unknown`, stored=11 scans).
+        ns = world({ bank = 20, house = "stormwind" })
+        local lo = ns.Buy.MarketLine(2589)
+        check("[8] (b) a line stored under ANOTHER house key is still found",
+            type(lo) == "table" and lo.unit == 100, tostring(lo))
+        local walk = world({ bank = 20, house = "stormwind", open = true,
+            commodity = { [2589] = { { 72, 12, 100 } } } })
+        local okw, whyw = walk.Buy.PreFlight(2589, 7)
+        check("[8] (b) ...so the price ceiling is not the thing that refuses", okw == true,
+            tostring(whyw))
+
+        -- ...and when the LIVE house has a line of its own, that one wins.
+        ns = world({ bank = 20 })
+        local aggLive = ns.Market.AggPack({ { id = 2589, min = 77, n = 2, units = 20,
+            median = 77, d5 = 77 } })
+        local aggOld = ns.Market.AggPack({ { id = 2589, min = 999, n = 2, units = 20,
+            median = 999, d5 = 999 } })
+        ns.db.market = { houses = {
+            unknown = { scans = { { t = CLOCK, agg = aggLive, auctions = 20 } } },
+            stormwind = { scans = { { t = CLOCK - 500, agg = aggOld, auctions = 20 } } } } }
+        local live = ns.Buy.MarketLine(2589)
+        check("[8] (b) ...and the live house's own line is preferred over a stranger's",
+            type(live) == "table" and live.unit == 77, live and live.unit)
+
+        -- ...and with no live house at all, the newest stranger still answers.
+        ns = world({ bank = 20, scan = false })
+        local aggFar = ns.Market.AggPack({ { id = 2589, min = 88, n = 2, units = 20,
+            median = 88, d5 = 88 } })
+        ns.db.market = { houses = {
+            stormwind = { scans = { { t = CLOCK - 60, agg = aggFar, auctions = 20 } } } } }
+        local far = ns.Buy.MarketLine(2589)
+        check("[8] (b) ...with an age that is the line's, not the house's",
+            type(far) == "table" and far.unit == 88 and far.age == 60,
+            far and ("unit=%s age=%s"):format(tostring(far.unit), tostring(far.age)))
+
+        -- (c) the bank alt holding its OWN floor's worth (the live shape: 20 of a
+        -- floor of 20) is reserved stock -- the row still lists, and its SPARE
+        -- only ever reduces the buy, so the QM-096 exclusion is not the buy rule.
+        ns = world({ bank = 20, open = true, commodity = { [2589] = { { 81, 12, 150 } } } })
+        rows = ns.Buy.List()
+        check("[8] (c) a bank alt holding enough for ITSELF does not eat the row",
+            #rows == 1 and rows[1].want == 7 and rows[1].bankHeld == 20,
+            ("rows=%d want=%s held=%s"):format(#rows, rows[1] and rows[1].want or "-",
+                rows[1] and tostring(rows[1].bankHeld) or "-"))
+        ns = world({ bank = 25, open = true, commodity = { [2589] = { { 82, 12, 150 } } } })
+        rows = ns.Buy.List()
+        check("[8] (c) ...while 5 SPARE of the 7 wanted is listed as 2 to buy",
+            #rows == 1 and rows[1].want == 2, ("rows=%d want=%s"):format(#rows,
+                rows[1] and rows[1].want or "-"))
+
+        -- (d) the dump's count IS the list's count IS Judge's (the LOW STOCK
+        -- notice's) count: `short items=N` can never disagree with the rows again.
+        override("C_AddOns", { GetAddOnMetadata = function(addon, field)
+            if addon == "Facteur" and field == "Version" then return _G.__tocVersion end
+        end })
+        local two = {
+            names = { "Amelia", "Brinwen", "Cedric", "Demetrius" },
+            items = {
+                [2589] = {
+                    { character = "Amelia", bags = 0, bank = 0, mail = 0 },
+                    { character = "Brinwen", bags = 20, bank = 0, mail = 0 },
+                    { character = "Cedric", bags = 17, bank = 0, mail = 0 },
+                    { character = "Demetrius", bags = 16, bank = 0, mail = 0 },
+                },
+                [2593] = {
+                    { character = "Amelia", bags = 0, bank = 0, mail = 0 },
+                    { character = "Brinwen", bags = 0, bank = 0, mail = 0 },
+                    { character = "Cedric", bags = 8, bank = 0, mail = 0 },
+                    { character = "Demetrius", bags = 9, bank = 0, mail = 0 },
+                },
+            },
+        }
+        ns = world({ open = true, spec = two, floor = false })
+        ns.db.minPerToon = { [2589] = 20, [2593] = 10 }
+        _G.__tocVersion = ns.version
+        local st = ns.Buy.Status()
+        local pass = ns.Judge.StockPass()
+        local text = ns.Debug.Build()
+        local n = tonumber(text:match("\nbuy        : short items=(%d+)") or "")
+        check("[8] (d) the debug's `short items=` is the LIST's count",
+            n ~= nil and n == #st.rows and n == 2,
+            ("debug=%s rows=%d"):format(tostring(n), #st.rows))
+        check("[8] (d) ...and it is Judge's own low count (the LOW STOCK notice's number)",
+            pass.low == n, ("pass.low=%s debug=%s"):format(tostring(pass.low), tostring(n)))
+        check("[8] (d) ...with every short item named on the `short:` line",
+            has(text:match("short: ([^\n]*)") or "", "2589 short 7 of 20")
+                and has(text:match("short: ([^\n]*)") or "", "2593 short 3 of 10"),
+            text:match("short: ([^\n]*)") or "no short: line")
+
+        -- (e) genuinely nothing short: the count stays 0 and no row draws.
+        ns = world({ open = true, bank = 27 })
+        _G.__tocVersion = ns.version
+        st = ns.Buy.Status()
+        text = ns.Debug.Build()
+        n = tonumber(text:match("\nbuy        : short items=(%d+)") or "")
+        check("[8] (e) nothing short: `short items=0` and no rows at all",
+            n == 0 and #st.rows == 0 and has(text, "short: none"),
+            ("debug=%s rows=%d"):format(tostring(n), #st.rows))
+        check("[8] (e) ...and the buy surface has nothing to list either",
+            #ns.Buy.List() == 0, #ns.Buy.List())
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

@@ -2307,7 +2307,10 @@ local function run(files)
 
         -- The roster: the toon playing IS the bank alt (harness UnitName =
         -- Nocturne), it holds `bank` of the item, Cedric is short 3 and
-        -- Demetrius short 4 -> demand 7, routable `bank`, want 7 - bank.
+        -- Demetrius short 4 -> demand 7. QM-156: only what it holds ABOVE its own
+        -- floor is routable, so `bank` 25 is 5 spare -> want 2, and 20 (at the
+        -- floor) is a reserve -> want 7. The fixture's `holding` is therefore
+        -- written as held-at-or-above-the-floor, never as spare.
         local function stock(bank)
             return {
                 [ITEM] = {
@@ -2381,7 +2384,8 @@ local function run(files)
             local bankRole = opts.bank == nil and "Nocturne" or opts.bank
             local ns = openAH(files, { noShow = true, scale = opts.scale,
                 bank = bankRole or false, combat = opts.combat })
-            local held = stock(opts.holding or 5)
+            -- QM-156: 25 held of a floor of 20 is the fixture's "5 SPARE" (want 2).
+            local held = stock(opts.holding or 25)
             override("Syndicator", { API = {
                 GetInventoryInfoByItemID = function(id)
                     return { characters = held[id] or {} }
@@ -2473,9 +2477,13 @@ local function run(files)
             #shortRows() == 0 and captionText() == nil and AH13.sent == 0
                 and #ahRows() == pileBank,
             ("rows=%d asked=%d pile=%d/bank=%d"):format(#shortRows(), AH13.sent, #ahRows(), pileBank))
-        ns = world({ holding = 9, commodity = COMMODITY })
-        check("[13] (a) a covered floor (the bank holds 9 of the 7 wanted) draws no row",
+        ns = world({ holding = 27, commodity = COMMODITY })
+        check("[13] (a) a covered floor (the bank holds 7 SPARE of the 7 wanted) draws no row",
             #shortRows() == 0 and captionText() == nil, ("rows=%d"):format(#shortRows()))
+        ns = world({ holding = 20, commodity = COMMODITY })
+        check("[13] (a) a bank alt holding exactly its OWN floor is short for the others (QM-156)",
+            #shortRows() == 1 and tonumber(rawget(shortRows()[1], "__short").want) == 7,
+            shortRows()[1] and ("want=%s"):format(tostring(rawget(shortRows()[1], "__short").want)) or "-")
 
         -- (a3) no quote: no row, and the ONE search that makes one possible ----
         ns = world({})
