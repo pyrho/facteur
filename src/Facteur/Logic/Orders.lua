@@ -630,95 +630,10 @@ function O.Total(rows)
     return t
 end
 
--- ------------------------------------------------ QM-130: the suggestions
---- "Brinwen Stonecursed" -> "Brinwen", as the row's breakdown names it.
-local function ShortName(name)
-    local text = tostring(name or "?")
-    return text:match("^%s*([^%s%-]+)") or text
-end
-
---- QM-130: the item's name WITHOUT moving the ns.Call counters. `/fac debug`
---- prints those counters, so a read that moves them makes two dumps of the same
---- second differ (QM-022's rule: a diagnostic read must not move the tally).
-local function QuietName(id)
-    local silent = ns.Silent
-    if type(silent) ~= "function" or type(O.Name) ~= "function" then return O.Name(id) end
-    local ok, name = silent(O.Name, id)
-    return (ok and name) or nil
-end
-
---- QM-130: the floor shortfall as SUGGESTED order rows -- derived on every
---- draw, never stored. The player asked for exactly this (2026-12-06, option B):
---- a suggestion he CONFIRMS through the same + ORDER popup, never an order that
---- acts on its own. One reader of Judge.StockPass(), so there is no second
---- "who is short" rule and no Syndicator call from the UI (QM-129 owns both the
---- arithmetic and the roster).
----   rows     { { itemID, name, units, tag, reason, floor, demand, routable,
----                toons = { { name, need } } } } in FLOOR-ID order (the pass
----              sorts its ids, so this is that order -- no second sort)
----   low      the pass's own count of short items
----   skipped  floored items a suggestion could NOT be built for: the pass's
----            `unknown` (Syndicator could not answer, so "short" is unknowable)
----            plus any low item whose roster breakdown did not arrive.
---- An item with `missing` 0 never draws a row: the shortfall IS the row.
-function O.Suggest()
-    local out = { rows = {}, low = 0, skipped = 0 }
-    if not O.On() then return out end
-    local judge = ns.Judge
-    if type(judge) ~= "table" or type(judge.StockPass) ~= "function" then
-        out.why = "no judge"
-        return out
-    end
-    local ok, pass = pcall(judge.StockPass)
-    if not ok or type(pass) ~= "table" or type(pass.items) ~= "table" then
-        out.why = "stock pass unreadable"
-        return out
-    end
-    out.skipped = math.max(0, math.floor(tonumber(pass.unknown) or 0))
-    for _, item in ipairs(pass.items) do
-        local units = math.floor(tonumber(item.missing) or 0)
-        if item.low == true and units >= 1 then
-            out.low = out.low + 1
-            local roster = type(item.roster) == "table" and item.roster or nil
-            local parts, toons = {}, {}
-            if roster then
-                for _, who in ipairs(roster) do
-                    local need = math.floor(tonumber(who.need) or 0)
-                    if need >= 1 and type(who.name) == "string" and who.name ~= "" then
-                        local said = ShortName(who.name)
-                        parts[#parts + 1] = ("%s %d"):format(said, need)
-                        toons[#toons + 1] = { name = said, need = need }
-                    end
-                end
-            end
-            if #toons == 0 then
-                -- no breakdown: the row would have to invent who is short.
-                out.skipped = out.skipped + 1
-            else
-                local id = tonumber(item.id)
-                -- ONE composition point for the sentence (the UI prints it).
-                -- `short N` is the ROUTABLE shortfall; the parenthetical is each
-                -- short toon's own need, which sums to `demand`. They differ
-                -- whenever some stock can be routed, so the routable part is
-                -- named instead of leaving a sentence that does not add up.
-                local reason = ("short %d across the account (%s)")
-                    :format(units, table.concat(parts, ", "))
-                local routable = math.floor(tonumber(item.routable) or 0)
-                if routable > 0 then
-                    reason = reason .. (" \194\183 %d routable"):format(routable)
-                end
-                out.rows[#out.rows + 1] = {
-                    itemID = id, name = QuietName(id) or ("item " .. tostring(id)),
-                    units = units, tag = ("suggested %d"):format(units),
-                    reason = reason,
-                    floor = tonumber(item.floor), demand = tonumber(item.demand),
-                    routable = routable, toons = toons,
-                }
-            end
-        end
-    end
-    return out
-end
+-- QM-148: the SUGGESTED-row model is RETIRED with its block (QM-130 -> QM-147).
+-- `O.Suggest`, its `ShortName`/`QuietName` helpers and the `/fac debug` suffix
+-- went together: one surface, one owner. The floor/shortfall QUERIES are
+-- untouched -- `Judge.StockPass()` is what the AH panel (QM-146/147) reads.
 
 --- QM-121: the + ORDER popup's character roster. The playing toon first (me),
 --- then the bank alt (bank), then everyone else alphabetically (case
@@ -1531,13 +1446,9 @@ function O.Line(now)
         says = says .. (", degraded - %s%s"):format(table.concat(parts, "; "),
             #S.degradedOrder > 3 and (", +%d more"):format(#S.degradedOrder - 3) or "")
     end
-    -- QM-130: the suggested block's numbers, in the same line: how many rows the
-    -- page puts up, how many floored items are short, and how many could not be
-    -- broken down (Syndicator silent / no roster). Read-only: the stock pass is
-    -- memoised, and the item names are read muted so no counter moves.
-    local sug = O.Suggest()
-    says = says .. (", suggested=%d low=%d skipped=%d")
-        :format(#sug.rows, sug.low, sug.skipped)
+    -- QM-148: the `suggested=N low=N skipped=N` suffix is GONE with the block it
+    -- counted (the AH panel owns that flow now). A retired surface gets no
+    -- counter -- a number nothing draws is a lie waiting for a reader.
     return says
 end
 
