@@ -33,7 +33,7 @@ SRC = os.path.join(REPO, "src", "Facteur")
 HARNESS = os.path.join(REPO, "tools", "harness")
 SCRATCH = r"C:\Users\black\AppData\Local\hermes\profiles\mcnabb\cache\scratch"
 NODE = r"C:\Users\black\AppData\Local\hermes\tools\node-26.12.1-win32-x64"
-MODULES = "C:/Users/black/.local/facteur-tooling/node_modules"
+MODULES = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-tooling/node_modules")
 MUTROOT = os.environ.get("QM_MUT", os.path.join(SCRATCH, "qm-mut"))
 
 MAIN = os.path.join("UI", "Main.lua")
@@ -118,7 +118,7 @@ def run_suite(addon_dir, suite):
     env["PATH"] = NODE + os.pathsep + env.get("PATH", "")
     env["NODE_PATH"] = MODULES
     proc = subprocess.run(
-        ["node", "run.js", addon_dir.replace("/", "\\"), "harness.lua", suite],
+        ["node", "run.js", (addon_dir if os.name == "posix" else addon_dir.replace("/", "\\")), "harness.lua", suite],
         cwd=HARNESS, env=env, capture_output=True, text=True, timeout=600)
     return proc.stdout + proc.stderr
 

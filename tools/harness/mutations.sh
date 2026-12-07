@@ -62,8 +62,10 @@ HARNESS="${QM_HARNESS:-$HERE}"
 # C:\c\Users\... reads as SURVIVED, not INVALID). Convert once, here.
 if command -v cygpath >/dev/null 2>&1; then
     export QM_SRC="$(cygpath -m "$SRC")" QM_HARNESS="$(cygpath -m "$HARNESS")"
+    export QM_NODE_MODULES="C:/Users/black/.local/facteur-tooling/node_modules"
 else
     export QM_SRC="$SRC" QM_HARNESS="$HARNESS"
+    export QM_NODE_MODULES="${FACTEUR_TOOLING:-/home/pyrho/.local/facteur-tooling}/node_modules"
 fi
 
 # The sweep. Every mutation script that guards shipped behaviour goes here; the

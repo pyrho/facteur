@@ -32,7 +32,7 @@ HARNESS = os.environ.get("QM_HARNESS", REPO + "/tools/harness")
 SRC = os.environ.get("QM_SRC", REPO + "/src/Facteur")
 MUT = os.path.join(os.environ.get("QM_MUT", REPO + "/scratch/qm-mut-qm108"), "qm108")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
-NODE_PATH = "C:/Users/black/.local/facteur-tooling/node_modules"
+NODE_PATH = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-tooling/node_modules")
 
 GG = "UI/GoldGraph.lua"
 

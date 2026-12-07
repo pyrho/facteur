@@ -51,7 +51,7 @@ HARNESS = REPO + "/tools/harness"
 SRC = REPO + "/src/Facteur"
 MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
-NODE_PATH = "C:/Users/black/.local/facteur-tooling/node_modules"
+NODE_PATH = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-tooling/node_modules")
 
 SCALES = ("0.5", "0.64", "0.75", "1.0", "1.25")
 

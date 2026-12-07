@@ -37,7 +37,7 @@ REPO = "C:/Users/black/wow-addons/quartermaster"
 SRC = os.environ.get("QM_SRC", REPO + "/src/Facteur")
 HARNESS = os.environ.get("QM_HARNESS", REPO + "/tools/harness")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64"
-MODULES = "C:/Users/black/.local/facteur-tooling/node_modules"
+MODULES = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-tooling/node_modules")
 
 
 def native(p):

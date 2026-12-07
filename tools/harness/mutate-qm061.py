@@ -19,7 +19,7 @@ REPO = "C:/Users/black/wow-addons/quartermaster"
 HARNESS = REPO + "/tools/harness"
 MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
 NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
-NODE_PATH = "C:/Users/black/.local/facteur-tooling/node_modules"
+NODE_PATH = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-tooling/node_modules")
 
 # RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
 # generation. Each line names the card that replaced the code the pattern
@@ -127,7 +127,7 @@ def run(tag, relpath, old, new, why):
         f.write(text.replace(old, new, 1))
     env = dict(os.environ)
     env["NODE_PATH"] = NODE_PATH
-    win_dst = dst.replace("/", "\\")
+    win_dst = (dst if os.name == "posix" else dst.replace("/", "\\"))
     p = subprocess.run([NODE, "run.js", win_dst, "harness.lua", "ctafit.lua"],
                        cwd=HARNESS, env=env, capture_output=True, text=True)
     out = (p.stdout or "") + (p.stderr or "")
