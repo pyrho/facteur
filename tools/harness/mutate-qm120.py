@@ -19,7 +19,7 @@ SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = the suite never ran (no PASS/FAIL), or the pattern was gone.
 Exit 0 only when every mutant is CAUGHT (caught == 5, survived == 0, invalid == 0).
 
--- anchors: UI/Auction.lua: RowBox, LayoutRow, subFS, blocks
+-- anchors: UI/Auction.lua: RowBox, LayoutRow, BuyLayout, subFS, blocks
 """
 import os
 import shutil
@@ -48,9 +48,26 @@ SUITE = "ahpanel.lua"
 # exactly once, so a rewrite that moves the code reads INVALID, never a silent pass.
 SHIM_HEAD = 'local function RowBox()\n    local Main = ns.Main\n'
 
-LABEL_TOP = '    row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 33, -topPad)\n'
+# QM-158: QM-147 added BuyLayout (UI/Auction.lua:1402), a second row-lay block
+# for the shortfall rows, so this label line and this icon line each occur TWICE
+# (:447 / :1419, :444 / :1410). MB and MC mutate the PILE row's LayoutRow on
+# purpose: ahpanel's [9] geometry checks read ahRows(), which collects children
+# carrying `__itemID` -- pile rows only, never a `__buyID` shortfall row. The
+# anchors below carry the context unique to LayoutRow (the two comments), so
+# each still occurs exactly once; BuyLayout's copy is left alone.
+LABEL_TOP = ('    -- 33 = the icon\'s column: LEFT 9 (PAD - 1) + 16 wide + 8 of air.\n'
+             '    row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 33, -topPad)\n')
 
-CHIP_Y = ('    row.icon:SetPoint("LEFT", row, "LEFT", PAD - 1, nameY)\n')
+# If the icon block is ever re-laid (QM-142's chip came off this line), this
+# prefix has to stay LayoutRow's: the comment on the nameY line is what keeps
+# the anchor unique against BuyLayout's bare copy.
+ICON_HEAD = ('    local nameY = rowH / 2 - topPad - labelBox / 2'
+             '   -- name line centre, above the row\'s middle\n'
+             '    row.iconBorder:ClearAllPoints()\n'
+             '    row.iconBorder:SetPoint("LEFT", row, "LEFT", PAD - 2, nameY)\n'
+             '    row.icon:ClearAllPoints()\n')
+
+ICON_LINE = '    row.icon:SetPoint("LEFT", row, "LEFT", PAD - 1, nameY)\n'
 
 SUBFS = '    subFS:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -PAD, -10)\n'
 
@@ -71,13 +88,15 @@ MUTANTS = [
     ], [(SUITE, G_HEIGHT)]),
     ("MB-label-off-the-topPad", [
         (AUCTION, LABEL_TOP,
+         '    -- 33 = the icon\'s column: LEFT 9 (PAD - 1) + 16 wide + 8 of air.\n'
          '    row.label:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 8, -4)'
          '   -- MUTANT MB: the old icon anchor\n'),
     ], [(SUITE, G_BLOCK)]),
     ("MC-icon-off-the-name-line", [
-        (AUCTION, CHIP_Y,
-         '    row.icon:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", PAD - 1, 0)'
-         '   -- MUTANT MC: the icon left the name line\n'),
+        (AUCTION, ICON_HEAD + ICON_LINE,
+         ICON_HEAD
+         + '    row.icon:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", PAD - 1, 0)'
+         + '   -- MUTANT MC: the icon left the name line\n'),
     ], [(SUITE, G_NAME)]),
     ("MD-count-back-mid-panel", [
         (AUCTION, SUBFS,
