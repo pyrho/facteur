@@ -185,6 +185,7 @@ SCRIPTS=(
     mutate-qm153.py
     mutate-qm156.py
     mutate-qm157.py
+    mutate-qm154.py
     mutate-qm159.py
 )
 

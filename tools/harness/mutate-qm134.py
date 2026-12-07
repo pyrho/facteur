@@ -43,7 +43,11 @@ NODE_PATH = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-too
 AUCTION = "UI/Auction.lua"
 
 # The literals. Each must occur exactly once in its file.
-BAR_X = 'bar:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT", (i - 1) * (BAR_W + BAR_GAP) * px, 0)'
+# QM-154 split the bar's anchor across two lines (the strip now draws a bar +
+# a dash + a riser per column), so MA anchors on the coordinate line itself --
+# the dot's line carries a `(y - LINE_H)` tail and the riser's a `+ BAR_W`, so
+# this one is unique.
+BAR_X = '                        (i - 1) * (BAR_W + BAR_GAP) * px, 0)'
 STEP = "    local step = (tonumber(v) or lo) - lo"
 FLAT = "    if not lo or not hi or hi <= lo then return BAR_MAX / 2 end"
 STALE = '        return text .. (" - stale %d h"):format(math.floor(age / 3600))'
@@ -59,14 +63,14 @@ WINDOW = "    for i = math.max(1, n - BAR_BARS + 1), n do"
 # (tag, what, old, new, needle that must appear in an ahpanel FAIL line)
 MUTANTS = [
     ("MA", "the bars are drawn newest-LEFT (the window reversed on screen)", BAR_X,
-     'bar:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT", (n - i) * (BAR_W + BAR_GAP) * px, 0)',
+     '                        (n - i) * (BAR_W + BAR_GAP) * px, 0)',
      "[10] (a) ...bar i sits (i-1) * 4 px right of the strip's left edge"),
     ("MB", "the scale uses 0 as its floor, not the window's min", STEP,
      "    local step = (tonumber(v) or lo) - 0",
-     "[10] (b) rising series: heights are the hand computation"),
+     "[10] (b) ...and the volume bars keep their own scale (1,1,1,12)"),
     ("MC", "a flat series divides by (hi - lo) and divides by zero", FLAT,
      "    if not lo or not hi or hi <= lo then return BAR_MAX / 2 / (hi - lo) end",
-     "[10] (b) a flat series draws flat HALF-height bars"),
+     "[10] (b) a flat window draws flat HALF-height points and bars"),
     ("MD", "the `stale N h` suffix is dropped past 24 h", STALE,
      "        return text",
      "[10] (c) past 24 h the trend is replaced by `stale N h`"),
@@ -82,7 +86,7 @@ MUTANTS = [
      "[10] (e) the row WITH the line is RowBox + one hint line"),
     ("MH", "the strip plots the OLDEST 7 scans instead of the newest 7", WINDOW,
      "    for i = 1, math.min(n, BAR_BARS) do",
-     "[10] (a) ...oldest on the LEFT, newest on the right"),
+     "[10] (a) ...the price LINE climbs oldest-left on its own median scale"),
     ("MI", "a scan that arrives while the panel is open never redraws it",
      "    if event == \"REPLICATE_ITEM_LIST_UPDATE\" then\n        return ArmScanRefresh()",
      "    if event == \"REPLICATE_ITEM_LIST_UPDATE\" then\n        return nil",
