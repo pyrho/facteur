@@ -836,7 +836,12 @@ end
 --- `cancelled`; only the player can delete it.
 function O.Cancel(toon, itemID)
     local row = O.Row(toon, itemID)
-    if type(row) ~= "table" or not row.order then return false, "no order" end
+    if type(row) ~= "table" or not row.order then
+        -- QM-150: a press that changes nothing says why (a cancelled order can
+        -- already be gone; silence reads as a dead button).
+        ns.Print("orders: no order to cancel for that row - reopen the page")
+        return false, "no order"
+    end
     row.cancelled = true
     row.cancelledAt = Epoch()
     return true
@@ -849,10 +854,20 @@ end
 --- Auctionator to show its shopping page. It never purchases -- there is no
 --- BuyItem in this file and orders.lua's guardrail greps for one.
 function O.Buy(row)
-    if not O.On() then return false, "orders off" end
-    if type(row) ~= "table" then return false, "no row" end
+    if not O.On() then
+        ns.Print("orders: orders are off - nothing staged")
+        return false, "orders off"
+    end
+    if type(row) ~= "table" then
+        ns.Print("orders: no row to stage - reopen the page")
+        return false, "no row"
+    end
     local units = row.buy
-    if not units or units <= 0 then return false, "nothing to buy" end
+    if not units or units <= 0 then
+        ns.Print(("orders: nothing to buy for %s - nothing left to stage")
+            :format(tostring(row.name or O.Name(row.itemID))))
+        return false, "nothing to buy"
+    end
     local plan = O.Stacks(row.itemID, units)
     local line = ("buy %d x %s (%s)"):format(units, row.name or O.Name(row.itemID),
         plan.count == 1 and (tostring(plan.plan[1]) .. " in one stack")
@@ -873,7 +888,11 @@ function O.Buy(row)
     end
     S.buys = S.buys + 1
     S.lastBuy = { itemID = row.itemID, units = units, at = Epoch(), line = line, auc = served }
-    ns.Print("Facteur: " .. line .. " - open the auction house and buy the stacks")
+    -- QM-150: the line NAMES the path taken. The tab either opened or it did
+    -- not, and the second case is the player's own next step, not silence.
+    local tail = served and " - Auctionator shopping tab opened"
+        or " - open the auction house and buy the stacks yourself"
+    ns.Print("Facteur: " .. line .. tail)
     return true, line
 end
 
@@ -881,15 +900,57 @@ end
 --- existing click-driven mail path (ns.Mail:Fill). Units that leave the bags
 --- become a credit in ns.Credits (QM-066's book, items side) and the source's
 --- reading is decremented, so `have` never counts them twice.
-function O.Fill(now)
-    if not O.On() then return false, "orders off" end
+---
+--- QM-150: `only` is an OPTIONAL row -- the row SEND button passes ITS row (the
+--- model row the table drew). Without it the page-wide behaviour is unchanged
+--- (the header's ORDERS \194\183 FILL). Every skip and every refusal prints ONE
+--- chat line naming its gate: the aggregate `orders: mailed ...` line stays for
+--- what was sent, and /fac debug's `lastFill` book is untouched.
+function O.Fill(now, only)
+    if not O.On() then
+        ns.Print("orders: orders are off - nothing mailed")
+        return false, "orders off"
+    end
     now = tonumber(now) or Epoch()
     local sent, skipped, refused = {}, {}, {}
-    for _, row in ipairs(O.Deficits(now, { state = "ready" })) do
+    local said = 0                 -- per-gate chat lines already printed
+    local function say(msg)
+        said = said + 1
+        ns.Print(msg)
+    end
+    --- One refusal line: the gate's OWN words (Mail.CanFill's reason, the state
+    --- text, the skip's sentence) -- never a second vocabulary for a gate that
+    --- already has one (QM-053's rule, the same shape as Judge.RefusalText).
+    local function gate(row, why)
+        say(("orders: %s not mailed - %s"):format(tostring(row.name), tostring(why)))
+    end
+    -- The filter is the Deficits one, so a row SEND resolves through the same
+    -- book the table drew from: `toon` + `itemID` names one order. A press that
+    -- cannot NAME its order must never fall back to the page-wide walk -- that is
+    -- the defect shape (one row's button mailing the whole queue) wearing a
+    -- different hat.
+    local filter = { state = "ready" }
+    if only ~= nil then
+        if type(only) ~= "table" or only.toon == nil or only.itemID == nil then
+            say("orders: that row is stale - reopen the page")
+            return 0, sent
+        end
+        filter.toon, filter.itemID = only.toon, only.itemID
+    end
+    local list = O.Deficits(now, filter)
+    for _, row in ipairs(list) do
         if row.sameSource then
             skipped[#skipped + 1] = { row = row, why = "this toon is the bank alt" }
-        elseif not row.held or row.held <= 0 then
-            skipped[#skipped + 1] = { row = row, why = "no reading yet" }
+            gate(row, "this toon is the bank alt")
+        elseif not row.held then
+            -- QM-150: ONE sentence for this gate. The row's own state text is
+            -- `no readings yet` (O.Row_), and a second spelling here would make
+            -- the same fact read two ways depending on which branch answered.
+            skipped[#skipped + 1] = { row = row, why = "no readings yet" }
+            gate(row, "no readings yet")
+        elseif row.held <= 0 then
+            skipped[#skipped + 1] = { row = row, why = "nothing held" }
+            gate(row, "nothing held - the bags are empty")
         else
             local qty = math.min(row.held, row.buy)
             local mail = ns.Mail
@@ -909,14 +970,19 @@ function O.Fill(now)
             if type(mail) ~= "table" or type(mail.Fill) ~= "function" then
                 ok, why = false, "mail module missing"
             else
-                -- Fill answers (true) when the page was filled, (false, why) when
-                -- it refused; a throw is a refusal too, never a silent success.
-                local ran, filled, reason = Try("Mail.Fill", Member(mail, "Fill"), mail, delivery)
+                -- QM-150: Fill answers (true) when the page was filled or
+                -- (false, why) when it refused, and a throw is a refusal too.
+                -- Read all THREE returns: Try's two-value form turned the
+                -- refusal's `false` into nil, so no gate ever reached the chat
+                -- or `lastFill`.
+                local ran, filled, reason = pcall(Member(mail, "Fill"), mail, delivery)
+                if not ran then Note("Mail.Fill", filled) end
                 ok = ran and filled == true
-                why = ran and reason or filled
+                why = ran and (reason or "the mail page did not confirm the fill") or filled
             end
             if not ok then
                 refused[#refused + 1] = { row = row, why = why }
+                gate(row, why)          -- QM-150: the refusal, in the gate's words
             else
                 local credits = ns.Credits
                 Try("Credits.CreditItems", Member(credits, "CreditItems"),
@@ -937,6 +1003,18 @@ function O.Fill(now)
             end
         end
     end
+    -- QM-150: a SEND on a row that is NOT ready still answers. The row is on
+    -- the table, so name the state it is in (cancelled / sent 3 of 5 /
+    -- no readings yet / filled) instead of "nothing ready to mail".
+    if filter.itemID ~= nil and #list == 0 then
+        local all = O.Deficits(now, { state = "all", toon = filter.toon, itemID = filter.itemID })
+        local row = all[1]
+        if row then
+            gate(row, row.stateText or row.state)
+        else
+            say("orders: no order matches that row - reopen the page")
+        end
+    end
     S.lastFill = { at = now, sent = sent, skipped = skipped, refused = refused }
     if #sent > 0 then
         local parts = {}
@@ -944,7 +1022,9 @@ function O.Fill(now)
             parts[#parts + 1] = ("%d x %s -> %s"):format(s.qty, s.row.name, s.row.toon)
         end
         ns.Print("orders: mailed " .. table.concat(parts, ", "))
-    else
+    elseif said == 0 then
+        -- only when nothing else was said: "nothing ready" over a refusal line
+        -- is the lie this card exists to end.
         ns.Print("orders: nothing ready to mail")
     end
     return #sent, sent
