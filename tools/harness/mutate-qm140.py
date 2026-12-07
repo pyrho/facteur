@@ -39,8 +39,10 @@ NODE_PATH = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-too
 
 UI = "UI/Orders.lua"
 
-HEADS = ('        { "HAVE", "have", 2 }, { "BUY", "buy", 2 },\n'
-         '        { "PRICE", "price", 2 }, { "COST", "cost", 2 },')
+HEADS = ('        if c.head2 then\n'
+         '            local fs2 = FS(page, "GameFontNormalSmall", "meta", c.head2)\n'
+         '            S.headFs[c.line2 or c.key] = fs2\n'
+         '            S.headTier2[#S.headTier2 + 1] = { fs = fs2, col = c.x, w = c.w }')
 GAP = "local HDR_GAP = 8          -- chip bottom -> tier 1 (the spec asks >= 6 px)"
 BUYTEXT = ('    if plan == "" then return n end\n'
            '    return n .. " (" .. plan .. ")"')
@@ -50,9 +52,12 @@ PILL_INK = '    ns.PaintText(host.fsTag, Ink("onAccent"))'
 WASH = '    row.wash = Solid(row, "BACKGROUND", -6, C.panelAlt or C.panel, 0.5)'
 
 MUTANTS = [
-    ("MA", "HAVE back on the FIRST header line, on top of ITEM (the overprint)", UI, HEADS,
-     ('        { "HAVE", "have", 1 }, { "BUY", "buy", 2 },\n'
-      '        { "PRICE", "price", 2 }, { "COST", "cost", 2 },'),
+    # QM-149 moved the tiers into ONE anchor table, so the overprint is now
+    # "the tier-2 band collapsed onto tier 1" (QM-140's defect, same intent:
+    # HAVE lands on ITEM at x=0).
+    ("MA", "the tier-2 band collapsed onto tier 1, HAVE on top of ITEM (the overprint)", UI, HEADS,
+     HEADS.replace("S.headTier2[#S.headTier2 + 1] = { fs = fs2, col = c.x, w = c.w }",
+                   "S.headTier1[#S.headTier1 + 1] = { fs = fs2, col = c.x, w = c.w }"),
      "no two header labels' rects intersect"),
     ("MB", "the header back at the chip's own band (gap 0, the smear)", UI, GAP,
      "local HDR_GAP = 0",
