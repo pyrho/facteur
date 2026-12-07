@@ -1,6 +1,12 @@
 -- Logic/Posting.lua
 -- QM-132: posting an auction from the AH panel, STEP ONE -- the arithmetic and
 -- the gates, and NOT one call that spends money.
+-- QM-153: STEP TWO -- THE PLAN. `P.PostPlan(row)` prices one auction at the
+-- recorder's MEDIAN and answers every gate that has to pass first. Still not
+-- one call that posts: the plan is data, and the click that sends it is QM-154's
+-- card (and only after the player's own `/run` probe proved the call is legal
+-- from tainted code -- Logic/Posting.lua's header in that build will say what
+-- the probe answered).
 --
 -- This file contains NO posting call of any kind. The four names it may one day
 -- carry (QM-133's card) are the ONLY place in src/ the guardrail allows them,
@@ -16,6 +22,10 @@
 --                   vendor value or below deposit + the AH cut unless Shift.
 --   * P.Preflight() eight gates, in ORDER, one stable sentence each. The caller
 --                   prints the sentence and posts nothing.
+--   * P.PostPlan()  ONE auction's whole pre-flight -- the price (the recorder's
+--                   median per unit, or the quote when a caller asks for it),
+--                   the vendor and deposit floors, the eight gates -- as DATA.
+--                   Posts nothing.
 --   * P.Probe()     the ONE chat line the Diagnostics button prints: what the
 --                   client answers about the set, the deposits, the commodity
 --                   status and whether the AH is ready. Posts nothing.
@@ -43,6 +53,11 @@ local state = {
     last = nil,       -- the last pre-flight sentence (read by /fac debug)
     pending = false,  -- QM-133's "a post is in flight"; always false in this card
     secret = nil,     -- cached issecretvalue
+    -- QM-153: the last plan a caller computed, and why the last one refused.
+    -- Only /fac debug reads these: a dump must never compute a plan of its own
+    -- (it would ask the client a deposit question, and a dump asks nothing).
+    plan = nil,
+    planWhy = nil,
 }
 
 local DEFAULT_UNDERCUT = "1c"
@@ -227,8 +242,8 @@ end
 --- that is the shipped defect: the probe printed `deposit(1)=-` and the
 --- pre-flight refused every real post with "the item is no longer in the bags".
 ---
---- Returns itemID, qty, bag, slot, link, location, missing. `entry` wins field
---- by field (so a post's quantity is the row's STACK count: `entry.count`).
+--- Returns itemID, qty, bag, slot, link, location, missing, name, vendor.
+--- `entry` wins field by field (so a post's quantity is the row's STACK count: `entry.count`).
 --- `row.sendCount` is a MAIL quantity and is never read here. `missing` names
 --- the input the row did not have -- "no row" when it is not a table at all,
 --- "no bag entry" when it is a row with nothing to read (a Judge row whose
@@ -268,7 +283,13 @@ local function RowFields(row)
     -- fallback row with it); a secret string is not printed.
     local name = entry ~= nil and entry.name or row.name
     if type(name) ~= "string" or name == "" or Secret(name) then name = nil end
-    return id, qty, bag, slot, link, location, missing, name
+    -- QM-153: the vendor value PER UNIT, whichever shape carries it -- a bag
+    -- entry's `sellPrice` (Logic/Scan.lua) or a flat row's `vendor`/`sellPrice`.
+    -- The post plan's vendor floor needs it on a REAL Judge row, where a
+    -- row-level read answers nil. Read `vendor` first: that is the order
+    -- P.Quote's callers already wrote their rows in.
+    local vendor = Num(field("vendor", "sellPrice"))
+    return id, qty, bag, slot, link, location, missing, name, vendor
 end
 
 --- An ItemLocation for the row's own stack, or nil. ItemLocation is a client
@@ -398,6 +419,7 @@ function P.Reset()
     state.resolved = nil
     state.last = nil
     state.pending = false
+    state.plan, state.planWhy = nil, nil
 end
 
 -- --------------------------------------------------------------------- deposits
@@ -424,6 +446,48 @@ function P.Deposit(row, index)
     return nil
 end
 
+-- ------------------------------------------------------------- the money floor
+
+--- The two money floors ONE auction has to clear, in the spec's order: the
+--- vendor value per unit (when the player's minVendor switch is on) and the
+--- deposit + the AH cut against the revenue. ONE place for the arithmetic, so
+--- a quote and a median plan can never disagree about the same row (QM-153).
+---
+--- Returns a table:
+---   ok        true when both floors pass (or `shift` let them through)
+---   reason    the refusing sentence; KEPT when shift let it through, so the
+---             caller can say which floor the player overrode
+---   floor     copper per unit of the governing floor (0 = none)
+---   floorWhy  "vendor"|"deposit"|nil
+---   cut       the AH's cut on this sale, in copper
+---   revenue, cost, vendor -- the numbers the sentences were built from
+local function FloorCheck(unit, qty, deposit, vendor, minVendor, shift)
+    local units = Num(qty) or 1
+    local depositValue = Num(deposit) or 0
+    local vendorValue = Num(vendor) or 0
+    local revenue = unit * units
+    local cut = math.floor(revenue * AH_CUT + 0.5)
+    local cost = depositValue + cut
+    -- The governing floor, per unit: what one unit has to beat to be worth it.
+    local perUnitDeposit = units > 0 and math.ceil(cost / units) or cost
+    local out = { ok = true, reason = nil, floor = math.max(vendorValue, perUnitDeposit),
+        floorWhy = nil, cut = cut, revenue = revenue, cost = cost, vendor = vendorValue }
+    if minVendor ~= false and vendorValue > 0 and unit < vendorValue then
+        out.ok, out.floorWhy = false, "vendor"
+        out.reason = ("vendor %s > price %s"):format(Money(vendorValue), Money(unit))
+        if not shift then return out end
+    end
+    if revenue < cost then
+        out.ok = false
+        out.floorWhy = out.floorWhy or "deposit"
+        out.reason = ("deposit %s + cut %s > price %s"):format(
+            Money(depositValue), Money(cut), Money(revenue))
+        if not shift then return out end
+    end
+    if out.reason then out.ok = true end   -- shift let it through; the reason stays
+    return out
+end
+
 -- ------------------------------------------------------------------------- quote
 
 --- The price one auction would be posted at.
@@ -434,20 +498,21 @@ end
 ---   shift    true lets a REFUSED price through -- the player's own override.
 ---            It never invents a price: a row with no quote is still "no price".
 ---
---- Returns { ok, unit, qty, deposit, reason, floor, floorWhy }
+--- Returns { ok, unit, qty, deposit, reason, floor, floorWhy, override }
 ---   unit      copper per unit, already undercut, never above the row's quote
 ---   deposit   the deposit the client quoted for these units (0 when unknown)
 ---   reason    nil when ok; "no price", "vendor 1g 20s > price 1g 10s",
 ---              "deposit 18s + cut 5s > price 20s"
 ---   floor     copper per unit of the money floor that governs (0 = none)
 ---   floorWhy  "vendor"|"deposit"|nil -- which floor fired
+---   override  true when a floor really fired and Shift let it through
 function P.Quote(row, settings, shift)
     local s = type(settings) == "table" and settings or P.Settings()
     local quote = Num(row and (row.ahPrice or row.ahUnit or row.price))
-    local _, units = RowFields(row)
+    local _, units, _, _, _, _, _, _, vendor = RowFields(row)
     local qty = units or 1
     local out = { ok = false, unit = nil, qty = qty, deposit = 0, reason = nil,
-        floor = 0, floorWhy = nil }
+        floor = 0, floorWhy = nil, override = false }
     if not quote or quote <= 0 then
         out.reason = "no price"
         return out
@@ -468,32 +533,197 @@ function P.Quote(row, settings, shift)
 
     local deposit = P.Deposit(row, P.Duration().index) or 0
     out.deposit = deposit
-    local revenue = unit * qty
-    local cut = math.floor(revenue * AH_CUT + 0.5)
-    local cost = deposit + cut
-
-    local vendor = Num(row and (row.vendor or row.sellPrice)) or 0
     local minVendor = s.minVendor
     if minVendor == nil then minVendor = true end
-    -- The governing floor, per unit: what one unit has to beat to be worth it.
-    local perUnitDeposit = qty > 0 and math.ceil(cost / qty) or cost
-    out.floor = math.max(vendor, perUnitDeposit)
-
-    if minVendor and vendor > 0 and unit < vendor then
-        out.floorWhy = "vendor"
-        out.reason = ("vendor %s > price %s"):format(Money(vendor), Money(unit))
-        if not shift then return out end
-    end
-    if revenue < cost then
-        out.floorWhy = out.floorWhy or "deposit"
-        out.reason = ("deposit %s + cut %s > price %s"):format(
-            Money(deposit), Money(cut), Money(revenue))
-        if not shift then return out end
+    local floor = FloorCheck(unit, qty, deposit, vendor, minVendor, shift)
+    out.floor, out.floorWhy = floor.floor, floor.floorWhy
+    if not floor.ok then
+        out.reason = floor.reason
+        return out
     end
 
     out.ok = true
+    -- Shift let a floor through: the price is the player's call, and the plan
+    -- and the plan's caller say so instead of hiding it.
+    out.override = floor.reason ~= nil
     out.reason = nil
     return out
+end
+
+-- ------------------------------------------------------------ the median price
+
+--- The 24 h staleness rule the market tooltip and the trend line use
+--- (UI/Auction.lua's STALE_SECS): past it a number is still a price, but the
+--- plan SAYS so instead of passing a month-old median off as today's.
+local STALE_SECS = 24 * 3600
+
+--- Wall clock in seconds for ages (the recorder stamps every scan with time()).
+--- 0 when the client will not say, and an age is then nil, never invented.
+local function Epoch()
+    local fn = rawget(_G, "time")
+    if type(fn) ~= "function" then return 0 end
+    local ok, t = pcall(fn)
+    return (ok and Num(t)) or 0
+end
+
+--- The house keys the recorder's saved table carries. READ-ONLY: the same
+--- saved table M.Series reads, peeked at for its keys because the recorder
+--- exports no "list my houses" reader.
+local function StoredHouses()
+    local db = type(ns.db) == "table" and ns.db or nil
+    local m = type(db) == "table" and db.market
+    local houses = type(m) == "table" and m.houses
+    return type(houses) == "table" and houses or nil
+end
+
+--- The newest series the recorder has for `id`, across the houses it actually
+--- stored. QM-156's lesson, one surface along: M.Series(id) with no house reads
+--- houses[state.house or "unknown"], and a fresh session on the bank alt has
+--- state.house = nil -- so a scan recorded under the house the recorder had
+--- resolved was invisible and the plan would refuse an item the save can price.
+--- The house it HAS beats the house it wishes it had: the live house first,
+--- then the newest line any house holds.
+local function NewestSeries(market, id)
+    local ok, series = pcall(market.Series, id)
+    if ok and type(series) == "table" and #series > 0 then return series end
+    local houses = StoredHouses()
+    if not houses then return nil end
+    local best, bt
+    for key in pairs(houses) do
+        local okH, s = pcall(market.Series, id, key)
+        if okH and type(s) == "table" and #s > 0 then
+            local t = Num(s[#s].t) or 0
+            if not best or t >= (bt or -1) then best, bt = s, t end
+        end
+    end
+    return best
+end
+
+--- The recorder's median for one item: the NEWEST scan that saw it, PER UNIT
+--- (Logic/Market.lua's `median` is unit-weighted, not a stack total), plus the
+--- stamp of that scan. nil + a gate sentence when the recorder cannot answer --
+--- each sentence names WHICH fact is missing (QM-053's rule), and `label` is
+--- what the caller calls the item in that sentence.
+--- READ-ONLY: Market.Series reads the saved table and asks the client nothing.
+local function MedianLine(id, label)
+    local market = ns.Market
+    if type(market) ~= "table" or type(market.Series) ~= "function"
+        or type(market.Enabled) ~= "function" then
+        return nil, nil, "median: the recorder is not loaded"
+    end
+    -- The recorder's own switch, read from the saved table. Off is a refusal,
+    -- not a reason to price from whatever an old save happens to hold.
+    local okOn, on = pcall(market.Enabled)
+    if not okOn or on ~= true then return nil, nil, "median: recorder off" end
+    local series = NewestSeries(market, id)
+    if type(series) ~= "table" or #series == 0 then
+        return nil, nil, ("median: no scan has seen %s"):format(label)
+    end
+    local last = series[#series]
+    local unit = Num(last.median)
+    if not unit or unit <= 0 then return nil, nil, "median: the newest scan has no median" end
+    return unit, Num(last.t) or 0, nil
+end
+
+-- ------------------------------------------------------------------- the plan
+
+--- THE plan for ONE auction: what a click would post, and every gate that has
+--- to pass first -- and NOT one call that posts anything. QM-153.
+---
+---   row      the drawn row, either shape (RowFields reads both); its `units`
+---            are the stack count and its `vendor` the per-unit vendor value
+---   opts     { settings = P.Settings()'s shape (nil = read this toon's),
+---              shift = true  the player's own override of a money floor,
+---              source = "median" (default) | "quote" (the undercut path) }
+---
+--- Returns plan, nil when the auction may be posted as planned; nil, why at the
+--- first gate that refuses. The plan is:
+---   itemID, name, units, unitPrice (copper PER UNIT, the recorder's median),
+---   source ("median"|"quote"), stale (seconds|nil), staleH (hours|nil),
+---   deposit, cut, floor, floorWhy, duration (the client's index), hours,
+---   override (true when Shift let a floor through), gates (one sentence per
+---   gate, in the order they were checked)
+--- Every refusal is a gate sentence, never a generic "can't": the price chain
+--- names the missing record, the floors keep P.Quote's own words, and the last
+--- eight are P.Preflight's.
+function P.PostPlan(row, opts)
+    opts = type(opts) == "table" and opts or {}
+    local s = type(opts.settings) == "table" and opts.settings or P.Settings()
+    local shift = opts.shift == true
+    local source = opts.source == "quote" and "quote" or "median"
+    local id, units, _, _, _, loc, missing, name, vendor = RowFields(row)
+    local function refuse(why)
+        state.plan, state.planWhy = nil, why
+        return nil, why
+    end
+    if id == nil then
+        return refuse("post plan: no item id (" .. tostring(missing or "no row") .. ")")
+    end
+    units = units or 0
+    if units < 1 then return refuse("post plan: the row carries no units") end
+    local label = name or ("item " .. tostring(id))
+    local gates = {}
+    local plan = { itemID = id, name = name, units = units, source = source,
+        duration = nil, hours = nil, deposit = 0, cut = 0, floor = 0,
+        floorWhy = nil, stale = nil, staleH = nil, override = false,
+        gates = gates }
+    local dur = P.Duration({ itemID = id, qty = units, location = loc })
+    plan.duration, plan.hours = dur.index, dur.hours
+
+    -- The price. "quote" is the caller ASKING for the undercut path -- the
+    -- default is the recorder's median, which is what the player asked for.
+    local unit
+    if source == "quote" then
+        local q = P.Quote(row, s, shift)
+        if not q.ok then return refuse(q.reason) end
+        unit = q.unit
+        plan.deposit, plan.floor, plan.floorWhy = q.deposit, q.floor, q.floorWhy
+        plan.override = q.override == true
+        gates[#gates + 1] = ("quote %s per unit (row %s, undercut %s)"):format(
+            Money(unit), Money(Num(row.ahPrice or row.ahUnit or row.price) or 0), tostring(s.undercut))
+    else
+        local t, why
+        unit, t, why = MedianLine(id, label)
+        if not unit then return refuse(why) end
+        local now = Epoch()
+        local age = (now > 0 and t and t > 0) and (now - t) or nil
+        if age and age > STALE_SECS then
+            plan.stale, plan.staleH = age, math.floor(age / 3600)
+            gates[#gates + 1] = ("median %s per unit - stale %d h"):format(Money(unit), plan.staleH)
+        else
+            gates[#gates + 1] = ("median %s per unit"):format(Money(unit))
+        end
+        plan.deposit = P.Deposit(row, dur.index) or 0
+        local minVendor = s.minVendor
+        if minVendor == nil then minVendor = true end
+        local floor = FloorCheck(unit, units, plan.deposit, vendor, minVendor, shift)
+        plan.cut, plan.floor, plan.floorWhy = floor.cut, floor.floor, floor.floorWhy
+        if not floor.ok then return refuse(floor.reason) end
+        if floor.reason then
+            -- Shift let a money floor through: say which one, and say it was
+            -- the player's call.
+            plan.override = true
+            gates[#gates + 1] = "shift override: " .. floor.reason
+        else
+            if floor.vendor > 0 then
+                gates[#gates + 1] = ("vendor %s <= price %s"):format(
+                    Money(floor.vendor), Money(unit))
+            end
+            gates[#gates + 1] = ("deposit %s + cut %s <= price %s"):format(
+                Money(plan.deposit), Money(plan.cut), Money(floor.revenue))
+        end
+    end
+
+    -- The eight gates this addon already ships, in their own order. The plan
+    -- never re-words them: a refusal is exactly the sentence the panel and the
+    -- dump print for that gate.
+    local pass, why = P.Preflight(P.Context(row))
+    if not pass then return refuse(why) end
+    gates[#gates + 1] = "pre-flight: 8 gates open"
+
+    plan.unitPrice = unit
+    state.plan, state.planWhy = plan, nil
+    return plan
 end
 
 -- ---------------------------------------------------------------------- bag read
@@ -852,6 +1082,10 @@ function P.Status()
         last = state.last,
         pending = state.pending,
         cut = AH_CUT,
+        -- QM-153: the last plan a CALLER computed, and why the last one
+        -- refused. Never computed here: a dump asks the client nothing.
+        plan = state.plan,
+        planWhy = state.planWhy,
     }
 end
 

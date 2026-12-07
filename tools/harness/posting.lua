@@ -27,6 +27,15 @@
 --   [7]  guardrail: the four posting calls may be a CALL in Logic/Posting.lua
 --        and nowhere else (Market.lua -- the recorder and the log -- included),
 --        and Posting.lua itself makes none today.
+--   [8]  the AH window: the real global first, the Classic-era one only as the
+--        legacy fallback, and `unknown` kept distinct from `no`.
+--   [9]  a REAL Judge row (the bag fields live in `entry`), through the probe,
+--        Context and the pre-flight.
+--   [10] QM-153's P.PostPlan(): the recorder's median PER UNIT from the newest
+--        record (any house), the three price gates by name (off / no record /
+--        stale), the vendor floor with Shift's override, the deposit from
+--        Posting.Deposit, the Dump's plan line, and NO posting call -- the stub
+--        is a bomb, so a plan that posted would die.
 
 unpack = unpack or table.unpack
 
@@ -107,9 +116,20 @@ local SECRET = 77777
 -- The auction house the client would answer with. EVERY call is counted, so
 -- "the probe posts nothing" is a number and not a promise.
 local AH = { calls = {}, posted = 0, open = false, commodity = nil, ready = nil,
-    d1 = nil, d3 = nil, throwing = false, itemDeposit = nil }
+    d1 = nil, d3 = nil, throwing = false, itemDeposit = nil, bomb = false }
 
 local function installAH()
+    -- The four posting calls are a BOMB when `AH.bomb` is armed: QM-153's plan
+    -- must never reach one, and an execution that would have died proves it
+    -- better than a counter nobody reads. The counter stays, so the shipped
+    -- paths can still assert `posted == 0` without arming anything.
+    local function post(word)
+        return function()
+            AH.posted = AH.posted + 1
+            if AH.bomb then error("THE PLAN CALLED " .. word, 0) end
+            return false
+        end
+    end
     override("C_AuctionHouse", {
         CalculateCommodityDeposit = function(id, index, qty)
             AH.calls.commodity = (AH.calls.commodity or 0) + 1
@@ -138,11 +158,12 @@ local function installAH()
         end,
         -- The four calls this addon may make ONLY from Logic/Posting.lua (QM-133).
         -- They exist in the stub so a mutant that calls one is CAUGHT by the
-        -- counter instead of by a "no such field" crash.
-        PostItem = function() AH.posted = AH.posted + 1 return false end,
-        PostCommodity = function() AH.posted = AH.posted + 1 return false end,
-        ConfirmPostItem = function() AH.posted = AH.posted + 1 return false end,
-        ConfirmPostCommodity = function() AH.posted = AH.posted + 1 return false end,
+        -- counter instead of by a "no such field" crash, and QM-153 arms the
+        -- bomb so a plan that posted would report it by dying.
+        PostItem = post("PostItem"),
+        PostCommodity = post("PostCommodity"),
+        ConfirmPostItem = post("ConfirmPostItem"),
+        ConfirmPostCommodity = post("ConfirmPostCommodity"),
     })
 end
 
@@ -165,7 +186,7 @@ local function world(opts)
     reset()
     AH.calls, AH.posted, AH.open = {}, 0, opts.open == true
     AH.commodity, AH.ready, AH.d1, AH.d3 = nil, nil, nil, nil
-    AH.throwing, AH.itemDeposit, AH.asked = false, nil, nil
+    AH.throwing, AH.itemDeposit, AH.asked, AH.bomb = false, nil, nil, false
     if opts.noAH then
         _G.C_AuctionHouse = nil
     else
@@ -1048,6 +1069,191 @@ local function run(files)
             bodyStart ~= nil and stray == 0, table.concat(names, ", "))
         check("[9] ...and every reader goes through it",
             countOf(code, "RowFields(") >= 6, countOf(code, "RowFields("))
+    end
+
+    -- -------------------------------------------- [10] the median post plan (QM-153)
+    -- P.PostPlan prices ONE auction at the RECORDER'S MEDIAN and answers every
+    -- gate that has to pass first, as data. The bomb is armed for the whole
+    -- block: the four posting stubs ERROR when called, so "the plan posts
+    -- nothing" is proven by an execution that would have died.
+    do
+        local NOW = 1796000000
+        --- One packed agg segment: ";id:min:n:units:median:d5;" -- `median` is
+        --- PER UNIT (Logic/Market.lua's unit-weighted median, not a stack total).
+        local function packed(id, min, n, units, median, d5)
+            return (";%d:%d:%d:%d:%d:%d;"):format(id, min, n, units, median, d5)
+        end
+        --- One stored scan, the shape Market.lua hands to its own readers.
+        local function scan(t, aggstr)
+            return { t = t, auctions = 1, items = 1, watch = 0, ms = 1, wf = 1,
+                secret = 0, skipped = 0, agg = aggstr, lad = "" }
+        end
+        --- A plan needs four things at once: the recorder's switch ON, a saved
+        --- market table, the client's own window open, and the stack in the bags.
+        local function planWorld(houses, opts)
+            opts = opts or {}
+            local db = { post = { amelia = { on = true } },
+                flags = { recorder = opts.recorder ~= false },
+                market = { v = 1, houses = houses or {}, watch = {} } }
+            local world_ = world({ db = db, open = true })
+            override("time", function() return NOW end)
+            AH.d1, AH.d3, AH.ready = 100, 1200, true
+            AH.bomb = true
+            installBags({ [0] = { { itemID = 2589, count = 6 } } })
+            return world_
+        end
+        local linen = { itemID = 2589, qty = 6, vendor = 100, name = "Linen Cloth",
+            bag = 0, slot = 1, ahPrice = 15500 }
+        -- Two scans of one item under the house the recorder files under with no
+        -- session yet ("unknown", Market.lua K.unknown): the OLDER one is cheaper.
+        local twoScans = { unknown = { scans = {
+            scan(NOW - 7200, packed(2589, 12000, 4, 9, 13000, 12500)),
+            scan(NOW - 3600, packed(2589, 14000, 3, 5, 15200, 14900)),
+        } } }
+
+        -- (a) the price: the NEWEST record's median, per unit.
+        local ns = planWorld(twoScans)
+        local plan, why = ns.Posting.PostPlan(linen)
+        check("[10] the plan prices at the recorder's NEWEST median, PER UNIT",
+            type(plan) == "table" and plan.unitPrice == 15200,
+            ("unitPrice=%s why=%s"):format(tostring(plan and plan.unitPrice), tostring(why)))
+        check("[10] ...never the OLDER scan's 13000, never the row's undercut quote 15499",
+            type(plan) == "table" and plan.unitPrice ~= 13000 and plan.unitPrice ~= 15499,
+            tostring(plan and plan.unitPrice))
+        check("[10] ...per UNIT, not the stack total",
+            type(plan) == "table" and plan.unitPrice ~= 15200 * 6,
+            ("unitPrice=%s units=%s"):format(tostring(plan and plan.unitPrice),
+                tostring(plan and plan.units)))
+        check("[10] ...and the plan carries the source, the row's units and the duration",
+            type(plan) == "table" and plan.source == "median" and plan.units == 6
+                and plan.duration == 3 and plan.hours == 24 and plan.itemID == 2589,
+            type(plan) == "table" and ("source=%s units=%s index=%s hours=%s"):format(
+                tostring(plan.source), tostring(plan.units), tostring(plan.duration),
+                tostring(plan.hours)) or tostring(why))
+
+        -- The house fallback (QM-156's lesson): a scan filed under a house the
+        -- live session has NOT resolved is still found, not refused.
+        local otherHouse = { ["gm1000-Alliance"] = { scans = {
+            scan(NOW - 3600, packed(2589, 14000, 3, 5, 15200, 14900)) } } }
+        local moved = planWorld(otherHouse)
+        local movedPlan, movedWhy = moved.Posting.PostPlan(linen)
+        check("[10] a record filed under another house still prices the plan",
+            type(movedPlan) == "table" and movedPlan.unitPrice == 15200,
+            ("unitPrice=%s why=%s"):format(tostring(movedPlan and movedPlan.unitPrice),
+                tostring(movedWhy)))
+
+        -- A REAL Judge row: `entry` carries itemID / count / sellPrice. The plan
+        -- must read the stack's units AND the vendor value through RowFields --
+        -- the normaliser QM-143 built, because a hand-written flat row hid the
+        -- last bug of exactly this shape. Linen Cloth's stub vendor value is 1c.
+        local judgeWorld = planWorld(twoScans)
+        local realRows = judgeWorld.Judge:Verdicts()
+        local realRow
+        for _, r in ipairs(type(realRows) == "table" and realRows or {}) do
+            if type(r) == "table" and r.verdict == "auction" then realRow = r break end
+        end
+        local realPlan, realWhy
+        if realRow then realPlan, realWhy = judgeWorld.Posting.PostPlan(realRow) end
+        check("[10] a REAL Judge row plans through its `entry`: units AND vendor",
+            type(realPlan) == "table" and realPlan.units == 6 and realPlan.unitPrice == 15200
+                and has(table.concat(realPlan.gates, " | "), "vendor 1c <= price 1g 52s"),
+            tostring(realWhy) .. " | " .. tostring(type(realPlan) == "table"
+                and table.concat(realPlan.gates, " | ") or "-"))
+
+        -- ...and the OTHER source is still reachable: `source="quote"` asks for
+        -- P.Quote's undercut path (15500 - 1c = 15499), untouched for its callers.
+        local qPlan, qWhy = ns.Posting.PostPlan(linen, { source = "quote" })
+        check("[10] `source=quote` prices through P.Quote's undercut path",
+            type(qPlan) == "table" and qPlan.unitPrice == 15499 and qPlan.source == "quote",
+            ("unitPrice=%s source=%s why=%s"):format(tostring(qPlan and qPlan.unitPrice),
+                tostring(qPlan and qPlan.source), tostring(qWhy)))
+
+        -- (b) the three price gates, each with ITS OWN sentence.
+        local off = planWorld(twoScans, { recorder = false })
+        local pOff, whyOff = off.Posting.PostPlan(linen)
+        check("[10] recorder off refuses with its own gate sentence",
+            pOff == nil and whyOff == "median: recorder off", tostring(whyOff))
+
+        local empty = planWorld({})
+        local pNone, whyNone = empty.Posting.PostPlan(linen)
+        check("[10] an item no scan has seen refuses and NAMES the item",
+            pNone == nil and whyNone == "median: no scan has seen Linen Cloth",
+            tostring(whyNone))
+        local pUnnamed, whyUnnamed = empty.Posting.PostPlan({ itemID = 2589, qty = 6 })
+        check("[10] ...and an unnamed row names its item ID instead",
+            pUnnamed == nil and whyUnnamed == "median: no scan has seen item 2589",
+            tostring(whyUnnamed))
+
+        local noMed = planWorld({ unknown = { scans = {
+            scan(NOW - 3600, packed(2589, 14000, 3, 5, 0, 14900)) } } })
+        local pNoMed, whyNoMed = noMed.Posting.PostPlan(linen)
+        check("[10] a record with no usable median is its own gate, not `no record`",
+            pNoMed == nil and whyNoMed == "median: the newest scan has no median",
+            tostring(whyNoMed))
+
+        local old = planWorld({ unknown = { scans = {
+            scan(NOW - 30 * 3600, packed(2589, 14000, 3, 5, 15200, 14900)) } } })
+        local stalePlan, staleWhy = old.Posting.PostPlan(linen)
+        check("[10] a 30 h-old record still plans, and the plan SAYS `stale 30 h`",
+            type(stalePlan) == "table" and stalePlan.staleH == 30
+                and has(stalePlan.gates[1], "stale 30 h"),
+            ("why=%s gate1=%s"):format(tostring(staleWhy),
+                tostring(type(stalePlan) == "table" and stalePlan.gates[1] or "-")))
+
+        -- (c) the vendor floor: Quote's own sentence, and Shift says so.
+        local cheap = planWorld({ unknown = { scans = {
+            scan(NOW - 3600, packed(2589, 400, 3, 5, 500, 450)) } } })
+        local vendorRow = { itemID = 2589, qty = 6, vendor = 1000, name = "Linen Cloth" }
+        local pVendor, whyVendor = cheap.Posting.PostPlan(vendorRow)
+        check("[10] a median under the vendor value refuses in the existing sentence",
+            pVendor == nil and whyVendor == "vendor 10s 0c > price 5s 0c", tostring(whyVendor))
+        local pShift, whyShift = cheap.Posting.PostPlan(vendorRow, { shift = true })
+        check("[10] Shift posts it anyway, and the plan SAYS which floor it overrode",
+            type(pShift) == "table" and pShift.override == true
+                and has(table.concat(pShift.gates, " | "),
+                    "shift override: vendor 10s 0c > price 5s 0c"),
+            type(pShift) == "table" and table.concat(pShift.gates, " | ") or tostring(whyShift))
+        -- ...and a floor that is NOT overridden is never marked as one.
+        check("[10] a clean plan is not marked overridden",
+            type(plan) == "table" and plan.override == false, tostring(plan and plan.override))
+
+        -- (d) the deposit is the deposit helper's own answer for the same row.
+        local dur = ns.Posting.Duration({ itemID = 2589, qty = 6 })
+        check("[10] the plan's deposit is Posting.Deposit's answer for the same row",
+            type(plan) == "table" and plan.deposit == ns.Posting.Deposit(linen, dur.index)
+                and plan.deposit == 1200,
+            ("plan=%s helper=%s"):format(tostring(plan and plan.deposit),
+                tostring(ns.Posting.Deposit(linen, dur.index))))
+
+        -- (e) nothing was posted: the bomb stayed armed and the counter is 0.
+        check("[10] the plan made NO posting call (the bomb was armed, never fired)",
+            AH.posted == 0, AH.posted)
+
+        -- /fac debug: the posting section's plan line, read-only and idempotent.
+        local function block(text)
+            local lines, on = {}, false
+            for line in (tostring(text) .. "\n"):gmatch("([^\n]*)\n") do
+                if line:find("^posting    :", 1) then on = true end
+                if on and line:find("^tooltip    :", 1) then break end
+                if on then lines[#lines + 1] = line end
+            end
+            return table.concat(lines, "\n")
+        end
+        local dbg = planWorld(twoScans)
+        dbg.Posting.PostPlan(linen)
+        local dumpA = block(dbg.Debug.Build())
+        local dumpB = block(dbg.Debug.Build())
+        check("[10] /fac debug's posting section prints the plan line",
+            has(dumpA, "plan: item=2589 x6 at 1g 52s per unit") and has(dumpA, "source=median")
+                and has(dumpA, "gates: median 1g 52s per unit"), dumpA)
+        check("[10] ...and two dumps carry the SAME posting block",
+            dumpA ~= "" and dumpA == dumpB, dumpA == dumpB and "-" or "two dumps differ")
+        local refusedDbg = planWorld({})
+        refusedDbg.Posting.PostPlan(linen)
+        local refusedBlock = block(refusedDbg.Debug.Build())
+        check("[10] ...and a refusal is printed with its own sentence",
+            has(refusedBlock, "plan: refused - median: no scan has seen Linen Cloth"),
+            refusedBlock)
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
