@@ -23,6 +23,8 @@
 --       lazy-frame / retry rules.
 --   [7] combat: drag and right-click both refuse, and the counters say why.
 --   [8] /fac debug: the `ahpanel:` line, in order, read-only.
+--   [14] QM-152: while a scan runs the price lines name the record's age; with no
+--       record they draw the empty state; the idle panel is untouched.
 
 unpack = unpack or table.unpack
 
@@ -2904,6 +2906,239 @@ local function run(files)
                 for _ in body:gmatch("C_AuctionHouse%.ConfirmCommoditiesPurchase") do n = n + 1 end
                 return n == 3
             end)(), "the press does not spell the three purchase calls exactly once each")
+    end
+
+    -- ============ 14 QM-152: the price surfaces name the AGE of their data =====
+    -- The player's report: mid-scan the panel's numbers read fresh and are the
+    -- LAST scan's. The recorder commits ONE record at the very end
+    -- (Logic/Market.lua `Finish` -> `Commit`), so while a scan runs the panel can
+    -- only be drawing the previous record -- and it has to say so. With no record
+    -- at all there is nothing to put a number on: the surface draws the empty
+    -- state. Nothing here re-tests the spinner (block [12]) or QM-139's width
+    -- rule (block [11]); it pins what the numbers SAY about themselves.
+    do
+        local NOW = 11800                             -- openAH's planted clock
+        local MARK = " \194\183 last scan 10m ago"    -- THE active-scan shape
+        local EMPTY = "\226\128\148"                  -- U+2014, the empty state
+
+        --- Plant `series` as the recorder's own scans for the live house (the
+        --- same record shape `Commit` stores: block [10]'s helper, unchanged).
+        local function plant(ns, series, opts)
+            opts = opts or {}
+            local key = ns.Prices.HouseKey() or "unknown"
+            if type(ns.db.flags) ~= "table" then ns.db.flags = {} end
+            ns.db.flags.recorder = true
+            if opts.panelmarket ~= nil then ns.db.flags.panelmarket = opts.panelmarket end
+            local scans = {}
+            for i = 1, #series do
+                local sc = series[i]
+                local agg = {}
+                for id, v in pairs(sc.items) do
+                    agg[#agg + 1] = { id = tonumber(id), min = v.min, n = v.n,
+                        units = v.units, median = v.median, d5 = v.d5 }
+                end
+                table.sort(agg, function(a, b) return a.id < b.id end)
+                scans[#scans + 1] = { t = sc.t, auctions = sc.auctions or 1000,
+                    items = #agg, watch = 0, ms = 1, wf = 1, secret = 0, skipped = 0,
+                    pass = 1, agg = ns.Market.AggPack(agg), lad = "" }
+            end
+            ns.db.market = { v = 1, houses = { [key] = { scans = scans } }, watch = {} }
+            return key
+        end
+        local function at(id, min, units, lots, median, d5)
+            return { min = min, n = lots, units = units, median = median or min, d5 = d5 or min }
+        end
+        --- The record behind one row, read by the SUITE from M.Series: the oracle
+        --- the drawn line is compared to, never the panel's private market object.
+        local function mkOf(ns, id)
+            local series = ns.Market.Series(id, ns.Prices.HouseKey())
+            local n = #series
+            if n == 0 then return nil end
+            return { n = n, first = series[1], last = series[n], lastT = tonumber(series[n].t) or 0 }
+        end
+        local function marketTextOf(row)
+            return row and row.market and row.market:GetText() or ""
+        end
+        --- The base stub's FontString ClearAllPoints is a no-op, so a re-draw
+        --- ACCUMULATES points: a geometry read after a second draw would resolve
+        --- the first one (block [9]'s lesson). Clear before the draw to measure.
+        local function clearPts(rows)
+            for _, r in ipairs(rows) do
+                for _, c in ipairs({ r.icon, r.iconBorder, r.label, r.value, r.hint,
+                    r.market, r.strip }) do
+                    rawset(c, "__points", nil)
+                end
+                for _, b in ipairs(r.bars or {}) do rawset(b, "__points", nil) end
+            end
+        end
+
+        --- Every line drawn past the box it is anchored in (QM-139's own rule).
+        local function overflow(rows)
+            local bad = {}
+            for i, r in ipairs(rows) do
+                local tests = { { "label", r.label }, { "hint", r.hint }, { "market", r.market } }
+                for _, t in ipairs(tests) do
+                    local fs = t[2]
+                    if fs and (fs:IsShown() or t[1] == "label") then
+                        local box, inkW = rectIn(fs), fs:GetStringWidth()
+                        if box and inkW > box.w + 0.02 then
+                            bad[#bad + 1] = ("row %d %s ink %.1f > box %.1f"):format(i, t[1], inkW, box.w)
+                        end
+                    end
+                end
+            end
+            return bad
+        end
+        --- Two committed scans for the two pile items; the newest is 10 min old.
+        local function twoRecords()
+            return {
+                { t = NOW - 3600, auctions = 1000,
+                    items = { [2770] = at(2770, 200, 10, 2), [2589] = at(2589, 100, 20, 3) } },
+                { t = NOW - 600, auctions = 1200,
+                    items = { [2770] = at(2770, 300, 10, 2), [2589] = at(2589, 150, 20, 3) } },
+            }
+        end
+
+        -- (0) the marker text itself: PURE, one shape, the panel's own wording --
+        local ns = openAH(files, { bags = { [0] = { 2770, 2589 } }, scan = { count = 400 } })
+        local S = ns.AuctionPanel
+        check("[14] (0) the marker is the record's age in the panel's own wording",
+            S.ScanMark(NOW, NOW - 600) == MARK,
+            ("%q"):format(tostring(S.ScanMark(NOW, NOW - 600))))
+        check("[14] (0) ...minutes, hours and days: the bands the tooltip prints",
+            S.ScanMark(NOW, NOW - 90) == " \194\183 last scan 1m ago"
+                and S.ScanMark(NOW, NOW - 3 * 3600) == " \194\183 last scan 3h ago"
+                and S.ScanMark(NOW * 100, NOW * 100 - 50 * 3600) == " \194\183 last scan 2d ago",
+            ("%s | %s | %s"):format(tostring(S.ScanMark(NOW, NOW - 90)),
+                tostring(S.ScanMark(NOW, NOW - 3 * 3600)),
+                tostring(S.ScanMark(NOW * 100, NOW * 100 - 50 * 3600))))
+        check("[14] (0) ...and NO marker when no record is behind the number",
+            S.ScanMark(NOW, nil) == nil and S.ScanMark(NOW, 0) == nil and S.ScanMark(NOW, "x") == nil,
+            tostring(S.ScanMark(NOW, nil)))
+        -- The ONE composition point: the sentence plus the marker, once, and only
+        -- while a scan asks for it. Nothing else may append the marker.
+        local mk0 = { n = 1, first = at(2770, 300, 10, 2), last = at(2770, 300, 10, 2),
+            lastT = NOW - 600 }
+        check("[14] (0) the price line composes the sentence and the marker, once",
+            S.PriceLine(mk0, NOW, true) == S.MarketLine(mk0, NOW) .. MARK,
+            ("%q"):format(tostring(S.PriceLine(mk0, NOW, true))))
+        check("[14] (0) ...and composes it NOT AT ALL when no scan asks",
+            S.PriceLine(mk0, NOW, false) == S.MarketLine(mk0, NOW)
+                and S.PriceLine(mk0, NOW, nil) == S.MarketLine(mk0, NOW),
+            ("%q"):format(tostring(S.PriceLine(mk0, NOW, false))))
+
+        -- (d) NO scan: the panel is the pre-QM-152 one, byte for byte -------------
+        plant(ns, twoRecords())
+        clearPts(ahRows())
+        ns.AuctionPanel.Draw()
+        local rowO = rowFor(2770)
+        local idle = marketTextOf(rowO)
+        local idleWant = S.MarketLine(mkOf(ns, 2770), NOW)
+        check("[14] (d) no scan: the drawn line is MarketLine's own sentence, no marker",
+            idle ~= "" and idle == idleWant and not idle:find("last scan", 1, true),
+            ("%q vs %q"):format(idle, idleWant))
+        check("[14] (d) ...and the row keeps its strip and its bars (a record exists)",
+            rowO ~= nil and rowO.strip:IsShown() == true, rowO and rowO.strip:IsShown())
+        geoReset()
+        local idleSpill = overflow(ahRows())
+        check("[14] (d) ...every idle line fits its box", #idleSpill == 0,
+            table.concat(idleSpill, "; "))
+
+        -- (a) a scan runs over committed records: EVERY price line is dated ------
+        -- The panel's own C_Timer is captured so (c) can drive the observer's
+        -- watchdog; the spinner chain lands in the same table and is ignored.
+        local T = {}
+        override("C_Timer", { After = function(d, fn) T[#T + 1] = { d = d, fn = fn } end })
+        clearPts(ahRows())
+        _G.C_AuctionHouse.ReplicateItems()            -- the player's Scan button
+        check("[14] (a) fixture: the request is live and the panel redrew ITSELF",
+            ns.Market.ScanActive() == true and S.Scanning() == true,
+            tostring(select(2, ns.Market.ScanActive())))
+        local live = marketTextOf(rowFor(2770))
+        check("[14] (a) the market line ends with the LAST record's age",
+            live == idle .. MARK, ("%q vs %q"):format(live, idle .. MARK))
+        check("[14] (a) ...the numbers are still the last scan's (the marker is the change)",
+            live:sub(1, #idle) == idle, live:sub(1, #idle))
+        local bare, seen = {}, 0
+        for _, r in ipairs(ahRows()) do
+            local text = marketTextOf(r)
+            if text ~= "" then
+                seen = seen + 1
+                if text:sub(-#MARK) ~= MARK then bare[#bare + 1] = text end
+            end
+        end
+        check("[14] (a) ...EVERY drawn price line carries it (two rows, one age)",
+            seen == 2 and #bare == 0,
+            ("rows=%d bare=%s"):format(seen, table.concat(bare, " | ")))
+        geoReset()
+        local scanSpill = overflow(ahRows())
+        check("[14] (a) ...and the marked lines still fit their boxes", #scanSpill == 0,
+            table.concat(scanSpill, "; "))
+
+        -- (c) the scan ends and the recorder commits: marker gone, NEW numbers ---
+        local wd
+        for i = 1, #T do if T[i].d > 1 then wd = table.remove(T, i); break end end
+        check("[14] (c) fixture: the request armed the observer's own stall watchdog",
+            type(wd) == "table", wd and wd.d)
+        if wd then
+            override("time", function() return NOW + 61 end)
+            wd.fn()
+            override("time", function() return NOW end)
+        end
+        check("[14] (c) the request is dead: nothing is scanning any more",
+            ns.Market.ScanActive() == false and S.Scanning() == false,
+            tostring(select(2, ns.Market.ScanActive())))
+        plant(ns, {
+            { t = NOW - 3600, auctions = 1000, items = { [2770] = at(2770, 200, 10, 2) } },
+            { t = NOW - 600, auctions = 1200, items = { [2770] = at(2770, 300, 10, 2) } },
+            { t = NOW + 60, auctions = 1500, items = { [2770] = at(2770, 900, 12, 3) } },
+        })
+        ns.AuctionPanel.Draw()                        -- what the 6 s settle timer does
+        local after = marketTextOf(rowFor(2770))
+        check("[14] (c) after the commit the marker is GONE",
+            not after:find("last scan", 1, true), after)
+        check("[14] (c) ...and the numbers are the NEW record's",
+            after == S.MarketLine(mkOf(ns, 2770), NOW) and after ~= idle
+                and has(after, ns.Prices.Money(900)),
+            ("%q vs %q"):format(after, S.MarketLine(mkOf(ns, 2770), NOW)))
+
+        -- (b) a scan and NO committed record: no number may be drawn --------------
+        local nsE = openAH(files, { bags = { [0] = { 2770 } }, scan = { count = 400 } })
+        nsE.db.flags = nsE.db.flags or {}
+        nsE.db.flags.recorder = true                 -- the view is ON; no record exists
+        nsE.AuctionPanel.Draw()
+        local rowE = rowFor(2770)
+        check("[14] (b) no record and NO scan: no price line at all (today's panel)",
+            marketTextOf(rowE) == "" and rowE ~= nil and rowE.strip:IsShown() == false,
+            ("%q strip=%s"):format(marketTextOf(rowE), tostring(rowE and rowE.strip:IsShown())))
+        _G.C_AuctionHouse.ReplicateItems()
+        local empty = marketTextOf(rowFor(2770))
+        check("[14] (b) no record + a scan: the empty state, and not one digit",
+            empty == EMPTY and not empty:find("%d"), ("%q"):format(empty))
+        check("[14] (b) ...and its strip stays hidden (there are no bars to draw)",
+            rowFor(2770) ~= nil and rowFor(2770).strip:IsShown() == false,
+            rowFor(2770) and rowFor(2770).strip:IsShown())
+
+        -- (e) the marker obeys QM-139's width rule: cut to fit, never overdraw ---
+        local nsW = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } },
+            ah = { l = 100, b = 200, w = 600, h = 500 },
+            scan = { count = 400 }, noShow = true })
+        rect(_G.UIParent, 0, 0, 1280, 720)           -- a narrow screen: cap = 30%
+        plant(nsW, { { t = NOW - 600,
+            items = { [2770] = at(2770, 987654321, 4321, 123, 900000000, 800000000) } } })
+        fireEvent("AUCTION_HOUSE_SHOW")
+        clearPts(ahRows())
+        _G.C_AuctionHouse.ReplicateItems()
+        local iw = nsW.AuctionPanel.Info()
+        local cut = marketTextOf(rowFor(2770))
+        check("[14] (e) at the cap the panel holds its width, marker and all",
+            iw.w == iw.cap and math.abs(iw.w - 384) < 0.01, ("w %.2f cap %.2f"):format(iw.w, iw.cap))
+        check("[14] (e) ...the marked line is CUT to fit (three dots), never overdraw",
+            cut:sub(-3) == "..." and #cut > 20, cut)
+        geoReset()
+        local cutSpill = overflow(ahRows())
+        check("[14] (e) ...and no line exceeds the box it was anchored in", #cutSpill == 0,
+            table.concat(cutSpill, "; "))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

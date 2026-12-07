@@ -117,6 +117,12 @@ local STRIP_GAP = 6            -- between the name line and the strip (QM-142: t
                                -- the name's gap, not the old chip's)
 local STALE_SECS = 24 * 3600   -- the same 24 h rule the market tooltip uses
 local ROW_INSET = 2            -- the row's right inset for the strip / the name
+-- QM-152: what a price surface says when a scan is in flight. EMPTY_LINE is the
+-- no-record state (a number must never appear without a record behind it);
+-- MARK_WORD is the provenance the marker names. Both written as escapes: the
+-- client font may lack the typographic dash (the ELLIPSIS rule).
+local EMPTY_LINE = "\226\128\148"   -- U+2014 em dash
+local MARK_WORD = "last scan"
 
 -- QM-147: the shortfall block. The button's box and the air around it are
 -- PHYSICAL pixels (turned into UI units through Px at layout time, the QM-061
@@ -188,6 +194,18 @@ local function MarketOn()
     return flags.recorder == true and flags.panelmarket ~= false
 end
 Panel.MarketOn = MarketOn
+
+--- QM-152: is a scan in flight for THIS draw? QM-141's reader is the one
+--- signal, read ONCE per draw so every row of one panel is dated the same. A
+--- dead request ("stalled") is not a running scan, and a client without the
+--- reader never claims one.
+local function Scanning()
+    local M = ns.Market
+    if type(M) ~= "table" or type(M.ScanActive) ~= "function" then return false end
+    local ok, a = pcall(M.ScanActive)
+    return ok and a == true
+end
+Panel.Scanning = Scanning
 
 --- One PHYSICAL pixel as UI units at the live scale (Skin.PhysPx is the same
 --- divisor every text size goes through; without it the bar is the px count).
@@ -395,6 +413,35 @@ local function MarketLine(mk, now)
 end
 Panel.MarketLine = MarketLine
 
+--- QM-152: the ONE provenance marker a price line wears while a scan runs.
+--- PURE: (now, the record's own t) in, one sentence out -- ` · last scan 3h ago`
+--- -- or nil when there is no record to date, because a marker must never name
+--- an age of nothing. The age wording is AgeText's, the same word the strip's
+--- tooltip prints, so the panel and the tooltip can never date one record two
+--- ways. Nothing here decides WHEN to draw it: that is `Scanning()`'s call, and
+--- a draw without a scan appends nothing at all.
+local function ScanMark(now, lastT)
+    local t = tonumber(lastT) or 0
+    if t <= 0 then return nil end
+    local age = (tonumber(now) or 0) - t
+    if age < 0 then age = 0 end
+    return " " .. DOT .. " " .. MARK_WORD .. " " .. AgeText(age)
+end
+Panel.ScanMark = ScanMark
+
+--- QM-152: the ONE composition of a price line -- the record's own sentence, and
+--- the marker after it while a scan runs. Nothing else may append the marker, so
+--- a row can never wear two of them or wear one over someone else's number. A
+--- row with no record is NOT this function's business: the caller draws the
+--- empty state, because only it knows whether a scan is asking.
+local function PriceLine(mk, now, scanning)
+    local text = MarketLine(mk, now)
+    local mark = scanning and ScanMark(now, mk.lastT) or nil
+    if mark then return text .. mark end
+    return text
+end
+Panel.PriceLine = PriceLine
+
 --- The scan records' `auctions` counts keyed by scan time, so the strip tooltip
 --- can say how big each remembered scan was (the spec's honest-limit #2: a
 --- partial capture has to be visible). One M.Scans() call per draw, not per row.
@@ -581,7 +628,10 @@ local function LayoutRow(row)
                 end
             end
         end
-        row.strip:Show()
+        -- QM-152: a row with no record behind it reserves the price line and
+        -- nothing else -- an empty strip is a zero-width button waiting to eat
+        -- a click, so it is hidden, not shown at width 0.
+        if #mk.shown > 0 then row.strip:Show() else row.strip:Hide() end
         row.market:ClearAllPoints()
         row.market:SetPoint("TOPLEFT", row.hint, "BOTTOMLEFT", 0, -lineGap)
         row.market:SetPoint("RIGHT", row, "RIGHT", -2, 0)
@@ -1115,6 +1165,7 @@ end
 
 local scanTicker, scanToken, scanIx = nil, 0, 0
 local scanMode                     -- what the label/ink were last painted for
+local scanWas = false              -- QM-152: was a scan live at the last SyncScan?
 local SyncScan                     -- forward: the ticker calls it
 local SpinnerStop                  -- forward: a replaced module's tick stops itself
 local SpinnerStart                 -- forward: SyncScan starts/stops the ONE ticker
@@ -1184,6 +1235,14 @@ SyncScan = function(force)
     end
     state.scan = active and true or false
     state.scanphase = phase
+    -- QM-152: the marker only exists in a DRAW, and the numbers must name their
+    -- age the moment the scan starts -- so the RISING edge asks for one. The
+    -- falling edge deliberately does not: the recorder stops the scan BEFORE it
+    -- commits (Logic/Market.lua `Finish`), so a redraw there would paint the old
+    -- numbers with no marker at all; the 6 s settle redraw lands after the
+    -- commit, which is where the marker has to disappear.
+    local rose = active and not scanWas
+    scanWas = active
     -- QM-141: the ticker runs ONLY while there is something to animate -- the
     -- scan and its 5 s "Scan stalled" tail. No idle timer, so a suite (or a
     -- player) never pays a 4 Hz poll for a panel that is just sitting there.
@@ -1191,6 +1250,11 @@ SyncScan = function(force)
         SpinnerStart()
     else
         SpinnerStop()
+    end
+    -- The redraw is the panel's own (no timer, no second path); its tail calls
+    -- back into this function with scanWas already true, so it cannot recurse.
+    if rose and frame and frame:IsShown() and type(Panel.Draw) == "function" then
+        Panel.Draw()
     end
 end
 
@@ -1832,6 +1896,10 @@ function Panel.Draw()
         sizes = ScanSizes(house)
     end
     local now = Now()
+    -- QM-152: ONE read for the whole draw. While a scan runs every price surface
+    -- names the age of the record behind it (or says it has none), so the player
+    -- is never shown a number that reads fresh and is last scan's.
+    local scanning = market and Scanning()
     local bars, lines = 0, 0
     local baseH = RowBox()          -- QM-120: content-derived height
 
@@ -1869,12 +1937,21 @@ function Panel.Draw()
         -- The judged sentence, as is: the same text the /fac window shows.
         row.hint:SetText(rawget(row, "__hinttext"))
         if mk then
-            local text = MarketLine(mk, now)
+            local text = PriceLine(mk, now, scanning)
             rawset(row, "__markettext", text)
             row.market:SetText(text)
             -- QM-154: `bars` counts the volume bars actually DRAWN (a hole draws
             -- none), not the columns the window holds.
             bars, lines = bars + (mk.drawn or 0), lines + 1
+        elseif scanning then
+            -- QM-152: a record with no entry for this item is not a number. The
+            -- surface keeps its line (so nothing jumps when the commit lands)
+            -- and draws the empty state; the strip stays hidden (no bars).
+            local shell = { shown = {}, drawn = 0, n = 0 }
+            rawset(row, "__market", shell)
+            rawset(row, "__markettext", EMPTY_LINE)
+            row.market:SetText(EMPTY_LINE)
+            mk = shell
         else
             rawset(row, "__markettext", nil)
             row.market:SetText("")
