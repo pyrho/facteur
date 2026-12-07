@@ -18,7 +18,7 @@ import os, re, shutil, subprocess, sys
 REPO = "C:/Users/black/wow-addons/quartermaster"
 HARNESS = REPO + "/tools/harness"
 MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut")
-NODE = "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe"
+NODE = os.environ.get("QM_NODE", "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe")
 NODE_PATH = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-tooling/node_modules")
 
 # RETIRED BY QM-086 -- dead mutants found by the triage of the pre-QM-062
