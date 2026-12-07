@@ -39,10 +39,8 @@ NODE_PATH = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-too
 
 UI = "UI/Orders.lua"
 
-HEADS = ('        if c.head2 then\n'
-         '            local fs2 = FS(page, "GameFontNormalSmall", "meta", c.head2)\n'
-         '            S.headFs[c.line2 or c.key] = fs2\n'
-         '            S.headTier2[#S.headTier2 + 1] = { fs = fs2, col = c.x, w = c.w }')
+HEADS = '            S.headTier2[#S.headTier2 + 1] = { fs = fs2, col = c.x, w = c.w, right = c.right }'
+HEADS_BAD = '            S.headTier1[#S.headTier1 + 1] = { fs = fs2, col = c.x, w = c.w, right = c.right }'
 GAP = "local HDR_GAP = 8          -- chip bottom -> tier 1 (the spec asks >= 6 px)"
 BUYTEXT = ('    if plan == "" then return n end\n'
            '    return n .. " (" .. plan .. ")"')
@@ -56,8 +54,7 @@ MUTANTS = [
     # "the tier-2 band collapsed onto tier 1" (QM-140's defect, same intent:
     # HAVE lands on ITEM at x=0).
     ("MA", "the tier-2 band collapsed onto tier 1, HAVE on top of ITEM (the overprint)", UI, HEADS,
-     HEADS.replace("S.headTier2[#S.headTier2 + 1] = { fs = fs2, col = c.x, w = c.w }",
-                   "S.headTier1[#S.headTier1 + 1] = { fs = fs2, col = c.x, w = c.w }"),
+     HEADS_BAD,
      "no two header labels' rects intersect"),
     ("MB", "the header back at the chip's own band (gap 0, the smear)", UI, GAP,
      "local HDR_GAP = 0",

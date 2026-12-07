@@ -15,9 +15,9 @@ directly under tier 1 at the same x.
   MB  a row cell keeps a per-row literal x instead of the table's (the drift that
       let the two lists disagree)
       -> "[22] @<scale> header and cells both resolve to the table's own x"
-  MC  COST back on 0.29.23's independent 504 (the right column no longer hangs
-      off the table's own edge)
-      -> "[22] @<scale> tier 2 sits DIRECTLY under its tier-1 partner"
+  MC  the right column reserves the widest button group whatever the rows draw,
+      so COST hangs under a SEND that is not there on a fully held page
+      -> "[22] @0.64 a fully held page draws SEND + X, so the right column is 80 wide"
 
 A mutant counts as CAUGHT only when a real FAIL line naming the expected check
 appears. ``0 PASS / 0 FAIL`` is SUITE-DID-NOT-RUN, a pattern that no longer
@@ -75,18 +75,17 @@ CELL2 = ("            else\n"
 CELL2_BAD = CELL2.replace("c.x, LINE2",
                           "(c.line2 == \"price\") and 348 or c.x, LINE2")
 
-# MC: the right column stops hanging off the table's edge.
-DERIVE = ("        if c.right then\n"
-          "            c.x = TABLE_W - c.w")
-DERIVE_BAD = "        if c.right then\n            c.x = 504"
+# MC: a held page's SEND + X column reserves the widest (BUY) group anyway.
+DERIVE = 'if r.state == "ready" and not r.sameSource then w = ACT_W * 2 + ACT_GAP end'
+DERIVE_BAD = 'if r.state == "ready" and not r.sameSource then w = ACT_W * 3 + ACT_GAP * 2 end'
 
 MUTANTS = [
     ("MA", "the header band keeps a literal offset for ONE column (the defect shape)", TIER2, TIER2_BAD,
      "every label's left edge is its value's"),
     ("MB", "a row cell keeps a per-row literal x instead of the table's", CELL2, CELL2_BAD,
      "header and cells both resolve to the table's own x"),
-    ("MC", "COST back on 0.29.23's independent 504 (not the table's right edge)", DERIVE, DERIVE_BAD,
-     "tier 2 sits DIRECTLY under its tier-1 partner"),
+    ("MC", "the right column reserves the widest group whatever the rows draw", DERIVE, DERIVE_BAD,
+     "a fully held page draws SEND + X"),
 ]
 
 
