@@ -937,7 +937,7 @@ local function AuctionPanel()
     if not ok or type(info) ~= "table" then
         return { "panel state unreadable" }, "unreadable"
     end
-    local line = ("shown=%s side=%s rows=%d picked=%d recat=%d blocked=%s ahOpen=%s market=%s bars=%d lines=%d w=%d need=%d cap=%d clipped=%d scanning=%s phase=%s buyrows=%d bought=%d"):format(
+    local line = ("shown=%s side=%s rows=%d picked=%d recat=%d blocked=%s ahOpen=%s market=%s bars=%d lines=%d w=%d need=%d cap=%d clipped=%d scanning=%s phase=%s buyrows=%d bought=%d icons pending=%d asked=%d"):format(
         B(info.shown), T(info.side or "none"), Floor(info.rows), Floor(info.picked),
         Floor(info.recat), T(info.lastBlock or "-", 60), B(info.ahOpen),
         info.market and "on" or "off", Floor(info.bars), Floor(info.lines),
@@ -946,7 +946,10 @@ local function AuctionPanel()
         info.scanning and "yes" or "no", T(info.scanphase or "none"),
         -- QM-147: the shortfall block -- the rows the bank alt can buy and the
         -- units this session has paid for (a purchase arrives by mail).
-        Floor(info.buyRows), Floor(info.bought))
+        Floor(info.buyRows), Floor(info.bought),
+        -- QM-165: the shortfall rows still waiting for their icon, and the load
+        -- requests asked for (a row whose "?" is final stops counting here).
+        Floor(info.iconsPending), Floor(info.iconsAsked))
     local chat = ("shown=%s rows=%d picked=%d recat=%d"):format(
         B(info.shown), Floor(info.rows), Floor(info.picked), Floor(info.recat))
     return { line }, chat

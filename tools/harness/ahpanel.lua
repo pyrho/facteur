@@ -239,8 +239,12 @@ local function installBags(contents)
     override("C_Item.GetItemInfo", function(id)
         local it = ITEMS[id]
         if not it then return nil end
+        -- QM-165: the 10th return is a texture FILE ID -- a NUMBER on 16001, not
+        -- the string path a Classic-era client answered. A stub that hands back a
+        -- string certifies the string-only reader the player's "?" came from, so
+        -- this models the client's contract and a string-only read fails HERE.
         return it.name, link(id), it.q, it.ilvl, 1, "x", "x", it.stack or 1, it.equip or "",
-            "Interface\\Icons\\INV_Misc_Bag_08", it.sell, it.classID, it.sub, it.bind or 0, 0, 0, false
+            100000 + (tonumber(id) or 0), it.sell, it.classID, it.sub, it.bind or 0, 0, 0, false
     end)
     override("C_Item.GetItemInfoInstant", function(id)
         local it = ITEMS[id]
@@ -2923,6 +2927,146 @@ local function run(files)
                 for _ in body:gmatch("C_AuctionHouse%.ConfirmCommoditiesPurchase") do n = n + 1 end
                 return n == 3
             end)(), "the press does not spell the three purchase calls exactly once each")
+
+        -- (i) QM-165: the shortfall row's ICON --------------------------------
+        -- The player's report: every FLOOR SHORTFALL row drew the "?" while its
+        -- name and price were right. On 16001 the icon is a texture FILE ID (a
+        -- NUMBER, not a string path) and C_Item.GetItemInfo answers nil until the
+        -- id is cached, so a row must: accept the number, keep the "?" ONLY while
+        -- the face is in flight, ask for the load ONCE per draw, and redraw when
+        -- ITEM_DATA_LOAD_RESULT lands. Every request here is the STUB's count.
+        local TEXTURE = 987654          -- a texture fileID: the client's own shape
+        local loads = {}
+        ns = world({ commodity = COMMODITY })
+        local baseFace = _G.C_Item.GetItemInfo
+        local function stubLoads()
+            loads = {}
+            override("C_Item.RequestLoadItemDataByID", function(id)
+                loads[#loads + 1] = id
+                return true
+            end)
+        end
+        --- The client's own shape: nil for an id it has not cached, otherwise the
+        --- 10th return IS the texture file ID (a number).
+        local function face(id, tex)
+            override("C_Item.GetItemInfo", function(i)
+                local it = ITEMS[i]
+                if not it or i ~= id then return baseFace(i) end
+                if tex == nil then return nil end
+                return it.name,
+                    ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(i, it.name),
+                    it.q, 1, 1, "x", "x", 1, "", tex, it.sell or 1, it.classID, it.sub, 0, 0, 0, false
+            end)
+        end
+        --- The client's own name index: answers while the id's FACE is still cold.
+        local function faceName()
+            override("C_Item.GetItemNameByID", function(i)
+                if i == ITEM then return ITEMS[ITEM].name end
+                return nil
+            end)
+        end
+        local WHAT = "AH 1s 20c ea - 2 for 2s 40c"     -- the row's sentence, cold or warm
+
+        -- (a) an UNCACHED item: "?" + exactly ONE load request for the draw -----
+        -- A draw may already be queued by the world's open (and by the blocks
+        -- above); drain it FIRST, so the redraw (b) proves the event's own
+        -- QueueRefresh rather than a timer that was already on its way.
+        _G.RUN_TIMERS(80)
+        stubLoads()
+        faceName()
+        face(ITEM, nil)
+        ns.AuctionPanel.Draw()
+        rows = shortRows()
+        info = ns.AuctionPanel.Info()
+        check("[13] (i) an uncached item's row draws the '?' placeholder",
+            #rows == 1 and rawget(rows[1].icon, "__tex") == 134400,
+            ("rows=%d tex=%s"):format(#rows,
+                tostring(rows[1] and rawget(rows[1].icon, "__tex"))))
+        check("[13] (i) ...and ONE load request per draw names that row's itemID",
+            #loads == 1 and loads[1] == ITEM,
+            ("loads=%d first=%s"):format(#loads, tostring(loads[1])))
+        check("[13] (i) ...the row is never blank: its name and its price sentence still draw",
+            rows[1] and labelOf(rows[1]) == ITEMS[ITEM].name and hintOf(rows[1]) == WHAT,
+            ("%s | %s"):format(rows[1] and labelOf(rows[1]) or "-",
+                rows[1] and hintOf(rows[1]) or "-"))
+        check("[13] (i) ...and the panel counts it as waiting",
+            info.iconsPending == 1 and info.iconsAsked == 1,
+            ("pending=%s asked=%s"):format(tostring(info.iconsPending), tostring(info.iconsAsked)))
+
+        -- (b) the answer lands: the row's icon is the RETURNED texture ----------
+        local before = #loads
+        face(ITEM, TEXTURE)                        -- the client cached the id
+        fireEvent("ITEM_DATA_LOAD_RESULT", ITEM, true)
+        -- Walk the timers ONE at a time: the panel's QueueRefresh is what must
+        -- draw the row again. Nothing else was queued before the event.
+        local drawn = false
+        for _ = 1, 20 do
+            _G.RUN_TIMERS(1)
+            local r = shortRows()[1]
+            if r and rawget(r.icon, "__tex") == TEXTURE then drawn = true break end
+        end
+        rows = shortRows()
+        info = ns.AuctionPanel.Info()
+        check("[13] (i) ITEM_DATA_LOAD_RESULT redraws the row's icon with the returned texture",
+            drawn and rows[1] ~= nil and rawget(rows[1].icon, "__tex") == TEXTURE,
+            tostring(rows[1] and rawget(rows[1].icon, "__tex")))
+        check("[13] (i) ...and nothing is waiting any more",
+            info.iconsPending == 0 and #loads == before,
+            ("pending=%s loads=%d/%d"):format(tostring(info.iconsPending), #loads, before))
+
+        -- (c) a CACHED item: the fileID draws, and NOTHING is requested ---------
+        stubLoads()
+        ns.AuctionPanel.Draw()
+        rows = shortRows()
+        check("[13] (i) a cached item draws its fileID icon and asks for nothing",
+            #loads == 0 and rows[1] ~= nil and rawget(rows[1].icon, "__tex") == TEXTURE,
+            ("loads=%d tex=%s"):format(#loads,
+                tostring(rows[1] and rawget(rows[1].icon, "__tex"))))
+
+        -- (d) an item the client CANNOT load: "?" is final, the row is not ------
+        ns = world({ commodity = COMMODITY })
+        baseFace = _G.C_Item.GetItemInfo
+        stubLoads()
+        faceName()
+        face(ITEM, nil)
+        ns.AuctionPanel.Draw()                     -- one request, one "?"
+        fireEvent("ITEM_DATA_LOAD_RESULT", ITEM, false)   -- the client refuses it
+        before = #loads
+        ns.AuctionPanel.Draw()                     -- any later draw
+        rows = shortRows()
+        info = ns.AuctionPanel.Info()
+        check("[13] (i) an item that never loads keeps the '?' with its name and price",
+            rows[1] ~= nil and rawget(rows[1].icon, "__tex") == 134400
+                and labelOf(rows[1]) == ITEMS[ITEM].name and hintOf(rows[1]) == WHAT,
+            ("tex=%s name=%s hint=%s"):format(
+                tostring(rows[1] and rawget(rows[1].icon, "__tex")),
+                tostring(rows[1] and labelOf(rows[1])), tostring(rows[1] and hintOf(rows[1]))))
+        check("[13] (i) ...and the refused id is never asked for again (no poll)",
+            #loads == before and info.iconsPending == 0,
+            ("loads=%d/%d pending=%s"):format(#loads, before, tostring(info.iconsPending)))
+
+        -- (e) /fac debug's buy section: pending= IS the waiting rows ------------
+        ns = world({ commodity = COMMODITY })
+        baseFace = _G.C_Item.GetItemInfo
+        stubLoads()
+        faceName()
+        face(ITEM, nil)
+        ns.AuctionPanel.Draw()
+        rows = shortRows()
+        local waiting = 0
+        for i = 1, #rows do
+            if rawget(rows[i].icon, "__tex") == 134400 then waiting = waiting + 1 end
+        end
+        info = ns.AuctionPanel.Info()
+        local dbg = ns.Debug.Build():match("\nahpanel%s*: ([^\n]*)") or ""
+        check("[13] (i) /fac debug reports icons pending= for the waiting rows",
+            waiting == 1 and info.iconsPending == waiting and info.iconsAsked == #loads
+                and has(dbg, "icons pending=1 asked=1"),
+            ("waiting=%d pending=%s asked=%s dbg=%s"):format(waiting,
+                tostring(info.iconsPending), tostring(info.iconsAsked), dbg:sub(-70)))
+        -- The stub fields this block added are not the next block's business.
+        rawset(_G.C_Item, "RequestLoadItemDataByID", nil)
+        rawset(_G.C_Item, "GetItemNameByID", nil)
     end
 
     -- ============ 14 QM-152: the price surfaces name the AGE of their data =====
