@@ -25,6 +25,7 @@ const files = [
   'Logic/ItemIndex.lua',
   'Logic/Market.lua',
   'Logic/Posting.lua',
+  'Logic/Buy.lua',
   'Logic/Auctionator.lua',
   'Logic/Debug.lua',
   'UI/Eui.lua',

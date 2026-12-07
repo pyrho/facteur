@@ -23,7 +23,7 @@ total_p=0; total_f=0
 # machine has 16 cores: running ~60 of them one after another was ~4 minutes of an idle CPU. Phase 1 runs them
 # COUNTALL_JOBS at a time (default 8; =1 is the old serial gate) and records each one's seconds in $OUT.times;
 # phase 2 scores them in the ORIGINAL order with the unchanged scoring code, so the output reads the same.
-SUITES="autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 ahpanel qm020a qm020b ux4 api16001 qm021 qm022 qm029 disenchant prices market marketposts posting goldgraph goldcontrast goldprojection goldgraphgeom goldaxis goldfoot goldcarry goldcredit goldledger tabs font euitheme ctafit tooltip identity refresh pricesgate upgrade upgrade_pawn media vendorpad orders orders-auctionator orders-recipe itemindex qm102 qm119"
+SUITES="autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 ahpanel qm020a qm020b ux4 api16001 qm021 qm022 qm029 disenchant prices market marketposts posting buy goldgraph goldcontrast goldprojection goldgraphgeom goldaxis goldfoot goldcarry goldcredit goldledger tabs font euitheme ctafit tooltip identity refresh pricesgate upgrade upgrade_pawn media vendorpad orders orders-auctionator orders-recipe itemindex qm102 qm119"
 JOBS="${COUNTALL_JOBS:-8}"
 case "$JOBS" in ''|*[!0-9]*|0) JOBS=1 ;; esac
 : > "$OUT.times"
@@ -38,7 +38,7 @@ for s in $SUITES harness; do
   while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
 done
 wait
-for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 ahpanel qm020a qm020b ux4 api16001 qm021 qm022 qm029 disenchant prices market marketposts posting goldgraph goldcontrast goldprojection goldgraphgeom goldaxis goldfoot goldcarry goldcredit goldledger tabs font euitheme ctafit tooltip identity refresh pricesgate upgrade upgrade_pawn media vendorpad orders orders-auctionator orders-recipe itemindex qm102 qm119; do
+for s in autocomplete debug mailmoney ux1 ux2 ux3 splitstack syndicator qm014 qm016 qm017 qm018 qm019 ahpanel qm020a qm020b ux4 api16001 qm021 qm022 qm029 disenchant prices market marketposts posting buy goldgraph goldcontrast goldprojection goldgraphgeom goldaxis goldfoot goldcarry goldcredit goldledger tabs font euitheme ctafit tooltip identity refresh pricesgate upgrade upgrade_pawn media vendorpad orders orders-auctionator orders-recipe itemindex qm102 qm119; do
   p=$(grep -c '^PASS' "$OUT.$s"); f=$(grep -c '^FAIL' "$OUT.$s")
   # QM-085: a module that threw at load, or a suite that died, prints a
   # LOAD/RUN error line and few or no checks. Counting only PASS/FAIL left
