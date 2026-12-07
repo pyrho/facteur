@@ -105,6 +105,13 @@ local SCAN_GLYPH_W = 10        -- the glyph's box, PHYSICAL px (a stable label x
 -- rule); they are turned into UI units through Skin.PhysPx at layout time, so a
 -- uiScale change re-lays the same 3px bar instead of scaling the strip.
 local BAR_W, BAR_GAP, BAR_MAX, BAR_BARS = 3, 1, 12, 7
+-- QM-154: the price LINE. One scan's point is a DASH the width of its own bar
+-- column and one physical pixel tall; the segment between two scans is a RISER
+-- in the 1 px gap between their columns. Both are axis-aligned rectangles: this
+-- client has no rotatable texture and no Line object to lean on, so a slope is
+-- a stair -- which is also what reads at 12 px of height.
+local LINE_H = 1               -- physical px: the dash's / the riser's thickness
+local BAR_ALPHA = 0.55         -- the volume bar: QM-044's TOP white-ramp step
 local STRIP_GAP = 6            -- between the name line and the strip (QM-142: the
                                -- strip now ends on the row's inner edge, so this is
                                -- the name's gap, not the old chip's)
@@ -281,9 +288,27 @@ local function AgeText(secs)
     return ("%dd ago"):format(math.floor(n / 86400))
 end
 
+--- A sample is honest only when it is a positive number. `units` and `median`
+--- both come out of the recorder's packed string, where a field that was never
+--- sampled decodes to 0: that is not a small value, it is a HOLE (QM-043 -- a
+--- bucket with no sample draws nothing, and inventing a zero would read as "no
+--- sales" or "free", two different lies).
+local function Sample(v)
+    v = tonumber(v)
+    if not v or v <= 0 then return nil end
+    return v
+end
+Panel.Sample = Sample
+
 --- One item's history as the strip sees it, or nil when no scan has seen it:
---- `{ n, shown = last BAR_BARS records (oldest first), lo, hi, first, last }`.
---- The window is the newest 7 scans; the scale is the window's OWN min and max.
+--- `{ n, drawn, shown = last BAR_BARS records (oldest first),
+---    vLo, vHi, pLo, pHi, first, last }`.
+--- The window is the newest 7 scans that saw the item. QM-154: TWO scales, one
+--- per unit -- the bars are the scan's VOLUME (`units`) on the window's own
+--- volume range, the line is its MEDIAN price on the window's own median range.
+--- A shared range would make one of the two numbers lie: a 90-copper median and
+--- a 90-unit stack are not comparable, so each scale is built from its own
+--- samples only, and a hole contributes to neither.
 local function MarketOf(itemID, house)
     local M = ns.Market
     if type(M) ~= "table" or type(M.Series) ~= "function" then return nil end
@@ -292,32 +317,57 @@ local function MarketOf(itemID, house)
     local n = #series
     if n == 0 then return nil end
     local shown = {}
-    local lo, hi
+    local vLo, vHi, pLo, pHi, drawn = nil, nil, nil, nil, 0
     for i = math.max(1, n - BAR_BARS + 1), n do
         local rec = series[i]
         shown[#shown + 1] = rec
-        local v = tonumber(rec.min)
+        local v = Sample(rec.units)
         if v then
-            if not lo or v < lo then lo = v end
-            if not hi or v > hi then hi = v end
+            drawn = drawn + 1
+            if not vLo or v < vLo then vLo = v end
+            if not vHi or v > vHi then vHi = v end
+        end
+        local p = Sample(rec.median)
+        if p then
+            if not pLo or p < pLo then pLo = p end
+            if not pHi or p > pHi then pHi = p end
         end
     end
-    return { n = n, shown = shown, lo = lo, hi = hi,
+    return { n = n, drawn = drawn, shown = shown,
+        vLo = vLo, vHi = vHi, pLo = pLo, pHi = pHi,
         first = series[1], last = series[n], lastT = tonumber(series[n].t) or 0 }
 end
 
---- A bar's height in PHYSICAL px: 1..BAR_MAX across the window's min..max, so
---- the window's own floor still draws a 1px line (a vanished bar reads as "no
---- sale", which is a different fact). A flat window is half height: there is no
---- span to scale, and it must never divide by zero.
-local function BarH(mk, v)
-    local lo, hi = mk.lo, mk.hi
+--- A value's height in PHYSICAL px: 1..BAR_MAX across a window's own min..max,
+--- so the window's own floor still draws a 1px line (a vanished bar reads as
+--- "no sale", which is a different fact). A flat window is half height: there is
+--- no span to scale, and it must never divide by zero. QM-154: the range is
+--- handed IN, because volume and price keep one each.
+local function BarH(lo, hi, v)
     if not lo or not hi or hi <= lo then return BAR_MAX / 2 end
     local step = (tonumber(v) or lo) - lo
     if step < 0 then step = 0 elseif step > hi - lo then step = hi - lo end
     return 1 + math.floor(step / (hi - lo) * (BAR_MAX - 1) + 0.5)
 end
 Panel.BarH = BarH
+
+--- QM-154: the bar's height -- the window's OWN volume range.
+local function VolH(mk, v) return BarH(mk.vLo, mk.vHi, v) end
+Panel.VolH = VolH
+
+--- QM-154: the line's height -- the window's OWN median range, never the
+--- volume's: one scale per unit or the drawing lies about one of them.
+local function PriceH(mk, v) return BarH(mk.pLo, mk.pHi, v) end
+Panel.PriceH = PriceH
+
+--- A height in the strip's own space: BarH's 1..BAR_MAX mapped onto the strip's
+--- cap (the row's top room, at most BAR_MAX physical px), never below 1 px.
+local function Phys(h, cap)
+    local p = math.floor((tonumber(h) or 1) * cap / BAR_MAX + 0.5)
+    if p < 1 then p = 1 end
+    return p
+end
+Panel.Phys = Phys
 
 --- The third line, one fixed format:
 ---   min 1g 47s - median 1g 52s - 5th unit 1g 49s - 33 in 5 lots - +12% / 4 scans
@@ -461,22 +511,60 @@ local function LayoutRow(row)
         row.strip:ClearAllPoints()
         -- QM-142: the strip ends on the row's inner edge -- no chip to clear.
         row.strip:SetPoint("RIGHT", row, "RIGHT", -ROW_INSET, 0)
+        -- QM-154: one column per scan -- VOLUME as the bar (scaled to the
+        -- window's own volume range), the MEDIAN price as a 1 px dash on its own
+        -- range, joined by a riser in the 1 px gap so the line reads as one
+        -- stair. A scan with no sample draws neither bar nor point (QM-043: a
+        -- hole is a hole, never an invented zero).
+        local ph = {}                 -- each column's price height, PHYSICAL px
+        for i = 1, n do
+            local rec = mk.shown[i]
+            local m = rec and Sample(rec.median)
+            ph[i] = m and Phys(PriceH(mk, m), cap) or nil
+        end
         for i = 1, BAR_BARS do
-            local bar, rec = row.bars[i], mk.shown[i]
-            if bar and rec then
-                local phys = math.floor(BarH(mk, rec.min) * cap / BAR_MAX + 0.5)
-                if phys < 1 then phys = 1 end
-                bar:SetSize(BAR_W * px, phys * px)
-                bar:ClearAllPoints()
-                bar:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT", (i - 1) * (BAR_W + BAR_GAP) * px, 0)
-                if i == n then
-                    ns.PaintTex(bar, C.accent, 1)
+            local bar, dot, riser = row.bars[i], row.dots[i], row.risers[i]
+            local rec = mk.shown[i]
+            local v = rec and Sample(rec.units)
+            if bar then
+                if v then
+                    local phys = Phys(VolH(mk, v), cap)
+                    bar:SetSize(BAR_W * px, phys * px)
+                    bar:ClearAllPoints()
+                    bar:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT",
+                        (i - 1) * (BAR_W + BAR_GAP) * px, 0)
+                    ns.PaintTex(bar, C.text, BAR_ALPHA)
+                    bar:Show()
                 else
-                    ns.PaintTex(bar, C.textMuted, 0.55)
+                    bar:Hide()
                 end
-                bar:Show()
-            elseif bar then
-                bar:Hide()
+            end
+            local y = ph[i]
+            if dot then
+                if y then
+                    dot:SetSize(BAR_W * px, LINE_H * px)
+                    dot:ClearAllPoints()
+                    dot:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT",
+                        (i - 1) * (BAR_W + BAR_GAP) * px, (y - LINE_H) * px)
+                    ns.PaintTex(dot, C.accent, 1)
+                    dot:Show()
+                else
+                    dot:Hide()
+                end
+            end
+            if riser then
+                local y2 = ph[i + 1]
+                if y and y2 then
+                    local up, down = math.max(y, y2), math.min(y, y2)
+                    riser:SetSize(BAR_GAP * px, (up - down + LINE_H) * px)
+                    riser:ClearAllPoints()
+                    riser:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT",
+                        ((i - 1) * (BAR_W + BAR_GAP) + BAR_W) * px, (down - LINE_H) * px)
+                    ns.PaintTex(riser, C.accent, 1)
+                    riser:Show()
+                else
+                    riser:Hide()
+                end
             end
         end
         row.strip:Show()
@@ -1221,9 +1309,15 @@ local function RowAt(i)
         for i = 1, #mk.shown do
             local rec = mk.shown[i]
             local t = tonumber(rec.t) or 0
-            local line = ("%s  min %s  %d units in %d lots"):format(
-                AgeText(now - t), Money(rec.min),
-                math.floor(tonumber(rec.units) or 0), math.floor(tonumber(rec.n) or 0))
+            -- QM-154: BOTH scales, per scan -- the bar's volume and the line's
+            -- median. A field with no sample says so instead of printing a 0
+            -- that would read as "no sales" or "free" (QM-043's hole rule).
+            local v, m, lo = Sample(rec.units), Sample(rec.median), Sample(rec.min)
+            local vol = v and ("%d units in %d lots"):format(math.floor(v),
+                math.floor(tonumber(rec.n) or 0)) or "no sample"
+            local line = ("%s  volume %s  median %s  min %s"):format(
+                AgeText(now - t), vol, m and Money(m) or "no sample",
+                lo and Money(lo) or "no sample")
             local auc = sizes[t]
             if auc then line = line .. ("  %d auctions"):format(auc) end
             GameTooltip:AddLine(line, ns.Shade(C.textDim))
@@ -1235,10 +1329,20 @@ local function RowAt(i)
     end)
     strip:Hide()
     row.strip = strip
+    -- QM-154: three pools -- the VOLUME bar, the PRICE dash and the riser that
+    -- joins two dashes across the 1 px gap. One per column (a riser needs the
+    -- NEXT column's point, so the last one's riser stays hidden). ARTWORK
+    -- sublevels keep the line above the bars in the one place they could touch.
     row.bars = {}
+    row.dots = {}
+    row.risers = {}
     for i = 1, BAR_BARS do
-        row.bars[i] = Solid(strip, "ARTWORK", i - 1, C.accent)
+        row.bars[i] = Solid(strip, "ARTWORK", -1, C.text)
         row.bars[i]:Hide()
+        row.dots[i] = Solid(strip, "ARTWORK", 0, C.accent)
+        row.dots[i]:Hide()
+        row.risers[i] = Solid(strip, "ARTWORK", 1, C.accent)
+        row.risers[i]:Hide()
     end
 
     row.market = FS(row, "GameFontNormalSmall", "meta")
@@ -1762,7 +1866,9 @@ function Panel.Draw()
             local text = MarketLine(mk, now)
             rawset(row, "__markettext", text)
             row.market:SetText(text)
-            bars, lines = bars + #mk.shown, lines + 1
+            -- QM-154: `bars` counts the volume bars actually DRAWN (a hole draws
+            -- none), not the columns the window holds.
+            bars, lines = bars + (mk.drawn or 0), lines + 1
         else
             rawset(row, "__markettext", nil)
             row.market:SetText("")

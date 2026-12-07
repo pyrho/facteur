@@ -1460,6 +1460,56 @@ local function run(files)
             return list
         end
 
+        --- QM-154: the price LINE's two pools, read the same way (index order).
+        local function shownDots(row)
+            local list = {}
+            for i = 1, 7 do
+                local d = row and row.dots and row.dots[i]
+                if d and d:IsShown() then list[#list + 1] = d end
+            end
+            return list
+        end
+
+        local function shownRisers(row)
+            local list = {}
+            for i = 1, 7 do
+                local r = row and row.risers and row.risers[i]
+                if r and r:IsShown() then list[#list + 1] = r end
+            end
+            return list
+        end
+
+        --- QM-154: the price LINE's value is its points' POSITION, not their 1 px
+        --- box -- read the resolved offset from the strip's bottom edge, plus the
+        --- one px the dash itself occupies (it is anchored at (y - LINE_H)).
+        local function pointYs(row)
+            local list = shownDots(row)
+            if not list[1] then return {} end
+            geoReset()
+            local s = rectIn(row.strip)
+            local t = {}
+            for i, d in ipairs(list) do
+                local dr = rectIn(d)
+                t[i] = (dr and s) and ((dr.bottom - s.bottom) + 1) or -1
+            end
+            return t
+        end
+
+        --- The heights of a shown pool, in draw order.
+        local function heights(list)
+            local t = {}
+            for i, w in ipairs(list) do t[i] = select(2, sizeAs(w)) end
+            return t
+        end
+
+        local function sameList(got, want)
+            if #got ~= #want then return false end
+            for i = 1, #want do
+                if math.abs((got[i] or -1) - want[i]) > 0.01 then return false end
+            end
+            return true
+        end
+
         -- (a) 1, 3 and 7+ scans: bar count and order ---------------------------
         local nsA = openAH(files, { bags = { [0] = { 2770 } } })
         plant(nsA, { { t = NOW - 600, auctions = 1500, items = { [2770] = at(2770, 300, 7, 2) } } })
@@ -1498,17 +1548,16 @@ local function run(files)
         check("[10] (a) 9 scans draw the NEWEST 7 bars", #bars9 == 7
             and math.abs((select(1, sizeAs(row9.strip)) or -1) - 27) < 0.01,
             #bars9 .. " bars, strip " .. tostring(select(1, sizeAs(row9.strip))))
-        -- The window is the newest seven ({800,700,600,500,400,300,200}): the
-        -- window's own min..max gives 12,10,8,7,5,3,1 (oldest-left).
-        local orderOK, got = true, {}
-        for i, b in ipairs(bars9) do
-            got[i] = select(2, sizeAs(b))
-        end
-        for i, want in ipairs({ 12, 10, 8, 7, 5, 3, 1 }) do
-            if math.abs((got[i] or -1) - want) > 0.01 then orderOK = false end
-        end
-        check("[10] (a) ...oldest on the LEFT, newest on the right (rising heights)",
-            orderOK, table.concat(got, ","))
+        -- The window is the newest seven ({800,700,600,500,400,300,200}). QM-154:
+        -- the PRICE line follows those on its own window min..max -> 12,10,8,7,5,3,1
+        -- (oldest-left); the volume bars are all 10 units, i.e. a flat window and
+        -- therefore half height on their OWN scale.
+        local gotP = pointYs(row9)
+        check("[10] (a) ...the price LINE climbs oldest-left on its own median scale (12,10,8,7,5,3,1)",
+            sameList(gotP, { 12, 10, 8, 7, 5, 3, 1 }), table.concat(gotP, ","))
+        local gotV = heights(shownBars(row9))
+        check("[10] (a) ...a flat volume window draws every bar at half height (6)",
+            sameList(gotV, { 6, 6, 6, 6, 6, 6, 6 }), table.concat(gotV, ","))
         -- ...and on SCREEN: bar i's left edge is (i-1) * (3 px bar + 1 px gap)
         -- from the strip's own left edge. A reversed draw passes the height list
         -- above (it reads bar INDEX) and fails here.
@@ -1534,18 +1583,102 @@ local function run(files)
         })
         nsB.AuctionPanel.Draw()
         local rowB = rowFor(2770)
-        local bB = shownBars(rowB)
-        local hs, hOK = {}, #bB == 4
-        for i, b in ipairs(bB) do
-            hs[i] = select(2, sizeAs(b))
-            if math.abs((hs[i] or -1) - ({ 1, 5, 8, 12 })[i]) > 0.01 then hOK = false end
+        -- QM-154: this fixture's PRICES rise (100..400) and its VOLUME does not
+        -- (10 units a scan, 33 on the last), so it separates the two scales. The
+        -- LINE follows the MEDIANS (100, 200, 300, 390 -- the last scan's median
+        -- is 390, not its min 400), i.e. 1,5,9,12: a min-scaled line would read
+        -- 1,5,8,12 instead.
+        local hs = pointYs(rowB)
+        check("[10] (b) rising prices: the LINE follows the medians at 1,5,9,12 (not the mins)",
+            sameList(hs, { 1, 5, 9, 12 }), table.concat(hs, ","))
+        local hv = heights(shownBars(rowB))
+        check("[10] (b) ...and the volume bars keep their own scale (1,1,1,12)",
+            sameList(hv, { 1, 1, 1, 12 }), table.concat(hv, ","))
+        -- The bars wear the volume hue (white at QM-044's top ramp step) and the
+        -- line the accent token -- the newest scan is the accent POINT now, not
+        -- an accent bar.
+        local accB = nsB.Skin.T.accent
+        local bv = rowB and rowB.bars and rowB.bars[1] and rowB.bars[1].__vc
+        local dv = rowB and rowB.dots and rowB.dots[3] and rowB.dots[3].__vc
+        check("[10] (b) ...the bars are white at .55 and the line is the accent token",
+            bv and bv[4] == 0.55 and dv and dv[4] == 1
+                and math.abs((dv[1] or -1) - accB[1]) < 1e-6
+                and math.abs((dv[2] or -1) - accB[2]) < 1e-6
+                and math.abs((dv[3] or -1) - accB[3]) < 1e-6,
+            tostring(bv and bv[4]) .. " / " .. tostring(dv and table.concat(dv, ",")))
+
+        -- (f) QM-154 redraws the strip's CONTENTS only: the rising-4 row's own
+        -- rect, its two text lines, the third line and the strip's frame are the
+        -- bytes the QM-134 build drew (literal re-pin; a move here is a finding).
+        geoReset()
+        local rrF, lrF, hrF, vrF = rectIn(rowB), rectIn(rowB.label), rectIn(rowB.hint), rectIn(rowB.value)
+        local mrF, srF = rectIn(rowB.market), rectIn(rowB.strip)
+        local sigF = ("%.4f|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f"):format(
+            rrF and rrF.h or -1, lrF and lrF.left or -1, lrF and lrF.right or -1,
+            hrF and hrF.top or -1, hrF and hrF.bottom or -1,
+            vrF and vrF.left or -1, vrF and vrF.right or -1,
+            mrF and mrF.left or -1, mrF and mrF.right or -1,
+            srF and srF.left or -1, srF and srF.right or -1)
+        local wantF = "38.0000|44.00|315.60|-57.00|-64.00|336.60|336.60|44.00|336.60|321.60|336.60"
+        check("[10] (f) the row, its lines, the third line and the strip's frame did not move",
+            sigF == wantF, sigF)
+        -- QM-154: the line is a STAIR -- the 1 px gap between two columns carries
+        -- a riser from the lower point's bottom to the higher point's top. One
+        -- scan alone has no riser (pinned with (e)); a window of four has three.
+        geoReset()
+        local srs = shownRisers(rowB)
+        local srB = rectIn(rowB.strip)
+        local rOK, rDetail = #srs == 3, {}
+        for i, r in ipairs(srs) do
+            local rr = rectIn(r)
+            local bottom = (rr and srB) and (rr.bottom - srB.bottom) or -999
+            local left = (rr and srB) and (rr.left - srB.left) or -999
+            local wantB, wantH = ({ 0, 4, 8 })[i], ({ 5, 5, 4 })[i]
+            rDetail[i] = ("%.1f@%.1f/%.1f"):format(left, bottom, rr and rr.h or -999)
+            if not rr or math.abs(bottom - wantB) > 0.01 or math.abs((rr.h or -1) - wantH) > 0.01
+                or math.abs(left - ((i - 1) * 4 + 3)) > 0.01 then
+                rOK = false
+            end
         end
-        check("[10] (b) rising series: heights are the hand computation 1,5,8,12",
-            hOK, table.concat(hs, ","))
-        check("[10] (b) ...the newest bar is the ACCENT one and the older ones are muted",
-            rowB and rowB.bars[4].__vc and rowB.bars[4].__vc[4] == 1
-                and rowB.bars[1].__vc and rowB.bars[1].__vc[4] == 0.55,
-            rowB and tostring(rowB.bars[4].__vc and rowB.bars[4].__vc[4]))
+        check("[10] (b) ...and each 1 px gap carries a riser joining the two points (a stair)",
+            rOK, table.concat(rDetail, ","))
+        -- (a) QM-154: the bars are scaled to the WINDOW'S OWN VOLUME -- the SAME
+        -- 20 units draw a full bar in a 20-max window and a half one in a 40-max
+        -- window, with the price held flat so the line cannot answer for them.
+        local nsV1 = openAH(files, { bags = { [0] = { 2770 } } })
+        plant(nsV1, {
+            { t = NOW - 900, items = { [2770] = at(2770, 250, 10, 2) } },
+            { t = NOW, items = { [2770] = at(2770, 250, 20, 2) } },
+        })
+        nsV1.AuctionPanel.Draw()
+        local hV1 = heights(shownBars(rowFor(2770)))
+        check("[10] (a) a 10..20 unit window draws bars 1,12 (its own max)",
+            sameList(hV1, { 1, 12 }), table.concat(hV1, ","))
+        local nsV2 = openAH(files, { bags = { [0] = { 2770 } } })
+        plant(nsV2, {
+            { t = NOW - 1800, items = { [2770] = at(2770, 250, 10, 2) } },
+            { t = NOW - 900, items = { [2770] = at(2770, 250, 20, 2) } },
+            { t = NOW, items = { [2770] = at(2770, 250, 40, 2) } },
+        })
+        nsV2.AuctionPanel.Draw()
+        local hV2 = heights(shownBars(rowFor(2770)))
+        check("[10] (a) ...the same 20 units in a 10..40 window draw 5, not 12 (a per-window max)",
+            sameList(hV2, { 1, 5, 12 }), table.concat(hV2, ","))
+        -- Opposite directions: price 100->300 while volume falls 30->10. Bars
+        -- scaled from the price window would read 1,7,12 here.
+        local nsV3 = openAH(files, { bags = { [0] = { 2770 } } })
+        plant(nsV3, {
+            { t = NOW - 1800, items = { [2770] = at(2770, 100, 30, 2) } },
+            { t = NOW - 900, items = { [2770] = at(2770, 200, 20, 2) } },
+            { t = NOW, items = { [2770] = at(2770, 300, 10, 2) } },
+        })
+        nsV3.AuctionPanel.Draw()
+        local rowV3 = rowFor(2770)
+        local hV3 = heights(shownBars(rowV3))
+        local pV3 = pointYs(rowV3)
+        check("[10] (a) ...bars follow the VOLUME window (falling 12,7,1) while the line rises 1,7,12",
+            sameList(hV3, { 12, 7, 1 }) and sameList(pV3, { 1, 7, 12 }),
+            table.concat(hV3, ",") .. " / " .. table.concat(pV3, ","))
 
         local nsF = openAH(files, { bags = { [0] = { 2770 } } })
         plant(nsF, {
@@ -1554,12 +1687,12 @@ local function run(files)
             { t = NOW, items = { [2770] = at(2770, 200, 10, 2) } },
         })
         nsF.AuctionPanel.Draw()
-        local falling = shownBars(rowFor(2770))
-        check("[10] (b) falling series is the mirror (12 then down)",
-            #falling == 3 and math.abs((select(2, sizeAs(falling[1])) or -1) - 12) < 0.01
-                and math.abs((select(2, sizeAs(falling[3])) or -1) - 1) < 0.01,
-            #falling .. ": " .. tostring(select(2, sizeAs(falling[1])))
-                .. "," .. tostring(select(2, sizeAs(falling[3]))))
+        local fh = pointYs(rowFor(2770))
+        check("[10] (b) falling prices are the mirror on the LINE (12,7,1)",
+            sameList(fh, { 12, 7, 1 }), table.concat(fh, ","))
+        local fallingBars = heights(shownBars(rowFor(2770)))
+        check("[10] (b) ...while the volume bars stay flat at 6",
+            sameList(fallingBars, { 6, 6, 6 }), table.concat(fallingBars, ","))
 
         local nsP = openAH(files, { bags = { [0] = { 2770 } } })
         plant(nsP, {
@@ -1567,11 +1700,50 @@ local function run(files)
             { t = NOW - 900, items = { [2770] = at(2770, 250, 10, 2) } },
         })
         nsP.AuctionPanel.Draw()
-        local flat = shownBars(rowFor(2770))
-        check("[10] (b) a flat series draws flat HALF-height bars and never divides by zero",
-            #flat == 2 and math.abs((select(2, sizeAs(flat[1])) or -1) - 6) < 0.01
-                and math.abs((select(2, sizeAs(flat[2])) or -1) - 6) < 0.01,
-            #flat .. ": " .. tostring(select(2, sizeAs(flat[1]))))
+        local rowP = rowFor(2770)
+        local flat = pointYs(rowP)
+        local flatBars = heights(shownBars(rowP))
+        check("[10] (b) a flat window draws flat HALF-height points and bars, never dividing by zero",
+            sameList(flat, { 6, 6 }) and sameList(flatBars, { 6, 6 }),
+            table.concat(flat, ",") .. " / " .. table.concat(flatBars, ","))
+
+        -- (e) ONE scan: the line degenerates to a DOT -- drawn, not hidden -----
+        local rowA1 = rowA
+        local dotA = shownDots(rowA1)
+        check("[10] (e) a one-scan window draws its BAR and its DOT (the dot is not hidden)",
+            rowA1 and #shownBars(rowA1) == 1 and #dotA == 1
+                and math.abs((select(2, sizeAs(dotA[1])) or -1) - 1) < 0.01,
+            rowA1 and (#shownBars(rowA1) .. " bars, " .. #dotA .. " dots"))
+        check("[10] (e) ...the lone point is a 3 px wide, 1 px tall dash at half height",
+            dotA[1] and math.abs((select(1, sizeAs(dotA[1])) or -1) - 3) < 0.01
+                and math.abs((select(2, sizeAs(dotA[1])) or -1) - 1) < 0.01,
+            dotA[1] and (tostring(select(1, sizeAs(dotA[1]))) .. "x"
+                .. tostring(select(2, sizeAs(dotA[1])))))
+        check("[10] (e) ...and a lone scan shows NO riser",
+            #shownRisers(rowA1) == 0, #shownRisers(rowA1))
+
+        -- (c) a scan with no sample for the item is a HOLE: no bar, no point,
+        -- and no riser through it (QM-043's rule -- never an invented zero).
+        local nsHole = openAH(files, { bags = { [0] = { 2770 } } })
+        plant(nsHole, {
+            { t = NOW - 1800, items = { [2770] = at(2770, 100, 10, 2) } },
+            { t = NOW - 900, items = { [2770] = at(2770, 0, 0, 0, 0, 0) } },
+            { t = NOW, items = { [2770] = at(2770, 300, 30, 2) } },
+        })
+        nsHole.AuctionPanel.Draw()
+        local rowHole = rowFor(2770)
+        local holeBars = heights(shownBars(rowHole))
+        local holeDots = pointYs(rowHole)
+        check("[10] (c) a scan with no sample draws NO bar (the hole stays a hole)",
+            #holeBars == 2 and sameList(holeBars, { 1, 12 }), table.concat(holeBars, ","))
+        check("[10] (c) ...and NO point on the line",
+            #holeDots == 2 and sameList(holeDots, { 1, 12 }), table.concat(holeDots, ","))
+        check("[10] (c) ...and no riser crosses the hole",
+            #shownRisers(rowHole) == 0, #shownRisers(rowHole))
+        local holeInfo = nsHole.AuctionPanel.Info()
+        check("[10] (c) ...and /fac debug counts the 2 drawn bars, not the 3 columns",
+            holeInfo.bars == 2 and holeInfo.lines == 1,
+            tostring(holeInfo.bars) .. "/" .. tostring(holeInfo.lines))
 
         -- (c) the third line, byte for byte -----------------------------------
         local want4 = "min 4s 0c - median 3s 90c - 5th unit 3s 80c - 33 in 5 lots - +300% / 4 scans"
@@ -1748,11 +1920,28 @@ local function run(files)
             okT and #tipLines == 4 and has(tipLines[1], "Scans (oldest first)")
                 and has(tipLines[2], "1h ago") and has(tipLines[3], "30m ago")
                 and has(tipLines[4], "10m ago"), table.concat(tipLines, " | "))
-        check("[10] (i) ...each line carries its min, units in lots and the scan's auctions",
-            has(tipLines[2], "min 1s 0c") and has(tipLines[2], "10 units in 2 lots")
-                and has(tipLines[2], "500 auctions")
-                and has(tipLines[4], "33 units in 5 lots") and has(tipLines[4], "900 auctions"),
-            tipLines[2])
+        -- QM-154: BOTH scales, per scan, byte for byte -- the volume the bars
+        -- draw and the median the line draws, plus the low price and the scan's
+        -- own size (honest-limit #2).
+        local wantTip2 = "1h ago  volume 10 units in 2 lots  median 1s 0c  min 1s 0c  500 auctions"
+        local wantTip4 = "10m ago  volume 33 units in 5 lots  median 3s 0c  min 3s 0c  900 auctions"
+        check("[10] (i) ...each line names volume + median (both scales) and the scan's auctions",
+            tipLines[2] == wantTip2 and tipLines[4] == wantTip4,
+            tostring(tipLines[2]) .. " | " .. tostring(tipLines[4]))
+        -- ...and a hole says so instead of printing a zero (QM-043).
+        tipLines = {}
+        local nsI2 = openAH(files, { bags = { [0] = { 2770 } } })
+        plant(nsI2, {
+            { t = NOW - 600, auctions = 100, items = { [2770] = at(2770, 0, 0, 0, 0, 0) } },
+        })
+        nsI2.AuctionPanel.Draw()
+        local enter2 = scriptOf(rowFor(2770).strip, "OnEnter")
+        pcall(enter2, rowFor(2770).strip)
+        check("[10] (i) ...a scan with no sample says 'no sample', never an invented zero",
+            #tipLines >= 2 and has(tipLines[2], "volume no sample")
+                and has(tipLines[2], "median no sample")
+                and not has(tipLines[2], " 0 units") and not has(tipLines[2], "median 0c"),
+            tostring(tipLines[2]))
         if savedAdd then rawset(_G.GameTooltip, "AddLine", savedAdd)
         else rawset(_G.GameTooltip, "AddLine", nil) end
 
