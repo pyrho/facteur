@@ -1165,6 +1165,22 @@ local function MarketLine()
     -- `replaced` (big enough to take the slot).
     lines[6] = ("refused  inside-window=%s  smaller-than-stored=%s  replaced=%s  largest-seen=%s  last-grew=%s"):format(
         T(st.inwin), T(st.small), T(st.replaced), T(st.largest), T(st.grew))
+    -- QM-162: what the last read COST, measured with debugprofilestop around the
+    -- slicing. Numbers only, no judgement: the player pastes this line and the
+    -- cost is a fact instead of a guess. `per1k` is the same time scaled to
+    -- 1,000 rows (realms differ by an order of magnitude in list size), and
+    -- `wait` names the signal that ended the wait -- "complete" is Auctionator's
+    -- own scan-end event, "quiet" the 4 s window, "backstop" the 90 s net.
+    local cost = type(st.cost) == "table" and st.cost or nil
+    if cost then
+        local ms, rows = tonumber(cost.ms) or 0, tonumber(cost.rows) or 0
+        local per1k = rows > 0 and (ms * 1000 / rows) or 0
+        lines[7] = ("read cost  ms=%.1f  rows=%d  per1k=%.1f  slices=%d  wall=%ds  wait=%s"):format(
+            ms, math.floor(rows), per1k, math.floor(tonumber(cost.slices) or 0),
+            math.floor(tonumber(cost.wall) or 0), T(cost.wait))
+    else
+        lines[7] = "read cost  none yet (no read this session)"
+    end
     return lines, ("recorder=%s house=%s scans=%s bytes=%s/%s session=%s"):format(
         st.on and "ON" or "OFF", T(st.house), T(st.scans), T(st.bytes), T(st.cap), T(st.session))
 end

@@ -180,6 +180,41 @@ local function drain(before)
     return ran
 end
 
+
+--- The delays of every pending callback, in order (QM-162: the 4 s window and
+--- the 90 s net are told apart by this number alone).
+local function pendingDelays()
+    local out = {}
+    for i = 1, #TIMERS do out[i] = TIMERS[i].d end
+    return table.concat(out, ",")
+end
+
+--- Is one callback pending at this delay? (The queue also carries the
+--- observer's and the own-auction log's timers, so "only one timer" is wrong.)
+local function hasDelay(d)
+    for i = 1, #TIMERS do
+        if TIMERS[i].d == d then return true end
+    end
+    return false
+end
+
+--- QM-162: run callbacks until ONE slice has been read, and answer how many
+--- slices that callback read and its delay. Noise timers (the own-auction log's
+--- delay-0 read, the observer's watchdogs) read no rows and are consumed first.
+--- A callback that reads TWO slices answers 2 -- that is the mutant's tell.
+local function stepOneSlice(ns)
+    local before = (ns.Market.Status().cost or {}).slices or 0
+    local guard = 0
+    while #TIMERS > 0 and guard < 500 do
+        guard = guard + 1
+        local t = table.remove(TIMERS, 1)
+        t.fn()
+        local after = (ns.Market.Status().cost or {}).slices or 0
+        if after > before then return after - before, t.d end
+    end
+    return 0, nil
+end
+
 --- The client's own scan request: it goes through the table (so the post-hook
 --- fires) but is flagged as the SUITE's call, so the addon's own call counter
 --- stays honest.
@@ -299,6 +334,22 @@ local function world(opts)
     local fix = opts.fix or listFix({})
     local api = installAH(fix)
     if opts.hook ~= false then installHook() end
+    -- QM-162: Auctionator's EventBus and its full-scan events, in the shape
+    -- another add-on's published code uses (Arbitrage/ScanListener.lua):
+    --   Auctionator.EventBus:Register(listener, { Auctionator.FullScan.Events.ScanComplete })
+    -- `scanEnd()` is what a real full scan does when it finishes. No stub is
+    -- installed unless a block asks for it: the recorder must work without it.
+    if opts.aucator then
+        local bus = { listeners = {} }
+        function bus:Register(listener, events)
+            self.listeners[#self.listeners + 1] = { listener = listener, events = events }
+        end
+        local addon = {
+            EventBus = bus,
+            FullScan = { Events = { ScanComplete = "replicate_scan_complete" } },
+        }
+        override("Auctionator", addon)
+    end
     override("issecretvalue", function(v) return v == SECRET end)
     override("print", function() end)
     if opts.faction ~= false then
@@ -330,6 +381,18 @@ local function scanHold(api)
     fire("AUCTION_HOUSE_SHOW")
     fire("REPLICATE_ITEM_LIST_UPDATE")
     drain(8)
+end
+
+--- QM-162: Auctionator's own full scan finished -- send its EventBus event to
+--- whatever listener registered for it, exactly as its Fire would.
+local function scanEnd()
+    local addon = rawget(_G, "Auctionator")
+    local bus = type(addon) == "table" and addon.EventBus or nil
+    local first = type(bus) == "table" and bus.listeners and bus.listeners[1] or nil
+    if not first then return false end
+    local name = addon.FullScan.Events.ScanComplete
+    first.listener.ReceiveEvent(first.listener, name, {})
+    return true
 end
 
 -- ------------------------------------------------------------ the expectations
@@ -1374,6 +1437,197 @@ local function run(files)
         check("[17] (g) an arrival disarms the stall (the stability rule owns the end)",
             (ns4.Market.ScanActive()) == false and #ns4.Market.Scans() == 0,
             tostring(select(2, ns4.Market.ScanActive())))
+    end
+
+    -- --------------------------------- [18] QM-162: the scan-END signal
+    do
+        -- (a) with Auctionator: the read WAITS for its full-scan completion
+        local ns, api = world({ fix = listFix(makeLots(400)), aucator = true })
+        check("[18] (a) the EventBus listener is in, for Auctionator's own event name",
+            ns.Market.Status().listen == "complete"
+                and ns.Market.Status().scanend == "replicate_scan_complete",
+            ("listen=%s scanend=%s"):format(tostring(ns.Market.Status().listen),
+                tostring(ns.Market.Status().scanend)))
+        fire("AUCTION_HOUSE_SHOW")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        local early = ns.Market.Status()
+        check("[18] (a) the dump arrived and NOTHING was read while Auctionator works",
+            early.session == "waiting" and #ns.Market.Scans() == 0
+                and ((early.cost or {}).rows or 0) == 0,
+            ("session=%s scans=%d rows=%s"):format(tostring(early.session), #ns.Market.Scans(),
+                tostring((early.cost or {}).rows)))
+        check("[18] (a) the only pending timer is the 90 s net, never the 4 s window",
+            hasDelay(90) and not hasDelay(4), pendingDelays())
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        check("[18] (a) a second arrival does not re-arm it (ONE net per session)",
+            hasDelay(90) and not hasDelay(4), pendingDelays())
+        check("[18] (a) the scan ends: the listener hands the read its start", scanEnd())
+        -- The link the listener queued is the LAST one: run that one alone. A
+        -- test flush would run the 90 s net too (the stub ignores delays), and
+        -- the net is the very race this check exists to keep out of the way.
+        local link = table.remove(TIMERS)
+        if link then link.fn() end
+        flush()
+        local scans = ns.Market.Scans()
+        check("[18] (a) the read ran on the END signal and stored the whole list",
+            #scans == 1 and scans[1].auctions == 400,
+            ("scans=%d auctions=%s"):format(#scans, scans[1] and tostring(scans[1].auctions) or "-"))
+        check("[18] (a) the cost line names the signal that started it",
+            (ns.Market.Status().cost or {}).wait == "complete",
+            tostring((ns.Market.Status().cost or {}).wait))
+
+        -- (b) without Auctionator: the quiet window is still the whole rule
+        local ns2, api2 = world({ fix = listFix(makeLots(50)) })
+        fire("AUCTION_HOUSE_SHOW")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        check("[18] (b) no Auctionator: the 4 s quiet window still ends the wait",
+            hasDelay(4) and not hasDelay(90), pendingDelays())
+        check("[18] (b) ... and the module says no scan-end signal is in hand",
+            ns2.Market.Status().listen == nil, tostring(ns2.Market.Status().listen))
+        flush()
+        check("[18] (b) ... and the scan is stored, wait=quiet",
+            #ns2.Market.Scans() == 1 and (ns2.Market.Status().cost or {}).wait == "quiet",
+            ("scans=%d wait=%s"):format(#ns2.Market.Scans(),
+                tostring((ns2.Market.Status().cost or {}).wait)))
+
+        -- (c) a completion that is never announced: the net reads anyway
+        local ns3 = world({ fix = listFix(makeLots(120)), aucator = true })
+        fire("AUCTION_HOUSE_SHOW")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        check("[18] (c) fixture: the net is armed and no event came",
+            hasDelay(90) and not hasDelay(4) and ns3.Market.Status().session == "waiting",
+            pendingDelays())
+        flush()
+        check("[18] (c) a scan whose end was never announced is read on the 90 s net",
+            #ns3.Market.Scans() == 1 and (ns3.Market.Status().cost or {}).wait == "backstop",
+            ("scans=%d wait=%s"):format(#ns3.Market.Scans(),
+                tostring((ns3.Market.Status().cost or {}).wait)))
+
+        -- (d) Auctionator loading AFTER Facteur is picked up
+        local ns4 = world({ fix = listFix(makeLots(30)) })
+        check("[18] (d) Auctionator absent at load: no listener", ns4.Market.Status().listen == nil)
+        override("Auctionator", {
+            EventBus = { Register = function() end },
+            FullScan = { Events = { ScanComplete = "replicate_scan_complete" } },
+        })
+        fire("ADDON_LOADED", "Auctionator")
+        check("[18] (d) an Auctionator that loads later is picked up",
+            ns4.Market.Status().listen == "complete",
+            tostring(ns4.Market.Status().listen))
+
+        -- (e) recorder OFF: the event only ends the observer's spinner
+        local ns5, api5 = world({ on = false, aucator = true })
+        fire("ADDON_LOADED", "Facteur")
+        clientRequest(api5)
+        fire("AUCTION_HOUSE_SHOW")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        check("[18] (e) recorder OFF: the request arms the spinner",
+            ns5.Market.ScanActive() == true)
+        scanEnd()
+        check("[18] (e) ... the scan-end event hides it",
+            ns5.Market.ScanActive() == false, tostring(select(2, ns5.Market.ScanActive())))
+        check("[18] (e) ... and stores nothing at all",
+            #ns5.Market.Scans() == 0 and ns5.Market.Status().cost == nil)
+
+        -- (f) an Auctionator whose shape we do not recognise is not used
+        local ns6 = world({ fix = listFix(makeLots(20)) })
+        override("Auctionator", { EventBus = {} })          -- no Register, no FullScan
+        fire("ADDON_LOADED", "Auctionator")
+        fire("AUCTION_HOUSE_SHOW")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        check("[18] (f) an unreadable Auctionator fails closed to the quiet window",
+            hasDelay(4) and not hasDelay(90) and ns6.Market.Status().listen == nil, pendingDelays())
+        flush()
+        check("[18] (f) ... and the scan still records", #ns6.Market.Scans() == 1)
+    end
+
+    -- ------------------------------ [19] QM-162: the measured read cost
+    do
+        -- The stub clock advances 0.05 ms per debugprofilestop call. Setting
+        -- CLOCK.step sets the price of ONE auction, so every number below is
+        -- arithmetic a reader can redo by hand.
+        -- (a) OVER target: 1 ms per call -> the first 1.5 ms slice reads 2
+        -- auctions, measures 3.0 ms, and 1.5 * 1.5/3.0 = 0.75 for the next.
+        local ns = world({ fix = listFix(makeLots(3000)) })
+        CLOCK.step = 1.0
+        fire("AUCTION_HOUSE_SHOW")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        local read, delay = stepOneSlice(ns)
+        local c1 = ns.Market.Status().cost or {}
+        check("[19] (a) the first slice comes through the 4 s link, one slice only",
+            read == 1 and delay == 4, ("slices=%d delay=%s"):format(read, tostring(delay)))
+        check("[19] (a) a slice that spent 3.0 ms halves the budget to 0.75",
+            math.abs((c1.spent or 0) - 3.0) < 1e-9 and math.abs((c1.budget or 0) - 0.75) < 1e-9,
+            ("spent=%s budget=%s"):format(tostring(c1.spent), tostring(c1.budget)))
+        stepOneSlice(ns)
+        local c1b = ns.Market.Status().cost or {}
+        check("[19] (a) the smaller budget spends less: 2.0 ms -> 0.5625",
+            math.abs((c1b.spent or 0) - 2.0) < 1e-9 and math.abs((c1b.budget or 0) - 0.5625) < 1e-9,
+            ("spent=%s budget=%s"):format(tostring(c1b.spent), tostring(c1b.budget)))
+        stepOneSlice(ns)
+        local c1c = ns.Market.Status().cost or {}
+        check("[19] (a) ... and the floor (0.5 ms) is never crossed",
+            math.abs((c1c.budget or 0) - 0.5) < 1e-9,
+            ("budget=%s (floor 0.5)"):format(tostring(c1c.budget)))
+
+        -- (b) UNDER target: the list ended inside the slice, so it spent 0.75
+        -- and 1.5 * 1.5/0.75 = 3.0 for the next slice.
+        CLOCK.step = 0.05
+        local ns2, api2 = world({ fix = listFix(makeLots(15)) })
+        scanNow(api2)
+        local c2 = ns2.Market.Status().cost or {}
+        check("[19] (b) a slice that finished under target GROWS the budget (0.75 -> 3.0)",
+            math.abs((c2.spent or 0) - 0.75) < 1e-9 and math.abs((c2.budget or 0) - 3.0) < 1e-9,
+            ("spent=%s budget=%s"):format(tostring(c2.spent), tostring(c2.budget)))
+        local ns3, api3 = world({ fix = listFix(makeLots(3)) })
+        scanNow(api3)
+        local c3 = ns3.Market.Status().cost or {}
+        check("[19] (b) ... but never past the named cap: 15x growth lands on 4 ms",
+            math.abs((c3.budget or 0) - 4) < 1e-9,
+            ("budget=%s cap=4"):format(tostring(c3.budget)))
+
+        -- (c) ONE slice per frame link, deferred when the slice spent its target
+        local ns4, api4 = world({ fix = listFix(makeLots(3000)) })
+        fire("AUCTION_HOUSE_SHOW")
+        fire("REPLICATE_ITEM_LIST_UPDATE")
+        local worst, single = 0, 0
+        for _ = 1, 20 do
+            local n = stepOneSlice(ns4)
+            if n > worst then worst = n end
+            if n == 1 then single = single + 1 end
+        end
+        check("[19] (c) no callback ever reads two slices in one frame",
+            worst <= 1, ("worst=%d slices in one link"):format(worst))
+        check("[19] (c) ... and each of 20 links read exactly one (20 slices)",
+            single == 20, single)
+        check("[19] (c) the slices that spent their target asked for the defer",
+            ((ns4.Market.Status().cost or {}).defer or 0) > 0,
+            tostring((ns4.Market.Status().cost or {}).defer))
+
+        -- (d) the debug line: four cost numbers, the wall time and the signal
+        CLOCK.step = 0.05
+        local ns5, api5 = world({ fix = listFix(makeLots(2)) })
+        scanNow(api5)
+        local block = marketDump(ns5) or ""
+        local at = block:find("read cost", 1, true)
+        local line = at and block:sub(at):match("([^\n]*)") or nil
+        local want = "read cost  ms=0.1  rows=2  per1k=50.0  slices=1  wall=0s  wait=quiet"
+        check("[19] (d) the read-cost line is the pinned shape and the pinned numbers",
+            line == want, ("got %q want %q"):format(tostring(line), want))
+
+        -- (e) the whole session still commits ONE record, QM-135 untouched
+        local ns6, api6 = world({ fix = listFix(makeLots(3000)) })
+        scanNow(api6)
+        local done = ns6.Market.Scans()
+        local c4 = ns6.Market.Status().cost or {}
+        check("[19] (e) a full session still commits ONE record of the whole list",
+            #done == 1 and done[1].auctions == 3000 and done[1].passes == 1,
+            ("scans=%d auctions=%s passes=%s"):format(#done,
+                done[1] and tostring(done[1].auctions) or "-",
+                done[1] and tostring(done[1].passes) or "-"))
+        check("[19] (e) ... and the cost numbers cover every row it read",
+            (c4.rows or 0) == 3000 and (c4.slices or 0) > 20,
+            ("rows=%s slices=%s"):format(tostring(c4.rows), tostring(c4.slices)))
     end
 
     -- ---------------------------------------------------------- [14] guardrail
