@@ -2004,17 +2004,34 @@ local function run(files)
         -- (m) the player's own path: a scan arrives WHILE the panel is open ----
         -- The recorder commits 4 s after the list stops moving and fires no event
         -- of its own, so the panel arms a delayed redraw on the list update.
+        -- QM-163: the plant happens AFTER the event, because the event also
+        -- redraws once on its own (QM-152's rising edge in SyncScan). Planting
+        -- first let this check pass on that redraw alone, so the settle path --
+        -- the one that lands after the commit -- was untested (mutate-qm134 MI
+        -- survived). Now: the event draws the still-empty panel, the planted
+        -- commit draws nothing, and ONLY the armed settle redraw paints it.
         local nsZ = openAH(files, { bags = { [0] = { 2770 } } })
         nsZ.db.flags = nsZ.db.flags or {}
         nsZ.db.flags.recorder = true
+        _G.RUN_TIMERS(500)   -- drains every timer queued by the earlier scenarios too
         check("[10] (m) before the scan the row has no strip", #shownBars(rowFor(2770)) == 0,
             #shownBars(rowFor(2770)))
-        plant(nsZ, rising(3))
+        local PZ = nsZ.AuctionPanel
+        local draws = 0
+        local realDraw = PZ.Draw
+        PZ.Draw = function(...) draws = draws + 1 return realDraw(...) end
         fireEvent("REPLICATE_ITEM_LIST_UPDATE")
-        _G.RUN_TIMERS(500)   -- drains every timer queued by the earlier scenarios too
+        check("[10] (m) the scan's rising edge draws the open panel before the commit",
+            draws == 1, draws)
+        plant(nsZ, rising(3))          -- the recorder's commit, 4 s later
+        check("[10] (m) ...and the committed data alone draws nothing",
+            #shownBars(rowFor(2770)) == 0, #shownBars(rowFor(2770)))
+        draws = 0
+        _G.RUN_TIMERS(500)             -- the armed settle redraw
         check("[10] (m) a scan that lands while the panel is open redraws it once, with the strip",
-            #shownBars(rowFor(2770)) == 3 and (marketTextOf(rowFor(2770)) or "") ~= "",
-            #shownBars(rowFor(2770)))
+            #shownBars(rowFor(2770)) == 3 and (marketTextOf(rowFor(2770)) or "") ~= ""
+                and draws == 1,
+            #shownBars(rowFor(2770)) .. " bars, " .. draws .. " draws")
     end
 
     -- ============ 11 QM-139: the panel's width follows its text (variable, capped)
