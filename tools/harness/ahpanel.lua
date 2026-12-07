@@ -2395,7 +2395,9 @@ local function run(files)
             } })
             ns.Synd.Invalidate()               -- the stub is planted: re-probe
             ns.Judge:SetMinimum(ITEM, opts.floor or FLOOR)
-            market(ns, opts.d5 or 100)
+            -- QM-157: `noline` = the house has never scanned it (no recorder
+            -- line at all), the "no live quote yet" shape.
+            if not opts.noline then market(ns, opts.d5 or 100) end
             installAH13(opts)
             fireEvent("AUCTION_HOUSE_SHOW")
             return ns
@@ -2485,17 +2487,55 @@ local function run(files)
             #shortRows() == 1 and tonumber(rawget(shortRows()[1], "__short").want) == 7,
             shortRows()[1] and ("want=%s"):format(tostring(rawget(shortRows()[1], "__short").want)) or "-")
 
-        -- (a3) no quote: no row, and the ONE search that makes one possible ----
-        ns = world({})
-        check("[13] (a) a short item with no cached listing draws no row", #shortRows() == 0,
-            ("rows=%d"):format(#shortRows()))
+        -- (a3) QM-157: no live quote is no reason to drop the row -------------
+        -- (a3.1) the house has NEVER searched it: "no live quote yet" --------
+        ns = world({ noline = true })
+        rows = shortRows()
+        info = ns.AuctionPanel.Info()
+        check("[13] (a) a short item the house has never searched still draws a row",
+            #rows == 1 and info.buyRows == 1
+                and info.buyRows == #(ns.AuctionPanel.Shortfalls() or {}),
+            ("rows=%d buyRows=%s list=%d"):format(#rows, tostring(info.buyRows),
+                #(ns.AuctionPanel.Shortfalls() or {})))
+        check("[13] (a) ...its sentence says it has no live quote yet",
+            rows[1] and hintOf(rows[1]) == "no live quote yet",
+            rows[1] and hintOf(rows[1]) or "-")
         check("[13] (a) ...and the panel asks the house for it ONCE",
             AH13.sent == 1 and AH13.asked[1] == ITEM,
             ("sent=%d first=%s"):format(AH13.sent, tostring(AH13.asked[1])))
         check("[13] (a) ...(a draw is not a purchase)", #AH13.starts + #AH13.confirms + #AH13.bids == 0)
+        local pressedA3 = press(rows[1])
+        check("[13] (a) a planless press buys NOTHING and returns false",
+            pressedA3 == false and #AH13.starts + #AH13.confirms + #AH13.bids == 0,
+            ("res=%s starts=%d confirms=%d bids=%d"):format(tostring(pressedA3),
+                #AH13.starts, #AH13.confirms, #AH13.bids))
+        check("[13] (a) ...and the chat line is the row's own gate sentence",
+            has(lastSaid(), "Buy refused: no market line for it: the recorder has not scanned it")
+                and not has(lastSaid(), "ask the auction house for it first"),
+            lastSaid())
+        info = ns.AuctionPanel.Info()
+        check("[13] (a) ...and the panel remembers it (/fac debug)",
+            info.lastBlock == "no market line for it: the recorder has not scanned it"
+                and info.lastBuy ~= nil and info.lastBuy.ok == false,
+            tostring(info.lastBlock))
+        -- (a3.2) searched, came back EMPTY, with the recorder's line ----------
         ns = world({ has = { [ITEM] = true } })
-        check("[13] (a) a search that came back EMPTY draws no row and asks nothing",
-            #shortRows() == 0 and AH13.sent == 0, ("rows=%d asked=%d"):format(#shortRows(), AH13.sent))
+        rows = shortRows()
+        info = ns.AuctionPanel.Info()
+        check("[13] (a) a search that came back EMPTY still draws its row and asks nothing",
+            #rows == 1 and AH13.sent == 0
+                and info.buyRows == #(ns.AuctionPanel.Shortfalls() or {}),
+            ("rows=%d asked=%d buyRows=%s list=%d"):format(#rows, AH13.sent,
+                tostring(info.buyRows), #(ns.AuctionPanel.Shortfalls() or {})))
+        check("[13] (a) ...with the last scan in its sentence and no plan",
+            rows[1] and hintOf(rows[1]) == "last scan 1s 0c ea \194\183 no live listings"
+                and rawget(rows[1], "__short").plan == nil,
+            rows[1] and hintOf(rows[1]) or "-")
+        pressedA3 = press(rows[1])
+        check("[13] (a) its press falls back to today's pre-flight sentence",
+            pressedA3 == false and #AH13.starts + #AH13.confirms + #AH13.bids == 0
+                and has(lastSaid(), "Buy refused: the market lists none of it right now"),
+            ("res=%s said=%s"):format(tostring(pressedA3), lastSaid()))
 
         -- (b) a refusal buys NOTHING and prints the gate's sentence ------------
         ns = world({ commodity = { [ITEM] = { { 51, 5, 400 } } } })  -- 4s vs a 3s cap
