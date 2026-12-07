@@ -735,6 +735,11 @@ local function run(files)
             local buying = BUY_FILES[f.name] == true
             for line in (f.code .. "\n"):gmatch("([^\n]*)\n") do
                 local c = code(line)
+                -- QM-164: `SetPostItem` is Blizzard's SELL-FRAME staging method
+                -- (the client's own dispatcher, which spends nothing). Remove
+                -- exactly that spelling before the scan, so a real `PostItem(`
+                -- or `C_AuctionHouse.PostItem` still hits.
+                c = c:gsub("SetPostItem", "")
                 for _, name in ipairs(banned) do
                     if c:find(name, 1, true) then
                         local allowed = (posting and name == "PostItem")

@@ -1659,6 +1659,11 @@ local function run(files)
             for line in (code .. "\n"):gmatch("([^\n]*)\n") do
                 n = n + 1
                 local stripped = line:gsub("%-%-.*$", "")
+                -- QM-164: `SetPostItem` is Blizzard's SELL-FRAME staging method
+                -- (the client's own dispatcher, which spends nothing). Remove
+                -- exactly that spelling before the scan, so a real
+                -- `PostItem(` / `C_AuctionHouse.PostItem` still hits.
+                stripped = stripped:gsub("SetPostItem", "")
                 for _, word in ipairs(banned) do
                     if stripped:find(word, 1, true) then
                         local allowed = (posting and (word == "PostItem" or word == "PostCommodity"
