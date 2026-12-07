@@ -40,26 +40,23 @@
 --        ink) and the player's path is driven -- click, TYPE via Insert, Enter
 --        submits; Escape closes the popup only; Enter on an empty item field
 --        answers once.
---  [17]  QM-130: the SUGGESTED block -- one row per floored item the account
---        cannot ROUTE (a): the row's words, the per-toon breakdown, floor-id
---        order; (b) `missing` 0 draws nothing; (c) the header count never
---        includes them, `+N suggested` is its own chip; (d) the click PREFILLS
---        the one + ORDER popup and ADD is the only write; (e) drawing writes
---        nothing into db.stock; (f) an unreadable roster is skipped, not drawn,
---        not thrown; (g) the player's own rows are unchanged; (h) the row height
---        is QM-095's content height, not a literal; (i) /fac debug's numbers.
---        Fixtures run through Judge.StockPass's OWN path (Syndicator's API is
---        planted, the floors are set in FacteurDB): never a hand-written pass.
+--  [17]  QM-148: the RETIRED suggested block (was QM-130). The AH panel buys the
+--        floor shortfall now, so the page draws MANUAL orders only: the model is
+--        gone (`Orders.Suggest` nil), a REAL shortfall (Syndicator's API planted,
+--        floors in FacteurDB) draws no row, no chip and no band, the player's rows
+--        are byte-identical with and without it, drawing writes nothing, and
+--        /fac debug's orders line stops counting it -- while `Judge.StockPass`
+--        (what the AH panel reads) still answers. The fixture never hands the
+--        page a hand-written pass.
 --
 --  [19]  QM-140: the page's own geometry. The header is TWO tiers over the
 --        two-line row (no two labels' rects intersect, each starts on its own
---        column); the `+N suggested` chip clears the header by >= 6 px and the
---        row table starts one ROW_GAP under it (0/3/8 rows x with/without the
---        block, plus the player's uiScale 0.64); BUY never prints `()`; ACTIONS
---        is centred on the buttons that are drawn (and hidden with none); the
---        subtitle does not repeat ORDERS; the suggested block's names wear the
---        text ink and its pill measures >= 4.5:1 from the painted tokens; the
---        order row ground is panelAlt, never black; row heights/pitch unchanged.
+--        column); the row table starts one ROW_GAP under tier 2 (0/3/8 rows x
+--        with/without a real shortfall, plus the player's uiScale 0.64) and QM-148
+--        pins that the retired suggested block draws nothing in EVERY mode; BUY
+--        never prints `()`; ACTIONS is centred on the buttons that are drawn (and
+--        hidden with none); the subtitle does not repeat ORDERS; the order row
+--        ground is panelAlt, never black; row heights/pitch unchanged.
 --
 -- Mutants this suite is written to kill (tools/harness/mutate-orders.py):
 --   A  `have` counted twice (bags + credit as one number)
@@ -1581,13 +1578,16 @@ local function run(files)
             tE[1] and tostring(tE[1].name) .. "/" .. tostring(#tE))
     end
 
-    -- ====================== QM-130: the SUGGESTED block (a floor shortfall)
+    -- ================= QM-148: the RETIRED suggested block (was QM-130)
     do
-        -- Driven through Judge.StockPass's OWN path: Syndicator's API is planted
-        -- before the load and the floors are set in FacteurDB, so no fixture ever
-        -- hands the page a hand-written pass table. The roster is Brinwen and
-        -- Demetrius (Nocturne is the playing toon and Coppegate the bank alt, so
-        -- both are skipped by QM-096's rule, exactly as in game).
+        -- The bank alt's AH panel buys a floor shortfall with one press (QM-147),
+        -- so the Orders page draws MANUAL orders only. What is pinned here is the
+        -- RETIREMENT, driven through the same fixture QM-130 used (Syndicator's
+        -- API planted, the floors set in FacteurDB, nothing routable): a REAL
+        -- shortfall must still exist -- the Logic queries stay, the AH panel reads
+        -- them -- while the page draws nothing extra, the player's rows are
+        -- byte-identical, drawing writes nothing, and /fac debug stops counting a
+        -- surface that no longer exists.
         local BANDAGE = 6451
         local CHARS = { "Brinwen-Test", "Demetrius-Test", "Nocturne-Test", "Coppegate-Test" }
         local ITEMS = { [BANDAGE] = "Heavy Silk Bandage" }
@@ -1601,69 +1601,17 @@ local function run(files)
             end
         end
         local HELD = { [BANDAGE] = 16, [2589] = 2 }
-
-        local ns = world(files, { flag = true,
-            minPerToon = { [BANDAGE] = 20, [2589] = 5, [2770] = 10 },
-            items = ITEMS,
-            synd = { chars = CHARS, rows = rowsHolding(HELD) } })
-        ns.Main:Toggle()
-        ns.Tabs.Select("orders")
-        -- the world's OWN popup, captured now: each world() resets _G, so
-        -- reading the global after a later world would hand us its frame instead
-        local pop = _G.FacteurOrderAdd
-        local sug = ns.Orders.Suggest()
-        local pass = ns.Judge.StockPass()
-        check("[17a] three floored items short -> three suggested rows",
-            #sug.rows == 3 and sug.low == 3 and pass.low == 3,
-            ("rows=%d low=%d passlow=%d"):format(#sug.rows, sug.low, pass.low))
-        check("[17a] ...in FLOOR-ID order (2589, 2770, 6451)",
-            sug.rows[1].itemID == 2589 and sug.rows[2].itemID == 2770
-                and sug.rows[3].itemID == BANDAGE,
-            ("%s, %s, %s"):format(tostring(sug.rows[1].itemID), tostring(sug.rows[2].itemID),
-                tostring(sug.rows[3].itemID)))
-        check("[17a] the bandage row is the player's case: 24 units, Brinwen 20 + Demetrius 4",
-            sug.rows[3].units == 24 and sug.rows[3].tag == "suggested 24"
-                and sug.rows[3].name == "Heavy Silk Bandage"
-                and sug.rows[3].reason
-                    == "short 24 across the account (Brinwen 20, Demetrius 4)",
-            tostring(sug.rows[3].name) .. " / " .. tostring(sug.rows[3].tag)
-                .. " / " .. tostring(sug.rows[3].reason))
-        check("[17a] ...and the other two carry their own units (8 and 20)",
-            sug.rows[1].units == 8 and sug.rows[2].units == 20,
-            tostring(sug.rows[1].units) .. "/" .. tostring(sug.rows[2].units))
-
-        -- the page, as drawn
-        local info = ns.OrdersUI.Info()
-        check("[17a] the page drew the three rows with those very words",
-            info.suggestCount == 3 and info.suggested[1] and info.suggested[2]
-                and info.suggested[3]
-                and info.suggested[3].name == "Heavy Silk Bandage"
-                -- QM-140: the DRAWn pill is the quantity alone (`24`), while the
-                -- model still carries its sentence (`suggested 24`, asserted above)
-                and info.suggested[3].tag == "24"
-                and info.suggested[3].reason
-                    == "short 24 across the account (Brinwen 20, Demetrius 4)",
-            tostring(info.suggestCount))
-        check("[17a] ...and the band carries its own header",
-            type(ns.OrdersUI.Info().page) == "table" and ns.OrdersUI.Info().suggestBand == true)
-
-        -- (c) the header counts ORDERS ONLY; the block has its own chip. The tab
-        -- also lists the account's mirrored HOLD rows (QM-080's model: one row per
-        -- floored item), so the honest assertion is the arithmetic: the header
-        -- says what `O.Total` says about the PLAYER's rows, and the three
-        -- suggestions are not in it.
-        ns.Orders.Add("Brinwen", 2770, 40)
-        ns.OrdersUI.Draw()
-        info = ns.OrdersUI.Info()
-        check("[17c] the header counts the player's rows only -- never the suggestions",
-            has(info.header, ("%d open"):format(#info.shown))
-                and not has(info.header, ("%d open"):format(#info.shown + info.suggestCount)),
-            ("header %q vs shown=%d suggested=%d"):format(tostring(info.header),
-                #info.shown, info.suggestCount))
-        check("[17c] ...and `+3 suggested` is its own chip",
-            info.suggestChip == "+3 suggested", tostring(info.suggestChip))
-
-        -- (g) the player's own rows are untouched and still come first
+        -- The retired block's row was the page's only Button carrying a
+        -- `fsReason` sentence; no manual order row and no tracked-recipe line has
+        -- one, so a hit here means the block came back.
+        local function suggestRowOf(page)
+            local found
+            walk(page, function(w)
+                if not found and rawget(w, "__kind") == "Button" and w.fsReason
+                    and w.fsName then found = w end
+            end)
+            return found
+        end
         local function playerRows(inf)
             local out = {}
             for i, r in ipairs(inf.shown or {}) do
@@ -1672,8 +1620,38 @@ local function run(files)
             end
             return table.concat(out, " / ")
         end
-        -- the same floors and the same order, but enough spare stock on the bank
-        -- alt that NOTHING is short -- so no block, and the rows must be identical
+        local ns = world(files, { flag = true,
+            minPerToon = { [BANDAGE] = 20, [2589] = 5, [2770] = 10 },
+            items = ITEMS,
+            synd = { chars = CHARS, rows = rowsHolding(HELD) } })
+        ns.Main:Toggle()
+        ns.Tabs.Select("orders")
+        local pass = ns.Judge.StockPass()
+        local info = ns.OrdersUI.Info()
+        check("[17] the floor/shortfall queries still answer (the AH panel reads them)",
+            pass.low == 3 and type(pass.items) == "table" and #pass.items > 0,
+            ("low=%s items=%s"):format(tostring(pass.low),
+                tostring(type(pass.items) == "table" and #pass.items or -1)))
+        check("[17] the suggested model is GONE, not merely hidden",
+            ns.Orders.Suggest == nil, tostring(ns.Orders.Suggest))
+        check("[17] a real shortfall draws NO suggested row",
+            suggestRowOf(ns.OrdersUI.Frame()) == nil,
+            ("row=%s"):format(tostring(suggestRowOf(ns.OrdersUI.Frame()) ~= nil)))
+        check("[17] ...and the page exposes no suggested state at all",
+            info.suggestCount == nil and info.suggestChip == nil
+                and info.suggestBand == nil and info.suggested == nil
+                and info.suggestModel == nil,
+            ("count=%s chip=%s band=%s rows=%s model=%s"):format(
+                tostring(info.suggestCount), tostring(info.suggestChip),
+                tostring(info.suggestBand), tostring(info.suggested),
+                tostring(info.suggestModel)))
+
+        -- the player's own rows are untouched by the shortfall: same orders, same
+        -- floors, but enough spare stock on the bank alt that nothing is short
+        ns.Orders.Add("Brinwen", 2770, 40)
+        ns.OrdersUI.Draw()
+        info = ns.OrdersUI.Info()
+        local shortRows = playerRows(info)
         local nsQ = world(files, { flag = true,
             minPerToon = { [BANDAGE] = 20, [2589] = 5, [2770] = 10 },
             items = ITEMS,
@@ -1685,20 +1663,17 @@ local function run(files)
         nsQ.Tabs.Select("orders")
         nsQ.Orders.Add("Brinwen", 2770, 40)
         nsQ.OrdersUI.Draw()
-        local quiet = nsQ.OrdersUI.Info()
-        check("[17g] with the block up the player's rows are byte-identical",
-            playerRows(info) == playerRows(quiet) and quiet.suggestCount == 0,
-            playerRows(info) .. "  vs  " .. playerRows(quiet))
-        check("[17g] ...and the player's own order is still drawn with its own numbers",
-            (function()
-                for _, r in ipairs(info.shown or {}) do
-                    if r.name == "Copper Ore" and r.need == "40" then return true end
-                end
-                return false
-            end)(),
-            playerRows(info))
+        local quietInfo = nsQ.OrdersUI.Info()
+        check("[17] a real shortfall leaves the player's rows byte-identical",
+            #info.shown > 0 and #info.shown == #quietInfo.shown
+                and shortRows == playerRows(quietInfo),
+            shortRows .. "  vs  " .. playerRows(quietInfo))
+        check("[17] ...and the shortfall never becomes an order by itself",
+            ns.Orders.Row("Nocturne", BANDAGE) == nil,
+            tostring(ns.Orders.Row("Nocturne", BANDAGE)))
 
-        -- (e) drawing the page writes NOTHING (the block is derived)
+        -- drawing the page writes NOTHING (the block was derived; the retirement
+        -- must not have grown a store in its place)
         local function ser(v)
             if type(v) ~= "table" then return tostring(v) end
             local keys = {}
@@ -1712,159 +1687,23 @@ local function run(files)
         end
         local before = ser(ns.db.stock)
         ns.OrdersUI.Draw()
-        ns.Orders.Suggest()
-        check("[17e] db.stock is byte-identical after a page draw",
+        check("[17] drawing the page with a shortfall writes nothing",
             ser(ns.db.stock) == before, "stock changed: " .. ser(ns.db.stock):sub(1, 120))
-        check("[17e] ...and nothing suggested is stored on the account row",
-            type(ns.db.stock["*"]) == "table" and ns.db.stock["*"][tostring(BANDAGE)] ~= nil
-                and ns.db.stock["*"][tostring(BANDAGE)].order == nil,
-            ser(ns.db.stock["*"] and ns.db.stock["*"][tostring(BANDAGE)]))
 
-        -- (d) a click PREFILLS the one popup and saves nothing until ADD
-        local page = ns.OrdersUI.Frame()
-        local bandageRow
-        walk(page, function(w)
-            if not bandageRow and rawget(w, "__kind") == "Button" and w.fsReason
-                and w.fsName and w.fsName:GetText() == "Heavy Silk Bandage" then
-                bandageRow = w
-            end
-        end)
-        check("[17d] the suggested row is a real Button (the player's own click)",
-            type(bandageRow) == "table",
-            "index=" .. tostring(bandageRow and bandageRow.__index)
-                .. " model=" .. tostring(#(ns.OrdersUI.Info().suggestModel or {})))
-        local okClick = click(bandageRow)
-        check("[17d] clicking it opens the SAME + ORDER popup",
-            okClick and ns.OrdersUI.Info().add == true and pop ~= nil and pop:IsShown() == true,
-            ("click=%s add=%s pop=%s shown=%s"):format(tostring(okClick),
-                tostring(ns.OrdersUI.Info().add), tostring(pop ~= nil),
-                tostring(pop and pop:IsShown())))
-        check("[17d] ...prefilled with the item and the missing units",
-            pop and pop.boxes.item:GetText() == "Heavy Silk Bandage"
-                and pop.boxes.qty:GetText() == "24"
-                and ns.OrdersUI.PickedID() == BANDAGE,
-            pop and (tostring(pop.boxes.item:GetText()) .. " x " .. tostring(pop.boxes.qty:GetText())
-                .. " picked=" .. tostring(ns.OrdersUI.PickedID())))
-        check("[17d] ...and NOTHING is saved until ADD",
-            ns.Orders.Row("Nocturne", BANDAGE) == nil,
-            tostring(ns.Orders.Row("Nocturne", BANDAGE)))
-        local addBtn = findButton(pop, function(w)
-            local t = w.label and w.label.GetText and w.label:GetText()
-            return t == "ADD"
-        end)
-        click(addBtn)
-        local saved = ns.Orders.Row("Nocturne", BANDAGE)
-        check("[17d] ...ADD writes the order the player confirmed",
-            type(saved) == "table" and saved.order == 24,
-            saved and tostring(saved.order))
-
-        -- (b) `missing` 0 -> no row, no chip, no band
-        local nsB = world(files, { flag = true, minPerToon = { [BANDAGE] = 20 },
-            items = ITEMS,
-            synd = { chars = CHARS, rows = function(id)
-                -- 44 on the bank alt: 24 of it is above its own floor of 20, which
-                -- is exactly the 24 the short toons need -- nothing missing.
-                return { person("Brinwen", 0), person("Demetrius", 16),
-                    person("Nocturne", 0), person("Coppegate", id == BANDAGE and 44 or 0) }
-            end } })
-        nsB.Main:Toggle()
-        nsB.Tabs.Select("orders")
-        local sugB = nsB.Orders.Suggest()
-        local infoB = nsB.OrdersUI.Info()
-        check("[17b] missing 0 -> no suggested row",
-            #sugB.rows == 0 and sugB.low == 0 and infoB.suggestCount == 0,
-            ("rows=%d low=%d"):format(#sugB.rows, sugB.low))
-        check("[17b] ...and `0 suggested` shows nothing at all",
-            infoB.suggestChip == "" and infoB.suggestBand == false,
-            tostring(infoB.suggestChip))
-
-        -- (f) a low item whose roster cannot be read: skipped, no row, no error
-        local nsF = world(files, { flag = true,
-            minPerToon = { [BANDAGE] = 20, [2589] = 5 }, items = ITEMS,
-            synd = { chars = CHARS, rows = function(id)
-                if id == 2589 then error("syndicator blew up") end
-                return { person("Brinwen", 0), person("Demetrius", HELD[id] or 0),
-                    person("Nocturne", 0), person("Coppegate", 0) }
-            end } })
-        nsF.Main:Toggle()
-        nsF.Tabs.Select("orders")
-        local okDraw, errDraw = pcall(nsF.OrdersUI.Draw)
-        local sugF = nsF.Orders.Suggest()
-        local infoF = nsF.OrdersUI.Info()
-        check("[17f] an unreadable roster -> 1 skipped, 1 row, no error",
-            okDraw and sugF.skipped == 1 and #sugF.rows == 1
-                and infoF.suggestCount == 1 and nsF.Judge.StockPass().unknown == 1,
-            ("draw=%s skipped=%d rows=%d unknown=%s"):format(tostring(okDraw),
-                sugF.skipped, #sugF.rows, tostring(nsF.Judge.StockPass().unknown)))
-        check("[17f] ...and the page never draws a row for it",
-            infoF.suggested[1] and infoF.suggested[1].itemID == BANDAGE
-                and infoF.suggested[2] == nil,
-            tostring(infoF.suggested[1] and infoF.suggested[1].name))
-
-        -- (h) the row height is CONTENT (Main.RowBox's path), never a literal 30
-        local SCALE = 0.5
-        local nsH = world(files, { flag = true, scale = SCALE,
-            minPerToon = { [BANDAGE] = 20 }, items = ITEMS,
-            synd = { chars = CHARS, rows = rowsHolding(HELD) } })
-        nsH.Main:Toggle()
-        nsH.Tabs.Select("orders")
-        local drawnH = nsH.OrdersUI.Info().suggested[1]
-            and nsH.OrdersUI.Info().suggested[1].height
-        local PX = (type(nsH.Skin) == "table" and nsH.Skin.PX) or {}
-        -- independent derivation: body line box + 1 + meta line box + 2 physical
-        -- px of air, each stated in UI units at this scale
-        local want = math.ceil((PX.body or 8) / SCALE) + 1 + math.ceil((PX.meta or 7) / SCALE)
-            + 2 * (1 / SCALE)
-        check("[17h] at 0.5 the row is the content height (35), not 30",
-            drawnH == want and drawnH ~= 30,
-            ("drawn=%s want=%s"):format(tostring(drawnH), tostring(want)))
-        local nsH1 = world(files, { flag = true, scale = 1,
-            minPerToon = { [BANDAGE] = 20 }, items = ITEMS,
-            synd = { chars = CHARS, rows = rowsHolding(HELD) } })
-        nsH1.Main:Toggle()
-        nsH1.Tabs.Select("orders")
-        local drawn1 = nsH1.OrdersUI.Info().suggested[1]
-            and nsH1.OrdersUI.Info().suggested[1].height
-        local content1 = math.ceil((PX.body or 8) / 1) + 1 + math.ceil((PX.meta or 7) / 1) + 2
-        -- Main.RowBox's floor is ROW_H (30 UI units); at 1.0 the content is 18, so
-        -- the FLOOR wins there and the content wins at 0.5 -- a constant does neither.
-        check("[17h] ...and at 1.0 the content fits, so the QM-095 floor (30) applies",
-            drawn1 == math.max(content1, 30) and drawn1 ~= drawnH,
-            ("drawn=%s content=%s at0.5=%s"):format(tostring(drawn1),
-                tostring(content1), tostring(drawnH)))
-
-        -- (a2) a floor the player sets from Settings, with no mirrored hold row
-        -- yet: the block still appears, and it starts BELOW the empty line
-        local nsZ = world(files, { flag = true, items = ITEMS,
-            synd = { chars = CHARS, rows = rowsHolding(HELD) } })
-        nsZ.Main:Toggle()
-        nsZ.Tabs.Select("orders")
-        check("[17a2] with no floors there is nothing to suggest",
-            nsZ.OrdersUI.Info().suggestCount == 0 and #nsZ.OrdersUI.Info().shown == 0)
-        nsZ.Judge:SetMinimum(BANDAGE, 20)
-        nsZ.OrdersUI.Draw()
-        local infoZ = nsZ.OrdersUI.Info()
-        local bandY
-        for _, p in ipairs(rawget(infoZ.suggestTitleFrame, "__pts") or {}) do
-            if p[1] == "TOPLEFT" then bandY = -(tonumber(p[5]) or 0) end
+        -- /fac debug: the orders line says what the page has, so it says nothing
+        -- about a block that no longer exists -- and the number does not move
+        -- when the shortfall appears.
+        local function ordersLine(text)
+            return tostring(text or ""):match("orders%s*: ([^\n]*)")
         end
-        check("[17a2] the floor alone raises a row, with the empty line still above it",
-            #infoZ.shown == 0 and infoZ.suggestCount == 1
-                and has(infoZ.empty, "No orders") and bandY and bandY >= 144,
-            ("shown=%d suggested=%d empty=%q bandY=%s"):format(#infoZ.shown,
-                infoZ.suggestCount, tostring(infoZ.empty), tostring(bandY)))
-
-        -- (i) /fac debug's orders line carries the block's numbers
         local dump = ns.Debug.Build()
-        check("[17i] /fac debug says suggested=3 low=3 skipped=0",
-            has(dump, "suggested=3 low=3 skipped=0"), (dump:match("orders     : ([^\n]*)") or "?"))
-        local dumpF = nsF.Debug.Build()
-        check("[17i] ...and names what it skipped (suggested=1 low=1 skipped=1)",
-            has(dumpF, "suggested=1 low=1 skipped=1"),
-            (dumpF:match("orders     : ([^\n]*)") or "?"))
-        -- the read is idempotent: two dumps of the same state are byte-identical
-        check("[17i] ...and reading it twice moves nothing",
-            nsF.Debug.Build() == dumpF)
+        local dumpQ = nsQ.Debug.Build()
+        check("[17] /fac debug's orders line no longer counts the retired block",
+            not has(dump, "suggested="), ordersLine(dump) or "?")
+        check("[17] ...and it reads the same with and without a shortfall",
+            ordersLine(dump) ~= nil and ordersLine(dump) == ordersLine(dumpQ),
+            (ordersLine(dump) or "?") .. "  vs  " .. (ordersLine(dumpQ) or "?"))
+        check("[17] ...and reading it twice moves nothing", ns.Debug.Build() == dump)
     end
 
     -- ============================ [19] QM-140: the Orders page's own layout
@@ -1875,10 +1714,14 @@ local function run(files)
         -- black slabs. Every assertion below MEASURES what the page drew -- the
         -- anchor it set, the ink its face lays out, the colour it painted -- so a
         -- re-derived constant cannot satisfy it. Six modes: 0 / 3 / 8 rows, with
-        -- and without the SUGGESTED block, plus the player's own uiScale 0.64.
+        -- and without a REAL floor shortfall (QM-148: the fixture is kept -- and
+        -- the block it used to draw must draw nothing at all), plus the player's
+        -- own uiScale 0.64. QM-148 retired the chip and the block, so their two
+        -- defects are pinned as ABSENCES (`the retired suggested block draws
+        -- nothing`), not as measurements.
         local PAD = 12
         local ROW_H_WANT, ROW_PITCH = 40, 42      -- the 0.29.14 values (no change)
-        local HDR_GAP_MIN, ROW_GAP_WANT = 6, 2
+        local ROW_GAP_WANT = 2
         local COLS = { "name", "need", "state", "have", "buy", "price", "cost" }
         local ROWFS = { name = "fsName", need = "fsNeed", state = "fsState",
             have = "fsHave", buy = "fsBuy", price = "fsPrice", cost = "fsCost" }
@@ -1938,39 +1781,27 @@ local function run(files)
             table.sort(out, function(a, b) return rowTop(a) < rowTop(b) end)
             return out
         end
+        -- QM-148: the probe for the RETIRED suggested block's row. It used to be
+        -- the one Button on the page with a `fsReason` line (the account
+        -- sentence); no manual order row and no tracked-recipe line has one, so a
+        -- hit here means the block came back.
         local function suggestRowOf(page)
             local found
             walk(page, function(w)
                 if not found and rawget(w, "__kind") == "Button" and w.fsReason
-                    and w.fsName and w:IsShown() then found = w end
+                    and w.fsName then found = w end
             end)
             return found
         end
-        -- WCAG 2.x relative luminance, from the colours the page PAINTED (the
-        -- recorded vertex colours are the skin's own token values).
-        local function lin(c)
-            c = tonumber(c) or 0
-            if c <= 0.04045 then return c / 12.92 end
-            return ((c + 0.055) / 1.055) ^ 2.4
-        end
-        local function lum(col)
-            return 0.2126 * lin(col[1]) + 0.7152 * lin(col[2]) + 0.0722 * lin(col[3])
-        end
-        local function over(ink, ground)
-            local a = tonumber(ink[4]) or 1
-            return { (ink[1] or 0) * a + (ground[1] or 0) * (1 - a),
-                (ink[2] or 0) * a + (ground[2] or 0) * (1 - a),
-                (ink[3] or 0) * a + (ground[3] or 0) * (1 - a) }
-        end
 
-        local SUG3 = {
+        local SHORT3 = {
             { id = 2589, name = "Linen Cloth", floor = 5, held = 2 },
             { id = 2770, name = "Copper Ore", floor = 10, held = 1 },
             { id = 6451, name = "Heavy Silk Bandage", floor = 20, held = 4 },
         }
-        local function suggestOpts()
+        local function shortOpts()
             local items, floors, held = {}, {}, {}
-            for _, it in ipairs(SUG3) do
+            for _, it in ipairs(SHORT3) do
                 items[it.id] = it.name
                 floors[it.id] = it.floor
                 held[it.id] = it.held
@@ -1987,7 +1818,7 @@ local function run(files)
             }
         end
 
-        local function layoutChecks(ns, tag, nRows, withSug)
+        local function layoutChecks(ns, tag, nRows, withShort)
             local info = ns.OrdersUI.Info()
             local page = info.page
             local pageW = page:GetWidth() or 618
@@ -2043,21 +1874,16 @@ local function run(files)
             check("[19] " .. tag .. " every label starts within 4 px of its column",
                 #rows == 0 or #wrong == 0, table.concat(wrong, " "))
 
-            -- (c) the chip clears the header; the row table starts one ROW_GAP under it
-            local h1 = info.headFs and info.headFs.name and inkRect(info.headFs.name, pageW)
+            -- (c) the row table starts one ROW_GAP under the header; and QM-148:
+            -- the RETIRED suggested block draws nothing in EITHER mode -- a real
+            -- shortfall may not add a row, a chip or a band.
             local tier2 = info.headFs and info.headFs.have and inkRect(info.headFs.have, pageW)
-            local chip = info.suggestChipFrame
-            if withSug and chip and chip:IsShown() then
-                local cr = inkRect(chip, pageW)
-                local gap = (cr and h1) and (h1.t - (cr.y + cr.h)) or -1
-                check("[19] " .. tag .. " the suggested chip clears the header by >= 6 px",
-                    gap >= HDR_GAP_MIN, ("gap=%.2f chipBottom=%.2f hdrTop=%.2f")
-                        :format(gap, cr and (cr.y + cr.h) or -1, h1 and h1.t or -1))
-            else
-                check("[19] " .. tag .. " with nothing suggested the chip draws nothing",
-                    chip ~= nil and not chip:IsShown() and (chip:GetText() or "") == "",
-                    chip and tostring(chip:GetText()))
-            end
+            check("[19] " .. tag .. " the retired suggested block draws nothing",
+                suggestRowOf(page) == nil and info.suggestChip == nil
+                    and info.suggestBand == nil and info.suggestCount == nil,
+                ("row=%s chip=%s band=%s count=%s"):format(
+                    tostring(suggestRowOf(page) ~= nil), tostring(info.suggestChip),
+                    tostring(info.suggestBand), tostring(info.suggestCount)))
             local wantTop = tier2 and (tier2.t + tier2.h + ROW_GAP_WANT)
             local seenTop = row and rowTop(row) or info.rowsTop
             check("[19] " .. tag .. " the row table starts one ROW_GAP under the header",
@@ -2106,35 +1932,9 @@ local function run(files)
                     not has(bt, "()"), bt)
             end
 
-            -- (g) the suggested block reads as clickable
-            if withSug then
-                local srow = suggestRowOf(page)
-                check("[19] " .. tag .. " a suggested row is drawn", srow ~= nil)
-                if srow then
-                    local nameCol = rawget(srow.fsName, "__col")
-                    local wantInk = ns.Ink("text")
-                    check("[19] " .. tag .. " suggested names wear the normal text ink",
-                        nameCol ~= nil and wantInk ~= nil
-                            and math.abs((nameCol[1] or 0) - (wantInk[1] or 0)) < 1e-6
-                            and math.abs((nameCol[2] or 0) - (wantInk[2] or 0)) < 1e-6
-                            and math.abs((nameCol[4] or 1) - (wantInk[4] or 1)) < 1e-6,
-                        nameCol and ("%g/%g/%g"):format(nameCol[1], nameCol[2], nameCol[4]) or "no ink")
-                    local ground = rawget(srow.tagGround, "__col")
-                    local ink = rawget(srow.fsTag, "__col")
-                    local ratio = 0
-                    if ground and ink then
-                        local g = { ground[1], ground[2], ground[3] }
-                        local i = over(ink, g)
-                        local l1, l2 = lum(i), lum(g)
-                        ratio = (math.max(l1, l2) + 0.05) / (math.min(l1, l2) + 0.05)
-                    end
-                    check("[19] " .. tag .. " the pill's contrast is >= 4.5:1 (painted tokens)",
-                        ratio >= 4.5, ("ratio=%.2f"):format(ratio))
-                    local pill = srow.fsTag:GetText() or ""
-                    check("[19] " .. tag .. " the pill carries the quantity alone",
-                        pill:match("^%d+$") ~= nil and not has(pill, "suggested"), pill)
-                end
-            end
+            -- (g) QM-148: the suggested block is retired -- its row, its ink, its
+            -- pill and its band are all gone, so there is nothing to read back
+            -- here. "Nothing drawn" is asserted above (c) in every mode.
 
             -- (h) the order row's ground is the page's panelAlt, never black
             if row then
@@ -2165,32 +1965,32 @@ local function run(files)
         end
 
         for _, nRows in ipairs({ 0, 3, 8 }) do
-            for _, withSug in ipairs({ false, true }) do
+            for _, withShort in ipairs({ false, true }) do
                 local opts = { flag = true,
                     -- the bank alt holds 10 arrows, so the arrow row is `ready`
                     counts = { coppegate = { [tostring(ARROW)] = { count = 10, at = 1000 } } } }
-                if withSug then
-                    -- QM-140: the floors are set AFTER the tab exists, so the page
-                    -- draws a SUGGESTED row with NO mirrored HOLD row (the case a
-                    -- player gets from Settings): the mode is about the block,
-                    -- not about the hold rows it would otherwise add.
-                    local extra = suggestOpts()
+                if withShort then
+                    -- QM-148: the floors are set AFTER the tab exists and nothing
+                    -- is routable, so a REAL shortfall exists while the page draws
+                    -- it nowhere -- the mode exists to prove the retired block
+                    -- changes no geometry (QM-140's header/rows are the same in
+                    -- both modes).
+                    local extra = shortOpts()
                     opts.items, opts.synd = extra.items, extra.synd
                 end
                 local ns = world(files, opts)
                 ns.Main:Toggle()
                 ns.Tabs.Select("orders")
-                if withSug then
-                    for _, it in ipairs(SUG3) do ns.Judge:SetMinimum(it.id, it.floor) end
+                if withShort then
+                    for _, it in ipairs(SHORT3) do ns.Judge:SetMinimum(it.id, it.floor) end
                 end
                 for i = 1, nRows do newOrder(ns, "Nocturne", ARROW + i - 1, 10) end
-                -- 8 rows + the block need more than the window's 490 to coexist;
-                -- the fixture makes the page tall enough so BOTH are drawn and the
-                -- header/row geometry is measurable in the same mode.
+                -- the fixture makes the page tall enough that 8 rows fit, so the
+                -- header/row geometry is measurable in every mode.
                 if nRows == 8 then ns.OrdersUI.Frame():SetHeight(700) end
                 ns.OrdersUI.Draw()
-                local tag = ("%d rows%s"):format(nRows, withSug and " + suggested" or "")
-                layoutChecks(ns, tag, nRows, withSug)
+                local tag = ("%d rows%s"):format(nRows, withShort and " + shortfall" or "")
+                layoutChecks(ns, tag, nRows, withShort)
                 if nRows == 3 then
                     local drew = orderRowsOf(ns.OrdersUI.Info().page)
                     local shown = ns.OrdersUI.Info().shown or {}
@@ -2206,16 +2006,18 @@ local function run(files)
         end
 
         -- the player's own uiScale: the old literal header (56) was 1-3 px short
-        -- of the chip's line box there, which is the smear he photographed.
-        local extraS = suggestOpts()
+        -- of the line box above it there, which is the smear he photographed.
+        -- QM-148: the band above tier 1 is the subtitle's now, and a real floor
+        -- shortfall is present so the retired block is proven absent at 0.64 too.
+        local extraS = shortOpts()
         local nsS = world(files, { flag = true, scale = 0.64,
             items = extraS.items, synd = extraS.synd })
         nsS.Main:Toggle()
         nsS.Tabs.Select("orders")
-        for _, it in ipairs(SUG3) do nsS.Judge:SetMinimum(it.id, it.floor) end
+        for _, it in ipairs(SHORT3) do nsS.Judge:SetMinimum(it.id, it.floor) end
         for i = 1, 3 do newOrder(nsS, "Nocturne", ARROW + i - 1, 10) end
         nsS.OrdersUI.Draw()
-        layoutChecks(nsS, "@0.64 3 rows + suggested", 3, true)
+        layoutChecks(nsS, "@0.64 3 rows + shortfall", 3, true)
 
         -- (d) the three shapes of the BUY column, through the one helper
         local nsD = world(files, { flag = true })
@@ -3041,8 +2843,9 @@ local function run(files)
                 local nsX = build({ scale = sc })
                 local popX = _G.FacteurOrderAdd
                 local boxX = popX.boxes.item
-                -- the PLAYER's path: a suggested row's click hands the item to
-                -- the popup as a prefill -> PickSet + PickLabel.
+                -- the PLAYER's path: a drop on the closed popup's door fills it
+                -- as a prefill -> PickSet + PickLabel (QM-148: the suggested
+                -- row's click used to be the second caller; the block retired).
                 nsX.OrdersUI.AddOpen({ itemID = B144, qty = 1 })
                 local icon = rawget(boxX, "itemIcon")
                 -- the BOX is a frame this suite instrumented (`__size`/`__pts`);

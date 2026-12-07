@@ -51,11 +51,13 @@ local LINE1 = -4
 local LINE2 = -20
 local POOL = 10
 -- QM-140: the header's bands, measured from the live font metrics at draw time
--- (see LayoutHeader). The chip keeps 0.29.14's y; the two header tiers clear it
--- by a stated gap, and the row table starts one ROW_GAP under tier 2 -- the same
--- gap that separates two rows, so the dead band above the first row is gone.
-local CHIP_TOP = HEAD_TOP + 40
-local HDR_GAP = 8          -- chip bottom -> tier 1 (the spec asks >= 6 px)
+-- (see LayoutHeader). The subtitle band keeps 0.29.14's y; the two header tiers
+-- clear it by a stated gap, and the row table starts one ROW_GAP under tier 2 --
+-- the same gap that separates two rows, so the dead band above the first row is
+-- gone. QM-148: the band's own height is the SUBTITLE's line box now -- the
+-- `+N suggested` chip that used to define it is retired with its block.
+local BAND_TOP = HEAD_TOP + 40  -- the subtitle's band; QM-148: was the suggested chip's
+local HDR_GAP = 8          -- subtitle band bottom -> tier 1 (the spec asks >= 6 px)
 local HDR_TIER_GAP = 2     -- tier 1 bottom -> tier 2
 -- QM-082: a recipe group is a header band above its reagent rows, and a tracked
 -- recipe that has no order yet is one line in the TRACKED RECIPES section.
@@ -64,12 +66,10 @@ local GROUP_POOL = 6
 local TRACK_H = 22
 local TRACK_POOL = 4
 
--- QM-130: the SUGGESTED block -- a floor shortfall the player may turn into an
--- order. Its rows sit BELOW his own rows and above TRACKED RECIPES, in a band
--- of their own: muted ink, no BUY/SEND/X, and a click that only PREFILLS the one
--- + ORDER popup. A pool like every other list here, and the block needs no
--- storage: it is derived on every draw from Judge's stock pass.
-local SUGGEST_POOL = 4
+-- QM-148: the SUGGESTED block is RETIRED (QM-130 -> QM-147). The bank alt's AH
+-- panel sells the floor shortfall with one press, so a second copy of the same
+-- fact under the Orders table is a duplicate: this page draws MANUAL orders
+-- only. The Logic half stays -- Judge.StockPass is what QM-146/147 read.
 
 -- QM-149: ONE anchor table. Every row cell and every header label reads THESE
 -- numbers, so a label can never drift off the column it names. A row is two
@@ -153,26 +153,6 @@ local function Solid(parent, layer, sub, col, alpha)
 end
 
 -- ------------------------------------------------------------------- the state
---- QM-130: a suggestion row's height is CONTENT (QM-095's Main.RowBox -- the
---- path UI/Auction.lua and UI/Vendor.lua take), read at DRAW time through
---- ns.Main: this file loads BEFORE UI/Main.lua in Facteur.toc, so ns.Main does
---- not exist at file scope. A Main without RowBox (or none at all) keeps the
---- old literal as the floor. Same five returns: height, labelBox, gap, hintBox,
---- topPad. DEFINED ABOVE ITS CALLERS -- a local named below them would be a
---- GLOBAL (nil) inside their closures.
-local function RowBox()
-    local Main = ns.Main
-    if type(Main) == "table" and type(Main.RowBox) == "function" then
-        local ok, h, label, gap, hint, topPad = pcall(Main.RowBox)
-        if ok and type(h) == "number" and h > 0 and type(label) == "number"
-            and type(gap) == "number" and type(hint) == "number"
-            and type(topPad) == "number" then
-            return h, label, gap, hint, topPad
-        end
-    end
-    -- the old literal, and a two-line block that fits inside it
-    return ROW_H, 13, 1, 11, 2.5
-end
 
 local S = {
     frame = nil, rows = {}, header = nil, empty = nil, banner = nil,
@@ -182,10 +162,6 @@ local S = {
     tracked = {},                    -- last drawn TRACKED RECIPES lines
     groupPool = nil, trackPool = nil, trackTitle = nil,
     fills = 0,
-    -- QM-130: what the last draw put in the SUGGESTED block, and how many the
-    -- pass asked for (the suite and /fac debug read these).
-    suggestPool = nil, suggestTitle = nil, suggestChip = nil,
-    suggested = {}, suggestCount = 0, suggestSkipped = 0, suggestModel = {},
 }
 
 --- Re-read everything the page shows. Cheap: the model is a table walk.
@@ -542,89 +518,6 @@ local function PaintTrack(host, t)
     ns.PaintText(host.fsName, t.readable and Ink("text") or Ink("textMuted"))
 end
 
--- ------------------------------------------- QM-130: the SUGGESTED block
---- One suggestion row: the item, `suggested N`, and the account sentence. It is
---- a Button so the click is the player's own gesture -- and that click opens the
---- SAME + ORDER popup, prefilled (UI.AddOpen). No inline edit, no drag, no
---- delete, no keybind: the block is a reading, not a list to manage.
-local function MakeSuggestRow(page, i)
-    local host = CreateFrame("Button", nil, page)
-    host.__index = i
-    host.wash = Solid(host, "BACKGROUND", -6, C.panelAlt or C.panel, 0.35)
-    host.wash:SetAllPoints(host)
-    -- QM-140: a hairline between rows. The ground stays the block's (a suggestion
-    -- is not an order), but two rows of the same wash read as one slab without a
-    -- separator; `divider` is the skin's existing rule token -- no new colour.
-    host.sep = Solid(host, "BACKGROUND", -5, C.divider or C.rowLine, 1)
-    host.fsName = FS(host, "GameFontNormal", "body")
-    host.fsName:SetJustifyH("LEFT")
-    host.fsTag = FS(host, "GameFontNormalSmall", "meta")
-    host.fsTag:SetJustifyH("RIGHT")
-    -- the tag's own pill: a quantity is a NUMBER on a plate, never a second
-    -- button (one control, one glyph). QM-140: the plate is the block's own warn
-    -- token and the ink is the derived onAccent (near-black built for a coloured
-    -- plate), so the pair measures 10.6:1 instead of the 1.3:1 `badge` grey the
-    -- player read as disabled. The suite computes that ratio from these tokens.
-    host.tagGround = Solid(host, "BACKGROUND", -2, Ink("warn"), 1)
-    host.fsReason = FS(host, "GameFontNormalSmall", "meta")
-    host.fsReason:SetJustifyH("LEFT")
-    host:SetScript("OnClick", function(self)
-        local row = S.suggestModel and S.suggestModel[self.__index or 0]
-        if type(row) ~= "table" or not row.itemID then return end
-        -- the SAME popup the player's own rows use. Nothing is saved until ADD.
-        UI.AddOpen({ itemID = row.itemID, qty = row.units })
-    end)
-    return host
-end
-
-local function BindSuggest(host, i)
-    host.__index = i
-end
-
---- The row's geometry from its own content (the QM-120/127 rule): the two-line
---- block hangs from the row's TOP by topPad, so nothing can drop below the row,
---- and the row is as tall as the strings inside it -- never a literal 30.
-local function LayoutSuggest(host)
-    local rowH, labelBox, lineGap, _, topPad = RowBox()
-    host:SetHeight(rowH)
-    host.fsName:ClearAllPoints()
-    host.fsName:SetPoint("TOPLEFT", host, "TOPLEFT", 10, -topPad)
-    host.fsTag:ClearAllPoints()
-    host.fsTag:SetPoint("TOPRIGHT", host, "TOPRIGHT", -10, -topPad)
-    -- the name's right bound is the tag, so a long item name cannot run under it
-    host.fsName:SetPoint("RIGHT", host.fsTag, "LEFT", -10, 0)
-    host.tagGround:ClearAllPoints()
-    host.tagGround:SetPoint("LEFT", host.fsTag, "LEFT", -6, 0)
-    host.tagGround:SetPoint("RIGHT", host.fsTag, "RIGHT", 6, 0)
-    host.tagGround:SetHeight(14)
-    host.fsReason:ClearAllPoints()
-    host.fsReason:SetPoint("TOPLEFT", host, "TOPLEFT", 10, -(topPad + labelBox + lineGap))
-    host.fsReason:SetPoint("RIGHT", host, "RIGHT", -10, 0)
-    -- QM-140: the separator rides the row's own bottom edge, so it never changes
-    -- the content height QM-120/QM-127 derive (it is 1 px inside the row).
-    host.sep:ClearAllPoints()
-    host.sep:SetPoint("BOTTOMLEFT", host, "BOTTOMLEFT", 0, 0)
-    host.sep:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", 0, 0)
-    host.sep:SetHeight(1)
-    return rowH
-end
-
---- The WORDS come from the model (Orders.Suggest composes the sentence once);
---- this only decides where each string is drawn.
-local function PaintSuggest(host, r)
-    host.fsName:SetText(r.name or "?")
-    local units = tonumber(r.units)
-    -- QM-140: the pill is the QUANTITY only. `suggested 24` repeated the block's
-    -- sentence and read as a different unit from the `+3` chip (rows, not units).
-    host.fsTag:SetText(units and tostring(math.floor(units)) or "")
-    host.fsReason:SetText(r.reason or "")
-    -- QM-140: a readable name, not the disabled-looking dim ink; the sentence
-    -- under it stays dim (it is the reason, the name is the item).
-    ns.PaintText(host.fsName, Ink("text"))
-    ns.PaintText(host.fsTag, Ink("onAccent"))
-    ns.PaintText(host.fsReason, Ink("textDim"))
-end
-
 --- QM-140: the line box a `meta` string will occupy at the LIVE ui scale, in UI
 --- units -- the same measurement Skin.TextBox makes for its own bands. The page
 --- used to place its header with literals (56, 74, 92) that only fitted a scale
@@ -668,18 +561,20 @@ local function ActGroupWidth(entries)
 end
 
 --- QM-140: place the header tiers and every band that hangs off them. Tier 1 is
---- over the row's first line, tier 2 over the second; the chip clears tier 1 by
---- HDR_GAP and the row table starts one ROW_GAP under tier 2. Called from Build
---- and on every Draw, so a scale change lands on the next draw instead of leaving
---- literals behind. QM-149: each label is placed at ITS COLUMN's x from the one
---- anchor table (COLUMNS), on the tier its cell lives on, with the column's own
---- width -- the header and the rows read the same numbers.
+--- over the row's first line, tier 2 over the second; tier 1 clears the subtitle's
+--- band by HDR_GAP and the row table starts one ROW_GAP under tier 2. Called from
+--- Build and on every Draw, so a scale change lands on the next draw instead of
+--- leaving literals behind. QM-149: each label is placed at ITS COLUMN's x from
+--- the one anchor table (COLUMNS), on the tier its cell lives on, with the
+--- column's own width -- the header and the rows read the same numbers.
 local function LayoutHeader()
     local page = S.frame
     if not page or not S.headTier1 or not S.headTier1[1] then return end
     local line = LineBoxOf(S.headTier1[1].fs)
-    local chipBox = (S.suggestChip and LineBoxOf(S.suggestChip)) or line
-    local top1 = CHIP_TOP + chipBox + HDR_GAP
+    -- QM-148: the band above tier 1 is the subtitle's, read from the same
+    -- measurement -- nothing else is drawn there since the chip retired.
+    local bandBox = (S.header and LineBoxOf(S.header)) or line
+    local top1 = BAND_TOP + bandBox + HDR_GAP
     local top2 = top1 + line + HDR_TIER_GAP
     for _, h in ipairs(S.headTier1) do
         h.fs:ClearAllPoints()
@@ -714,7 +609,7 @@ local function LayoutHeader()
         S.banner:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -(hdr2Bottom + 2))
     end
     S.hdr1Top, S.hdr2Top, S.hdrLine = top1, top2, line
-    S.chipBottom, S.bannerTop = CHIP_TOP + chipBox, hdr2Bottom + 2
+    S.bannerTop = hdr2Bottom + 2
 end
 
 --- Re-draw the page from the model. No second scan, no second ledger.
@@ -783,8 +678,7 @@ function UI.Draw()
     local shown, headers = {}, {}
     -- QM-140: the row table starts one ROW_GAP under the header's LAST tier (or
     -- under the incoming banner when it is up, which owns its own band between
-    -- the header and the rows). Same number in every mode: rows or none,
-    -- suggestions or none.
+    -- the header and the rows). Same number in every mode: rows or none.
     local rowsTop = S.hdr2Top + S.hdrLine + ROW_GAP
     if S.banner and S.banner:IsShown() then rowsTop = S.bannerTop + S.hdrLine + ROW_GAP end
     S.rowsTop = rowsTop
@@ -853,73 +747,9 @@ function UI.Draw()
     S.shown = shown
     S.headers = headers
 
-    -- QM-130: the SUGGESTED block. Derived, never stored: `ns.Orders.Suggest`
-    -- reads Judge's stock pass, so the block appears while a floor is short of
-    -- ROUTABLE stock and disappears by itself when it is not. The player's own
-    -- rows are drawn above and are not re-ordered; this block only takes room
-    -- AFTER them, and only while there is room for it.
-    local sug = { rows = {}, low = 0, skipped = 0 }
-    if type(ns.Orders) == "table" and type(ns.Orders.Suggest) == "function" then
-        local okS, got = pcall(ns.Orders.Suggest)
-        if okS and type(got) == "table" then sug = got end
-    end
-    local sugRows = type(sug.rows) == "table" and sug.rows or {}
-    -- the count is the block's own: `N open` above NEVER includes it
-    if S.suggestChip then
-        if #sugRows > 0 then
-            S.suggestChip:SetText(("+%d suggested"):format(#sugRows))
-            ns.PaintText(S.suggestChip, Ink("warn"))
-            S.suggestChip:Show()
-        else
-            S.suggestChip:SetText("")
-            S.suggestChip:Hide()
-        end
-    end
-    local shownSug = {}
-    local sugMaxY = (page:GetHeight() or 490) - 22
-    -- when the player has no rows of his own the empty line owns the first band
-    -- (it hangs at HEAD_TOP+120), so the block starts UNDER it -- read from that
-    -- anchor, never a magic number
-    local room = 0
-    if #S.rows == 0 then room = (HEAD_TOP + 120 + 16) - y end
-    local sy = y
-    local drewBand = false
-    if S.suggestTitle and #sugRows > 0 and (y + room + 6 + 16) <= sugMaxY then
-        sy = y + room + 6
-        Place(S.suggestTitle, page, sy)
-        S.suggestTitle:Show()
-        sy = sy + 16
-        drewBand = true
-        for i = 1, SUGGEST_POOL do
-            local host = S.suggestPool and S.suggestPool[i]
-            local r = sugRows[i]
-            local rowH = RowBox()
-            if host and r and (sy + rowH) <= sugMaxY then
-                BindSuggest(host, i)
-                PaintSuggest(host, r)
-                local placed = LayoutSuggest(host)
-                Place(host, page, sy)
-                host:Show()
-                shownSug[i] = {
-                    name = host.fsName:GetText(), tag = host.fsTag:GetText(),
-                    reason = host.fsReason:GetText(),
-                    itemID = r.itemID, units = r.units, height = placed,
-                }
-                sy = sy + placed + 2
-            elseif host then
-                host:Hide()
-            end
-        end
-    else
-        for i = 1, SUGGEST_POOL do
-            if S.suggestPool and S.suggestPool[i] then S.suggestPool[i]:Hide() end
-        end
-    end
-    if S.suggestTitle and not drewBand then S.suggestTitle:Hide() end
-    S.suggested = shownSug
-    S.suggestCount = #sugRows
-    S.suggestSkipped = math.max(0, math.floor(tonumber(sug.skipped) or 0))
-    S.suggestModel = sugRows
+    -- QM-148: the SUGGESTED block used to draw here (QM-130). It is retired -- the
+    -- bank alt's AH panel owns the floor shortfall now -- so TRACKED RECIPES
+    -- follows the last row directly.
 
     -- TRACKED RECIPES: the client tracks it, no order exists yet. One line each,
     -- with a crafts box and `+ ORDER` -- the player sets the count, never us.
@@ -933,9 +763,9 @@ function UI.Draw()
     local trackedShown = {}
     if S.trackTitle and S.trackPool then
         local maxY = (page:GetHeight() or 490) - 22
-        -- QM-130: the suggested block drew above this section, so TRACKED starts
-        -- below IT when it is up -- never over it.
-        local ty = (drewBand and sy or y) + 8
+        -- QM-148: TRACKED RECIPES follows the row table directly -- the retired
+        -- SUGGESTED block was the band that used to sit between them.
+        local ty = y + 8
         local n = 0
         if #want > 0 and ty <= maxY then
             S.trackTitle:ClearAllPoints()
@@ -1147,31 +977,9 @@ function UI.BuildPage(parent, width, height, pageLevel)
         S.trackPool[i] = host
     end
 
-    -- QM-130: the SUGGESTED block's own header band and its row pool. The chip
-    -- under the header is the block's COUNT (`+N suggested`), separate from the
-    -- header's `N open`: a suggestion is not an order until the player confirms
-    -- it. Hidden at 0 -- nothing to count is drawn as nothing.
-    S.suggestChip = FS(page, "GameFontNormalSmall", "meta")
-    S.suggestChip:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -(HEAD_TOP + 40))
-    S.suggestChip:SetWidth(260)
-    ns.PaintText(S.suggestChip, Ink("warn"))
-    S.suggestChip:Hide()
-    S.suggestTitle = CreateFrame("Frame", nil, page)
-    S.suggestTitle:SetHeight(16)
-    S.suggestTitle.wash = Solid(S.suggestTitle, "BACKGROUND", -6, C.panelAlt or C.panel, 0.55)
-    S.suggestTitle.wash:SetAllPoints(S.suggestTitle)
-    S.suggestTitle.fs = FS(S.suggestTitle, "GameFontNormalSmall", "meta",
-        "SUGGESTED \194\183 short of a floor \194\183 click one to order")
-    S.suggestTitle.fs:SetPoint("LEFT", S.suggestTitle, "LEFT", 10, 0)
-    S.suggestTitle.fs:SetWidth(560)
-    ns.PaintText(S.suggestTitle.fs, Ink("textMuted"))
-    S.suggestTitle:Hide()
-    S.suggestPool = {}
-    for i = 1, SUGGEST_POOL do
-        local host = MakeSuggestRow(page, i)
-        host:Hide()
-        S.suggestPool[i] = host
-    end
+    -- QM-148: the SUGGESTED block's chip, header band and row pool are not built
+    -- at all. It used to draw a floor shortfall as clickable rows; the AH panel
+    -- (QM-147) owns that flow now, and this page draws MANUAL orders only.
 
     -- QM-121: the character select's sizes are physical-px derivations, so a
     -- scale change re-paints the open select (Skin's own watcher has already
@@ -1353,8 +1161,9 @@ end
 function UI.InsertLinkHooked() return insertHooked end
 
 --- Open the + ORDER popup. `prefill` (optional) is { itemID = n, qty = n }: the
---- SUGGESTED block's click hands its row to THIS popup, so there is one popup
---- path and nothing is written until ADD (UI.AddSubmit -> O.Add).
+--- drop on the closed popup's door (AddDropOpen) fills it before it shows, so
+--- there is one popup path and nothing is written until ADD
+--- (UI.AddSubmit -> O.Add).
 function UI.AddOpen(prefill)
     if not S.add then return false end
     local pop = S.add
@@ -1378,8 +1187,9 @@ function UI.AddOpen(prefill)
     if type(pop.SetScript) == "function" then pop:SetScript("OnUpdate", UI.DropPoll) end
     -- QM-123 5d: install the InsertLink listener once, if the client has one.
     EnsureInsertHook()
-    -- QM-130: the prefill is an EDIT of the fields, not a second popup: the
-    -- player still presses ADD, so a suggestion can never write an order.
+    -- the prefill is an EDIT of the fields, never a write: the player still
+    -- presses ADD. QM-148: the drop on the closed popup's door (AddDropOpen) is
+    -- the caller now that the suggested block is retired.
     local boxes = pop.boxes
     if type(prefill) == "table" and type(boxes) == "table" then
         if prefill.itemID and boxes.item then
@@ -2787,19 +2597,13 @@ function UI.Info()
         aucEnabled = S.buttons.auc and S.buttons.auc:IsEnabled() or false,
         page = S.frame,
         headers = S.headers, tracked = S.tracked,
-        -- QM-130: the SUGGESTED block as drawn, its count, and how many floored
-        -- items the pass could not break down (named in /fac debug too)
-        suggested = S.suggested, suggestCount = S.suggestCount,
-        suggestSkipped = S.suggestSkipped, suggestModel = S.suggestModel,
-        suggestBand = S.suggestTitle and S.suggestTitle:IsShown() == true or false,
-        suggestTitleFrame = S.suggestTitle,
-        suggestChip = S.suggestChip and (S.suggestChip:IsShown()
-            and S.suggestChip:GetText() or "") or nil,
+        -- QM-148: the SUGGESTED block is retired -- no suggest* field is exposed.
+        -- A reader that still asks for one is reading a surface that is gone.
         -- QM-140: the header's own frames and the geometry it derived, so a suite
         -- measures what the page drew instead of re-deriving the constants
-        headFs = S.headFs, actionsHead = S.actionsHead, suggestChipFrame = S.suggestChip,
+        headFs = S.headFs, actionsHead = S.actionsHead,
         rowsTop = S.rowsTop, hdr1Top = S.hdr1Top, hdr2Top = S.hdr2Top,
-        hdrLine = S.hdrLine, chipBottom = S.chipBottom, bannerTop = S.bannerTop,
+        hdrLine = S.hdrLine, bannerTop = S.bannerTop,
         -- QM-149: the ONE anchor table the header and the rows both read
         columns = COLUMNS, tableW = TABLE_W, actW = S.actW,
     }

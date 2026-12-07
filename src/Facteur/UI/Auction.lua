@@ -470,20 +470,18 @@ local function RowNeed(row, mk)
     return need + 2 * EDGE + 2 * PAD
 end
 
---- QM-120: a row's geometry, applied on EVERY call -- the pool outlives a
---- uiScale change, and the height is content. The shape is Main.lua's QM-095
---- layout: the two-line block hangs from the row's TOP (topPad), so nothing
---- can drop below the row; the icon and the quality border are centred on the
---- NAME line (topPad + labelBox/2 below the row's top); the "-> toon" value
---- rides the HINT line, right-aligned, instead of the row's bottom edge.
---- QM-134: a row WITH market data gains ONE hint line of height (the shim's own
---- hintBox + lineGap, never a literal) and the strip on the name line, right
---- against the row's inner edge; the label then ends before the strip.
---- QM-142: no verdict chip on the row any more, so the strip and the name both
---- end at the row's own inset (ROW_INSET) instead of at the chip's left edge.
---- Returns the height the caller must stack the next row after.
-local function LayoutRow(row)
-    local mk = rawget(row, "__market")
+--- QM-160: ONE geometry path for both row kinds. A pile row (LayoutRow) and a
+--- shortfall row (BuyLayout) used to carry a hand-copied block each -- the same
+--- SetSize, the same name-line centre, the same icon column -- which is exactly
+--- how two copies of geometry drift apart (QM-120's defect class). The shape is
+--- Main.lua's QM-095 layout: the two-line block hangs from the row's TOP
+--- (topPad), so nothing can drop below the row; the icon and the quality border
+--- are centred on the NAME line (topPad + labelBox/2 below the row's top). Each
+--- caller then adds only what is its own: the strip/value/market anchors on a
+--- pile row, the BUY press on a shortfall row.
+--- Returns the height to stack the next row after, and the box metrics the rest
+--- of the caller's anchors are built from.
+local function RowGeometry(row, mk)
     local rowH = RowH(mk)
     local _, labelBox, lineGap, hintBox, topPad = RowBox()
     row:SetSize(ListW(), rowH)
@@ -495,6 +493,22 @@ local function LayoutRow(row)
     row.label:ClearAllPoints()
     -- 33 = the icon's column: LEFT 9 (PAD - 1) + 16 wide + 8 of air.
     row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 33, -topPad)
+    return rowH, labelBox, lineGap, hintBox, topPad
+end
+
+--- QM-120: a pile row's geometry, applied on EVERY call -- the pool outlives a
+--- uiScale change, and the height is content. The shared block is QM-160's
+--- RowGeometry; what is left here is the PILE's own: the "-> toon" value rides
+--- the HINT line, right-aligned, instead of the row's bottom edge.
+--- QM-134: a row WITH market data gains ONE hint line of height (the shim's own
+--- hintBox + lineGap, never a literal) and the strip on the name line, right
+--- against the row's inner edge; the label then ends before the strip.
+--- QM-142: no verdict chip on the row any more, so the strip and the name both
+--- end at the row's own inset (ROW_INSET) instead of at the chip's left edge.
+--- Returns the height the caller must stack the next row after.
+local function LayoutRow(row)
+    local mk = rawget(row, "__market")
+    local rowH, labelBox, lineGap, hintBox, topPad = RowGeometry(row, mk)
     if mk then
         -- QM-134/QM-142: the strip ends on the row's inner edge; the name ends
         -- before it, one STRIP_GAP away.
@@ -1500,18 +1514,12 @@ end
 
 --- QM-147: a shortfall row's geometry, applied on EVERY call -- the pool outlives
 --- a uiScale change, and the height is content (Main.RowBox's, the pile's own).
---- Same shape as a pile row: the icon and its quality border ride the NAME line,
---- both strings hang from the row's TOP, and the BUY press sits against the
+--- The box itself is QM-160's RowGeometry, shared with the pile row: the icon and
+--- its quality border ride the NAME line, both strings hang from the row's TOP.
+--- What is left here is the shortfall row's own: the BUY press sits against the
 --- row's right edge, vertically centred. Returns the height to stack after.
 local function BuyLayout(row)
-    local rowH = RowH(nil)
-    local _, labelBox, lineGap, hintBox, topPad = RowBox()
-    row:SetSize(ListW(), rowH)
-    local nameY = rowH / 2 - topPad - labelBox / 2
-    row.iconBorder:ClearAllPoints()
-    row.iconBorder:SetPoint("LEFT", row, "LEFT", PAD - 2, nameY)
-    row.icon:ClearAllPoints()
-    row.icon:SetPoint("LEFT", row, "LEFT", PAD - 1, nameY)
+    local rowH, _, lineGap = RowGeometry(row, nil)
     local btnW = tonumber(rawget(row, "__btnW")) or Px(34)
     local btnH = math.min(Px(BUY_BTN_H), rowH - 2 * Px(2))
     if btnH < Px(10) then btnH = Px(10) end
@@ -1519,8 +1527,6 @@ local function BuyLayout(row)
     row.buy:ClearAllPoints()
     row.buy:SetPoint("RIGHT", row, "RIGHT", -ROW_INSET, 0)
     local room = btnW + BUY_BTN_AIR
-    row.label:ClearAllPoints()
-    row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 33, -topPad)
     row.label:SetPoint("RIGHT", row, "RIGHT", -(ROW_INSET + room), 0)
     row.hint:ClearAllPoints()
     row.hint:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -lineGap)

@@ -10,12 +10,18 @@ tools/harness/orders.lua must print a real `FAIL  <check name>` line naming the
 check below.
 
   MA  HAVE back on the FIRST header line, on top of ITEM (the overprint)
-  MB  the header back at the chip's own band (gap 0, the smear)
   MC  the `()` format restored in the BUY cell
   MD  ACTIONS left-aligned at the page's left edge
   ME  the `ORDERS · ` prefix restored on the subtitle
-  MF  the pill's ink back to the muted grey (contrast < 4.5:1)
+  MF  the pill's ink back to the muted grey (contrast < 4.5:1)   [RETIRED: QM-148]
   MG  the order row ground back to the black stripe
+
+QM-148 RETIRED two of QM-140's seven, with the code they aimed at:
+  MB (the header back at the chip's own band) -- the `+N suggested` chip is gone
+     with QM-130's block, so the gap it measured no longer exists; there is no
+     second band to smear into. orders.lua [19] now pins that the block draws
+     NOTHING in every mode, and mutate-qm148.py breaks that pin on purpose.
+  MF (the pill's muted ink) -- the pill was the suggested row's, also gone.
 
 Run:  python tools/harness/mutate-qm140.py [tag ...]
 CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
@@ -23,7 +29,7 @@ SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
            EXACTLY ONCE. An unappliable mutant is a RED (the sweep fails on
            invalid > 0), never a skip.
--- anchors: UI/Orders.lua: UI.BuyText, Subtitle, LayoutHeader, MakeRow, MakeSuggestRow, PaintSuggest
+-- anchors: UI/Orders.lua: UI.BuyText, Subtitle, LayoutHeader, MakeRow
 """
 import os
 import shutil
@@ -41,12 +47,10 @@ UI = "UI/Orders.lua"
 
 HEADS = '            S.headTier2[#S.headTier2 + 1] = { fs = fs2, col = c.x, w = c.w, right = c.right }'
 HEADS_BAD = '            S.headTier1[#S.headTier1 + 1] = { fs = fs2, col = c.x, w = c.w, right = c.right }'
-GAP = "local HDR_GAP = 8          -- chip bottom -> tier 1 (the spec asks >= 6 px)"
 BUYTEXT = ('    if plan == "" then return n end\n'
            '    return n .. " (" .. plan .. ")"')
 ACTIONS = '        S.actionsHead:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -top1)'
 SUBTITLE = '    t = t:gsub("^ORDERS%s*\\194\\183%s*", "", 1)'
-PILL_INK = '    ns.PaintText(host.fsTag, Ink("onAccent"))'
 WASH = '    row.wash = Solid(row, "BACKGROUND", -6, C.panelAlt or C.panel, 0.5)'
 
 MUTANTS = [
@@ -56,9 +60,6 @@ MUTANTS = [
     ("MA", "the tier-2 band collapsed onto tier 1, HAVE on top of ITEM (the overprint)", UI, HEADS,
      HEADS_BAD,
      "no two header labels' rects intersect"),
-    ("MB", "the header back at the chip's own band (gap 0, the smear)", UI, GAP,
-     "local HDR_GAP = 0",
-     "the suggested chip clears the header by >= 6 px"),
     ("MC", "the `()` format restored in the BUY cell", UI, BUYTEXT,
      '    return n .. " (" .. plan .. ")"',
      "the BUY column says `0` when there is nothing to buy"),
@@ -68,9 +69,6 @@ MUTANTS = [
     ("ME", "the `ORDERS · ` prefix restored on the subtitle", UI, SUBTITLE,
      "    t = t",
      "the subtitle does not say ORDERS twice"),
-    ("MF", "the pill's ink back to the muted grey (contrast < 4.5:1)", UI, PILL_INK,
-     '    ns.PaintText(host.fsTag, Ink("textMuted"))',
-     "the pill's contrast is >= 4.5:1 (painted tokens)"),
     ("MG", "the order row ground back to the black stripe", UI, WASH,
      '    row.wash = Solid(row, "BACKGROUND", -6, C.stripeOdd or C.panelAlt, 0.5)',
      "the order row ground is not pure black"),
