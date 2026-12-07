@@ -331,6 +331,52 @@ function Mail:FillSummary(steps)
         table.concat(parts, ", "))
 end
 
+--- QM-159: the player's rule (2026-12-07) -- conjured items are NEVER mailed. A
+--- conjured stack belongs to the caster's session; mailed it is waste, and some
+--- conjured items do not survive the mail at all. The gate below enforces it
+--- wherever the verdict says mail.
+---
+--- Provenance of the detection, read from the client's own index before it was
+--- written (api-forever.json, generatedAt 2026-11-20, upstream
+--- Gethe/wow-ui-source@forever + Ketho/BlizzardInterfaceResources@forever):
+--- 16001 exposes NO conjured flag. No namespace carries an IsConjured* function,
+--- C_Item.GetItemInfo's 18 returns end at isCraftingReagent / itemDescription,
+--- there is no CONJURED global, and TooltipDataLineType has no conjured line.
+--- The one signal the client gives for free is the item's own name: the game
+--- names conjured goods "Conjured <something>". So this answers TRUE only for a
+--- name it could READ and that proves it; nil means "cannot prove" and the gate
+--- MAILS -- refusing on a guess would strand a normal stack, and the player's
+--- rule is about what is proven conjured, not what looks like it.
+Mail.CONJURED_WHY = "conjured item in the pile: %s - never mailed, it belongs to the caster's session"
+
+--- The item's name: the link's own text first (what Scan stored, no API call),
+--- then the caller's `name`, then C_Item.GetItemInfo's first return. nil when
+--- none of them answers.
+local function ItemName(item)
+    local link = type(item.link) == "string" and item.link or ""
+    local name = link:match("|h%[(.-)%]|h")
+    if type(name) == "string" and name ~= "" then return name end
+    if type(item.name) == "string" and item.name ~= "" then return item.name end
+    local id = WantItemID(item)
+    if not id then return nil end
+    local ci = rawget(_G, "C_Item")
+    local fn = type(ci) == "table" and rawget(ci, "GetItemInfo") or nil
+    if type(fn) ~= "function" then return nil end
+    local ok, got = pcall(ns.Call, fn, id)
+    if ok and type(got) == "string" and got ~= "" then return got end
+    return nil
+end
+
+--- True only when the client's own name for `item` PROVES it conjured; nil when
+--- nothing proves it (an unreadable name included) -- see the note above.
+function Mail:IsConjured(item)
+    if type(item) ~= "table" then return nil end
+    local name = ItemName(item)
+    if type(name) ~= "string" or name == "" then return nil end
+    if name:find("^Conjured ") then return true end
+    return nil
+end
+
 --- Would a fill be allowed right now for a mail to `to`? Read-only: same
 --- checks, same order, same wording as the top of Fill, so /fac debug can say
 --- "canFill=false reason=..." without touching the mail page.
@@ -411,6 +457,41 @@ function Mail:Fill(delivery)
             return false, boundWhy
         end
         ns.Print(boundWhy .. " - not attached")
+    end
+
+    -- QM-159: the player's rule -- a conjured stack is never mailed. Same
+    -- discipline as the bound gate above: count them, name the first, say so at
+    -- press time, and carry on with the rest of the pile (a mixed fill must not
+    -- abort because one row belongs to the caster's session). Runs BEFORE the
+    -- page is touched, so an all-conjured delivery writes nothing.
+    local refusedConjured, conjuredWhy = 0, nil
+    if #items > 0 then
+        local attachable = {}
+        for _, item in ipairs(items) do
+            if type(item) == "table" and Mail:IsConjured(item) then
+                refusedConjured = refusedConjured + 1
+                if not conjuredWhy then
+                    conjuredWhy = Mail.CONJURED_WHY:format(ItemName(item) or StepName(item))
+                end
+            else
+                attachable[#attachable + 1] = item
+            end
+        end
+        items = attachable
+    end
+    if refusedConjured > 0 then
+        attempt.refusedConjured, attempt.conjuredWhy = refusedConjured, conjuredWhy
+        -- The session's total: /fac debug reads it on every dump, whatever the
+        -- last fill was (lastFill is overwritten by the next press).
+        Mail.conjuredRefused = (Mail.conjuredRefused or 0) + refusedConjured
+        if #items == 0 then
+            attempt.wanted, attempt.fit = 0, 0
+            attempt.result = "nothing attached: " .. conjuredWhy
+            -- The caller prints the returned sentence; saying it here too would
+            -- read as two refusals for one press.
+            return false, conjuredWhy
+        end
+        ns.Print(conjuredWhy .. " - not attached")
     end
 
     -- The Send Mail tab (a mailbox opens on the Inbox tab).
