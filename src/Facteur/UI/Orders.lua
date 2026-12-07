@@ -20,7 +20,9 @@
 -- `N open · M units · est. Xg Ys` (QM-140: the page drops the leading
 -- `ORDERS · ` that repeated the title; Logic/Orders owns the sentence) plus
 -- "· 1 item unpriced" / "· 1 item over cap", a `+ ORDER` button and
--- `ORDERS · FILL`. The column header is TWO tiers, one per row line.
+-- `ORDERS · FILL`. The column header is TWO tiers, one per row line, and QM-149
+-- makes each tier-2 word sit DIRECTLY under its tier-1 partner: the header and
+-- the row cells read ONE anchor table, so a label cannot drift off its column.
 --
 -- Primitives are Vendor.lua's and GoldGraph.lua's: the skin palette
 -- (ns.Skin.T), PHYSICAL-pixel text (ns.Skin.TextPx over Skin.PX), pooled rows
@@ -69,18 +71,48 @@ local TRACK_POOL = 4
 -- storage: it is derived on every draw from Judge's stock pass.
 local SUGGEST_POOL = 4
 
--- Column x offsets from the row's left edge (the row is the padded box). The
--- order is the spec's: item · need · have · buy · price · cost · actions.
-local COL = {
-    name = 0, nameW = 250,
-    need = 256, needW = 58,
-    state = 320, stateW = 170,
-    have = 0, haveW = 190,           -- line 2
-    buy = 194, buyW = 150,           -- line 2
-    price = 348, priceW = 152,       -- line 2
-    cost = 504, costW = 90,          -- line 2
-}
+-- QM-149: ONE anchor table. Every row cell and every header label reads THESE
+-- numbers, so a label can never drift off the column it names. A row is two
+-- lines, so a column is a GROUP with one cell per line (item/have, need/buy,
+-- state/price, actions/cost), and the header prints each label on the line its
+-- value lives on -- QM-140's two tiers -- with BOTH labels of a group on the
+-- SAME left edge. Read across tier 1 and drop: ITEM NEED STATE ACTIONS, then
+-- HAVE BUY PRICE COST directly under their partners. No zig-zag.
+--
+-- `x` is DERIVED, never typed twice: a left column follows the running cursor,
+-- the last group hangs off the table's RIGHT edge (so it cannot slide with a
+-- page width) and reserves the widest button group (BUY + SEND + X). Widths are
+-- UI units sized from the strings Logic/Orders actually emits at the player's
+-- 0.64 (`InkWidth = #text * (px/scale * 0.55)`): a 29-glyph item name 199, the
+-- in-the-mail count 120, `500 (2 x 200 + 100)` 114, `ready - mail 200` 96,
+-- `65s 99c ea > 12g cap` 120, a coin total 66.
 local ACT_W, ACT_GAP = 38, 4
+local ACT_GROUP_W = ACT_W * 3 + ACT_GAP * 2      -- 122 = the widest action group
+local TABLE_W = 594                              -- Tabs.PAGE_W (618) less PAD on both edges
+local COL_GAP = 8
+local COLUMNS = {
+    { key = "item",  head1 = "ITEM",  line1 = "name",  head2 = "HAVE",  line2 = "have",  w = 206 },
+    { key = "need",  head1 = "NEED",  line1 = "need",  head2 = "BUY",   line2 = "buy",   w = 118 },
+    { key = "state", head1 = "STATE", line1 = "state", head2 = "PRICE", line2 = "price", w = 124 },
+    { key = "act",   head1 = "ACTIONS", head2 = "COST", line2 = "cost", w = ACT_GROUP_W, right = true },
+}
+do
+    local cursor = 0
+    for _, c in ipairs(COLUMNS) do
+        if c.right then
+            c.x = TABLE_W - c.w
+        else
+            c.x = cursor
+            cursor = cursor + c.w + COL_GAP
+        end
+    end
+end
+-- The row's own field name per cell key: PaintRow and the suite address a cell
+-- by its column key, the row keeps the historical `fs<Name>` fields too.
+local CELLFS = {
+    name = "fsName", need = "fsNeed", state = "fsState",
+    have = "fsHave", buy = "fsBuy", price = "fsPrice", cost = "fsCost",
+}
 
 -- The over-cap price is the one WARNING the page draws, and the skin's token set
 -- is greys plus a single blue accent -- there is no amber in it. So the warning
@@ -183,34 +215,39 @@ local function MakeRow(page, i)
     row.wash = Solid(row, "BACKGROUND", -6, C.panelAlt or C.panel, 0.5)
     row.wash:SetAllPoints(row)
 
-    row.fsName = FS(row, "GameFontNormal", "body")
-    row.fsName:SetPoint("TOPLEFT", row, "TOPLEFT", COL.name, LINE1)
-    row.fsName:SetWidth(COL.nameW)
-    row.fsName:SetJustifyH("LEFT")
-
-    row.fsNeed = FS(row, "GameFontNormalSmall", "meta")
-    row.fsNeed:SetPoint("TOPLEFT", row, "TOPLEFT", COL.need, LINE1 + 1)
-    row.fsNeed:SetWidth(COL.needW)
-
-    row.fsState = FS(row, "GameFontNormalSmall", "meta")
-    row.fsState:SetPoint("TOPLEFT", row, "TOPLEFT", COL.state, LINE1 + 1)
-    row.fsState:SetWidth(COL.stateW)
-
-    row.fsHave = FS(row, "GameFontNormalSmall", "meta")
-    row.fsHave:SetPoint("TOPLEFT", row, "TOPLEFT", COL.have, LINE2)
-    row.fsHave:SetWidth(COL.haveW)
-
-    row.fsBuy = FS(row, "GameFontNormalSmall", "meta")
-    row.fsBuy:SetPoint("TOPLEFT", row, "TOPLEFT", COL.buy, LINE2)
-    row.fsBuy:SetWidth(COL.buyW)
-
-    row.fsPrice = FS(row, "GameFontNormalSmall", "meta")
-    row.fsPrice:SetPoint("TOPLEFT", row, "TOPLEFT", COL.price, LINE2)
-    row.fsPrice:SetWidth(COL.priceW)
-
-    row.fsCost = FS(row, "GameFontNormalSmall", "meta")
-    row.fsCost:SetPoint("TOPLEFT", row, "TOPLEFT", COL.cost, LINE2)
-    row.fsCost:SetWidth(COL.costW)
+    -- QM-149: every cell comes from the ONE anchor table, so a header label and
+    -- the value it names cannot disagree about x. A column carries one cell per
+    -- row line; the old hand-typed `COL.name`, `COL.nameW` pairs are gone (a
+    -- second list is how a header drifts off its column). `__cells` is keyed by
+    -- the column's own keys so the suite reads what was drawn, not a constant.
+    row.__cells = {}
+    for _, c in ipairs(COLUMNS) do
+        if c.line1 then
+            local face, which, y = "GameFontNormalSmall", "meta", LINE1 + 1
+            if c.line1 == "name" then face, which, y = "GameFontNormal", "body", LINE1 end
+            local fs = FS(row, face, which)
+            fs:SetPoint("TOPLEFT", row, "TOPLEFT", c.x, y)
+            fs:SetWidth(c.w)
+            fs:SetJustifyH("LEFT")
+            row[CELLFS[c.line1]] = fs
+            row.__cells[c.line1] = fs
+        end
+        if c.line2 then
+            local fs = FS(row, "GameFontNormalSmall", "meta")
+            if c.right then
+                -- QM-149: the right column hangs off the row's own right edge (the
+                -- same edge the buttons use); only its WIDTH moves with the drawn
+                -- button group, so its left edge is the ACTIONS word's.
+                fs:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, LINE2)
+            else
+                fs:SetPoint("TOPLEFT", row, "TOPLEFT", c.x, LINE2)
+            end
+            fs:SetWidth(c.w)
+            fs:SetJustifyH("LEFT")
+            row[CELLFS[c.line2]] = fs
+            row.__cells[c.line2] = fs
+        end
+    end
 
     -- The actions, right to left from the row's right edge. Each button reads
     -- the MODEL row through its OWN frame's slot (`row.__row`), never through
@@ -277,6 +314,9 @@ local function PaintRow(row, r)
     row.fsBuy:SetText(UI.BuyText(r.buy, r.stackText))
     row.fsPrice:SetText(r.priceText or "-")
     row.fsCost:SetText(r.cost and ns.Orders.Money(r.cost) or "-")
+    -- QM-149: the right cell's width is the button group the page draws, so COST
+    -- starts on the same edge as the ACTIONS word above it (whatever the group).
+    row.fsCost:SetWidth(S.actW or ACT_GROUP_W)
     ns.PaintText(row.fsHave, Ink(r.missing and "textMuted" or "textDim"))
     ns.PaintText(row.fsBuy, Ink("text"))
     -- the price is amber when it is above the cap, dim when unknown, normal
@@ -582,11 +622,30 @@ local function Subtitle(text)
     return t
 end
 
+--- QM-149: the width of the page's right column, from the buttons the rows WILL
+--- draw: X always, SEND when a row is ready to mail, BUY when there is something
+--- to buy (PaintRow's own rule). The ACTIONS word and the COST column under it
+--- both read this ONE number, so a narrower group cannot leave COST hanging
+--- under a SEND that no longer spans the column.
+local function ActGroupWidth(entries)
+    local w = ACT_W
+    for _, e in ipairs(entries) do
+        local r = (e.kind == "row") and e.row or nil
+        if r then
+            if (r.buy or 0) > 0 then return ACT_W * 3 + ACT_GAP * 2 end
+            if r.state == "ready" and not r.sameSource then w = ACT_W * 2 + ACT_GAP end
+        end
+    end
+    return w
+end
+
 --- QM-140: place the header tiers and every band that hangs off them. Tier 1 is
 --- over the row's first line, tier 2 over the second; the chip clears tier 1 by
 --- HDR_GAP and the row table starts one ROW_GAP under tier 2. Called from Build
 --- and on every Draw, so a scale change lands on the next draw instead of leaving
---- literals behind.
+--- literals behind. QM-149: each label is placed at ITS COLUMN's x from the one
+--- anchor table (COLUMNS), on the tier its cell lives on, with the column's own
+--- width -- the header and the rows read the same numbers.
 local function LayoutHeader()
     local page = S.frame
     if not page or not S.headTier1 or not S.headTier1[1] then return end
@@ -596,11 +655,26 @@ local function LayoutHeader()
     local top2 = top1 + line + HDR_TIER_GAP
     for _, h in ipairs(S.headTier1) do
         h.fs:ClearAllPoints()
-        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top1)
+        if h.right then
+            h.fs:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -top1)
+            h.fs:SetWidth(S.actW or h.w)
+        else
+            h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top1)
+            h.fs:SetWidth(h.w)
+        end
     end
     for _, h in ipairs(S.headTier2) do
         h.fs:ClearAllPoints()
-        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top2)
+        if h.right then
+            -- QM-149: the right column hangs off the page's own right edge, the
+            -- same edge the buttons and the cost cell use, so its width is the
+            -- drawn button group and its left edge is COST's.
+            h.fs:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -top2)
+            h.fs:SetWidth(S.actW or h.w)
+        else
+            h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top2)
+            h.fs:SetWidth(h.w)
+        end
     end
     local hdr2Bottom = top2 + line
     if S.actionsHead then
@@ -620,7 +694,6 @@ function UI.Draw()
     local page = S.frame
     if not page then return 0 end
     S.draws = S.draws + 1
-    LayoutHeader()
     -- QM-082: the page is `O.Page`'s ordered entries (each recipe group's header
     -- above its reagent rows, then every manual order). Plain manual orders give
     -- the same order and the same positions QM-080 drew; a group only adds a
@@ -643,6 +716,12 @@ function UI.Draw()
         for i, r in ipairs(list) do entries[i] = { kind = "row", row = r, index = i } end
     end
     S.rows = list
+    -- QM-149: the page's right column IS the button group it will draw (X always,
+    -- SEND when a row is ready to mail, BUY when there is something to buy), read
+    -- from the model BEFORE the header is placed -- so the ACTIONS word and the
+    -- COST column under it share one edge in every state.
+    S.actW = ActGroupWidth(entries)
+    LayoutHeader()
 
     -- header: `ORDERS · N open · M units · est. Xg Ys` (+ the honesty counters)
     if S.header then
@@ -730,14 +809,10 @@ function UI.Draw()
         if S.groupPool and S.groupPool[i] then S.groupPool[i]:Hide() end
     end
     -- QM-140: ACTIONS follows the buttons that are really drawn on the rows: X
-    -- always, SEND when a row is ready, BUY when there is something to buy. A
-    -- fixed `SEND + X` box would hang over empty space again on a page whose
-    -- rows are all `requested`.
-    local groupW = ACT_W
-    for _, r in ipairs(shown) do
-        if r.send then groupW = math.max(groupW, ACT_W * 2 + ACT_GAP) end
-        if r.buyButton then groupW = math.max(groupW, ACT_W * 3 + ACT_GAP * 2) end
-    end
+    -- always, SEND when a row is ready, BUY when there is something to buy.
+    -- QM-149: that number is S.actW, computed from the model BEFORE the draw, so
+    -- the word, the buttons and the COST column under it all read one width.
+    local groupW = S.actW or ACT_W
     -- QM-140: ACTIONS labels buttons, so it is hidden while no row draws them.
     if S.actionsHead then
         if rn > 0 then
@@ -977,31 +1052,37 @@ function UI.BuildPage(parent, width, height, pageLevel)
     auc:SetScript("OnClick", function() UI.AuctionatorClick() end)
     S.buttons.auc = auc
 
-    -- QM-140: the column header. A row is TWO lines, so the header is two tiers:
-    -- tier 1 labels the first line (ITEM / NEED / STATE), tier 2 the second
-    -- (HAVE / BUY / PRICE / COST). Seven labels on one line overprinted each
-    -- other -- HAVE landed on ITEM (both x = 0) and PRICE ran into STATE. Each
-    -- label starts on its own column's left edge; the two tiers differ in Y, so
-    -- no two rects can meet. Positions are set by LayoutHeader, not here.
+    -- QM-149: the column header comes from the SAME anchor table the rows read
+    -- (COLUMNS): one label per cell, on the tier that matches the cell's row
+    -- line, at the column's own left edge. Two labels per group share that x, so
+    -- tier 2 sits DIRECTLY under tier 1 (QM-140's two tiers, now aligned).
     S.headTier1, S.headTier2, S.headFs = {}, {}, {}
-    local heads = {
-        { "ITEM", "name", 1 }, { "NEED", "need", 1 }, { "STATE", "state", 1 },
-        { "HAVE", "have", 2 }, { "BUY", "buy", 2 },
-        { "PRICE", "price", 2 }, { "COST", "cost", 2 },
-    }
-    for _, h in ipairs(heads) do
-        local fs = FS(page, "GameFontNormalSmall", "meta", h[1])
-        S.headFs[h[2]] = fs
-        local tier = (h[3] == 1) and S.headTier1 or S.headTier2
-        tier[#tier + 1] = { fs = fs, col = COL[h[2]] }
-        ns.PaintText(fs, Ink("textMuted"))
+    for _, c in ipairs(COLUMNS) do
+        if c.head1 then
+            local fs1 = FS(page, "GameFontNormalSmall", "meta", c.head1)
+            S.headFs[c.line1 or c.key] = fs1
+            ns.PaintText(fs1, Ink("textMuted"))
+            if c.line1 then
+                S.headTier1[#S.headTier1 + 1] = { fs = fs1, col = c.x, w = c.w, right = c.right }
+            else
+                -- the action group's label names the buttons under it, so it is a
+                -- centred box exactly as wide as the group; LayoutHeader anchors
+                -- it to the page's right edge, the group's own edge.
+                fs1:SetJustifyH("CENTER")
+                fs1:SetWidth(ACT_W * 2 + ACT_GAP)
+                S.actionsHead = fs1
+            end
+        end
+        if c.head2 then
+            local fs2 = FS(page, "GameFontNormalSmall", "meta", c.head2)
+            S.headFs[c.line2 or c.key] = fs2
+            S.headTier2[#S.headTier2 + 1] = { fs = fs2, col = c.x, w = c.w, right = c.right }
+            ns.PaintText(fs2, Ink("textMuted"))
+        end
     end
     -- ACTIONS labels the row's buttons (SEND + gap + X), so it is a box exactly
     -- that wide, centred on them -- not a right-justified word over empty space.
-    S.actionsHead = FS(page, "GameFontNormalSmall", "meta", "ACTIONS")
-    S.actionsHead:SetJustifyH("CENTER")
-    S.actionsHead:SetWidth(ACT_W * 2 + ACT_GAP)
-    ns.PaintText(S.actionsHead, Ink("textMuted"))
+    -- Its column is the table's last group, so COST hangs under it at the same x.
 
     S.banner = FS(page, "GameFontNormalSmall", "meta")
     S.banner:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -(HEAD_TOP + 74))
@@ -2691,16 +2772,28 @@ function UI.Info()
         headFs = S.headFs, actionsHead = S.actionsHead, suggestChipFrame = S.suggestChip,
         rowsTop = S.rowsTop, hdr1Top = S.hdr1Top, hdr2Top = S.hdr2Top,
         hdrLine = S.hdrLine, chipBottom = S.chipBottom, bannerTop = S.bannerTop,
+        -- QM-149: the ONE anchor table the header and the rows both read
+        columns = COLUMNS, tableW = TABLE_W, actW = S.actW,
     }
 end
 
 --- The page frame, or nil when the flag is off / nothing built.
 function UI.Frame() return S.frame end
 
+--- QM-149: the ONE anchor table (columns in reading order, each with its row
+--- cells, its two header words, x, w and the line each cell lives on). Read by
+--- the suite so an assertion can compare the CONSTANTS against the measured
+--- rects; the page itself never asks for a copy, it reads the table it built.
+function UI.Columns() return COLUMNS end
+UI.TABLE_W = TABLE_W
+
 --- The padding rule's one number, so the suite measures the same value the
 --- position uses (QM-078: the inset is in the POSITION, not only the width).
 UI.PAD = PAD
 UI.ROW_H = ROW_H
 UI.AMBER = AMBER
+-- QM-149: the action button's own two numbers, so a suite measures the group
+-- from the same constants the page lays it out with.
+UI.ACT_W, UI.ACT_GAP = ACT_W, ACT_GAP
 
 ns.OrdersUI = UI

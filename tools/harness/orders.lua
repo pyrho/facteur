@@ -1886,10 +1886,18 @@ local function run(files)
         end
         -- A label's rect from the anchor the page SET plus the ink its own face
         -- lays out: [x, x + GetStringWidth] against [y, y + GetStringHeight].
-        local function inkRect(fs)
+        --- The rect, from the anchor AS WRITTEN: a RIGHT-family anchor names the
+        --- widget's right edge in its parent's box (`originW`), so its left edge
+        --- is originW + x - boxWidth. QM-149 put the table's last column on the
+        --- row's right edge; reading pt[4] as a left edge made every such rect a
+        --- 12 px lie (the "cost -12/12" red).
+        local function inkRect(fs, originW)
             local pt, px, py = point1(fs)
             if not pt then return nil end
             local x, y = px, -py
+            if originW and pt:find("RIGHT", 1, true) then
+                x = originW + px - (tonumber(fs:GetWidth()) or fs:GetStringWidth())
+            end
             local w, h = fs:GetStringWidth(), fs:GetStringHeight()
             return { l = x, r = x + w, t = y, b = y + h, w = w, h = h, x = x, y = y }
         end
@@ -1980,7 +1988,7 @@ local function run(files)
             local labels = {}
             for _, key in ipairs(COLS) do
                 local fs = info.headFs and info.headFs[key]
-                local r = fs and inkRect(fs)
+                local r = fs and inkRect(fs, pageW)
                 if r then labels[#labels + 1] = { key = key, r = r } end
             end
             local actFs = info.actionsHead
@@ -2007,10 +2015,12 @@ local function run(files)
             local wrong = {}
             if row then
                 local rowLeft = tonumber((rawget(row, "__pts") or {})[1][4]) or PAD
+                local rowRight = pageW + (tonumber((rawget(row, "__pts") or {})[2][4]) or -PAD)
+                local rowW = rowRight - rowLeft
                 for _, key in ipairs(COLS) do
-                    local hr = info.headFs and info.headFs[key] and inkRect(info.headFs[key])
+                    local hr = info.headFs and info.headFs[key] and inkRect(info.headFs[key], pageW)
                     local v = row[ROWFS[key]]
-                    local vr = v and inkRect(v)
+                    local vr = v and inkRect(v, rowW)
                     if hr and vr then
                         local vx = rowLeft + vr.x
                         if math.abs(hr.x - vx) > 4 then
@@ -2023,11 +2033,11 @@ local function run(files)
                 #rows == 0 or #wrong == 0, table.concat(wrong, " "))
 
             -- (c) the chip clears the header; the row table starts one ROW_GAP under it
-            local h1 = info.headFs and info.headFs.name and inkRect(info.headFs.name)
-            local tier2 = info.headFs and info.headFs.have and inkRect(info.headFs.have)
+            local h1 = info.headFs and info.headFs.name and inkRect(info.headFs.name, pageW)
+            local tier2 = info.headFs and info.headFs.have and inkRect(info.headFs.have, pageW)
             local chip = info.suggestChipFrame
             if withSug and chip and chip:IsShown() then
-                local cr = inkRect(chip)
+                local cr = inkRect(chip, pageW)
                 local gap = (cr and h1) and (h1.t - (cr.y + cr.h)) or -1
                 check("[19] " .. tag .. " the suggested chip clears the header by >= 6 px",
                     gap >= HDR_GAP_MIN, ("gap=%.2f chipBottom=%.2f hdrTop=%.2f")
@@ -2211,6 +2221,371 @@ local function run(files)
         check("[19] ...and never an empty pair of parentheses",
             BuyText and not has(BuyText(0, ""), "()") and not has(BuyText(3, ""), "()"),
             (BuyText and (tostring(BuyText(0, "")) .. " / " .. tostring(BuyText(3, "")))) or "no helper")
+    end
+
+    -- ============== [22] QM-149: ONE anchor table for the header and the cells
+    -- The player's screenshot (0.29.23, uiScale 0.64): the header's two tiers
+    -- named columns that were not the ones under them -- PRICE sat right of
+    -- STATE's data, COST floated under SEND. 0.29.23's per-column delta was
+    -- ALREADY zero (the old header and `COL` were both keyed by cell name), so
+    -- the defect that shipped is the TIER MAP: a tier-2 word sat anywhere on the
+    -- band instead of directly under a tier-1 partner, and the merged band read
+    -- as a zig-zag. Every assertion below compares TWO INDEPENDENT derivations:
+    --   * the constants the page publishes (UI.Columns), and
+    --   * the rects RESOLVED from the anchors the draw actually set (header on
+    --     the PAGE, cells on the ROW; LEFT family = the left edge), plus the one
+    --     relation the player reads: a label's left edge is its value's left
+    --     edge within ONE PHYSICAL pixel, and its tier-2 partner shares that x.
+    do
+        local SCALES = { 0.50, 0.64, 0.75, 1.00 }
+        local PAD = 12
+        -- the four groups, in reading order, with the word each row line carries
+        local WANT = {
+            { key = "item",  head1 = "ITEM",  head2 = "HAVE",  line1 = "name",  line2 = "have" },
+            { key = "need",  head1 = "NEED",  head2 = "BUY",   line1 = "need",  line2 = "buy" },
+            { key = "state", head1 = "STATE", head2 = "PRICE", line1 = "state", line2 = "price" },
+            { key = "act",   head1 = "ACTIONS", head2 = "COST", line2 = "cost" },
+        }
+        local CELL = { name = "fsName", need = "fsNeed", state = "fsState",
+            have = "fsHave", buy = "fsBuy", price = "fsPrice", cost = "fsCost" }
+        -- the first anchor a widget set, in ONE shape (this suite's instrument
+        -- records an ARRAY on frames, harness.lua a NAMED table on FontStrings)
+        local function point1(w)
+            local p = (rawget(w, "__pts") or {})[1]
+            if p then return p[1], p[4] or 0, p[5] or 0 end
+            local q = (rawget(w, "__points") or {})[1]
+            if q then return q.pt, q.x or 0, q.y or 0 end
+            return nil
+        end
+        --- The LEFT edge of a widget, resolved from the anchor AS WRITTEN, inside
+        --- a parent `originW` wide (LEFT family = left edge, RIGHT family = right
+        --- edge, CENTER/TOP/BOTTOM = the middle, per the card's rule).
+        local function resolvedLeft(w, originW)
+            local pt, px = point1(w)
+            if not pt then return nil end
+            local wd = tonumber(w:GetWidth()) or w:GetStringWidth() or 0
+            if pt:find("RIGHT", 1, true) then return originW + px - wd end
+            if pt:find("LEFT", 1, true) then return px end
+            return originW + px - wd / 2
+        end
+        --- The TOP edge, same rule on y (the y is the anchor's own, negated).
+        local function resolvedTop(w)
+            local pt, _, py = point1(w)
+            if not pt then return nil end
+            local h = w:GetStringHeight() or 0
+            local y = -py
+            if pt:find("BOTTOM", 1, true) then return y - h end
+            if pt == "LEFT" or pt == "RIGHT" or pt == "CENTER" then return y - h / 2 end
+            return y
+        end
+        local function rowsOf(root)
+            local list = {}
+            walk(root, function(w)
+                if rawget(w, "__kind") == "Button" and w.fsBuy and w.fsName and w:IsShown() then
+                    list[#list + 1] = w
+                end
+            end)
+            table.sort(list, function(a, b)
+                local _, _, ay = point1(a)
+                local _, _, by = point1(b)
+                return -(ay or 0) < -(by or 0)
+            end)
+            return list
+        end
+        local function colOf(cols, key)
+            if type(cols) ~= "table" then return nil end
+            for _, c in ipairs(cols) do if c.key == key then return c end end
+            return nil
+        end
+        --- The LIVE x/w of a column: the right column hangs off the page's own
+        --- right edge and is as wide as the button group the page drew
+        --- (info.actW), so its left edge moves with the group -- the model's
+        --- static `x` is only the widest-group nominal.
+        local function liveW(c, info)
+            if c.right then return tonumber(info.actW) or c.w end
+            return c.w
+        end
+        local function liveX(c, info)
+            if c.right then return (tonumber(info.tableW) or 0) - liveW(c, info) end
+            return c.x
+        end
+        --- The header label for a key: `headFs` carries the CELL key
+        --- (name/have/need/buy/state/price/cost); the action group's own word
+        --- is the page's actionsHead (0.29.23 published no headFs entry for
+        --- it, so the BEFORE run resolves it the same way the AFTER does).
+        local function headOf(info, key)
+            local fs = info.headFs and info.headFs[key]
+            if fs then return fs end
+            if key == "act" then return info.actionsHead end
+            return nil
+        end
+        --- The data's left edge for a header word: a CELL key resolves the
+        --- row's own fontstring; the ACTION group has no cell -- its data is
+        --- the leftmost button that is really drawn.
+        local function dataLeftOf(row, rowLeft, rowW, rowRight, key)
+            if key then
+                local v = rawget(row, CELL[key])
+                if not v then return nil end
+                return rowLeft + (resolvedLeft(v, rowW) or 0)
+            end
+            local gl
+            for _, k in ipairs({ "buy", "send", "cancel" }) do
+                local b = row[k]
+                local pt = b and (rawget(b, "__pts") or {})[1]
+                if b and b:IsShown() and pt then
+                    local bw = (rawget(b, "__size") or {})[1] or 38
+                    local bl = rowRight + (tonumber(pt[4]) or 0) - bw
+                    gl = gl and math.min(gl, bl) or bl
+                end
+            end
+            return gl
+        end
+
+        for _, sc in ipairs(SCALES) do
+            local tag = ("@%.2f"):format(sc)
+            local ns = world(files, { flag = true, scale = sc })
+            ns.Main:Toggle()
+            ns.Tabs.Select("orders")
+            for i = 1, 3 do newOrder(ns, "Nocturne", ARROW + i - 1, 10) end
+            ns.OrdersUI.Draw()
+            local info = ns.OrdersUI.Info()
+            local page = info.page
+            local pageW = page and (tonumber(page:GetWidth()) or 618) or 618
+            local cols = info.columns
+            local row = rowsOf(page)[1]
+            local rowLeft = row and (tonumber(((rawget(row, "__pts") or {})[1] or {})[4]) or PAD) or PAD
+            local rowRight = row and (pageW + (tonumber(((rawget(row, "__pts") or {})[2] or {})[4]) or -PAD))
+                or (pageW - PAD)
+            local rowW = rowRight - rowLeft
+
+            -- (a) the page publishes ONE anchor table and it is the player's pairs
+            local shape = type(cols) == "table" and #cols == #WANT
+            local words = {}
+            if shape then
+                for i, want in ipairs(WANT) do
+                    local c = cols[i]
+                    if c.key ~= want.key or c.head1 ~= want.head1 or c.head2 ~= want.head2
+                        or (c.line1 or nil) ~= (want.line1 or nil) or c.line2 ~= want.line2 then
+                        words[#words + 1] = ("%s:%s/%s"):format(tostring(c.key),
+                            tostring(c.head1), tostring(c.head2))
+                    end
+                end
+            end
+            check("[22] " .. tag .. " the page publishes ONE anchor table of four column groups",
+                shape and #words == 0,
+                (type(cols) == "table" and ("n=" .. #cols .. " " .. table.concat(words, " "))) or "no table")
+
+            -- (b) the table's geometry: reading order, no overlap, ends on the
+            -- table's right edge, and that edge is the row's own right edge
+            local geo = {}
+            if shape then
+                local cursor = 0
+                for _, c in ipairs(cols) do
+                    local cx, cw = liveX(c, info), liveW(c, info)
+                    if tonumber(cx) == nil or tonumber(cw) == nil then
+                        geo[#geo + 1] = c.key .. " no x/w"
+                    else
+                        if cx < cursor - 0.01 then
+                            geo[#geo + 1] = ("%s x=%g < %g"):format(c.key, cx, cursor)
+                        end
+                        cursor = cx + cw
+                    end
+                end
+                local last = cols[#cols]
+                if math.abs((liveX(last, info) + liveW(last, info)) - (info.tableW or -1)) > 0.01 then
+                    geo[#geo + 1] = ("end=%g tableW=%s"):format(liveX(last, info) + liveW(last, info),
+                        tostring(info.tableW))
+                end
+                if PAD + (info.tableW or 0) > pageW - PAD + 0.01 then
+                    geo[#geo + 1] = ("table %g > row box %g"):format(info.tableW or 0, rowW)
+                end
+            end
+            check("[22] " .. tag .. " the columns are in reading order and end on the row's right edge",
+                shape and #geo == 0, table.concat(geo, " "))
+
+            -- (c) THE acceptance: each of the eight labels on its own column's
+            -- left edge, printed as a pair on EVERY run (BEFORE and AFTER are the
+            -- same measurement, not two ad hoc probes)
+            local lines, pairsL, tierLine = {}, {}, {}
+            if row then
+                for _, want in ipairs(WANT) do
+                    local h1 = headOf(info, want.line1 or want.key)
+                    local h2 = info.headFs and info.headFs[want.line2]
+                    local cellsHere = {
+                        { word = want.head1, h = h1, key = want.line1 },
+                        { word = want.head2, h = h2, key = want.line2 },
+                    }
+                    for _, e in ipairs(cellsHere) do
+                        local hl = e.h and resolvedLeft(e.h, pageW)
+                        local vl = dataLeftOf(row, rowLeft, rowW, rowRight, e.key)
+                        if hl and vl then
+                            local d = math.abs(hl - vl) * sc
+                            lines[#lines + 1] = ("QM149 %s %-7s head=%7.2f data=%7.2f d=%.2fpx")
+                                :format(tag, e.word, hl, vl, d)
+                            if d > 1.0001 then
+                                pairsL[#pairsL + 1] = ("%s %s h=%s d=%s"):format(tag, e.word,
+                                    tostring(hl), tostring(vl))
+                            end
+                        else
+                            pairsL[#pairsL + 1] = ("%s %s NOT DRAWN"):format(tag, tostring(e.word))
+                        end
+                    end
+                end
+            end
+            for _, l in ipairs(lines) do out(l) end
+            check("[22] " .. tag .. " every label's left edge is its value's (<= 1 physical px)",
+                row ~= nil and #lines == 8 and #pairsL == 0,
+                #pairsL > 0 and table.concat(pairsL, " | ") or "row/labels missing")
+
+            -- (d) the table is the ONE source: the resolved header edge is
+            -- PAD + col.x and the resolved cell edge is rowLeft + col.x
+            local drift = {}
+            if shape and row then
+                for _, want in ipairs(WANT) do
+                    local c = colOf(cols, want.key)
+                    local h1 = headOf(info, want.line1 or want.key)
+                    local h2 = info.headFs and info.headFs[want.line2]
+                    local v1 = want.line1 and rawget(row, CELL[want.line1])
+                    local v2 = want.line2 and rawget(row, CELL[want.line2])
+                    local cx = liveX(c, info)
+                    local cells = {
+                        { fs = h1, x = PAD + cx, o = pageW },
+                        { fs = v1, x = rowLeft + cx, o = rowW, row = true },
+                        { fs = h2, x = PAD + cx, o = pageW },
+                        { fs = v2, x = rowLeft + cx, o = rowW, row = true },
+                    }
+                    for _, e in ipairs(cells) do
+                        if e.fs then
+                            local got = resolvedLeft(e.fs, e.o)
+                            if got and e.row then got = rowLeft + got end
+                            if got == nil or math.abs(got - e.x) > 0.01 then
+                                drift[#drift + 1] = ("%s %s vs %g"):format(want.key,
+                                    tostring(got), e.x)
+                            end
+                        end
+                    end
+                end
+            end
+            check("[22] " .. tag .. " header and cells both resolve to the table's own x",
+                shape and row ~= nil and #drift == 0, table.concat(drift, " | "))
+
+            -- (e) the SHIPPED defect: tier 2 sits DIRECTLY under tier 1
+            local stacked = {}
+            for _, want in ipairs(WANT) do
+                local h1 = headOf(info, want.line1 or want.key)
+                local h2 = info.headFs and info.headFs[want.line2]
+                if h1 and h2 then
+                    local a, b = resolvedLeft(h1, pageW), resolvedLeft(h2, pageW)
+                    tierLine[#tierLine + 1] = ("%s/%s=%s/%s"):format(want.head1, want.head2,
+                        a and ("%.2f"):format(a) or "-", b and ("%.2f"):format(b) or "-")
+                    if a == nil or b == nil or math.abs(a - b) * sc > 1.0001 then
+                        stacked[#stacked + 1] = ("%s@%s / %s@%s"):format(want.head1,
+                            tostring(a), want.head2, tostring(b))
+                    end
+                    local t1, t2 = resolvedTop(h1), resolvedTop(h2)
+                    if t1 == nil or t2 == nil or not (t1 < t2) then
+                        stacked[#stacked + 1] = ("%s y %s/%s"):format(want.head1,
+                            tostring(t1), tostring(t2))
+                    end
+                else
+                    stacked[#stacked + 1] = want.head1 .. "/" .. want.head2 .. " missing"
+                end
+            end
+            if #tierLine > 0 then out("QM149 " .. tag .. " tiers " .. table.concat(tierLine, " ")) end
+            check("[22] " .. tag .. " tier 2 sits DIRECTLY under its tier-1 partner (same x, lower y)",
+                #stacked == 0, table.concat(stacked, " "))
+
+            -- (f) the drawn cells fit their own columns, and ACTIONS names the
+            -- leftmost button that is really drawn (its group's own left edge)
+            local spill = {}
+            if row then
+                for _, want in ipairs(WANT) do
+                    local c = colOf(cols, want.key)
+                    local w = c and liveW(c, info)
+                    for _, key in ipairs({ want.line1, want.line2 }) do
+                        local fs = key and rawget(row, CELL[key])
+                        if fs and w then
+                            local ink = fs:GetStringWidth() or 0
+                            if ink > w + 0.001 then
+                                spill[#spill + 1] = ("%s '%s' ink=%.1f > w=%g")
+                                    :format(key, tostring(fs:GetText()), ink, w)
+                            end
+                        end
+                    end
+                end
+                if info.actionsHead and info.actionsHead:IsShown() then
+                    local al = resolvedLeft(info.actionsHead, pageW)
+                    local gl
+                    for _, k in ipairs({ "buy", "send", "cancel" }) do
+                        local b = row[k]
+                        local p = b and (rawget(b, "__pts") or {})[1]
+                        if b and b:IsShown() and p then
+                            local bw = (rawget(b, "__size") or {})[1] or 38
+                            local bl = rowRight + (tonumber(p[4]) or 0) - bw
+                            gl = gl and math.min(gl, bl) or bl
+                        end
+                    end
+                    if al == nil or gl == nil or math.abs(al - gl) * sc > 1.0001 then
+                        spill[#spill + 1] = ("ACTIONS label=%s group=%s"):format(tostring(al), tostring(gl))
+                    end
+                else
+                    spill[#spill + 1] = "no ACTIONS label over drawn rows"
+                end
+            end
+            check("[22] " .. tag .. " every drawn cell fits its column; ACTIONS starts on its group",
+                row ~= nil and #spill == 0, table.concat(spill, " | "))
+        end
+
+        -- (g) the NARROW group: every row fully held (buy == 0) draws SEND + X
+        -- only, so the right column is 80 wide, not 122. COST must still start
+        -- on the ACTIONS word's edge -- a column that only lines up in the
+        -- widest state is the defect a release later, and the player's own
+        -- screenshot was a page whose COST hung under SEND.
+        local nsN = world(files, { flag = true, scale = 0.64, counts = {
+            coppegate = {
+                [tostring(ARROW)] = { count = 10, at = 1000 },
+                [tostring(ARROW + 1)] = { count = 10, at = 1000 },
+                [tostring(ARROW + 2)] = { count = 10, at = 1000 },
+            } } })
+        nsN.Main:Toggle()
+        nsN.Tabs.Select("orders")
+        for i = 1, 3 do newOrder(nsN, "Nocturne", ARROW + i - 1, 10) end
+        nsN.OrdersUI.Draw()
+        local infoN = nsN.OrdersUI.Info()
+        local pageN = infoN.page
+        local pageWN = pageN and (tonumber(pageN:GetWidth()) or 618) or 618
+        local rowN = rowsOf(pageN)[1]
+        local rowRightN = rowN and (pageWN + (tonumber(((rawget(rowN, "__pts") or {})[2] or {})[4]) or -PAD))
+            or (pageWN - PAD)
+        local actN = tonumber(infoN.actW) or -1
+        local costH = infoN.headFs and infoN.headFs.cost
+        local costV = rowN and rawget(rowN, "fsCost")
+        local lh = costH and resolvedLeft(costH, pageWN)
+        local lv = costV and (rowRightN - (tonumber(costV:GetWidth()) or 0))
+        local la = resolvedLeft(infoN.actionsHead, pageWN)
+        local gl
+        for _, k in ipairs({ "buy", "send", "cancel" }) do
+            local b = rowN and rowN[k]
+            local pt = b and (rawget(b, "__pts") or {})[1]
+            if b and b:IsShown() and pt then
+                local bw = (rawget(b, "__size") or {})[1] or 38
+                local bl = rowRightN + (tonumber(pt[4]) or 0) - bw
+                gl = gl and math.min(gl, bl) or bl
+            end
+        end
+        local tolN = 1.0 / 0.64
+        local actW2 = (nsN.OrdersUI.ACT_W or 38) * 2 + (nsN.OrdersUI.ACT_GAP or 4)
+        out(("QM149 @0.64 narrow actW=%.2f actions=%.2f cost=%.2f/%.2f buttons=%s")
+            :format(actN, la or -1, lh or -1, lv or -1, tostring(gl)))
+        check("[22] @0.64 a fully held page draws SEND + X, so the right column is 80 wide",
+            math.abs(actN - actW2) < 0.01, ("actW=%g want=%g"):format(actN, actW2))
+        check("[22] @0.64 ...and COST still starts on the ACTIONS word's edge there",
+            lh ~= nil and la ~= nil and lv ~= nil
+                and math.abs(lh - la) <= tolN and math.abs(lv - la) <= tolN,
+            ("costH=%s actions=%s costV=%s"):format(tostring(lh), tostring(la), tostring(lv)))
+        check("[22] @0.64 ...and ACTIONS starts on the leftmost of the two buttons it names",
+            la ~= nil and gl ~= nil and math.abs(gl - la) <= tolN,
+            ("actions=%s group=%s"):format(tostring(la), tostring(gl)))
     end
 
     -- ================================================= [20] QM-123: the ITEM
