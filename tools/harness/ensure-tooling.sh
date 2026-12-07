@@ -19,7 +19,13 @@
 #   PYTHONPATH="<root>/lupa51"   (compile51.sh sets this from LUPA)
 set -u
 
-ROOT="${FACTEUR_TOOLING:-C:/Users/black/.local/facteur-tooling}"
+# Linux gateway: the durable tooling root lives here (see countall.sh); the
+# Windows default stays for git-bash.
+if [ "$(uname -s)" = "Linux" ]; then
+    ROOT="${FACTEUR_TOOLING:-/home/pyrho/.local/facteur-tooling}"
+else
+    ROOT="${FACTEUR_TOOLING:-C:/Users/black/.local/facteur-tooling}"
+fi
 ROOT_U="/c/Users/black/.local/facteur-tooling"
 NODE_MODS="$ROOT/node_modules"
 LUPA="$ROOT/lupa51"
