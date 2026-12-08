@@ -91,52 +91,7 @@ local QUEUE_DELAY = 0.25       -- BAG_UPDATE bursts collapse into one redraw
 local RETRY_TICKS = 60         -- ~1s of frames to wait for the AH's real rect
 local COUNT_HEX = "|cffa2a5a9" -- the dim tone /fac uses after a name
 
--- QM-141: the scan spinner. FOUR text frames (`| / - \`), not an animation:
--- Skin ships no circular/arrow texture and inventing art is not this card's
--- call. ONE ticker drives it, started with the panel and cancelled when it
--- closes; the label is the state's sentence, the glyph is the motion.
-local SCAN_TICK = 0.25         -- seconds between glyph frames
-local SCAN_FRAMES = { "|", "/", "-", "\\" }
-local SCAN_GAP = 8             -- title ink -> glyph
-local SCAN_LABEL_GAP = 4       -- glyph -> label
-local SCAN_GLYPH_W = 10        -- the glyph's box, PHYSICAL px (a stable label x)
-
--- QM-134: the market view. Every size here is a PHYSICAL pixel count (the QM-061
--- rule); they are turned into UI units through Skin.PhysPx at layout time, so a
--- uiScale change re-lays the same 3px bar instead of scaling the strip.
-local BAR_W, BAR_GAP, BAR_MAX, BAR_BARS = 3, 1, 12, 7
--- QM-154: the price LINE. One scan's point is a DASH the width of its own bar
--- column and one physical pixel tall.
--- QM-171: the segment between two scans is a CATMULL-ROM SPLINE through the same
--- vertices -- it INTERPOLATES, so every vertex still lands exactly on a scan's
--- median row and nothing between two records is invented. Rasterised at whole
--- physical px (QM-061): sampled once per physical column, then walked one pixel
--- at a time, so no two drawn pixels are more than 1 px apart on either axis --
--- the QM-167 stair (a flat 3-4 px run per column) is gone. A rotated hairline
--- (QM-017's SetRotation) would antialias into a wedge at 12 px of height and
--- could not be pinned in whole px, so the curve is drawn by the pixel grid.
-local LINE_H = 1               -- physical px: a point's / a line pixel's height
-local SEG_COLS = BAR_W + BAR_GAP   -- physical px a segment crosses: the column's
-                                   -- own 3 px plus the 1 px gap to the next
-local VERTEX_X = (BAR_W - 1) / 2   -- a vertex sits on its column's middle pixel
-local CR_TENSION = 0.5         -- QM-171: the spline's standard tension (the
-                               -- classic uniform Catmull-Rom's 1/2)
-local SEG_PX_MAX = 48          -- QM-171: one segment's pixel-pool cap. A walk
-                               -- covers <= SEG_COLS columns and each column can
-                               -- rise at most BAR_MAX - 1 rows: 4*11 + 1 < 48.
-local BAR_ALPHA = 0.55         -- the volume bar: QM-044's TOP white-ramp step
-local STRIP_GAP = 6            -- between the name line and the strip (QM-142: the
-                               -- strip now ends on the row's inner edge, so this is
-                               -- the name's gap, not the old chip's)
-local STALE_SECS = 24 * 3600   -- the same 24 h rule the market tooltip uses
-local ROW_INSET = 2            -- the row's right inset for the strip / the name
--- QM-152: what a price surface says when a scan is in flight. EMPTY_LINE is the
--- no-record state (a number must never appear without a record behind it);
--- MARK_WORD is the provenance the marker names. Both written as escapes: the
--- client font may lack the typographic dash (the ELLIPSIS rule).
-local EMPTY_LINE = "\226\128\148"   -- U+2014 em dash
-local MARK_WORD = "last scan"
-
+local ROW_INSET = 2            -- the row's right inset for the name / the value
 -- QM-147: the shortfall block. The button's box and the air around it are
 -- PHYSICAL pixels (turned into UI units through Px at layout time, the QM-061
 -- rule); the gaps are the pile's own so the two blocks stack in one pitch.
@@ -183,52 +138,13 @@ local function RowBox()
     return ROW_H, 13, 1, 11, 2.5
 end
 
---- QM-139: the ONE row height, with (mk) or without the market line -- QM-120's
---- content height plus QM-134's own hint line. Both the measure pass and
---- LayoutRow call this, so the width decision and the drawn box cannot drift.
-local function RowH(mk)
-    local rowH, _, lineGap, hintBox = RowBox()
-    if mk then rowH = rowH + hintBox + lineGap end
+--- QM-139: the ONE row height -- QM-120's content height. Both the measure pass
+--- and LayoutRow call this, so the width decision and the drawn box cannot
+--- drift. (QM-174: the market line's extra hint row is gone with the market view.)
+local function RowH()
+    local rowH = RowBox()
     return rowH
 end
-
--- ------------------------------------------------- the market view (QM-134)
--- Every number here comes from Logic/Market.lua's readers (M.Series, M.Scans);
--- this file owns no market state and writes nothing. The switch is read from the
--- saved flags on every draw: a fresh save has no `panelmarket` key and that
--- counts as ON. QM-166: the STORED scans are read whether or not the recorder is
--- running -- recording OFF is a fact about the next scan, never about the
--- history already saved.
-
---- Is the panel's market view on? The player's Diagnostics switch, and nothing
---- else. It used to require `flags.recorder == true` as well, on the reasoning
---- that there is nothing to show without it: true of a scan not yet made, false
---- of the scans on disk. QM-162 made "recording off" the CPU workaround for a
---- full Auctionator scan, and this gate then blanked every strip and price line
---- on a panel whose history was intact (the 0.29.25 report, QM-166). Recording
---- OFF stops the RECORDING; this view only reads Logic/Market.lua's saved table
---- -- the same cheap half the buy quotes read -- so the two get one switch each.
---- A missing flags table stays OFF: scans can only exist once flags.recorder was
---- written, so that branch can never hide a stored record.
-local function MarketOn()
-    local db = ns.db
-    local flags = type(db) == "table" and db.flags
-    if type(flags) ~= "table" then return false end
-    return flags.panelmarket ~= false
-end
-Panel.MarketOn = MarketOn
-
---- QM-152: is a scan in flight for THIS draw? QM-141's reader is the one
---- signal, read ONCE per draw so every row of one panel is dated the same. A
---- dead request ("stalled") is not a running scan, and a client without the
---- reader never claims one.
-local function Scanning()
-    local M = ns.Market
-    if type(M) ~= "table" or type(M.ScanActive) ~= "function" then return false end
-    local ok, a = pcall(M.ScanActive)
-    return ok and a == true
-end
-Panel.Scanning = Scanning
 
 --- One PHYSICAL pixel as UI units at the live scale (Skin.PhysPx is the same
 --- divisor every text size goes through; without it the bar is the px count).
@@ -241,14 +157,6 @@ local function Px(n)
     return n
 end
 
---- QM-139: the strip's width in UI units -- the same number LayoutRow sizes it
---- with, so the measure pass and the drawn strip can never disagree.
-local function StripW(mk)
-    local n = mk and #mk.shown or 0
-    if n < 1 then return 0 end
-    return (n * BAR_W + (n - 1) * BAR_GAP) * Px(1)
-end
-
 --- QM-139: the ink width of what a FontString currently holds, in UI units, or
 --- 0 when the client cannot measure it. GetStringWidth is the client's own
 --- answer (QM-042); measuring is not guessing at a size.
@@ -256,16 +164,6 @@ local function Ink(fs)
     if type(fs) ~= "table" or type(fs.GetStringWidth) ~= "function" then return 0 end
     local ok, w = pcall(fs.GetStringWidth, fs)
     return ok and tonumber(w) or 0
-end
-
---- The house the recorder files under, through the SAME reader the tooltip's
---- market block uses. nil lets Logic/Market.lua resolve its own fallback key.
-local function HouseOf()
-    local prices = ns.Prices
-    if type(prices) ~= "table" or type(prices.HouseKey) ~= "function" then return nil end
-    local ok, key = pcall(prices.HouseKey)
-    if ok and type(key) == "string" and key ~= "" then return key end
-    return nil
 end
 
 --- The wall clock at draw time: an age printed by this panel is read once, so
@@ -279,210 +177,14 @@ local function Now()
     return 0
 end
 
---- QM-128's market text builders, exported by UI/Tooltip.lua (Tooltip.MarketText)
---- so the strip's tooltip and this panel's third line can never spell a number or
---- an age differently from the market tooltip. A build without that export falls
---- back to the same ONE money formatter the tooltip itself calls (Prices.Money).
-local function Fmt()
-    local tip = ns.Tooltip
-    local t = type(tip) == "table" and tip.MarketText
-    if type(t) == "table" then return t end
-    return nil
-end
-
 local function Money(copper)
-    local f = Fmt()
-    if f and type(f.Money) == "function" then
-        local ok, text = pcall(f.Money, copper)
-        if ok and type(text) == "string" and text ~= "" then return text end
-    end
     local prices = ns.Prices
     if type(prices) == "table" and type(prices.Money) == "function" then
-        local ok, text = pcall(prices.Money, copper)
+        local ok, text = pcall(prices.Money, tonumber(copper) or 0)
         if ok and type(text) == "string" and text ~= "" then return text end
     end
     return ("%dc"):format(math.floor(tonumber(copper) or 0))
 end
-
-local function OneDecimal(v, signed)
-    local f = Fmt()
-    if f and type(f.OneDecimal) == "function" then
-        local ok, text = pcall(f.OneDecimal, v, signed)
-        if ok and type(text) == "string" and text ~= "" then return text end
-    end
-    local s = (signed and "%+.1f" or "%.1f"):format(tonumber(v) or 0)
-    if s:sub(-2) == ".0" then s = s:sub(1, -3) end
-    return s
-end
-
-local function AgeText(secs)
-    local f = Fmt()
-    if f and type(f.AgeText) == "function" then
-        local ok, text = pcall(f.AgeText, secs)
-        if ok and type(text) == "string" and text ~= "" then return text end
-    end
-    local n = math.floor(tonumber(secs) or 0)
-    if n < 0 then n = 0 end
-    if n < 60 then return ("%ds ago"):format(n) end
-    if n < 3600 then return ("%dm ago"):format(math.floor(n / 60)) end
-    if n < 86400 then return ("%dh ago"):format(math.floor(n / 3600)) end
-    return ("%dd ago"):format(math.floor(n / 86400))
-end
-
---- A sample is honest only when it is a positive number. `units` and `median`
---- both come out of the recorder's packed string, where a field that was never
---- sampled decodes to 0: that is not a small value, it is a HOLE (QM-043 -- a
---- bucket with no sample draws nothing, and inventing a zero would read as "no
---- sales" or "free", two different lies).
-local function Sample(v)
-    v = tonumber(v)
-    if not v or v <= 0 then return nil end
-    return v
-end
-Panel.Sample = Sample
-
---- One item's history as the strip sees it, or nil when no scan has seen it:
---- `{ n, drawn, shown = last BAR_BARS records (oldest first),
----    vLo, vHi, pLo, pHi, first, last }`.
---- The window is the newest 7 scans that saw the item. QM-154: TWO scales, one
---- per unit -- the bars are the scan's VOLUME (`units`) on the window's own
---- volume range, the line is its MEDIAN price on the window's own median range.
---- A shared range would make one of the two numbers lie: a 90-copper median and
---- a 90-unit stack are not comparable, so each scale is built from its own
---- samples only, and a hole contributes to neither.
-local function MarketOf(itemID, house)
-    local M = ns.Market
-    if type(M) ~= "table" or type(M.Series) ~= "function" then return nil end
-    local ok, series = pcall(M.Series, itemID, house)
-    if not ok or type(series) ~= "table" then return nil end
-    local n = #series
-    if n == 0 then return nil end
-    local shown = {}
-    local vLo, vHi, pLo, pHi, drawn = nil, nil, nil, nil, 0
-    for i = math.max(1, n - BAR_BARS + 1), n do
-        local rec = series[i]
-        shown[#shown + 1] = rec
-        local v = Sample(rec.units)
-        if v then
-            drawn = drawn + 1
-            if not vLo or v < vLo then vLo = v end
-            if not vHi or v > vHi then vHi = v end
-        end
-        local p = Sample(rec.median)
-        if p then
-            if not pLo or p < pLo then pLo = p end
-            if not pHi or p > pHi then pHi = p end
-        end
-    end
-    return { n = n, drawn = drawn, shown = shown,
-        vLo = vLo, vHi = vHi, pLo = pLo, pHi = pHi,
-        first = series[1], last = series[n], lastT = tonumber(series[n].t) or 0 }
-end
-
---- A value's height in PHYSICAL px: 1..BAR_MAX across a window's own min..max,
---- so the window's own floor still draws a 1px line (a vanished bar reads as
---- "no sale", which is a different fact). A flat window is half height: there is
---- no span to scale, and it must never divide by zero. QM-154: the range is
---- handed IN, because volume and price keep one each.
-local function BarH(lo, hi, v)
-    if not lo or not hi or hi <= lo then return BAR_MAX / 2 end
-    local step = (tonumber(v) or lo) - lo
-    if step < 0 then step = 0 elseif step > hi - lo then step = hi - lo end
-    return 1 + math.floor(step / (hi - lo) * (BAR_MAX - 1) + 0.5)
-end
-Panel.BarH = BarH
-
---- QM-154: the bar's height -- the window's OWN volume range.
-local function VolH(mk, v) return BarH(mk.vLo, mk.vHi, v) end
-Panel.VolH = VolH
-
---- QM-154: the line's height -- the window's OWN median range, never the
---- volume's: one scale per unit or the drawing lies about one of them.
-local function PriceH(mk, v) return BarH(mk.pLo, mk.pHi, v) end
-Panel.PriceH = PriceH
-
---- A height in the strip's own space: BarH's 1..BAR_MAX mapped onto the strip's
---- cap (the row's top room, at most BAR_MAX physical px), never below 1 px.
-local function Phys(h, cap)
-    local p = math.floor((tonumber(h) or 1) * cap / BAR_MAX + 0.5)
-    if p < 1 then p = 1 end
-    return p
-end
-Panel.Phys = Phys
-
---- The third line, one fixed format:
----   min 1g 47s - median 1g 52s - 5th unit 1g 49s - 33 in 5 lots - +12% / 4 scans
---- The numbers are the NEWEST scan's; the trend is the window's first vs newest
---- min and only exists with 2+ scans. Past 24 h the trend is replaced by
---- `stale N h`, because a percentage over old scans is the more misleading half.
-local function MarketLine(mk, now)
-    local last = mk.last
-    local text = ("min %s - median %s - 5th unit %s - %d in %d lots"):format(
-        Money(last.min), Money(last.median), Money(last.d5),
-        math.floor(tonumber(last.units) or 0), math.floor(tonumber(last.n) or 0))
-    local age = (now or 0) - (mk.lastT or 0)
-    if age > STALE_SECS then
-        return text .. (" - stale %d h"):format(math.floor(age / 3600))
-    end
-    if mk.n >= 2 then
-        local f = tonumber(mk.first.min)
-        if f and f > 0 then
-            return text .. (" - %s%% / %d scans"):format(
-                OneDecimal(((tonumber(last.min) or 0) - f) / f * 100, true), mk.n)
-        end
-        return text .. (" - %d scans"):format(mk.n)
-    end
-    return text .. " - 1 scan"
-end
-Panel.MarketLine = MarketLine
-
---- QM-152: the ONE provenance marker a price line wears while a scan runs.
---- PURE: (now, the record's own t) in, one sentence out -- ` · last scan 3h ago`
---- -- or nil when there is no record to date, because a marker must never name
---- an age of nothing. The age wording is AgeText's, the same word the strip's
---- tooltip prints, so the panel and the tooltip can never date one record two
---- ways. Nothing here decides WHEN to draw it: that is `Scanning()`'s call, and
---- a draw without a scan appends nothing at all.
-local function ScanMark(now, lastT)
-    local t = tonumber(lastT) or 0
-    if t <= 0 then return nil end
-    local age = (tonumber(now) or 0) - t
-    if age < 0 then age = 0 end
-    return " " .. DOT .. " " .. MARK_WORD .. " " .. AgeText(age)
-end
-Panel.ScanMark = ScanMark
-
---- QM-152: the ONE composition of a price line -- the record's own sentence, and
---- the marker after it while a scan runs. Nothing else may append the marker, so
---- a row can never wear two of them or wear one over someone else's number. A
---- row with no record is NOT this function's business: the caller draws the
---- empty state, because only it knows whether a scan is asking.
-local function PriceLine(mk, now, scanning)
-    local text = MarketLine(mk, now)
-    local mark = scanning and ScanMark(now, mk.lastT) or nil
-    if mark then return text .. mark end
-    return text
-end
-Panel.PriceLine = PriceLine
-
---- The scan records' `auctions` counts keyed by scan time, so the strip tooltip
---- can say how big each remembered scan was (the spec's honest-limit #2: a
---- partial capture has to be visible). One M.Scans() call per draw, not per row.
-local function ScanSizes(house)
-    local map = {}
-    local M = ns.Market
-    if type(M) ~= "table" or type(M.Scans) ~= "function" then return map end
-    local ok, scans = pcall(M.Scans, house)
-    if not ok or type(scans) ~= "table" then return map end
-    for i = 1, #scans do
-        local sc = scans[i]
-        local t = type(sc) == "table" and tonumber(sc.t)
-        if t then map[t] = tonumber(sc.auctions) end
-    end
-    return map
-end
-Panel.ScanSizes = ScanSizes
-
 --- QM-139: fit `text` into `avail` UI units on `fs`'s own face, cutting at a
 --- byte boundary and ending in ELLIPSIS. Returns the text now drawn and whether
 --- it was cut. A string that already fits is left alone.
@@ -523,20 +225,17 @@ local function FitName(fs, name, count, avail)
     return true
 end
 
---- QM-139: the panel width this row needs with all of its text shown. The three
+--- QM-139: the panel width this row needs with all of its text shown. The two
 --- lines are measured on the row's OWN FontStrings after SetText; the constants
 --- are the ones LayoutRow anchors with (icon column 33, the row's 2-unit right
---- inset, the strip's gap and width, then 2*EDGE + 2*PAD for the list's pads).
+--- inset, then 2*EDGE + 2*PAD for the list's pads).
 --- QM-142: the 40-unit verdict chip and its 6-unit gap are GONE from the name
 --- line's need -- that is the share the removal freed.
-local function RowNeed(row, mk)
+local function RowNeed(row)
     local label = 33 + Ink(row.label) + ROW_INSET
-    if mk then label = label + STRIP_GAP + StripW(mk) end
     local hint = 33 + Ink(row.hint) + 6 + Ink(row.value) + ROW_INSET
-    local market = mk and (33 + Ink(row.market) + ROW_INSET) or 0
     local need = label
     if hint > need then need = hint end
-    if market > need then need = market end
     return need + 2 * EDGE + 2 * PAD
 end
 
@@ -547,12 +246,12 @@ end
 --- Main.lua's QM-095 layout: the two-line block hangs from the row's TOP
 --- (topPad), so nothing can drop below the row; the icon and the quality border
 --- are centred on the NAME line (topPad + labelBox/2 below the row's top). Each
---- caller then adds only what is its own: the strip/value/market anchors on a
+--- caller then adds only what is its own: the value anchors on a
 --- pile row, the BUY press on a shortfall row.
 --- Returns the height to stack the next row after, and the box metrics the rest
 --- of the caller's anchors are built from.
-local function RowGeometry(row, mk)
-    local rowH = RowH(mk)
+local function RowGeometry(row)
+    local rowH = RowH()
     local _, labelBox, lineGap, hintBox, topPad = RowBox()
     row:SetSize(ListW(), rowH)
     local nameY = rowH / 2 - topPad - labelBox / 2   -- name line centre, above the row's middle
@@ -575,202 +274,17 @@ local function Solid(parent, layer, sublevel, col, alpha)
     return t
 end
 
---- QM-171: the uniform Catmull-Rom spline, in its Hermite form: p1/p2 are the
---- two vertices the curve PASSES THROUGH (t=0 -> p1, t=1 -> p2), and the end
---- tangents come from their neighbours p0/p3 at CR_TENSION. This is the classic
---- matrix with the standard 1/2 tension -- written out so the tension is a named
---- constant and the curve's ends are visible where they belong.
-local function CatmullRom(p0, p1, p2, p3, t)
-    local t2 = t * t
-    local t3 = t2 * t
-    local m1 = CR_TENSION * (p2 - p0)     -- tangent at p1
-    local m2 = CR_TENSION * (p3 - p1)     -- tangent at p2
-    return (2 * t3 - 3 * t2 + 1) * p1 + (t3 - 2 * t2 + t) * m1
-        + (-2 * t3 + 3 * t2) * p2 + (t3 - t2) * m2
-end
-
---- QM-171: ONE run of consecutive samples as a Catmull-Rom path, at whole
---- physical px. `run` is the sample indices (ascending), `ph` their median rows
---- (1..cap) and `cap` the strip's own top row. Returns a list of
---- `{ s = segment, x = column, y = row }` in WALK order: the first pixel IS the
---- run's first vertex and every later pixel is exactly 1 px from the one before
---- it on either axis (the curve is sampled once per physical column, then each
---- column-to-column rise is walked a pixel at a time). The phantom control
---- points are a REFLECTED clamp (p0 = 2*p1 - p2 at the start, p3 = 2*p2 - p1 at
---- the end): the curve starts and ends ON the first/last median, the end tangent
---- is the chord's own -- so a 2-sample run is the exact straight segment and a
---- longer run does not flatten at its ends -- and the sampled row is clipped to
---- the strip's 1..cap band (a spline may overshoot two records; ink outside the
---- box would be a value the data never had). The caller hands in ONE run only:
---- a hole is never inside it.
-local function SplineRun(run, ph, cap)
-    local out = {}
-    local m = #run
-    local px = (run[1] - 1) * SEG_COLS + VERTEX_X
-    local py = ph[run[1]]
-    out[1] = { s = run[1], x = px, y = py }
-    for k = 1, m - 1 do
-        local a, b = run[k], run[k + 1]
-        local yA, yB = ph[a], ph[b]
-        local yP = (k > 1) and ph[run[k - 1]] or (2 * yA - yB)
-        local yN = (k + 2 <= m) and ph[run[k + 2]] or (2 * yB - yA)
-        local xa = (a - 1) * SEG_COLS + VERTEX_X
-        local xb = (b - 1) * SEG_COLS + VERTEX_X
-        for x = xa + 1, xb do
-            local t = (x - xa) / (xb - xa)      -- uniform x: t is linear in x
-            local iy = math.floor(CatmullRom(yP, yA, yB, yN, t) + 0.5)
-            if iy < 1 then iy = 1 elseif iy > cap then iy = cap end
-            local dy = iy - py
-            local steps = (dy < 0) and -dy or dy
-            if steps < 1 then steps = 1 end
-            -- the column at the right vertex belongs to the NEXT segment (the
-            -- one that starts there); the run's last vertex has no segment of
-            -- its own, so it stays with this one.
-            local s = (x < xb) and a or ((b < run[m]) and b or a)
-            for q = 1, steps do
-                out[#out + 1] = { s = s, x = x,
-                    y = py + math.floor(dy * q / steps + 0.5) }
-            end
-            py = iy
-        end
-    end
-    return out
-end
-
 --- QM-120: a pile row's geometry, applied on EVERY call -- the pool outlives a
 --- uiScale change, and the height is content. The shared block is QM-160's
 --- RowGeometry; what is left here is the PILE's own: the "-> toon" value rides
 --- the HINT line, right-aligned, instead of the row's bottom edge.
---- QM-134: a row WITH market data gains ONE hint line of height (the shim's own
---- hintBox + lineGap, never a literal) and the strip on the name line, right
---- against the row's inner edge; the label then ends before the strip.
---- QM-142: no verdict chip on the row any more, so the strip and the name both
---- end at the row's own inset (ROW_INSET) instead of at the chip's left edge.
+--- QM-174: the trend strip, its bars/line/spline and the third market line are
+--- retired (Midas charts the market), so a row is the name line, the hint line
+--- and the value -- one height for every row.
 --- Returns the height the caller must stack the next row after.
 local function LayoutRow(row)
-    local mk = rawget(row, "__market")
-    local rowH, labelBox, lineGap, hintBox, topPad = RowGeometry(row, mk)
-    if mk then
-        -- QM-134/QM-142: the strip ends on the row's inner edge; the name ends
-        -- before it, one STRIP_GAP away.
-        row.label:SetPoint("RIGHT", row.strip, "LEFT", -STRIP_GAP, 0)
-        local px = Px(1)
-        local n = #mk.shown
-        -- QM-134: never taller than the row's own top room (the pad above the
-        -- name line plus the line box itself). At 1.0 and 0.64 the cap is 12 px,
-        -- the design's number; at 0.5 the name line is thinner and the strip
-        -- shrinks with it instead of poking through the row's top edge.
-        local cap = math.floor((topPad + labelBox) / px + 0.5)
-        if cap > BAR_MAX then cap = BAR_MAX elseif cap < 1 then cap = 1 end
-        row.strip:SetSize(StripW(mk), cap * px)
-        row.strip:ClearAllPoints()
-        -- QM-142: the strip ends on the row's inner edge -- no chip to clear.
-        row.strip:SetPoint("RIGHT", row, "RIGHT", -ROW_INSET, 0)
-        -- QM-154/QM-167: one column per scan -- VOLUME as the bar (scaled to
-        -- the window's own volume range), the MEDIAN price as a connected
-        -- polyline on its own range. A scan with no sample draws neither bar nor
-        -- point (QM-043: a hole is a hole, never an invented zero) and it BREAKS
-        -- the line: the two segments that would have touched it stay hidden.
-        local ph = {}                 -- each column's price height, PHYSICAL px
-        for i = 1, n do
-            local rec = mk.shown[i]
-            local m = rec and Sample(rec.median)
-            ph[i] = m and Phys(PriceH(mk, m), cap) or nil
-        end
-        for i = 1, BAR_BARS do
-            local bar, dot = row.bars[i], row.dots[i]
-            local rec = mk.shown[i]
-            local v = rec and Sample(rec.units)
-            if bar then
-                if v then
-                    local phys = Phys(VolH(mk, v), cap)
-                    bar:SetSize(BAR_W * px, phys * px)
-                    bar:ClearAllPoints()
-                    bar:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT",
-                        (i - 1) * (BAR_W + BAR_GAP) * px, 0)
-                    ns.PaintTex(bar, C.text, BAR_ALPHA)
-                    bar:Show()
-                else
-                    bar:Hide()
-                end
-            end
-            local y = ph[i]
-            if dot then
-                if y then
-                    dot:SetSize(BAR_W * px, LINE_H * px)
-                    dot:ClearAllPoints()
-                    dot:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT",
-                        (i - 1) * (BAR_W + BAR_GAP) * px, (y - LINE_H) * px)
-                    ns.PaintTex(dot, C.accent, 1)
-                    dot:Show()
-                else
-                    dot:Hide()
-                end
-            end
-        end
-        -- QM-171: the median line BETWEEN two scans, as a Catmull-Rom SPLINE
-        -- through those same (x, median) vertices. It interpolates, so the line
-        -- still passes through every scan's median -- QM-167's honesty rule, no
-        -- value invented between two records -- and it bends between them
-        -- instead of breaking at each one. The raster walks the curve one
-        -- physical pixel at a time, so no two drawn pixels are more than 1 px
-        -- apart on either axis: the QM-167 stair is gone. A run of consecutive
-        -- samples is its OWN curve -- a hole ends a run, so no segment crosses a
-        -- gap (QM-043/QM-154) -- and its ends sit ON the first/last median. Two
-        -- samples draw the straight chord (a reflected clamp is the chord), one
-        -- sample keeps its dot and draws no segment.
-        local segN = {}                -- pixels actually drawn per segment
-        for i = 1, BAR_BARS - 1 do
-            segN[i] = 0
-            local pool = row.segs[i]
-            for j = 1, #pool do pool[j]:Hide() end
-        end
-        do
-            local run = {}
-            for i = 1, n + 1 do
-                local y = ph[i]
-                if y then
-                    run[#run + 1] = i
-                elseif #run > 0 then
-                    if #run > 1 then
-                        local path = SplineRun(run, ph, cap)
-                        for q = 1, #path do
-                            local p = path[q]
-                            local k = segN[p.s] + 1
-                            if k <= SEG_PX_MAX then
-                                segN[p.s] = k
-                                local pool = row.segs[p.s]
-                                local t = pool[k]
-                                if not t then
-                                    t = Solid(row.strip, "ARTWORK", 1, C.accent)
-                                    pool[k] = t
-                                end
-                                t:SetSize(px, px)
-                                t:ClearAllPoints()
-                                t:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT",
-                                    p.x * px, (p.y - LINE_H) * px)
-                                ns.PaintTex(t, C.accent, 1)
-                                t:Show()
-                            end
-                        end
-                    end
-                    run = {}
-                end
-            end
-        end
-        -- QM-152: a row with no record behind it reserves the price line and
-        -- nothing else -- an empty strip is a zero-width button waiting to eat
-        -- a click, so it is hidden, not shown at width 0.
-        if #mk.shown > 0 then row.strip:Show() else row.strip:Hide() end
-        row.market:ClearAllPoints()
-        row.market:SetPoint("TOPLEFT", row.hint, "BOTTOMLEFT", 0, -lineGap)
-        row.market:SetPoint("RIGHT", row, "RIGHT", -2, 0)
-        row.market:Show()
-    else
-        row.label:SetPoint("RIGHT", row, "RIGHT", -ROW_INSET, 0)
-        row.strip:Hide()
-        row.market:Hide()
-    end
+    local rowH, labelBox, lineGap, hintBox, topPad = RowGeometry(row)
+    row.label:SetPoint("RIGHT", row, "RIGHT", -ROW_INSET, 0)
     row.value:ClearAllPoints()
     -- The value's RIGHT point is its vertical MIDDLE: put it on the hint
     -- line's centre. Measured from the row's TOP that centre is
@@ -785,12 +299,9 @@ local function LayoutRow(row)
 end
 
 local frame, scroll, content, titleFS, subFS, hintFS, emptyFS
--- QM-141: the scan spinner's two header strings (built with the panel).
-local scanGlyph, scanFS
 local pool = {}                -- row buttons, reused
 -- QM-147: the shortfall rows are their OWN pool -- they carry the BUY press the
--- pile rows must not have (ahpanel [4] pins "the only Button on a pile row is
--- the market strip"), and the two blocks stack independently.
+-- pile rows must not have, and the two blocks stack independently.
 local shortPool = {}
 local buyCaption                -- the block's caption string, built with the panel
 local panelH = 240
@@ -800,7 +311,6 @@ local refreshQueued = false
 -- to say what the panel thinks it is doing.
 local state = { rows = {}, shown = false, side = nil, anchored = nil, moved = false,
     picked = 0, recat = 0, refused = 0, clicks = 0,
-    bars = 0, lines = 0,     -- QM-134: the last draw's strip/line counts
     lastBlock = nil, lastPick = nil, lastRecat = nil,
     -- QM-147: the shortfall block. `shorts` is what the last draw drew, `bought`
     -- the units this session has paid for per item (they arrive by mail, so the
@@ -1256,27 +766,6 @@ local function Build()
     titleFS:SetNonSpaceWrap(false)
     ns.PaintText(titleFS, C.text)
 
-    -- QM-141: the scan spinner rides the header band, RIGHT of the title. It
-    -- hangs off the title FontString's own right edge, so a font or uiScale
-    -- change moves it, and it is measured/cut against the count's ink instead
-    -- of ever widening the panel (QM-139: the width comes from the ROWS).
-    scanGlyph = FS(frame, "GameFontNormalSmall", "meta")
-    scanGlyph:SetPoint("TOPLEFT", titleFS, "TOPRIGHT", SCAN_GAP, 0)
-    scanGlyph:SetWidth(Px(SCAN_GLYPH_W))
-    scanGlyph:SetJustifyH("CENTER")
-    scanGlyph:SetWordWrap(false)
-    scanGlyph:SetNonSpaceWrap(false)
-    ns.PaintText(scanGlyph, C.textMuted)
-    scanGlyph:SetText(SCAN_FRAMES[1])
-    scanGlyph:Hide()
-
-    scanFS = FS(frame, "GameFontNormalSmall", "meta")
-    scanFS:SetPoint("TOPLEFT", scanGlyph, "TOPRIGHT", SCAN_LABEL_GAP, 0)
-    scanFS:SetWordWrap(false)
-    scanFS:SetNonSpaceWrap(false)
-    ns.PaintText(scanFS, C.textMuted)
-    scanFS:Hide()
-
     subFS = FS(frame, "GameFontNormalSmall", "meta")
     -- QM-120: RIGHT anchors the frame's vertical MIDDLE, so the count sat in
     -- the middle of the LIST (over the last row). The header band is
@@ -1336,162 +825,9 @@ local function Build()
     return frame
 end
 
--- ------------------------------------------------------------------ the spinner
--- QM-141: `Market.ScanActive()` is the ONE signal. Nothing here decides what a
--- scan is; this half only says what the header shows and keeps ONE ticker.
-
-local scanTicker, scanToken, scanIx = nil, 0, 0
-local scanMode                     -- what the label/ink were last painted for
-local scanWas = false              -- QM-152: was a scan live at the last SyncScan?
-local SyncScan                     -- forward: the ticker calls it
-local SpinnerStop                  -- forward: a replaced module's tick stops itself
-local SpinnerStart                 -- forward: SyncScan starts/stops the ONE ticker
-
---- QM-141: the header's sentence for one phase. Pure, so the suite can pin
---- every branch (the drawn label is this function's answer, cut to the room).
-local function ScanLabel(active, phase, frac)
-    if phase == "stalled" then return "Scan stalled" end
-    if not active then return nil end
-    if phase == "reading" then
-        if type(frac) == "number" then
-            return ("Reading %d%%"):format(math.floor(frac * 100 + 0.5))
-        end
-        return "Reading..."
-    end
-    return "Scanning..."
-end
-Panel.ScanLabel = ScanLabel
-
---- The room the label has: the panel's right pad and the count's own ink come
---- off, and the header never widens the panel (QM-139 measures the rows), so a
---- label that does not fit is ellipsised like a row line.
-local function ScanRoom()
-    local x = PAD + Ink(titleFS) + SCAN_GAP + Px(SCAN_GLYPH_W) + SCAN_LABEL_GAP
-    local room = panelW - PAD - Ink(subFS) - 8 - x
-    if room < 24 then room = 24 end
-    return room
-end
-
---- While a scan runs the market line and the price numbers wear the muted ink
---- (they are about to change); the panel's own draw colours come back when it
---- ends. NOTHING moves: no row, no height, no width.
-local function ScanInk(active)
-    for i = 1, #pool do
-        local row = pool[i]
-        ns.PaintText(row.value, active and C.textMuted or C.textDim)
-        ns.PaintText(row.market, C.textMuted)
-    end
-end
-
-SyncScan = function(force)
-    if not (frame and scanFS and scanGlyph) then return end
-    local M = ns.Market
-    local active, phase, frac = false, "none", nil
-    if type(M) == "table" and type(M.ScanActive) == "function" then
-        local ok, a, p, f = pcall(M.ScanActive)
-        if ok then active, phase, frac = a == true, p or "none", f end
-    end
-    local text = ScanLabel(active, phase, frac)
-    -- The percent moves INSIDE "reading", so that phase re-labels on every tick;
-    -- everything else is repainted only when it changes.
-    local mode = tostring(phase)
-    if active and phase == "reading" then
-        mode = "reading:" .. tostring(type(frac) == "number" and math.floor(frac * 100 + 0.5) or "")
-    end
-    if force or mode ~= scanMode then
-        scanMode = mode
-        ScanInk(active)
-        if text then
-            FitText(scanFS, text, ScanRoom())
-            scanFS:Show()
-            scanGlyph:Show()
-        else
-            scanFS:Hide()
-            scanGlyph:Hide()
-        end
-    end
-    state.scan = active and true or false
-    state.scanphase = phase
-    -- QM-152: the marker only exists in a DRAW, and the numbers must name their
-    -- age the moment the scan starts -- so the RISING edge asks for one. The
-    -- falling edge deliberately does not: the recorder stops the scan BEFORE it
-    -- commits (Logic/Market.lua `Finish`), so a redraw there would paint the old
-    -- numbers with no marker at all; the 6 s settle redraw lands after the
-    -- commit, which is where the marker has to disappear.
-    local rose = active and not scanWas
-    scanWas = active
-    -- QM-141: the ticker runs ONLY while there is something to animate -- the
-    -- scan and its 5 s "Scan stalled" tail. No idle timer, so a suite (or a
-    -- player) never pays a 4 Hz poll for a panel that is just sitting there.
-    if active or phase == "stalled" then
-        SpinnerStart()
-    else
-        SpinnerStop()
-    end
-    -- The redraw is the panel's own (no timer, no second path); its tail calls
-    -- back into this function with scanWas already true, so it cannot recurse.
-    if rose and frame and frame:IsShown() and type(Panel.Draw) == "function" then
-        Panel.Draw()
-    end
-end
-
---- One tick: advance the glyph, then re-read the state. A tick from a module a
---- reload-style rebuild REPLACED stops itself here -- the panel global is the
---- identity of "the module that owns the screen", so an orphaned ticker can
---- never spin beside the new one (the suites load the files twice to prove it).
-local function ScanTick()
-    if rawget(_G, "FacteurAuctionPanel") ~= frame then
-        SpinnerStop()
-        return
-    end
-    scanIx = scanIx % #SCAN_FRAMES + 1
-    scanGlyph:SetText(SCAN_FRAMES[scanIx])
-    SyncScan()
-end
-
---- QM-141: ONE cancel path. The token invalidates an After chain whose tick is
---- already queued, and the ticker object (when the client has NewTicker) is
---- cancelled, so a close -> reopen, or a reload-style rebuild, can never leave
---- two of them running. The glyph index resets too.
-SpinnerStop = function()
-    scanToken = scanToken + 1
-    local t = scanTicker
-    scanTicker = nil
-    if type(t) == "table" and type(t.Cancel) == "function" then pcall(t.Cancel, t) end
-    scanMode = nil
-end
-
---- Start the ONE ticker while the auction window is up. C_Timer.NewTicker when
---- the client has it (Forever does); the harness stub only has After, so the
---- chain behind the same token is the fallback -- and it is what the suites
---- drive, which is the branch that has to be proven here.
-SpinnerStart = function()
-    if scanTicker or not (frame and frame:IsShown() and scanFS) then return end
-    local timer = rawget(_G, "C_Timer")
-    if type(timer) ~= "table" then return end
-    if type(timer.NewTicker) == "function" then
-        local ok, t = pcall(timer.NewTicker, SCAN_TICK, ScanTick)
-        if ok and type(t) == "table" then
-            scanTicker = t
-            return
-        end
-    end
-    if type(timer.After) ~= "function" then return end
-    scanToken = scanToken + 1
-    local mine = scanToken
-    scanTicker = { Cancel = function() scanToken = scanToken + 1 end }
-    local function step()
-        if mine ~= scanToken then return end
-        ScanTick()
-        if mine ~= scanToken then return end
-        pcall(timer.After, SCAN_TICK, step)
-    end
-    pcall(timer.After, SCAN_TICK, step)
-end
-
 -- ---------------------------------------------------------------- the rows
 
---- One reusable row: 16px icon (quality border) | name xTOTAL | the trend strip,
+--- One reusable row: 16px icon (quality border) | name xTOTAL |
 --- and the judged price sentence underneath with the "-> toon" tag at its right
 --- end. Drag = pick the stack up. Right-click = not for the AH. QM-142: no verdict
 --- chip -- every row is already the auction verdict.
@@ -1539,81 +875,6 @@ local function RowAt(i)
     row.hint:SetWordWrap(false)
     row.hint:SetNonSpaceWrap(false)
     ns.PaintText(row.hint, C.textMuted)
-
-    -- QM-134: the strip and the third line. Both are made ONCE per pooled row
-    -- and only shown when the recorder has a scan for the item (LayoutRow owns
-    -- the geometry). The strip is mouse-enabled so it can carry its own scan
-    -- list, and it takes the row's gestures (drag / right-click) so the little
-    -- 27px window is not a dead spot for the player's hand.
-    -- A Button, not a Frame: RegisterForClicks is Button API on this client, and
-    -- a mouse-enabled Frame would take the row's right-click with no way to
-    -- claim it back (the strip answers the row's gestures below).
-    local strip = CreateFrame("Button", nil, row)
-    strip:EnableMouse(true)
-    strip:RegisterForClicks("RightButtonUp")
-    strip:RegisterForDrag("LeftButton")
-    strip:SetScript("OnMouseDown", function() state.clicks = state.clicks + 1 end)
-    strip:SetScript("OnDragStart", function() return Panel:DragRow(row) end)
-    strip:SetScript("OnClick", function(_, button)
-        if button == "RightButton" then return Panel:KeepRow(row) end
-    end)
-    strip:SetScript("OnEnter", function(self)
-        local mk = rawget(row, "__market")
-        if not mk or not GameTooltip then return end
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        local crown = (#mk.shown < mk.n)
-            and ("Scans (newest %d of %d, oldest first)"):format(#mk.shown, mk.n)
-            or ("Scans (oldest first)")
-        GameTooltip:AddLine(crown, 1, 1, 1)
-        local now, sizes = Now(), rawget(row, "__auctions") or {}
-        for i = 1, #mk.shown do
-            local rec = mk.shown[i]
-            local t = tonumber(rec.t) or 0
-            -- QM-154: BOTH scales, per scan -- the bar's volume and the line's
-            -- median. A field with no sample says so instead of printing a 0
-            -- that would read as "no sales" or "free" (QM-043's hole rule).
-            local v, m, lo = Sample(rec.units), Sample(rec.median), Sample(rec.min)
-            local vol = v and ("%d units in %d lots"):format(math.floor(v),
-                math.floor(tonumber(rec.n) or 0)) or "no sample"
-            local line = ("%s  volume %s  median %s  min %s"):format(
-                AgeText(now - t), vol, m and Money(m) or "no sample",
-                lo and Money(lo) or "no sample")
-            local auc = sizes[t]
-            if auc then line = line .. ("  %d auctions"):format(auc) end
-            GameTooltip:AddLine(line, ns.Shade(C.textDim))
-        end
-        GameTooltip:Show()
-    end)
-    strip:SetScript("OnLeave", function()
-        if GameTooltip then GameTooltip:Hide() end
-    end)
-    strip:Hide()
-    row.strip = strip
-    -- QM-154/QM-167/QM-171: the VOLUME bar, the PRICE point (one per column) and
-    -- the line's SEGMENTS -- one pool per adjacent pair of scans, holding that
-    -- segment's 1 px spline pixels in WALK order. The pixel pools are filled
-    -- lazily by the first draw that needs them (a segment is 4..~12 pixels, so
-    -- pre-making 48 per pair would be mostly hidden textures); ARTWORK sublevels
-    -- keep the line above the bars in the one place they could touch.
-    row.bars = {}
-    row.dots = {}
-    row.segs = {}
-    for i = 1, BAR_BARS do
-        row.bars[i] = Solid(strip, "ARTWORK", -1, C.text)
-        row.bars[i]:Hide()
-        row.dots[i] = Solid(strip, "ARTWORK", 0, C.accent)
-        row.dots[i]:Hide()
-    end
-    for i = 1, BAR_BARS - 1 do
-        row.segs[i] = {}
-    end
-
-    row.market = FS(row, "GameFontNormalSmall", "meta")
-    row.market:SetJustifyH("LEFT")
-    row.market:SetWordWrap(false)
-    row.market:SetNonSpaceWrap(false)
-    ns.PaintText(row.market, C.textMuted)
-    row.market:Hide()
 
     row:SetScript("OnEnter", function(self)
         local e = self.__entry
@@ -1778,7 +1039,7 @@ end
 --- What is left here is the shortfall row's own: the BUY press sits against the
 --- row's right edge, vertically centred. Returns the height to stack after.
 local function BuyLayout(row)
-    local rowH, _, lineGap = RowGeometry(row, nil)
+    local rowH, _, lineGap = RowGeometry(row)
     local btnW = tonumber(rawget(row, "__btnW")) or Px(34)
     local btnH = math.min(Px(BUY_BTN_H), rowH - 2 * Px(2))
     if btnH < Px(10) then btnH = Px(10) end
@@ -1813,7 +1074,7 @@ Panel.CaptionBox = CaptionBox
 --- an empty block hides the caption (the panel is then the pre-QM-147 one).
 local function BindShorts(shorts)
     local need, h = 0, 0
-    local rowH = RowH(nil)
+    local rowH = RowH()
     -- QM-165: the waiting set belongs to the DRAW -- cleared here so a draw with
     -- no shortfall block (`shorts` empty, or nil for a non-bank toon) cannot leave
     -- a stale count for /fac debug to print.
@@ -1824,7 +1085,6 @@ local function BindShorts(shorts)
         rawset(row, "__short", d)
         rawset(row, "__buyID", d.itemID)
         rawset(row, "__name", d.name)
-        rawset(row, "__market", nil)
         row.label:SetText(d.name)
         row.hint:SetText(d.text)
         -- The button's width is its own label's ink plus BUY_BTN_PAD either
@@ -1855,7 +1115,7 @@ local function LayShorts(shorts, Wr)
     local y = 0
     local n = #shorts
     if n == 0 then return y end
-    local rowH = RowH(nil)
+    local rowH = RowH()
     buyCaption:SetWidth(Wr)
     y = CaptionBox() + BUY_TITLE_GAP
     for i = 1, n do
@@ -2039,12 +1299,10 @@ local function Lay(list, n, Wr, y0)
     local clipped, y = 0, tonumber(y0) or 0
     for i = 1, n do
         local d, row = list[i], pool[i]
-        local mk = rawget(row, "__market")
         local cut = {}
         -- QM-142: no chip column -- 35 = the icon column (33) + the row's right
-        -- inset (2); the market strip and its gap come off the name when drawn.
+        -- inset (2).
         local labelAvail = Wr - 35
-        if mk then labelAvail = labelAvail - STRIP_GAP - StripW(mk) end
         if FitName(row.label, rawget(row, "__name") or "", rawget(row, "__count") or "", labelAvail) then
             cut[#cut + 1] = (rawget(row, "__name") or "") .. (rawget(row, "__count") or "")
         end
@@ -2059,12 +1317,6 @@ local function Lay(list, n, Wr, y0)
         local _, ch = FitText(row.hint, rawget(row, "__hinttext") or "", Wr - 41 - valueW)
         if ch then
             cut[#cut + 1] = rawget(row, "__hinttext")
-        end
-        if mk then
-            local _, cm = FitText(row.market, rawget(row, "__markettext") or "", Wr - 35)
-            if cm then
-                cut[#cut + 1] = rawget(row, "__markettext")
-            end
         end
         if #cut > 0 then clipped = clipped + 1 end
         rawset(row, "__cut", (#cut > 0) and cut or nil)
@@ -2110,20 +1362,6 @@ function Panel.Draw()
     local n = #list
     state.rows = list
 
-    -- QM-134: the switch is read ONCE per draw. Off means no reader is touched at
-    -- all (not even the house key), so the panel is the pre-0.29.8 one.
-    local market = MarketOn()
-    local house, sizes
-    if market then
-        house = HouseOf()
-        sizes = ScanSizes(house)
-    end
-    local now = Now()
-    -- QM-152: ONE read for the whole draw. While a scan runs every price surface
-    -- names the age of the record behind it (or says it has none), so the player
-    -- is never shown a number that reads fresh and is last scan's.
-    local scanning = market and Scanning()
-    local bars, lines = 0, 0
     local baseH = RowBox()          -- QM-120: content-derived height
 
     -- PASS 1: bind every row, write its FULL text, measure the need. Row heights
@@ -2146,10 +1384,6 @@ function Panel.Draw()
     for i = 1, n do
         local d = list[i]
         local row = RowAt(i)
-        local mk
-        if market then mk = MarketOf(d.itemID, house) end
-        rawset(row, "__market", mk)
-        rawset(row, "__auctions", sizes)
         rawset(row, "__name", d.name)
         rawset(row, "__valuetext", d.to and ("-> " .. d.to) or "")
         rawset(row, "__hinttext", tostring(d.reason or ""))
@@ -2166,35 +1400,14 @@ function Panel.Draw()
         row.value:SetText(rawget(row, "__valuetext"))
         -- The judged sentence, as is: the same text the /fac window shows.
         row.hint:SetText(rawget(row, "__hinttext"))
-        if mk then
-            local text = PriceLine(mk, now, scanning)
-            rawset(row, "__markettext", text)
-            row.market:SetText(text)
-            -- QM-154: `bars` counts the volume bars actually DRAWN (a hole draws
-            -- none), not the columns the window holds.
-            bars, lines = bars + (mk.drawn or 0), lines + 1
-        elseif scanning then
-            -- QM-152: a record with no entry for this item is not a number. The
-            -- surface keeps its line (so nothing jumps when the commit lands)
-            -- and draws the empty state; the strip stays hidden (no bars).
-            local shell = { shown = {}, drawn = 0, n = 0 }
-            rawset(row, "__market", shell)
-            rawset(row, "__markettext", EMPTY_LINE)
-            row.market:SetText(EMPTY_LINE)
-            mk = shell
-        else
-            rawset(row, "__markettext", nil)
-            row.market:SetText("")
-        end
-        local rn = RowNeed(row, mk)
+        local rn = RowNeed(row)
         if rn > need then need = rn end
-        blocks = blocks + RowH(mk) + ROW_GAP
+        blocks = blocks + RowH() + ROW_GAP
         shownCount = shownCount + 1
     end
     for i = n + 1, #pool do pool[i]:Hide() end
     if shownCount > 0 then blocks = blocks - ROW_GAP end   -- the last row needs no gap
     blocks = blocks + shortH
-    state.bars, state.lines = bars, lines
 
     needW = need
     capW = CapWidth()
@@ -2238,24 +1451,9 @@ function Panel.Draw()
         subFS:SetText(("%d %s"):format(n, n == 1 and "item" or "items"))
     end
     emptyFS:SetShown(n == 0 and not (shorts and #shorts > 0))
-    -- QM-141: a draw during a scan must not paint the numbers as fresh, and a
-    -- draw is the ONE place the label is re-measured at the new width.
-    SyncScan(true)
     return n
 end
 Panel.Refresh = Panel.Draw
-
---- QM-134: write ns.db.flags.panelmarket (nil is ON, so only an explicit false
---- turns the view off). Returns the stored state, false when there is no db. A
---- shown panel repaints in the same frame, so the switch reads as a switch.
-function Panel.SetPanelMarket(on)
-    local db = ns.db
-    if type(db) ~= "table" then return false end
-    if type(db.flags) ~= "table" then db.flags = {} end
-    db.flags.panelmarket = on and true or false
-    if frame and frame:IsShown() then Panel.Draw() end
-    return db.flags.panelmarket
-end
 
 --- BAG_UPDATE / a finished post fire in bursts; collapse them into one redraw.
 function Panel.QueueRefresh()
@@ -2270,26 +1468,6 @@ function Panel.QueueRefresh()
         refreshQueued = false
         Panel.Draw()
     end
-end
-
--- QM-134: the recorder commits a finished scan 4 s after the replicate list
--- stops changing and fires NO event of its own (Logic/Market.lua has no commit
--- callback -- reported, not patched: the recorder is not this card's file). So
--- each list update arms ONE delayed redraw and only the NEWEST timer draws:
--- that lands after the commit, once, instead of while the list is still
--- streaming. Nothing is armed while the panel is hidden.
-local SCAN_SETTLE = 6          -- > the recorder's 4 s stable window
-local scanToken = 0
-
-local function ArmScanRefresh()
-    if not frame or not frame:IsShown() then return end
-    if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then return end
-    scanToken = scanToken + 1
-    local mine = scanToken
-    C_Timer.After(SCAN_SETTLE, function()
-        if mine ~= scanToken then return end
-        if frame and frame:IsShown() then Panel.Draw() end
-    end)
 end
 
 -- -------------------------------------------------------------- the three verbs
@@ -2748,12 +1926,6 @@ function Panel:Open()
     Panel.Draw()
     frame:Show()
     state.shown = true
-    -- QM-141: the observer pings the panel on a request/end (no polling); the
-    -- draw above already started the ticker if a scan was in flight.
-    local MK = ns.Market
-    if type(MK) == "table" and type(MK.SetScanWatch) == "function" then
-        pcall(MK.SetScanWatch, function() SyncScan() end)
-    end
     -- The client lays the auction window out on the frame AFTER this event, so
     -- ask again once it has run one (the OnUpdate retry covers a slower client).
     if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
@@ -2770,14 +1942,6 @@ function Panel:Close()
     -- QM-164: a post the client never answered does not outlive the window.
     if state.postPending then Panel:PostSettled("closed") end
     if frame and frame:IsShown() then frame:Hide() end
-    -- QM-141: the observer must not ping a closed panel, and the ONE ticker
-    -- dies with the window (both idempotent).
-    local MK = ns.Market
-    if type(MK) == "table" and type(MK.SetScanWatch) == "function" then
-        pcall(MK.SetScanWatch, nil)
-    end
-    SpinnerStop()
-    SyncScan(true)
     StopRetry()            -- a hidden panel gets no OnUpdate; drop the loop anyway
     return true
 end
@@ -2792,14 +1956,6 @@ end
 
 --- Read-only, for /fac debug.
 function Panel.Info()
-    -- QM-141: the spinner's state, asked at dump time (the reader is counter-free
-    -- and answers with the recorder OFF too).
-    local scanning, phase = false, "none"
-    local MK = ns.Market
-    if type(MK) == "table" and type(MK.ScanActive) == "function" then
-        local okS, a, p = pcall(MK.ScanActive)
-        if okS then scanning, phase = a == true, (p or "none") end
-    end
     return {
         shown = (frame and frame:IsShown()) and true or false,
         built = frame ~= nil,
@@ -2817,19 +1973,11 @@ function Panel.Info()
         clicks = state.clicks,
         retryTicks = retryTicks,
         ahOpen = AHOpen(),
-        -- QM-134: read-only market view state (flags + the last draw's counts).
-        market = MarketOn(),
-        bars = state.bars or 0,
-        lines = state.lines or 0,
         -- QM-139: the width the last draw settled on, and what asked for it.
         w = panelW,
         need = needW,
         cap = capW,
         clipped = state.clipped or 0,
-        -- QM-141: the scan spinner (the header's label is the drawn proof).
-        scanning = scanning,
-        scanphase = phase,
-        scantext = (scanFS and scanFS:IsShown()) and (scanFS:GetText() or "") or "",
         -- QM-147: the shortfall block. Read from what the last draw drew and what
         -- this session did, so a press that bought nothing is visible without a
         -- screenshot. Every reader here is a read.
@@ -2866,9 +2014,6 @@ pcall(boot.RegisterEvent, boot, "AUCTION_HOUSE_POST_ERROR")
 pcall(boot.RegisterEvent, boot, "BAG_UPDATE")
 pcall(boot.RegisterEvent, boot, "UI_SCALE_CHANGED")
 pcall(boot.RegisterEvent, boot, "ITEM_DATA_LOAD_RESULT")
--- QM-134: the AH replicate list moving means a scan is streaming; the panel
--- redraws once, after the recorder has committed it.
-pcall(boot.RegisterEvent, boot, "REPLICATE_ITEM_LIST_UPDATE")
 -- QM-147: the client's own search results are what a shortfall row is quoted
 -- from. They land after B.Ask's one query; the panel then re-draws once (the
 -- handler's tail queues it, collapsing a burst of rows into one draw).
@@ -2883,9 +2028,6 @@ boot:SetScript("OnEvent", function(_, event, itemID, success)
     if event == "AUCTION_HOUSE_CLOSED" then
         Panel:Close()
         return
-    end
-    if event == "REPLICATE_ITEM_LIST_UPDATE" then
-        return ArmScanRefresh()
     end
     -- QM-164: the client answered a post (it landed, or its own error). Either
     -- way nothing is pending any more; the redraw is PostSettled's own.

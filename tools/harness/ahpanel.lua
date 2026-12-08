@@ -23,8 +23,9 @@
 --       lazy-frame / retry rules.
 --   [7] combat: drag and right-click both refuse, and the counters say why.
 --   [8] /fac debug: the `ahpanel:` line, in order, read-only.
---   [14] QM-152: while a scan runs the price lines name the record's age; with no
---       record they draw the empty state; the idle panel is untouched.
+--   [10] [12] [14] RETIRED (QM-174): the market strip / spinner / scan-age marker
+--       blocks died with the recorder; [10] and [12] now pin their absence, [14]
+--       is a tombstone. [11] (the width rules) is driven by the row's own text.
 
 unpack = unpack or table.unpack
 
@@ -841,15 +842,16 @@ local function run(files)
         check("[4] the row has no chip frame", row ~= nil and rawget(row, "chip") == nil,
             row and tostring(rawget(row, "chip")))
 
-        -- The row's own children: the only Button on it is the market strip, and no
-        -- child string reads the verdict tag the chip used to paint.
+        -- The row's own children: no child string reads the verdict tag the chip
+        -- used to paint. QM-174: the market strip was the only Button a row
+        -- carried besides itself and is retired, so a row has NO child Button now.
         local buttons, tags = rowButtons(row), {}
         for _, t in ipairs(rowTexts(row)) do
             if t == "AH" then tags[#tags + 1] = t end
         end
         check("[4] ...no child string repeats the verdict", #tags == 0, table.concat(tags, ","))
-        check("[4] ...and its only Button is the market strip",
-            #buttons == 1 and buttons[1] == rawget(row, "strip"), #buttons)
+        check("[4] ...and it carries no child Button (the market strip is retired)",
+            #buttons == 0 and rawget(row, "strip") == nil, #buttons)
         check("[4] the panel no longer exposes a chip cycle",
             type(ns.AuctionPanel.CycleRow) ~= "function")
 
@@ -1400,1015 +1402,76 @@ local function run(files)
         end
     end
 
-    -- ====================== 10 QM-134: the market strip and the third line
-    -- The history is built through Logic/Market.lua's OWN record shape: each scan
-    -- is `{ t, auctions, agg = M.AggPack(list) }` exactly as the recorder commits
-    -- it, never a hand-written series. The panel reads it through M.Series, so a
-    -- pack/record bug shows up here as a wrong bar, not as a passing fixture.
+    -- ====================== 10 QM-134 RETIRED (QM-174): the market strip and the third line
+    -- REMOVED, with the strip / bars / spline / third market line they pinned
+    -- (QM-134, QM-154, QM-166, QM-167, QM-171): [10] (a)-(k), the strip's tooltip,
+    -- the volume bars and price line, the Catmull-Rom raster, the stale suffix and
+    -- the `panelmarket` switch. Midas stores, charts and syncs market history now,
+    -- so the panel draws no history at all; nothing here can still be asked. What
+    -- survives of the block is pinned below in [10]: the panel never reads the
+    -- market module's readers and carries no strip, bars or market line.
     do
-        local NOW = 11800            -- openAH's planted clock (plantPrices)
-        local nsM = loadFresh(files)
-        check("[10] the market module and its pack path exist",
-            type(nsM.Market) == "table" and type(nsM.Market.AggPack) == "function"
-                and type(nsM.Market.Series) == "function" and type(nsM.Market.Scans) == "function",
-            type(nsM.Market))
-
-        --- Plant `series` = { { t, auctions, items = { [id] = {min,n,units,median,d5} } } }
-        --- as the recorder's own scans for the live house, and turn the recorder on.
-        local function plant(ns, series, opts)
-            opts = opts or {}
-            local key = ns.Prices.HouseKey() or "unknown"
-            if type(ns.db.flags) ~= "table" then ns.db.flags = {} end
-            ns.db.flags.recorder = true
-            if opts.panelmarket ~= nil then ns.db.flags.panelmarket = opts.panelmarket end
-            local scans = {}
-            for i = 1, #series do
-                local sc = series[i]
-                local agg = {}
-                for id, v in pairs(sc.items) do
-                    agg[#agg + 1] = { id = tonumber(id), min = v.min, n = v.n,
-                        units = v.units, median = v.median, d5 = v.d5 }
-                end
-                table.sort(agg, function(a, b) return a.id < b.id end)
-                scans[#scans + 1] = { t = sc.t, auctions = sc.auctions or 1000,
-                    items = #agg, watch = 0, ms = 1, wf = 1, secret = 0, skipped = 0,
-                    pass = 1, agg = ns.Market.AggPack(agg), lad = "" }
-            end
-            ns.db.market = { v = 1, houses = { [key] = { scans = scans } }, watch = {} }
-            return key
-        end
-
-        --- One scan's aggregate row for item `id`.
-        local function at(id, min, units, lots, median, d5)
-            return { min = min, n = lots, units = units, median = median or min, d5 = d5 or min }
-        end
-
-        --- 9 scans of Copper Ore, rising; the newest four of the fixture below.
-        local function rising(count, step, t0)
-            local s = {}
-            for i = 1, count do
-                s[i] = { t = (t0 or NOW) - (count - i) * 900, auctions = 1000 + i,
-                    items = { [2770] = at(2770, 100 + (i - 1) * (step or 100), 20 + i, 3) } }
-            end
-            return s
-        end
-
-        local function marketTextOf(row)
-            return row and row.market and row.market:GetText() or nil
-        end
-
-        --- A re-draw re-anchors every child, and the base stub's FontString
-        --- ClearAllPoints is a no-op: the points ACCUMULATE, so a geometry read
-        --- after a second draw would mix two scales (the QM-120 lesson, block [9]).
-        local function clearPts(rows)
-            for _, r in ipairs(rows) do
-                for _, c in ipairs({ r.icon, r.iconBorder,
-                    r.label, r.value, r.hint, r.market, r.strip }) do
-                    rawset(c, "__points", nil)
-                end
-                for _, b in ipairs(r.bars or {}) do rawset(b, "__points", nil) end
-            end
-        end
-
-        local function shownBars(row)
-            local list = {}
-            for i = 1, 7 do
-                local b = row and row.bars and row.bars[i]
-                if b and b:IsShown() then list[#list + 1] = b end
-            end
-            return list
-        end
-
-        --- QM-154: the price LINE's two pools, read the same way (index order).
-        local function shownDots(row)
-            local list = {}
-            for i = 1, 7 do
-                local d = row and row.dots and row.dots[i]
-                if d and d:IsShown() then list[#list + 1] = d end
-            end
-            return list
-        end
-
-        --- QM-167: the price LINE's SEGMENTS. One per adjacent pair of samples
-        --- (BAR_BARS - 1 at most), each a run of 4 one-pixel columns; a segment
-        --- is ON when its FIRST column is shown (the draw shows or hides all
-        --- four together, so one column is the segment's state).
-        local function shownSegs(row)
-            local list = {}
-            for i = 1, 6 do
-                local seg = row and row.segs and row.segs[i]
-                if seg and seg[1] and seg[1]:IsShown() then list[#list + 1] = i end
-            end
-            return list
-        end
-
-        --- QM-171: one segment's drawn pixels in WALK order -- { x, y } in
-        --- physical px off the strip's bottom-left corner (uiScale 1 here), y =
-        --- the pixel's row (bottom + 1, the same convention pointYs uses for a
-        --- dot). The pool is in walk order by construction, so a max-step test
-        --- reads consecutive pixels of the CURVE, never a sorted set.
-        local function segPixels(row, i)
-            local seg = row and row.segs and row.segs[i]
-            if not seg then return {} end
-            geoReset()
-            local s = rectIn(row.strip)
-            local out = {}
-            for c = 1, #seg do
-                local t = seg[c]
-                if t and t:IsShown() then
-                    local r = rectIn(t)
-                    if r and s then
-                        out[#out + 1] = { x = math.floor(r.left - s.left + 0.5),
-                            y = math.floor(r.bottom - s.bottom + 0.5) + 1 }
-                    end
-                end
-            end
-            return out
-        end
-
-        --- One segment's pixels as "x/y x/y ...", the diagnostic AND the pin.
-        local function pixStr(list)
-            local t = {}
-            for i = 1, #list do t[i] = list[i].x .. "/" .. list[i].y end
-            return table.concat(t, " ")
-        end
-
-        --- Every drawn line pixel of the row, segments in index order.
-        local function linePixels(row)
-            local out = {}
-            for i = 1, 6 do
-                local px = segPixels(row, i)
-                for j = 1, #px do out[#out + 1] = px[j] end
-            end
-            return out
-        end
-
-        --- QM-171 (a): the worst Chebyshev distance from a median VERTEX (the
-        --- drawn dot, unchanged from QM-154) to the nearest DRAWN LINE pixel.
-        --- The dot does not count as the line: the curve itself must reach every
-        --- real value, or it is a fitted shape wearing the data's colour.
-        local function worstVertexGap(row)
-            local lp = linePixels(row)
-            geoReset()
-            local s = rectIn(row and row.strip)
-            local worst, at, idx = 0, -1, 0
-            for i = 1, 7 do
-                local d = row and row.dots and row.dots[i]
-                if d and d:IsShown() and s then
-                    idx = idx + 1
-                    local dr = rectIn(d)
-                    local vx = math.floor(dr.left - s.left + 0.5)
-                    local vy = math.floor(dr.bottom - s.bottom + 0.5) + 1
-                    local best = 999
-                    for j = 1, #lp do
-                        local dx, dy = lp[j].x - vx, lp[j].y - vy
-                        if dx < 0 then dx = -dx end
-                        if dy < 0 then dy = -dy end
-                        local m = (dx > dy) and dx or dy
-                        if m < best then best = m end
-                    end
-                    if best > worst then worst, at = best, idx end
-                end
-            end
-            return worst, at
-        end
-
-        --- QM-171 (b): the largest step between two CONSECUTIVE drawn pixels of
-        --- one run, on either axis. Adjacent segments join only when their x's
-        --- meet; a hidden segment is a HOLE, so its neighbours are different
-        --- runs (a gap is not a step). The QM-167 raster drew one texture per
-        --- COLUMN, so this read the column's 3-4 px rise; a spline walked one
-        --- pixel at a time caps it at 1.
-        local function maxStep(row)
-            local worst, at, prev = 0, "", nil
-            for i = 1, 6 do
-                local px = segPixels(row, i)
-                if #px == 0 then
-                    prev = nil
-                else
-                    if prev and px[1].x ~= prev.x + 1 then prev = nil end
-                    for j = 1, #px do
-                        if prev then
-                            local dx, dy = px[j].x - prev.x, px[j].y - prev.y
-                            if dx < 0 then dx = -dx end
-                            if dy < 0 then dy = -dy end
-                            local m = (dx > dy) and dx or dy
-                            if m > worst then
-                                worst, at = m, ("seg %d px %d (%d/%d -> %d/%d)"):format(
-                                    i, j, prev.x, prev.y, px[j].x, px[j].y)
-                            end
-                        end
-                        prev = px[j]
-                    end
-                end
-            end
-            return worst, at
-        end
-
-        --- QM-171 (d): every pixel within 1 px of the straight chord between two
-        --- vertices -- the integer cross-product distance over the chord's
-        --- length, so no float rasteriser is re-implemented here.
-        local function onChord(list, x1, y1, x2, y2)
-            local dx, dy = x2 - x1, y2 - y1
-            local tol = math.sqrt(dx * dx + dy * dy) + 0.001
-            local worst, detail = 0, "empty"
-            for i = 1, #list do
-                local p = list[i]
-                local err = math.abs(dy * (p.x - x1) - dx * (p.y - y1))
-                if err > worst then
-                    worst, detail = err, ("%d/%d is %.1f from the chord"):format(
-                        p.x, p.y, err)
-                end
-            end
-            return #list > 1 and worst <= tol, detail
-        end
-
-        --- QM-154: the price LINE's value is its points' POSITION, not their 1 px
-        --- box -- read the resolved offset from the strip's bottom edge, plus the
-        --- one px the dash itself occupies (it is anchored at (y - LINE_H)).
-        local function pointYs(row)
-            local list = shownDots(row)
-            if not list[1] then return {} end
-            geoReset()
-            local s = rectIn(row.strip)
-            local t = {}
-            for i, d in ipairs(list) do
-                local dr = rectIn(d)
-                t[i] = (dr and s) and ((dr.bottom - s.bottom) + 1) or -1
-            end
-            return t
-        end
-
-        --- The heights of a shown pool, in draw order.
-        local function heights(list)
-            local t = {}
-            for i, w in ipairs(list) do t[i] = select(2, sizeAs(w)) end
-            return t
-        end
-
-        local function sameList(got, want)
-            if #got ~= #want then return false end
-            for i = 1, #want do
-                if math.abs((got[i] or -1) - want[i]) > 0.01 then return false end
-            end
-            return true
-        end
-
-        -- (a) 1, 3 and 7+ scans: bar count and order ---------------------------
-        local nsA = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsA, { { t = NOW - 600, auctions = 1500, items = { [2770] = at(2770, 300, 7, 2) } } })
-        nsA.AuctionPanel.Draw()
-        local rowA = rowFor(2770)
-        check("[10] (a) one scan draws ONE bar", rowA and #shownBars(rowA) == 1,
-            rowA and #shownBars(rowA))
-        check("[10] (a) ...and the strip is shown at 3 px wide (1 bar, no gaps)",
-            rowA and rowA.strip:IsShown() and math.abs((select(1, sizeAs(rowA.strip)) or -1) - 3) < 0.01,
-            rowA and rowA.strip and select(1, sizeAs(rowA.strip)))
-
-        local ns3 = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(ns3, rising(3))
-        ns3.AuctionPanel.Draw()
-        local row3 = rowFor(2770)
-        check("[10] (a) three scans draw three bars",
-            row3 and #shownBars(row3) == 3 and math.abs((select(1, sizeAs(row3.strip)) or -1) - 11) < 0.01,
-            row3 and (#shownBars(row3) .. " bars, strip " .. tostring(select(1, sizeAs(row3.strip)))))
-        -- QM-167: the LINE between scans is one segment per adjacent pair.
-        -- QM-171: each segment is now a Catmull-Rom SPLINE path walked one pixel
-        -- at a time. This window's medians are 100/200/300 on its OWN 100..300
-        -- range, i.e. rows 1/7/12, so the curve rises 11 rows over the strip's
-        -- 8 px and every column carries a vertical run. The literals ARE the
-        -- raster -- (x/y) per drawn pixel, in walk order -- not a re-run of the
-        -- draw's own helper: segment 1 starts ON vertex 1/1 (row 1) and segment 2
-        -- starts ON 5/7 and ends ON 9/12 (the newest median).
-        local segs3 = shownSegs(row3)
-        check("[10] (a) a 3-scan window draws TWO segments (one per adjacent pair)",
-            #segs3 == 2 and segs3[1] == 1 and segs3[2] == 2, table.concat(segs3, ","))
-        local p31, p32 = segPixels(row3, 1), segPixels(row3, 2)
-        check("[10] (a) QM-171 the spline's pixels follow the curve (literal walk, 1->7->12)",
-            pixStr(p31) == "1/1 2/2 2/3 3/4 4/5 4/6"
-                and pixStr(p32) == "5/7 6/8 7/9 7/10 8/11 9/12",
-            pixStr(p31) .. " | " .. pixStr(p32))
-        -- QM-171 (a) THE HONESTY PIN: the curve must pass within 1 px of EVERY
-        -- median vertex. Read against the dots (the QM-154 vertex marks, which
-        -- this card did not touch), so a fitted curve -- one that smooths the
-        -- shape instead of interpolating the data -- fails even though it looks
-        -- right. A dot is not a substitute for the line: only drawn LINE pixels
-        -- count.
-        local gap3, at3 = worstVertexGap(row3)
-        check("[10] (a) QM-171 the spline passes within 1 px of every median vertex",
-            gap3 <= 1, ("worst gap %d px at vertex %d"):format(gap3, at3))
-        -- QM-171 (b) SMOOTHNESS: consecutive drawn pixels of one run are at most
-        -- 1 px apart on either axis, so the QM-167 stair (a whole 3-4 px column
-        -- byte per step) is gone. The max step is pinned at 1, not merely capped:
-        -- the walk always advances a pixel, so 0 would mean nothing was drawn.
-        local step3, atStep3 = maxStep(row3)
-        check("[10] (b) QM-171 the drawn curve steps 1 px at a time (no stair)",
-            step3 == 1, ("max step %d px -- %s"):format(step3, atStep3))
-
-        local ns9 = openAH(files, { bags = { [0] = { 2770 } } })
-        -- 9 scans whose NEWEST 7 window ({800..200}) has a different shape from
-        -- the OLDEST 7 ({100,900,800..400}), so the height list below can tell
-        -- the two windows apart: an "oldest first" window reads 1,12,11,9,8,7,5.
-        do
-            local mins = { 100, 900, 800, 700, 600, 500, 400, 300, 200 }
-            local s = {}
-            for i = 1, #mins do
-                s[i] = { t = NOW - (#mins - i) * 900, auctions = 1000 + i,
-                    items = { [2770] = at(2770, mins[i], 10, 2) } }
-            end
-            plant(ns9, s)
-        end
-        ns9.AuctionPanel.Draw()
-        local row9 = rowFor(2770)
-        local bars9 = shownBars(row9)
-        check("[10] (a) 9 scans draw the NEWEST 7 bars", #bars9 == 7
-            and math.abs((select(1, sizeAs(row9.strip)) or -1) - 27) < 0.01,
-            #bars9 .. " bars, strip " .. tostring(select(1, sizeAs(row9.strip))))
-        -- The window is the newest seven ({800,700,600,500,400,300,200}). QM-154:
-        -- the PRICE line follows those on its own window min..max -> 12,10,8,7,5,3,1
-        -- (oldest-left); the volume bars are all 10 units, i.e. a flat window and
-        -- therefore half height on their OWN scale.
-        local gotP = pointYs(row9)
-        check("[10] (a) ...the price LINE climbs oldest-left on its own median scale (12,10,8,7,5,3,1)",
-            sameList(gotP, { 12, 10, 8, 7, 5, 3, 1 }), table.concat(gotP, ","))
-        local gotV = heights(shownBars(row9))
-        check("[10] (a) ...a flat volume window draws every bar at half height (6)",
-            sameList(gotV, { 6, 6, 6, 6, 6, 6, 6 }), table.concat(gotV, ","))
-        -- ...and on SCREEN: bar i's left edge is (i-1) * (3 px bar + 1 px gap)
-        -- from the strip's own left edge. A reversed draw passes the height list
-        -- above (it reads bar INDEX) and fails here.
-        geoReset()
-        local stripL = rectIn(row9.strip)
-        local posOK, posDetail = true, {}
-        for i, b in ipairs(bars9) do
-            local br = rectIn(b)
-            posDetail[i] = br and (br.left - stripL.left) or -999
-            if not br or math.abs((br.left - stripL.left) - (i - 1) * 4) > 0.01 then posOK = false end
-        end
-        check("[10] (a) ...bar i sits (i-1) * 4 px right of the strip's left edge",
-            posOK, table.concat(posDetail, ","))
-        -- QM-171: seven vertices in one run -- the case the spline exists for.
-        -- The same two pins as the 3-scan window, on the full strip: every median
-        -- reached (a) and a 1 px walk between pixels (b).
-        local gap9, at9 = worstVertexGap(row9)
-        check("[10] (a) QM-171 ...and a 7-scan spline still passes within 1 px of all seven medians",
-            gap9 <= 1, ("worst gap %d px at vertex %d"):format(gap9, at9))
-        local step9, atStep9 = maxStep(row9)
-        check("[10] (b) QM-171 ...and its 33 px are walked 1 px at a time",
-            step9 == 1, ("max step %d px -- %s"):format(step9, atStep9))
-
-
-        -- (b) heights against a hand computation ------------------------------
-        -- Rising {100,200,300,400}: (v-100)/300*11 + 1, rounded -> 1,5,8,12.
-        local nsB = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsB, {
-            { t = NOW - 3600, items = { [2770] = at(2770, 100, 10, 2) } },
-            { t = NOW - 2700, items = { [2770] = at(2770, 200, 10, 2) } },
-            { t = NOW - 1800, items = { [2770] = at(2770, 300, 10, 2) } },
-            { t = NOW - 900, items = { [2770] = at(2770, 400, 33, 5, 390, 380) } },
-        })
-        nsB.AuctionPanel.Draw()
-        local rowB = rowFor(2770)
-        -- QM-154: this fixture's PRICES rise (100..400) and its VOLUME does not
-        -- (10 units a scan, 33 on the last), so it separates the two scales. The
-        -- LINE follows the MEDIANS (100, 200, 300, 390 -- the last scan's median
-        -- is 390, not its min 400), i.e. 1,5,9,12: a min-scaled line would read
-        -- 1,5,8,12 instead.
-        local hs = pointYs(rowB)
-        check("[10] (b) rising prices: the LINE follows the medians at 1,5,9,12 (not the mins)",
-            sameList(hs, { 1, 5, 9, 12 }), table.concat(hs, ","))
-        local hv = heights(shownBars(rowB))
-        check("[10] (b) ...and the volume bars keep their own scale (1,1,1,12)",
-            sameList(hv, { 1, 1, 1, 12 }), table.concat(hv, ","))
-        -- The bars wear the volume hue (white at QM-044's top ramp step) and the
-        -- line the accent token -- the newest scan is the accent POINT now, not
-        -- an accent bar.
-        local accB = nsB.Skin.T.accent
-        local bv = rowB and rowB.bars and rowB.bars[1] and rowB.bars[1].__vc
-        local dv = rowB and rowB.dots and rowB.dots[3] and rowB.dots[3].__vc
-        -- QM-167: the bar half of this pin only read the ALPHA, so a bar painted in
-        -- the accent at .55 passed a check whose own sentence says it is white.
-        -- The RGB is read now (C.text is the white ramp step, 1/1/1).
-        check("[10] (b) ...the bars are white at .55 and the line is the accent token",
-            bv and bv[4] == 0.55
-                and math.abs((bv[1] or -1) - 1) < 1e-6
-                and math.abs((bv[2] or -1) - 1) < 1e-6
-                and math.abs((bv[3] or -1) - 1) < 1e-6
-                and dv and dv[4] == 1
-                and math.abs((dv[1] or -1) - accB[1]) < 1e-6
-                and math.abs((dv[2] or -1) - accB[2]) < 1e-6
-                and math.abs((dv[3] or -1) - accB[3]) < 1e-6,
-            tostring(bv and table.concat(bv, ",")) .. " / " .. tostring(dv and table.concat(dv, ",")))
-
-        -- (f) QM-154 redraws the strip's CONTENTS only: the rising-4 row's own
-        -- rect, its two text lines, the third line and the strip's frame are the
-        -- bytes the QM-134 build drew (literal re-pin; a move here is a finding).
-        geoReset()
-        local rrF, lrF, hrF, vrF = rectIn(rowB), rectIn(rowB.label), rectIn(rowB.hint), rectIn(rowB.value)
-        local mrF, srF = rectIn(rowB.market), rectIn(rowB.strip)
-        local sigF = ("%.4f|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f|%.2f"):format(
-            rrF and rrF.h or -1, lrF and lrF.left or -1, lrF and lrF.right or -1,
-            hrF and hrF.top or -1, hrF and hrF.bottom or -1,
-            vrF and vrF.left or -1, vrF and vrF.right or -1,
-            mrF and mrF.left or -1, mrF and mrF.right or -1,
-            srF and srF.left or -1, srF and srF.right or -1)
-        local wantF = "38.0000|44.00|315.60|-57.00|-64.00|336.60|336.60|44.00|336.60|321.60|336.60"
-        check("[10] (f) the row, its lines, the third line and the strip's frame did not move",
-            sigF == wantF, sigF)
-        -- QM-167: one segment per adjacent pair of samples -- the rising-4 row
-        -- has three, and the 1 px gap between two columns is now part of a
-        -- 4-column diagonal rather than a riser on its own.
-        local segsB = shownSegs(rowB)
-        check("[10] (b) ...and the row draws one segment per adjacent pair (3)",
-            #segsB == 3 and segsB[1] == 1 and segsB[2] == 2 and segsB[3] == 3,
-            table.concat(segsB, ","))
-        -- QM-171 (a): the rising-4 row's curve reaches all four medians (rows
-        -- 1/5/9/12) and is walked a pixel at a time, like the 3- and 7-scan rows.
-        local gapB, atB = worstVertexGap(rowB)
-        check("[10] (a) QM-171 ...the 4-scan spline passes within 1 px of every median",
-            gapB <= 1, ("worst gap %d px at vertex %d"):format(gapB, atB))
-        local stepB, atStepB = maxStep(rowB)
-        check("[10] (b) QM-171 ...and its pixels step 1 px at a time",
-            stepB == 1, ("max step %d px -- %s"):format(stepB, atStepB))
-        -- QM-171 (a) THE FITTED-CURVE NEGATIVE: a peak (100 -> 300 -> 100) is
-        -- where an APPROXIMATING curve is unmistakable -- a B-spline through
-        -- these three medians would sit 4 rows BELOW the peak. The honesty pin
-        -- is read on this shape for exactly that reason: a curve that smooths
-        -- instead of interpolating cannot pass it.
-        local nsPeak = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsPeak, {
-            { t = NOW - 1800, items = { [2770] = at(2770, 100, 10, 2) } },
-            { t = NOW - 900, items = { [2770] = at(2770, 300, 10, 2) } },
-            { t = NOW, items = { [2770] = at(2770, 100, 10, 2) } },
-        })
-        nsPeak.AuctionPanel.Draw()
-        local peakRow = rowFor(2770)
-        local gapPk, atPk = worstVertexGap(peakRow)
-        check("[10] (a) QM-171 a peak's spline still touches the median at the top (within 1 px)",
-            gapPk <= 1 and sameList(pointYs(peakRow), { 1, 12, 1 }),
-            ("worst gap %d px at vertex %d; dots %s"):format(gapPk, atPk,
-                table.concat(pointYs(peakRow), ",")))
-        local stepPk = maxStep(peakRow)
-        check("[10] (b) QM-171 ...and the peak is walked 1 px at a time too",
-            stepPk == 1, ("max step %d px"):format(stepPk))
-        -- ...and the SHAPE is the spline's, not a straightened polyline: past the
-        -- peak the curve HANGS HIGH (the tangent at the top is flat), so the
-        -- pixels below the peak differ from the chord by a row. Pinned as the
-        -- walk itself, so replacing the spline with per-pair chords fails here
-        -- even though it would still touch every vertex.
-        check("[10] (b) QM-171 ...and past the peak the curve hangs high (the spline's shape)",
-            pixStr(segPixels(peakRow, 1)) == "1/1 2/2 2/3 2/4 3/5 3/6 3/7 3/8 4/9 4/10 4/11"
-                and pixStr(segPixels(peakRow, 2)) == "5/12 6/11 7/10 7/9 7/8 8/7 8/6 8/5 8/4 9/3 9/2 9/1",
-            pixStr(segPixels(peakRow, 1)) .. " | " .. pixStr(segPixels(peakRow, 2)))
-        -- (a) QM-154: the bars are scaled to the WINDOW'S OWN VOLUME -- the SAME
-        -- 20 units draw a full bar in a 20-max window and a half one in a 40-max
-        -- window, with the price held flat so the line cannot answer for them.
-        local nsV1 = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsV1, {
-            { t = NOW - 900, items = { [2770] = at(2770, 250, 10, 2) } },
-            { t = NOW, items = { [2770] = at(2770, 250, 20, 2) } },
-        })
-        nsV1.AuctionPanel.Draw()
-        local hV1 = heights(shownBars(rowFor(2770)))
-        check("[10] (a) a 10..20 unit window draws bars 1,12 (its own max)",
-            sameList(hV1, { 1, 12 }), table.concat(hV1, ","))
-        local nsV2 = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsV2, {
-            { t = NOW - 1800, items = { [2770] = at(2770, 250, 10, 2) } },
-            { t = NOW - 900, items = { [2770] = at(2770, 250, 20, 2) } },
-            { t = NOW, items = { [2770] = at(2770, 250, 40, 2) } },
-        })
-        nsV2.AuctionPanel.Draw()
-        local hV2 = heights(shownBars(rowFor(2770)))
-        check("[10] (a) ...the same 20 units in a 10..40 window draw 5, not 12 (a per-window max)",
-            sameList(hV2, { 1, 5, 12 }), table.concat(hV2, ","))
-        -- Opposite directions: price 100->300 while volume falls 30->10. Bars
-        -- scaled from the price window would read 1,7,12 here.
-        local nsV3 = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsV3, {
-            { t = NOW - 1800, items = { [2770] = at(2770, 100, 30, 2) } },
-            { t = NOW - 900, items = { [2770] = at(2770, 200, 20, 2) } },
-            { t = NOW, items = { [2770] = at(2770, 300, 10, 2) } },
-        })
-        nsV3.AuctionPanel.Draw()
-        local rowV3 = rowFor(2770)
-        local hV3 = heights(shownBars(rowV3))
-        local pV3 = pointYs(rowV3)
-        check("[10] (a) ...bars follow the VOLUME window (falling 12,7,1) while the line rises 1,7,12",
-            sameList(hV3, { 12, 7, 1 }) and sameList(pV3, { 1, 7, 12 }),
-            table.concat(hV3, ",") .. " / " .. table.concat(pV3, ","))
-
-        local nsF = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsF, {
-            { t = NOW - 1800, items = { [2770] = at(2770, 400, 10, 2) } },
-            { t = NOW - 900, items = { [2770] = at(2770, 300, 10, 2) } },
-            { t = NOW, items = { [2770] = at(2770, 200, 10, 2) } },
-        })
-        nsF.AuctionPanel.Draw()
-        local fh = pointYs(rowFor(2770))
-        check("[10] (b) falling prices are the mirror on the LINE (12,7,1)",
-            sameList(fh, { 12, 7, 1 }), table.concat(fh, ","))
-        local fallingBars = heights(shownBars(rowFor(2770)))
-        check("[10] (b) ...while the volume bars stay flat at 6",
-            sameList(fallingBars, { 6, 6, 6 }), table.concat(fallingBars, ","))
-
-        local nsP = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsP, {
-            { t = NOW - 1800, items = { [2770] = at(2770, 250, 10, 2) } },
-            { t = NOW - 900, items = { [2770] = at(2770, 250, 10, 2) } },
-        })
-        nsP.AuctionPanel.Draw()
-        local rowP = rowFor(2770)
-        local flat = pointYs(rowP)
-        local flatBars = heights(shownBars(rowP))
-        check("[10] (b) a flat window draws flat HALF-height points and bars, never dividing by zero",
-            sameList(flat, { 6, 6 }) and sameList(flatBars, { 6, 6 }),
-            table.concat(flat, ",") .. " / " .. table.concat(flatBars, ","))
-        -- QM-171 (d): a COLLINEAR run renders straight -- here a flat one, which
-        -- is the strict case: one pixel per column, all on the same row, from the
-        -- first vertex to the last, with no vertical run and no overshoot.
-        local flatPix = linePixels(rowP)
-        local flatOK, flatDetail = true, {}
-        for i = 1, #flatPix do
-            if flatPix[i].y ~= 6 then flatOK = false end
-            flatDetail[i] = flatPix[i].x .. "/" .. flatPix[i].y
-        end
-        check("[10] (d) QM-171 a flat run renders a straight 1 px rule (y = 6, x = 1..5)",
-            flatOK and #flatPix == 5 and flatPix[1].x == 1 and flatPix[#flatPix].x == 5,
-            table.concat(flatDetail, " "))
-
-        -- (e) ONE scan: the line degenerates to a DOT -- drawn, not hidden -----
-        local rowA1 = rowA
-        local dotA = shownDots(rowA1)
-        check("[10] (e) a one-scan window draws its BAR and its DOT (the dot is not hidden)",
-            rowA1 and #shownBars(rowA1) == 1 and #dotA == 1
-                and math.abs((select(2, sizeAs(dotA[1])) or -1) - 1) < 0.01,
-            rowA1 and (#shownBars(rowA1) .. " bars, " .. #dotA .. " dots"))
-        check("[10] (e) ...the lone point is a 3 px wide, 1 px tall dash at half height",
-            dotA[1] and math.abs((select(1, sizeAs(dotA[1])) or -1) - 3) < 0.01
-                and math.abs((select(2, sizeAs(dotA[1])) or -1) - 1) < 0.01,
-            dotA[1] and (tostring(select(1, sizeAs(dotA[1]))) .. "x"
-                .. tostring(select(2, sizeAs(dotA[1])))))
-        check("[10] (e) ...and a lone scan shows NO segment",
-            #shownSegs(rowA1) == 0, #shownSegs(rowA1))
-
-        -- (c) a scan with no sample for the item is a HOLE: no bar, no point,
-        -- and no segment through it (QM-043's rule -- never an invented zero).
-        local nsHole = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsHole, {
-            { t = NOW - 1800, items = { [2770] = at(2770, 100, 10, 2) } },
-            { t = NOW - 900, items = { [2770] = at(2770, 0, 0, 0, 0, 0) } },
-            { t = NOW, items = { [2770] = at(2770, 300, 30, 2) } },
-        })
-        nsHole.AuctionPanel.Draw()
-        local rowHole = rowFor(2770)
-        local holeBars = heights(shownBars(rowHole))
-        local holeDots = pointYs(rowHole)
-        check("[10] (c) a scan with no sample draws NO bar (the hole stays a hole)",
-            #holeBars == 2 and sameList(holeBars, { 1, 12 }), table.concat(holeBars, ","))
-        check("[10] (c) ...and NO point on the line",
-            #holeDots == 2 and sameList(holeDots, { 1, 12 }), table.concat(holeDots, ","))
-        check("[10] (c) ...and no segment crosses the hole",
-            #shownSegs(rowHole) == 0, #shownSegs(rowHole))
-        -- QM-167/QM-171: a hole BREAKS the line but does not end it -- with five
-        -- columns and the third one empty, the runs (1,2) and (4,5) still draw
-        -- and the pairs that touch the hole do not. A segment spanning the hole
-        -- (the MB mutant) is exactly the invented slope the hole rule forbids.
-        local nsHole5 = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsHole5, {
-            { t = NOW - 3600, items = { [2770] = at(2770, 100, 10, 2) } },
-            { t = NOW - 2700, items = { [2770] = at(2770, 200, 10, 2) } },
-            { t = NOW - 1800, items = { [2770] = at(2770, 0, 0, 0, 0, 0) } },
-            { t = NOW - 900, items = { [2770] = at(2770, 250, 10, 2) } },
-            { t = NOW, items = { [2770] = at(2770, 300, 10, 2) } },
-        })
-        nsHole5.AuctionPanel.Draw()
-        local rowHole5 = rowFor(2770)
-        local hole5 = shownSegs(rowHole5)
-        check("[10] (c) a hole breaks the line and it RESUMES past it (pairs 1 and 4 only)",
-            #hole5 == 2 and hole5[1] == 1 and hole5[2] == 4, table.concat(hole5, ","))
-        -- QM-171: the gap must stay EMPTY in the drawn set, not merely be two
-        -- pools that happen to be drawn: no line pixel may sit between the first
-        -- run's LAST vertex column (x = 5, sample 2) and the resumed run's first
-        -- one (x = 13, sample 4).
-        local holePix = linePixels(rowHole5)
-        local gapLo, gapHi = 6, 12
-        if #hole5 == 2 then
-            local a = segPixels(rowHole5, hole5[1])
-            local b = segPixels(rowHole5, hole5[2])
-            if #a > 0 then gapLo = a[#a].x + 1 end
-            if #b > 0 then gapHi = b[1].x - 1 end
-        end
-        local inGap = 0
-        for i = 1, #holePix do
-            local x = holePix[i].x
-            if x >= gapLo and x <= gapHi then inGap = inGap + 1 end
-        end
-        check("[10] (c) QM-171 ...and no drawn pixel crosses the gap (columns 6..12 stay empty)",
-            #holePix > 0 and gapLo == 6 and gapHi == 12 and inGap == 0,
-            ("%d pixels, %d in the gap %d..%d"):format(#holePix, inGap, gapLo, gapHi))
-        local gapHole5 = worstVertexGap(rowHole5)
-        check("[10] (c) QM-171 ...while each side's curve still reaches its own medians",
-            gapHole5 <= 1, ("worst gap %d px"):format(gapHole5))
-
-        -- QM-171 (d) the DEGENERATES. A 2-scan window is the STRAIGHT chord: with
-        -- the run's phantoms reflected the end tangents are the chord's own, so
-        -- the curve is the line, walked a pixel at a time (11 rows over 4 px).
-        -- Every pixel sits within 1 px of that chord (the cross-product test),
-        -- and the literals pin the walk itself.
-        local nsSteep = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsSteep, {
-            { t = NOW - 900, items = { [2770] = at(2770, 100, 10, 2) } },
-            { t = NOW, items = { [2770] = at(2770, 1200, 10, 2) } },
-        })
-        nsSteep.AuctionPanel.Draw()
-        local steepRow = rowFor(2770)
-        local steep1 = segPixels(steepRow, 1)
-        check("[10] (d) QM-171 a 2-scan window is the straight chord, walked a px at a time",
-            pixStr(steep1) == "1/1 2/2 2/3 2/4 3/5 3/6 3/7 4/8 4/9 5/10 5/11 5/12",
-            pixStr(steep1))
-        local on, onDetail = onChord(steep1, 1, 1, 5, 12)
-        check("[10] (d) QM-171 ...and every drawn pixel lies within 1 px of that chord",
-            on, onDetail)
-        check("[10] (d) QM-171 ...and it starts and ends ON the two medians",
-            #steep1 > 1 and steep1[1].x == 1 and steep1[1].y == 1
-                and steep1[#steep1].x == 5 and steep1[#steep1].y == 12,
-            ("%d/%d .. %d/%d"):format(steep1[1] and steep1[1].x or -1,
-                steep1[1] and steep1[1].y or -1, steep1[#steep1].x, steep1[#steep1].y))
-        local holeInfo = nsHole.AuctionPanel.Info()
-        check("[10] (c) ...and /fac debug counts the 2 drawn bars, not the 3 columns",
-            holeInfo.bars == 2 and holeInfo.lines == 1,
-            tostring(holeInfo.bars) .. "/" .. tostring(holeInfo.lines))
-
-        -- (c) the third line, byte for byte -----------------------------------
-        local want4 = "min 4s 0c - median 3s 90c - 5th unit 3s 80c - 33 in 5 lots - +300% / 4 scans"
-        check("[10] (c) the third line of the rising row is the fixed format",
-            marketTextOf(rowB) == want4, tostring(marketTextOf(rowB)))
-        check("[10] (c) ...and it says +300% over 4 scans", has(marketTextOf(rowB), "+300% / 4 scans"),
-            marketTextOf(rowB))
-
-        local one = "min 1g 47s - median 1g 52s - 5th unit 1g 49s - 33 in 5 lots - 1 scan"
-        local nsC = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsC, { { t = NOW - 600, items = { [2770] = at(2770, 14700, 33, 5, 15200, 14900) } } })
-        nsC.AuctionPanel.Draw()
-        check("[10] (c) one scan says '1 scan'", marketTextOf(rowFor(2770)) == one,
-            tostring(marketTextOf(rowFor(2770))))
-
-        local nsS = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsS, {
-            { t = NOW - 26 * 3600, items = { [2770] = at(2770, 100, 10, 2) } },
-            { t = NOW - 26 * 3600 + 900, items = { [2770] = at(2770, 200, 33, 5, 190, 180) } },
-        })
-        nsS.AuctionPanel.Draw()
-        local stale = marketTextOf(rowFor(2770)) or ""
-        check("[10] (c) past 24 h the trend is replaced by `stale N h`",
-            has(stale, " - stale 25 h") and not has(stale, "%"),
-            stale)
-
-        -- (d) an item with no scan: no strip, no third line, same height ------
-        local nsD = openAH(files, { bags = { [0] = { 2770, 8888 } } })
-        plant(nsD, { { t = NOW - 600, items = { [2770] = at(2770, 300, 7, 2) } } })
-        nsD.AuctionPanel.Draw()
-        local rowD, silkD = rowFor(2770), rowFor(8888)
-        local baseH = nsD.Main.RowBox()
-        check("[10] (d) the item with no scan has no strip and no third line",
-            silkD and silkD.strip:IsShown() == false and (marketTextOf(silkD) or "") == "",
-            silkD and tostring(silkD.strip:IsShown()) .. " / " .. tostring(marketTextOf(silkD)))
-        check("[10] (d) ...and keeps the pre-QM-134 row height",
-            silkD and math.abs((select(2, sizeAs(silkD)) or -1) - baseH) < 0.01,
-            silkD and select(2, sizeAs(silkD)))
-
-        -- (e) the row height with the line = RowBox + ONE hint line, via the shim
-        local _, _, gapE, hintE = nsD.Main.RowBox()
-        check("[10] (e) the row WITH the line is RowBox + one hint line (the shim's own numbers)",
-            rowD and math.abs((select(2, sizeAs(rowD)) or -1) - (baseH + hintE + gapE)) < 0.01,
-            rowD and ("row %.3f vs base %.3f + hint %d + gap %d"):format(
-                select(2, sizeAs(rowD)) or -1, baseH, hintE, gapE))
-
-        -- (f) a long third line WIDENS the panel; it never overdraws ----------
-        -- QM-139: this block used to assert "longer than its box and is clipped
-        -- to the row" -- the defect itself, frozen as a rule. The width now
-        -- follows the text, so the line FITS its own box and the panel grew.
-        local nsL = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsL, { { t = NOW - 600, items = { [2770] = at(2770, 987654321, 4321, 123, 900000000, 800000000) } } })
-        nsL.AuctionPanel.Draw()
-        geoReset()
-        local rowL = rowFor(2770)
-        local rrL, mrL = rectIn(rowL), rectIn(rowL.market)
-        local ink = rowL.market:GetStringWidth()
-        local infoL = nsL.AuctionPanel.Info()
-        check("[10] (f) a long third line widens the panel until it fits its box",
-            rrL and mrL and mrL.right <= rrL.right + 0.01 and ink <= mrL.w + 0.01
-                and infoL.w > 300 and math.abs(infoL.w - infoL.need) < 0.01,
-            ("ink %.1f box %.1f w %.1f need %.1f"):format(ink, mrL and mrL.w or -1,
-                infoL.w or -1, infoL.need or -1))
-        check("[10] (f) ...and it stays a SINGLE line (the box is the line box, not two)",
-            math.abs((select(2, sizeAs(rowL.market)) or -1) - 7) < 0.01,
-            select(2, sizeAs(rowL.market)))
-
-        -- (g) a uiScale change re-lays the pooled strip and line --------------
-        local nsG = openAH(files, { scale = 0.64, bags = { [0] = { 2770, 8888 } } })
-        plant(nsG, rising(4, 100, NOW))
-        nsG.AuctionPanel.Draw()
-        local rowG = rowFor(2770)
-        check("[10] (g) at 0.64 the strip is 27 physical px = 42.1875 UI units over 4 bars",
-            rowG and math.abs((select(1, sizeAs(rowG.strip)) or -1) - (4 * 3 + 3) / 0.64) < 0.01,
-            rowG and select(1, sizeAs(rowG.strip)))
-        override("C_CVar", { GetCVar = function(k)
-            if k == "uiScale" then return "0.5" end
-            return nil
-        end })
-        -- The pooled children carry the 0.64 draw's points too (FontString
-        -- ClearAllPoints is a stub no-op), so clear them BEFORE the re-lay and
-        -- measure the ONE draw the event causes.
-        clearPts(ahRows())
-        fireEvent("UI_SCALE_CHANGED")
-        geoReset()
-        local rowG2 = rowFor(2770)
-        local rrG, mrG, srG = rectIn(rowG2), rectIn(rowG2.market), rectIn(rowG2.strip)
-        check("[10] (g) at 0.5 the same pooled strip is 3/0.5 px per bar and capped to the row's top room",
-            rowG2 and math.abs((select(1, sizeAs(rowG2.strip)) or -1) - 15 / 0.5) < 0.01
-                and math.abs((select(2, sizeAs(rowG2.strip)) or -1) - 9 * 2) < 0.01,
-            rowG2 and (tostring(select(1, sizeAs(rowG2.strip))) .. "x"
-                .. tostring(select(2, sizeAs(rowG2.strip)))))
-        check("[10] (g) ...and the strip and the line both stay inside the row",
-            rrG and mrG and srG and mrG.bottom >= rrG.bottom - 0.01
-                and mrG.right <= rrG.right + 0.01 and srG.top <= rrG.top + 0.01
-                and srG.bottom >= rrG.bottom - 0.01 and srG.right <= rrG.right + 0.01,
-            ("strip %.1f..%.1f line %.1f..%.1f row %.1f..%.1f"):format(
-                srG and srG.top or -999, srG and srG.bottom or -999,
-                mrG and mrG.top or -999, mrG and mrG.bottom or -999,
-                rrG and rrG.top or -999, rrG and rrG.bottom or -999))
-        -- The grown row still rides QM-120's name/hint lines: the taller box must
-        -- not push the value off the line it belongs to. QM-142: the chip is gone,
-        -- and the strip ends on the row's inner edge (2 UI units).
-        local lrG, vrG = rectIn(rowG2.label), rectIn(rowG2.value)
-        local hrG = rectIn(rowG2.hint)
-        check("[10] (g) ...the taller row keeps the value on the hint line", 
-            lrG and vrG and hrG
-                and math.abs((vrG.top + vrG.bottom) / 2 - (hrG.top + hrG.bottom) / 2) < 0.05,
-            ("value mid %.2f vs hint %.2f"):format(
-                vrG and (vrG.top + vrG.bottom) / 2 or -999, hrG and (hrG.top + hrG.bottom) / 2 or -999))
-        check("[10] (g) ...and the strip still ends on the row's inner edge (QM-142)",
-            srG and rrG and math.abs(srG.right - (rrG.right - 2)) < 0.05,
-            ("strip.right %.2f vs row.right-2 %.2f"):format(
-                srG and srG.right or -999, rrG and (rrG.right - 2) or -999))
-
-        -- (h) switch OFF / recorder OFF: the 0.29.7 draw, and no reader at all
-        local function signature()
-            geoReset()
-            local t = {}
-            for i, r in ipairs(ahRows()) do
-                local rr, lr, hr, vr = rectIn(r), rectIn(r.label), rectIn(r.hint), rectIn(r.value)
-                t[#t + 1] = ("%d|h=%.3f|label=%.3f..%.3f|hint=%.3f..%.3f|value=%.3f..%.3f|market=%s|text=%s|strip=%s"):format(
-                    i, rr and rr.h or -1, lr and lr.left or -1, lr and lr.right or -1,
-                    hr and hr.top or -1, hr and hr.bottom or -1,
-                    vr and vr.left or -1, vr and vr.right or -1,
-                    tostring(r.market and r.market:IsShown()),
-                    tostring(r.market and r.market:GetText() or ""),
-                    tostring(r.strip and r.strip:IsShown()))
-            end
-            return table.concat(t, "\n")
-        end
-        local nsOff = openAH(files, { bags = { [0] = { 2770, 8888 } } })
-        local reference = signature()          -- the view OFF: the pre-0.29.8 panel
-        local nsH = openAH(files, { bags = { [0] = { 2770, 8888 } } })
-        plant(nsH, rising(4), { panelmarket = false })
+        local nsO = openAH(files, { bags = { [0] = { 2770 } } })
         local calls = 0
-        local realSeries, realScans = nsH.Market.Series, nsH.Market.Scans
-        nsH.Market.Series = function(...) calls = calls + 1; return realSeries(...) end
-        nsH.Market.Scans = function(...) calls = calls + 1; return realScans(...) end
-        nsH.AuctionPanel.Draw()
-        local switchedOff = signature()
-        check("[10] (h) the OFF switch draws the pre-market panel, byte for byte",
-            reference == switchedOff, "\n" .. reference .. "\n--- vs ---\n" .. switchedOff)
-        check("[10] (h) ...and no M.* reader was called", calls == 0, calls)
-        check("[10] (h) ...the ahpanel debug line says market=off bars=0 lines=0",
-            has(nsH.Debug.Build(), "market=off bars=0 lines=0"), (nsH.Debug.Build():match("ahpanel%s+:[^\n]*")))
-
-        -- QM-166: the RECORDER IS NOT THIS SWITCH. The view reads the STORED
-        -- scans, so recording OFF (QM-162's CPU workaround: do not read the AH
-        -- list) must still draw every strip and price line the saved history can
-        -- fill; the recorder's flag gates recording and nothing else. This is
-        -- the pin 0.29.25 was missing -- the panel was blank with 14 scans on
-        -- disk and ONE condition (`recorder == true`) explained it, so no check
-        -- could tell "the gate is wrong" from "the data never arrived".
-        local nsON = openAH(files, { bags = { [0] = { 2770, 8888 } } })
-        plant(nsON, rising(4))
-        clearPts(ahRows())
-        nsON.AuctionPanel.Draw()
-        local withHistory = signature()
-        check("[10] (h) fixture: recording ON, four stored scans -> strip and line drawn",
-            rowFor(2770) ~= nil and rowFor(2770).strip:IsShown() == true
-                and #shownBars(rowFor(2770)) == 4
-                and (marketTextOf(rowFor(2770)) or "") ~= "",
-            ("strip=%s bars=%d text=%q"):format(
-                tostring(rowFor(2770) and rowFor(2770).strip:IsShown()),
-                #shownBars(rowFor(2770)), tostring(marketTextOf(rowFor(2770)))))
-
-        local nsR = openAH(files, { bags = { [0] = { 2770, 8888 } } })
-        plant(nsR, rising(4), { panelmarket = true })
-        nsR.db.flags.recorder = false                  -- the player's 0.29.25 state
-        clearPts(ahRows())
-        nsR.AuctionPanel.Draw()
-        local rowR = rowFor(2770)
-        check("[10] (h) QM-166 recording OFF: a row with stored scans still DRAWS its strip",
-            rowR ~= nil and rowR.strip:IsShown() == true and #shownBars(rowR) == 4,
-            ("strip=%s bars=%d"):format(tostring(rowR and rowR.strip:IsShown()), #shownBars(rowR)))
-        check("[10] (h) ...and the whole panel is byte-identical to the recorder-ON one",
-            withHistory == signature(), "\n" .. withHistory .. "\n--- vs ---\n" .. signature())
-        local rowNo = rowFor(8888)
-        check("[10] (h) ...a row with no record keeps no strip, no bars and no line",
-            rowNo ~= nil and rowNo.strip:IsShown() == false and #shownBars(rowNo) == 0
-                and (marketTextOf(rowNo) or "") == "",
-            ("strip=%s bars=%d text=%q"):format(
-                tostring(rowNo and rowNo.strip:IsShown()), #shownBars(rowNo),
-                tostring(marketTextOf(rowNo))))
-        check("[10] (h) ...and the debug line counts the drawn bars with the recorder OFF",
-            has(nsR.Debug.Build(), "market=on bars=4 lines=1"),
-            (nsR.Debug.Build():match("ahpanel%s+:[^\n]*")))
-
-        -- (i) the strip tooltip lists every scan, oldest first -----------------
-        local tipLines = {}
-        local savedAdd = rawget(_G.GameTooltip, "AddLine")
-        _G.GameTooltip.AddLine = function(_, text) tipLines[#tipLines + 1] = tostring(text) end
-        local nsI = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsI, {
-            { t = NOW - 3600, auctions = 500, items = { [2770] = at(2770, 100, 10, 2) } },
-            { t = NOW - 1800, auctions = 700, items = { [2770] = at(2770, 200, 12, 3) } },
-            { t = NOW - 600, auctions = 900, items = { [2770] = at(2770, 300, 33, 5) } },
-        })
-        nsI.AuctionPanel.Draw()
-        local enter = scriptOf(rowFor(2770).strip, "OnEnter")
-        local okT = pcall(enter, rowFor(2770).strip)
-        check("[10] (i) hovering the strip builds a scan list, oldest first",
-            okT and #tipLines == 4 and has(tipLines[1], "Scans (oldest first)")
-                and has(tipLines[2], "1h ago") and has(tipLines[3], "30m ago")
-                and has(tipLines[4], "10m ago"), table.concat(tipLines, " | "))
-        -- QM-154: BOTH scales, per scan, byte for byte -- the volume the bars
-        -- draw and the median the line draws, plus the low price and the scan's
-        -- own size (honest-limit #2).
-        local wantTip2 = "1h ago  volume 10 units in 2 lots  median 1s 0c  min 1s 0c  500 auctions"
-        local wantTip4 = "10m ago  volume 33 units in 5 lots  median 3s 0c  min 3s 0c  900 auctions"
-        check("[10] (i) ...each line names volume + median (both scales) and the scan's auctions",
-            tipLines[2] == wantTip2 and tipLines[4] == wantTip4,
-            tostring(tipLines[2]) .. " | " .. tostring(tipLines[4]))
-        -- ...and a hole says so instead of printing a zero (QM-043).
-        tipLines = {}
-        local nsI2 = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsI2, {
-            { t = NOW - 600, auctions = 100, items = { [2770] = at(2770, 0, 0, 0, 0, 0) } },
-        })
-        nsI2.AuctionPanel.Draw()
-        local enter2 = scriptOf(rowFor(2770).strip, "OnEnter")
-        pcall(enter2, rowFor(2770).strip)
-        check("[10] (i) ...a scan with no sample says 'no sample', never an invented zero",
-            #tipLines >= 2 and has(tipLines[2], "volume no sample")
-                and has(tipLines[2], "median no sample")
-                and not has(tipLines[2], " 0 units") and not has(tipLines[2], "median 0c"),
-            tostring(tipLines[2]))
-        if savedAdd then rawset(_G.GameTooltip, "AddLine", savedAdd)
-        else rawset(_G.GameTooltip, "AddLine", nil) end
-
-        -- (j) the Diagnostics button toggles the flag and shows its state -----
-        local nsJ = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsJ, rising(3))
-        check("[10] (j) fixture: the view starts ON with no key at all",
-            nsJ.AuctionPanel.MarketOn() == true and rawget(nsJ.db.flags, "panelmarket") == nil)
-        local popped = nsJ.DebugMenu.Popup()
-        local btn
-        for _, child in ipairs(rawget(popped, "__children") or {}) do
-            if rawget(child, "__kind") == "Button" then
-                local txt = tostring(rawget(child, "__text") or "")
-                if txt:find("^Panel market: ") then btn = child end
+        for name, fn in pairs(nsO.Market) do
+            if type(fn) == "function" then
+                nsO.Market[name] = function(...) calls = calls + 1; return fn(...) end
             end
         end
-        check("[10] (j) the Diagnostics menu carries a Panel market button",
-            btn ~= nil, btn and btn.__text or "no button")
-        if btn then
-            check("[10] (j) ...labelled ON by default", tostring(btn.__text) == "Panel market: ON",
-                btn.__text)
-            btn.__scripts.OnClick(btn)
-            check("[10] (j) clicking turns the flag OFF and relabels",
-                nsJ.db.flags.panelmarket == false and tostring(btn.__text) == "Panel market: OFF"
-                    and nsJ.AuctionPanel.MarketOn() == false,
-                tostring(btn.__text) .. " / " .. tostring(nsJ.db.flags.panelmarket))
-            check("[10] (j) ...and the open panel repainted without the strip",
-                #shownBars(rowFor(2770)) == 0 and (marketTextOf(rowFor(2770)) or "") == "")
-            btn.__scripts.OnClick(btn)
-            check("[10] (j) clicking again turns it ON and the strip comes back",
-                nsJ.db.flags.panelmarket == true and tostring(btn.__text) == "Panel market: ON"
-                    and #shownBars(rowFor(2770)) == 3, tostring(btn.__text))
-        end
-
-        -- (k) the ahpanel debug line is idempotent ----------------------------
-        local nsK = openAH(files, { bags = { [0] = { 2770, 8888 } } })
-        plant(nsK, rising(3))
-        nsK.AuctionPanel.Draw()
-        local lineA = nsK.Debug.Build()
-        local lineB = nsK.Debug.Build()
-        check("[10] (k) the ahpanel line reports market= bars= lines= and is idempotent",
-            lineA == lineB and has(lineA, "market=on bars=3 lines=1"),
-            lineA:match("ahpanel%s+:[^\n]*"))
-        local info = nsK.AuctionPanel.Info()
-        check("[10] (k) ...Info agrees (market/bars/lines)",
-            info.market == true and info.bars == 3 and info.lines == 1,
-            tostring(info.market) .. "/" .. tostring(info.bars) .. "/" .. tostring(info.lines))
-
-        -- (l) drawing writes nothing to ns.db --------------------------------
-        local nsD2 = openAH(files, { bags = { [0] = { 2770, 8888 } } })
-        plant(nsD2, rising(4))
-        local beforeDB = serialize(nsD2.db)
-        nsD2.AuctionPanel.Draw()
-        nsD2.AuctionPanel.Draw()
-        check("[10] (l) a draw writes nothing to ns.db (two draws, deep compare)",
-            serialize(nsD2.db) == beforeDB, serialize(nsD2.db) == beforeDB and "same" or "CHANGED")
-
-        -- (m) the player's own path: a scan arrives WHILE the panel is open ----
-        -- The recorder commits 4 s after the list stops moving and fires no event
-        -- of its own, so the panel arms a delayed redraw on the list update.
-        -- QM-163: the plant happens AFTER the event, because the event also
-        -- redraws once on its own (QM-152's rising edge in SyncScan). Planting
-        -- first let this check pass on that redraw alone, so the settle path --
-        -- the one that lands after the commit -- was untested (mutate-qm134 MI
-        -- survived). Now: the event draws the still-empty panel, the planted
-        -- commit draws nothing, and ONLY the armed settle redraw paints it.
-        local nsZ = openAH(files, { bags = { [0] = { 2770 } } })
-        nsZ.db.flags = nsZ.db.flags or {}
-        nsZ.db.flags.recorder = true
-        _G.RUN_TIMERS(500)   -- drains every timer queued by the earlier scenarios too
-        check("[10] (m) before the scan the row has no strip", #shownBars(rowFor(2770)) == 0,
-            #shownBars(rowFor(2770)))
-        local PZ = nsZ.AuctionPanel
-        local draws = 0
-        local realDraw = PZ.Draw
-        PZ.Draw = function(...) draws = draws + 1 return realDraw(...) end
-        fireEvent("REPLICATE_ITEM_LIST_UPDATE")
-        check("[10] (m) the scan's rising edge draws the open panel before the commit",
-            draws == 1, draws)
-        plant(nsZ, rising(3))          -- the recorder's commit, 4 s later
-        check("[10] (m) ...and the committed data alone draws nothing",
-            #shownBars(rowFor(2770)) == 0, #shownBars(rowFor(2770)))
-        draws = 0
-        _G.RUN_TIMERS(500)             -- the armed settle redraw
-        check("[10] (m) a scan that lands while the panel is open redraws it once, with the strip",
-            #shownBars(rowFor(2770)) == 3 and (marketTextOf(rowFor(2770)) or "") ~= ""
-                and draws == 1,
-            #shownBars(rowFor(2770)) .. " bars, " .. draws .. " draws")
+        nsO.db.flags = { recorder = true, panelmarket = true }
+        nsO.AuctionPanel.Draw()
+        local row = rowFor(2770)
+        check("[10] a row draws without the market view: no strip, no bars, no line",
+            row ~= nil and rawget(row, "strip") == nil and rawget(row, "bars") == nil
+                and rawget(row, "market") == nil, row and tostring(rawget(row, "strip")))
+        check("[10] ...and the panel's market API is gone",
+            nsO.AuctionPanel.MarketOn == nil and nsO.AuctionPanel.SetPanelMarket == nil
+                and nsO.AuctionPanel.PriceLine == nil and nsO.AuctionPanel.ScanSizes == nil)
+        check("[10] ...and drawing asks the market module nothing", calls == 0, calls)
     end
 
+
     -- ============ 11 QM-139: the panel's width follows its text (variable, capped)
-    -- The player's report: the third market line was cut mid-sentence at the
-    -- fixed 300. Every check here reads the panel's OWN numbers (Info.w/need/cap)
-    -- and the RESOLVED rects the rows were drawn in, at the width it settled on.
+    -- QM-174: this block used to drive the width with the THIRD MARKET LINE (a
+    -- planted scan series -> the strip's sentence). That line is retired with the
+    -- market view, so the SAME width rules are driven by the row's own text now:
+    -- a long item NAME on the name line (the binding line). Every check still
+    -- reads the panel's OWN numbers (Info.w/need/cap) and the RESOLVED rects the
+    -- rows were drawn in. REMOVED with the market line: the "third line cut
+    -- mid-sentence" wording of (b)/(c), (l)'s recorder/switch-OFF gate and (j)'s
+    -- extra hint line on a market row. The widths, caps, placements, corner
+    -- rules, scale recompute and idempotence pins are unchanged in what they pin.
     do
-        local NOW = 11800            -- openAH's planted clock (plantPrices)
         local MIN, WIDE, ELL = 300, 560, "..."
 
-        --- Plant `series` as the recorder's own scans for the live house.
-        local function plant(ns, series, opts)
-            opts = opts or {}
-            local key = ns.Prices.HouseKey() or "unknown"
-            if type(ns.db.flags) ~= "table" then ns.db.flags = {} end
-            ns.db.flags.recorder = true
-            if opts.panelmarket ~= nil then ns.db.flags.panelmarket = opts.panelmarket end
-            local scans = {}
-            for i = 1, #series do
-                local sc = series[i]
-                local agg = {}
-                for id, v in pairs(sc.items) do
-                    agg[#agg + 1] = { id = tonumber(id), min = v.min, n = v.n,
-                        units = v.units, median = v.median, d5 = v.d5 }
-                end
-                table.sort(agg, function(a, b) return a.id < b.id end)
-                scans[#scans + 1] = { t = sc.t, auctions = sc.auctions or 1000,
-                    items = #agg, watch = 0, ms = 1, wf = 1, secret = 0, skipped = 0,
-                    pass = 1, agg = ns.Market.AggPack(agg), lad = "" }
-            end
-            ns.db.market = { v = 1, houses = { [key] = { scans = scans } }, watch = {} }
-            return key
+        -- A long NAME for one item (the fixture's own table, restored below):
+        -- ink is #text * (size * 0.55 + spacing) in the stub, so a length picks
+        -- a width. 70 chars needs ~365 at uiScale 1; 100 chars past the cap at 0.5.
+        local ORIG = {}
+        local function longName(id, n)
+            if not ORIG[id] then ORIG[id] = ITEMS[id].name end
+            ITEMS[id].name = ORIG[id] .. " " .. ("w"):rep(n - #ORIG[id] - 1)
         end
-        local function at(id, min, units, lots, median, d5)
-            return { min = min, n = lots, units = units, median = median or min, d5 = d5 or min }
+        local function shortNames()
+            for id, name in pairs(ORIG) do ITEMS[id].name = name end
+            ORIG = {}
         end
         local function info(ns) return ns.AuctionPanel.Info() end
-        local function marketOf(row)
-            return row and row.market and row.market:GetText() or ""
+        local function labelOf(row)
+            return row and row.label and row.label:GetText() or ""
         end
         local function clearPts(rows)
             for _, r in ipairs(rows) do
-                for _, c in ipairs({ r.icon, r.iconBorder,
-                    r.label, r.value, r.hint, r.market, r.strip }) do
+                for _, c in ipairs({ r.icon, r.iconBorder, r.label, r.value, r.hint }) do
                     rawset(c, "__points", nil)
                 end
-                for _, b in ipairs(r.bars or {}) do rawset(b, "__points", nil) end
             end
         end
-        --- The inks of the three text lines against the boxes they were drawn in.
+        --- The inks of the two text lines against the boxes they were drawn in.
         local function overflow(rows)
             local bad = {}
             for i, r in ipairs(rows) do
-                local tests = { { "label", r.label }, { "hint", r.hint }, { "market", r.market } }
+                local tests = { { "label", r.label }, { "hint", r.hint } }
                 for _, t in ipairs(tests) do
                     local fs = t[2]
                     if fs and (fs:IsShown() or t[1] == "label") then
@@ -2422,8 +1485,6 @@ local function run(files)
             end
             return bad
         end
-        local HUGE = at(2770, 987654321, 4321, 123, 900000000, 800000000)
-        local MEDIUM = at(2770, 14700, 33, 5, 15200, 14900)
 
         -- (a) short text -> PANEL_MIN -------------------------------------
         local nsA = openAH(files, { bags = { [0] = { 8888 } } })
@@ -2450,12 +1511,12 @@ local function run(files)
             ("ink %.2f pre-QM-142 need %.2f now %.2f delta %.2f")
                 :format(inkName, oldNeed, info(nsA2).need, oldNeed - info(nsA2).need))
 
-        -- (b) a longer market line widens to EXACTLY its need, no overdraw ---
+        -- (b) a longer name widens to EXACTLY its need, no overdraw ---------
+        longName(2770, 70)
         local nsB = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsB, { { t = NOW - 600, items = { [2770] = MEDIUM } } })
         nsB.AuctionPanel.Draw()
         local ib = info(nsB)
-        check("[11] (b) a longer market line widens the panel to exactly its need",
+        check("[11] (b) a longer name widens the panel to exactly its need",
             ib.w > MIN and ib.w < ib.cap and math.abs(ib.w - ib.need) < 0.01,
             ("w %.2f need %.2f cap %.2f"):format(ib.w, ib.need, ib.cap))
         clearPts(ahRows())
@@ -2467,17 +1528,17 @@ local function run(files)
         -- (c) past the cap: width == PANEL_MAX, "..." on screen, full on hover --
         -- At uiScale 0.5 the same sentence is ~2x the UI units, so it exceeds
         -- the 560 cap -- the cap is in UI units, not characters.
+        shortNames()
+        longName(2770, 100)
         local nsC = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } } })
-        plant(nsC, { { t = NOW - 600, items = { [2770] = HUGE } } })
         nsC.AuctionPanel.Draw()
         local ic = info(nsC)
         local rowC = rowFor(2770)
-        local shown = marketOf(rowC)
+        local shown = labelOf(rowC)
         check("[11] (c) text past the cap holds the width at PANEL_MAX",
             math.abs(ic.w - WIDE) < 0.01 and ic.w == ic.cap, ("w %.2f cap %.2f"):format(ic.w, ic.cap))
         check("[11] (c) ...the drawn line ends in three dots", shown:sub(-3) == ELL and #shown > 20, shown)
-        local full = nsC.AuctionPanel.MarketLine(
-            { n = 1, last = HUGE, first = HUGE, lastT = NOW }, NOW)
+        local full = ITEMS[2770].name
         local tip = {}
         local savedAdd = rawget(_G.GameTooltip, "AddLine")
         _G.GameTooltip.AddLine = function(_, text) tip[#tip + 1] = tostring(text) end
@@ -2493,7 +1554,6 @@ local function run(files)
         -- (d) the cap is 560 on a wide screen, 30% on a narrow one -----------
         local nsD = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } }, noShow = true })
         rect(_G.UIParent, 0, 0, 2560, 1440)
-        plant(nsD, { { t = NOW - 600, items = { [2770] = HUGE } } })
         fireEvent("AUCTION_HOUSE_SHOW")
         check("[11] (d) a 2560 screen caps at 560",
             math.abs(info(nsD).cap - WIDE) < 0.01 and math.abs(info(nsD).w - WIDE) < 0.01,
@@ -2502,7 +1562,6 @@ local function run(files)
         local nsN = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } },
             ah = { l = 100, b = 200, w = 600, h = 500 }, noShow = true })
         rect(_G.UIParent, 0, 0, 1280, 720)
-        plant(nsN, { { t = NOW - 600, items = { [2770] = HUGE } } })
         fireEvent("AUCTION_HOUSE_SHOW")
         check("[11] (d) a 1280 screen caps at 30% = 384",
             math.abs(info(nsN).cap - 384) < 0.01 and math.abs(info(nsN).w - 384) < 0.01
@@ -2512,21 +1571,18 @@ local function run(files)
         -- (e) placement uses the REAL width --------------------------------
         rect(_G.UIParent, 0, 0, 1920, 1080)
         local nsR = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } } })
-        plant(nsR, { { t = NOW - 600, items = { [2770] = HUGE } } })
         nsR.AuctionPanel.Draw()
         check("[11] (e) the wanted width fits RIGHT -> RIGHT at the full width",
             info(nsR).side == "RIGHT" and math.abs(info(nsR).w - WIDE) < 0.01,
             ("side %s w %.1f"):format(tostring(info(nsR).side), info(nsR).w))
 
         local nsL = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } }, ah = { l = 1000, b = 200, w = 700, h = 600 } })
-        plant(nsL, { { t = NOW - 600, items = { [2770] = HUGE } } })
         nsL.AuctionPanel.Draw()
         check("[11] (e) only LEFT fits -> LEFT at the full width",
             info(nsL).side == "LEFT" and math.abs(info(nsL).w - WIDE) < 0.01,
             ("side %s w %.1f"):format(tostring(info(nsL).side), info(nsL).w))
 
         local nsS = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } }, ah = { l = 400, b = 200, w = 1200, h = 600 } })
-        plant(nsS, { { t = NOW - 600, items = { [2770] = HUGE } } })
         nsS.AuctionPanel.Draw()
         -- left room = 400 - 8 - 2 = 390; right room = 1918 - (400+1200+8) = 310.
         check("[11] (e) neither side takes it: shrink to the free space on the roomier side",
@@ -2534,7 +1590,6 @@ local function run(files)
             ("side %s w %.1f"):format(tostring(info(nsS).side), info(nsS).w))
 
         local nsU = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } }, ah = { l = 100, b = 200, w = 1700, h = 600 } })
-        plant(nsU, { { t = NOW - 600, items = { [2770] = HUGE } } })
         nsU.AuctionPanel.Draw()
         check("[11] (e) no side fits even PANEL_MIN -> BOTTOM at the wanted width",
             info(nsU).side == "BOTTOM" and math.abs(info(nsU).w - WIDE) < 0.01,
@@ -2548,7 +1603,6 @@ local function run(files)
         local dragS, stopS = scriptOf(pF, "OnDragStart"), scriptOf(pF, "OnDragStop")
         if dragS then pcall(dragS, pF) end
         if stopS then pcall(stopS, pF) end
-        plant(nsF, { { t = NOW - 600, items = { [2770] = HUGE } } })
         nsF.AuctionPanel.Draw()
         local prF = panelRect()
         check("[11] (f) a dragged panel keeps its near corner and grows away from that edge",
@@ -2561,8 +1615,9 @@ local function run(files)
             prF and ("%.1f..%.1f"):format(prF.left, prF.right))
 
         -- (g) a uiScale change recomputes from the new ink ------------------
+        shortNames()
+        longName(2770, 70)
         local nsG = openAH(files, { scale = 1.0, bags = { [0] = { 2770 } } })
-        plant(nsG, { { t = NOW - 600, items = { [2770] = MEDIUM } } })
         nsG.AuctionPanel.Draw()
         local w1 = info(nsG).w
         override("C_CVar", { GetCVar = function(k)
@@ -2577,10 +1632,11 @@ local function run(files)
             ("w1 %.1f w2 %.1f need %.1f cap %.1f"):format(w1, w2, info(nsG).need, info(nsG).cap))
 
         -- (h) the width is the WHOLE list's need, never the viewport's ------
+        shortNames()
+        longName(8888, 100)
         local many = { [0] = { 2589, 7001, 2770, 1234 }, [1] = { 2589, 8888, 4444, 3322 } }
         for i = 1, 10 do many[0][#many[0] + 1] = 2600 + i end
         local nsH = openAH(files, { bags = many })
-        plant(nsH, { { t = NOW - 600, items = { [8888] = HUGE } } })
         nsH.AuctionPanel.Draw()
         local wide1 = info(nsH).w
         local scroll = _G.FacteurAuctionScroll
@@ -2594,26 +1650,27 @@ local function run(files)
             math.abs(info(nsH).w - wide1) < 0.01, ("%.2f vs %.2f"):format(info(nsH).w, wide1))
 
         -- (i) the same data twice -> the same width and text ----------------
+        shortNames()
+        longName(2770, 70)
         local nsI = openAH(files, { bags = { [0] = { 2770 } } })
-        plant(nsI, { { t = NOW - 600, items = { [2770] = MEDIUM } } })
         nsI.AuctionPanel.Draw()
-        local iw1, it1 = info(nsI).w, marketOf(rowFor(2770))
+        local iw1, it1 = info(nsI).w, labelOf(rowFor(2770))
         nsI.AuctionPanel.Draw()
         check("[11] (i) the same data draws the same width and the same text",
-            math.abs(info(nsI).w - iw1) < 0.001 and marketOf(rowFor(2770)) == it1,
+            math.abs(info(nsI).w - iw1) < 0.001 and labelOf(rowFor(2770)) == it1,
             ("%.2f vs %.2f"):format(info(nsI).w, iw1))
 
-        -- (j) row heights unchanged (the QM-120/QM-134 path) ----------------
+        -- (j) row heights: ONE content height for every row (QM-174) --------
+        shortNames()
+        longName(2770, 100)
         local nsJ = openAH(files, { scale = 0.5, bags = { [0] = { 2770, 8888 } } })
-        plant(nsJ, { { t = NOW - 600, items = { [2770] = HUGE } } })
         nsJ.AuctionPanel.Draw()
-        local baseJ, _, gapJ, hintJ = nsJ.Main.RowBox()
+        local baseJ = nsJ.Main.RowBox()
         local rJ, sJ = rowFor(2770), rowFor(8888)
         check("[11] (j) row heights are still content-derived at the wide width",
-            rJ and sJ and math.abs((select(2, sizeAs(rJ)) or -1) - (baseJ + hintJ + gapJ)) < 0.01
+            rJ and sJ and math.abs((select(2, sizeAs(rJ)) or -1) - baseJ) < 0.01
                 and math.abs((select(2, sizeAs(sJ)) or -1) - baseJ) < 0.01,
-            rJ and ("market row %.3f vs %.3f"):format(select(2, sizeAs(rJ)) or -1,
-                baseJ + hintJ + gapJ))
+            rJ and ("long row %.3f vs %.3f"):format(select(2, sizeAs(rJ)) or -1, baseJ))
 
         -- (k) the ahpanel debug line carries the width numbers, idempotently -
         local lineA = nsJ.Debug.Build()
@@ -2624,207 +1681,46 @@ local function run(files)
                 and has(mline, "need=") and has(mline, "cap=") and has(mline, "clipped=1"),
             mline)
 
-        -- (l) recorder OFF / switch OFF: today's panel and today's width ----
+        -- (l) QM-174: no market/scan fields are left on the panel or its line --
+        shortNames()
         local nsK = openAH(files, { bags = { [0] = { 8888 } } })
         nsK.AuctionPanel.Draw()
-        local nsK2 = openAH(files, { bags = { [0] = { 8888 } } })
-        plant(nsK2, { { t = NOW - 600, items = { [8888] = HUGE } } }, { panelmarket = false })
-        nsK2.AuctionPanel.Draw()
-        check("[11] (l) recorder OFF / switch OFF keeps today's panel at width 300",
-            math.abs(info(nsK).w - MIN) < 0.01 and info(nsK).clipped == 0 and info(nsK).lines == 0
-                and math.abs(info(nsK2).w - MIN) < 0.01 and info(nsK2).lines == 0,
-            ("off %.1f clipped %d lines %d; switch-off %.1f lines %d"):format(
-                info(nsK).w, info(nsK).clipped, info(nsK).lines,
-                info(nsK2).w, info(nsK2).lines))
+        local ik = info(nsK)
+        local kline = nsK.Debug.Build():match("ahpanel%s+:[^\n]*") or ""
+        check("[11] (l) a short row keeps today's width 300 and no market/scan state exists",
+            math.abs(ik.w - MIN) < 0.01 and ik.clipped == 0 and ik.lines == nil
+                and ik.market == nil and ik.bars == nil and ik.scanning == nil
+                and not has(kline, "market=") and not has(kline, "scanning=")
+                and not has(kline, "bars="),
+            ("w %.1f clipped %d :: %s"):format(ik.w, ik.clipped, kline))
+        shortNames()
     end
 
-    -- ============================================ 12 QM-141 the scan spinner
+    -- ============================================ 12 QM-141 RETIRED (QM-174): the scan spinner
+    -- REMOVED: [12] the header glyph/label frames, "Scanning..."/"Reading N%"/
+    -- "Scan stalled", the one ticker and its cancel path, the fraction, the muted
+    -- ink while a scan runs. The scan OBSERVER (the ReplicateItems hook and
+    -- Market.ScanActive/SetScanWatch) died with the recorder, so there is no
+    -- scan state left to show. Pinned instead: the header holds only the title
+    -- and the count, and no ticker is ever started.
     do
-        local function headerString(needle)
-            for _, k in ipairs(rawget(panel(), "__children") or {}) do
-                local get = type(k) == "table" and k.GetText or nil
-                if type(get) == "function" then
-                    local okT, t = pcall(get, k)
-                    if okT and type(t) == "string" and t:find(needle, 1, true) then return k end
-                end
+        local nsS = openAH(files, { bags = { [0] = { 2770 } } })
+        local kids = rawget(panel(), "__children") or {}
+        local glyph = false
+        for _, k in ipairs(kids) do
+            local t = tostring(rawget(k, "__text") or "")
+            if t == "|" or t == "/" or t == "-" or t:find("^Scan") or t:find("^Reading") then
+                glyph = true
             end
         end
-        local function shownText(needle)
-            local fs = headerString(needle)
-            if not fs or not fs:IsShown() then return nil end
-            return fs:GetText()
-        end
-        --- Any of the four glyph frames is enough: the ticker is advancing them.
-        local SCAN_GLYPHS = { "|", "/", "-", "\\" }
-        local function glyphShown()
-            for _, g in ipairs(SCAN_GLYPHS) do
-                local fs = headerString(g)
-                if fs and fs:IsShown() then return g end
-            end
-            return nil
-        end
-        -- Every row's box, in the order drawn: itemID, width/height, top offset.
-        local function shape()
-            local list = {}
-            for _, r in ipairs(ahRows()) do
-                local sz = rawget(r, "__size") or {}
-                local pts = rawget(r, "__pts") or {}
-                list[#list + 1] = ("%s:%sx%s@%s"):format(tostring(rawget(r, "__itemID")),
-                    tostring(sz[1]), tostring(sz[2]), tostring(pts[1] and pts[1][5] or "?"))
-            end
-            return table.concat(list, "|")
-        end
-        local function ink(fs) return type(fs) == "table" and rawget(fs, "__col") or nil end
-        local function sameInk(a, b)
-            return type(a) == "table" and type(b) == "table"
-                and a[1] == b[1] and a[2] == b[2] and a[3] == b[3]
-        end
-
-        -- (a)(f)(k) the label, the request, the debug line --------------------
-        local ns, _, _, scan = openAH(files, { scan = { count = 400 } })
-        local S = ns.AuctionPanel
-        check("[12] (f) the label reads Scanning... while the request is out",
-            S.ScanLabel(true, "waiting", nil) == "Scanning...")
-        check("[12] (f) ...Reading 41% when a fraction is known",
-            S.ScanLabel(true, "reading", 0.41) == "Reading 41%",
-            tostring(S.ScanLabel(true, "reading", 0.41)))
-        check("[12] (f) ...Reading... WITHOUT one (never a made-up percent)",
-            S.ScanLabel(true, "reading", nil) == "Reading...")
-        check("[12] (f) ...Scan stalled for a dead request, nothing when idle",
-            S.ScanLabel(false, "stalled") == "Scan stalled" and S.ScanLabel(false, "none") == nil)
-        local line0 = (ns.Debug.Build():match("ahpanel%s+:[^\n]*") or "")
-        check("[12] (k) the ahpanel line says scanning=no phase=none before any scan",
-            has(line0, "scanning=no phase=none"), line0)
-
-        local beforeShape, beforeW = shape(), ns.AuctionPanel.Info().w
-        local row0 = ahRows()[1]
-        local dimInk = ink(row0 and row0.value)
-        -- The ONE ticker is read/driven through the panel's own C_Timer chain.
-        local T = {}
-        override("C_Timer", { After = function(d, fn) T[#T + 1] = { d = d, fn = fn } end })
-        local function pending(delay)
-            local n = 0
-            for i = 1, #T do if T[i].d == delay then n = n + 1 end end
-            return n
-        end
-        local function ticks(n)
-            for _ = 1, n do
-                local pick
-                for i = 1, #T do if T[i].d == 0.25 then pick = i; break end end
-                if not pick then return false end
-                local t = table.remove(T, pick)
-                t.fn()
-            end
-            return true
-        end
-
-        _G.C_AuctionHouse.ReplicateItems()          -- the player's Scan button
-        check("[12] (a) the client's request reached the addon's hook",
-            scan.hooked == "ReplicateItems" and scan.requested == 1,
-            tostring(scan.hooked) .. "/" .. tostring(scan.requested))
-        local a, p = ns.Market.ScanActive()
-        check("[12] (a) recorder OFF: the request alone arms the reader",
-            a == true and p == "waiting" and ns.Market.Status().session == "none",
-            ("%s/%s session=%s"):format(tostring(a), tostring(p), tostring(ns.Market.Status().session)))
-        ticks(2)
-        check("[12] (a) the header shows the spinner (glyph + label)",
-            shownText("Scanning...") ~= nil and glyphShown() ~= nil,
-            tostring(shownText("Scanning...")) .. "/" .. tostring(glyphShown()))
-        check("[12] (e) the request starts exactly ONE ticker", pending(0.25) == 1, pending(0.25))
-        check("[12] (h) the price numbers wear the market line's muted ink while scanning",
-            row0 and sameInk(ink(row0.value), ink(row0.market)),
-            row0 and tostring(ink(row0.value) and ink(row0.value)[1]))
-        check("[12] (h) the rows are the SAME rows at the same heights and tops",
-            shape() == beforeShape, beforeShape .. "  vs  " .. shape())
-        check("[12] (i) the spinner does not widen the panel",
-            math.abs(ns.AuctionPanel.Info().w - beforeW) < 0.01,
-            ("%.2f -> %.2f"):format(beforeW, ns.AuctionPanel.Info().w))
-        local line1 = (ns.Debug.Build():match("ahpanel%s+:[^\n]*") or "")
-        check("[12] (k) the ahpanel line gains scanning=yes phase=waiting",
-            has(line1, "scanning=yes phase=waiting"), line1)
-        check("[12] (e) the chain keeps ONE pending tick, never a stack",
-            pending(0.25) == 1, pending(0.25))
-        _G.C_AuctionHouse.ReplicateItems()          -- a second scan in a row
-        ticks(4)
-        check("[12] (e) a second scan in a row still leaves ONE ticker",
-            pending(0.25) == 1, pending(0.25))
-
-        -- (d) the window closes mid-scan ------------------------------------
-        fireEvent("AUCTION_HOUSE_CLOSED")
-        check("[12] (d) AUCTION_HOUSE_CLOSED hides the reader",
-            ns.Market.ScanActive() == false, tostring(select(2, ns.Market.ScanActive())))
-        check("[12] (d) ...and the header label goes with it (no stale sentence)",
-            shownText("Scanning...") == nil and glyphShown() == nil,
-            tostring(shownText("Scanning...")) .. "/" .. tostring(glyphShown()))
-        ticks(3)
-        check("[12] (d) ...and the ticker chain is CANCELLED (nothing re-arms)",
-            pending(0.25) == 0, pending(0.25))
-        check("[12] (h) ...and the draw-time ink is back on the rows",
-            sameInk(ink(row0.value), dimInk), tostring(ink(row0.value) and ink(row0.value)[1]))
-        local line2 = (ns.Debug.Build():match("ahpanel%s+:[^\n]*") or "")
-        check("[12] (k) ...and the line reads scanning=no again",
-            has(line2, "scanning=no"), line2)
-
-        -- (e) a reload-style rebuild: the superseded module's tick stops itself
-        fireEvent("AUCTION_HOUSE_SHOW")
-        _G.C_AuctionHouse.ReplicateItems()
-        check("[12] (e) fixture: a scan and one ticker are live before the rebuild",
-            pending(0.25) == 1 and ns.Market.ScanActive() == true, pending(0.25))
-        local nsR = loadFresh(files)               -- a second module = a rebuild
-        fireEvent("AUCTION_HOUSE_SHOW")
-        _G.C_AuctionHouse.ReplicateItems()
-        ticks(6)
-        check("[12] (e) a rebuild leaves ONE ticker (the newest panel's)",
-            pending(0.25) == 1, pending(0.25))
-        check("[12] (e) ...and the newest panel is the one drawn",
-            _G.FacteurAuctionPanel ~= nil and nsR.AuctionPanel.Info().shown == true
-                and nsR.Market.ScanActive() == true,
-            tostring(nsR.AuctionPanel.Info().shown))
-
-        -- (g) stalled: the label says so for its window, then nothing ---------
-        local nsG, _, _, scanG = openAH(files, { scan = { count = 4 } })
-        local TG = {}
-        override("C_Timer", { After = function(d, fn) TG[#TG + 1] = { d = d, fn = fn } end })
-        local function pendingG(delay)
-            local n = 0
-            for i = 1, #TG do if TG[i].d == delay then n = n + 1 end end
-            return n
-        end
-        _G.C_AuctionHouse.ReplicateItems()
-        local watchdog
-        for i = 1, #TG do if TG[i].d > 1 then watchdog = table.remove(TG, i); break end end
-        check("[12] (g) fixture: the request armed the stall watchdog", type(watchdog) == "table",
-            watchdog and watchdog.d)
-        if watchdog then
-            -- the clock moves past K.scanStall (60) and the watchdog fires; the
-            -- PANEL reads the stalled window off the reader (no timer of its own)
-            local t0 = 1000
-            override("time", function() return t0 + 61 end)
-            watchdog.fn()
-            local s1, sp1 = nsG.Market.ScanActive()
-            check("[12] (g) a dead request reads stalled (active=false)",
-                s1 == false and sp1 == "stalled", tostring(s1) .. "/" .. tostring(sp1))
-            -- the panel's next tick paints the sentence, then hides it 5 s later
-            local spin
-            for i = 1, #TG do if TG[i].d == 0.25 then spin = table.remove(TG, i); break end end
-            if spin then spin.fn() end
-            check("[12] (g) the header says Scan stalled", shownText("Scan stalled") ~= nil,
-                tostring(shownText("Scan stalled")))
-            override("time", function() return t0 + 61 + 6 end)
-            -- Drain whatever the chain still has: a tick already in the queue
-            -- when the window closed is inert (the token), and the FIRST live
-            -- tick after the window is what must stop the chain for good.
-            for _ = 1, 4 do
-                local nxt
-                for i = 1, #TG do if TG[i].d == 0.25 then nxt = table.remove(TG, i); break end end
-                if not nxt then break end
-                nxt.fn()
-            end
-            check("[12] (g) ...and it is gone 5 s later (the ticker stops too)",
-                shownText("Scan stalled") == nil and pendingG(0.25) == 0,
-                ("pending=%s label=%s"):format(tostring(pendingG(0.25)), tostring(shownText("Scan stalled"))))
-        end
+        check("[12] the header carries no scan glyph or label", glyph == false)
+        check("[12] ...Info() has no scan fields",
+            nsS.AuctionPanel.Info().scanning == nil and nsS.AuctionPanel.Info().scanphase == nil
+                and nsS.AuctionPanel.Info().scantext == nil)
+        check("[12] ...the observer API is gone from the market module",
+            nsS.Market.ScanActive == nil and nsS.Market.SetScanWatch == nil)
     end
+
 
     -- ==================================== 13 QM-147 the shortfall buy (bank alt)
     -- One row per floored item the account is SHORT of and the client can
@@ -3388,269 +2284,13 @@ local function run(files)
         rawset(_G.C_Item, "GetItemNameByID", nil)
     end
 
-    -- ============ 14 QM-152: the price surfaces name the AGE of their data =====
-    -- The player's report: mid-scan the panel's numbers read fresh and are the
-    -- LAST scan's. The recorder commits ONE record at the very end
-    -- (Logic/Market.lua `Finish` -> `Commit`), so while a scan runs the panel can
-    -- only be drawing the previous record -- and it has to say so. With no record
-    -- at all there is nothing to put a number on: the surface draws the empty
-    -- state. Nothing here re-tests the spinner (block [12]) or QM-139's width
-    -- rule (block [11]); it pins what the numbers SAY about themselves.
-    do
-        local NOW = 11800                             -- openAH's planted clock
-        local MARK = " \194\183 last scan 10m ago"    -- THE active-scan shape
-        local EMPTY = "\226\128\148"                  -- U+2014, the empty state
+    -- ============ 14 QM-152 RETIRED (QM-174): the price surfaces name the AGE of their data
+    -- REMOVED: [14] (a)-(e), the " . last scan 3h ago" marker a price line wore
+    -- while a scan ran, the empty-state dash, and the no-line-exceeds-its-box pin
+    -- over the market line. The market line and the scan state they described are
+    -- gone (QM-174); the BUY sentence's own "last scan N ea" wording
+    -- (Panel.BuySentence) is block [13]'s and is unchanged.
 
-        --- Plant `series` as the recorder's own scans for the live house (the
-        --- same record shape `Commit` stores: block [10]'s helper, unchanged).
-        local function plant(ns, series, opts)
-            opts = opts or {}
-            local key = ns.Prices.HouseKey() or "unknown"
-            if type(ns.db.flags) ~= "table" then ns.db.flags = {} end
-            ns.db.flags.recorder = true
-            if opts.panelmarket ~= nil then ns.db.flags.panelmarket = opts.panelmarket end
-            local scans = {}
-            for i = 1, #series do
-                local sc = series[i]
-                local agg = {}
-                for id, v in pairs(sc.items) do
-                    agg[#agg + 1] = { id = tonumber(id), min = v.min, n = v.n,
-                        units = v.units, median = v.median, d5 = v.d5 }
-                end
-                table.sort(agg, function(a, b) return a.id < b.id end)
-                scans[#scans + 1] = { t = sc.t, auctions = sc.auctions or 1000,
-                    items = #agg, watch = 0, ms = 1, wf = 1, secret = 0, skipped = 0,
-                    pass = 1, agg = ns.Market.AggPack(agg), lad = "" }
-            end
-            ns.db.market = { v = 1, houses = { [key] = { scans = scans } }, watch = {} }
-            return key
-        end
-        local function at(id, min, units, lots, median, d5)
-            return { min = min, n = lots, units = units, median = median or min, d5 = d5 or min }
-        end
-        --- The record behind one row, read by the SUITE from M.Series: the oracle
-        --- the drawn line is compared to, never the panel's private market object.
-        local function mkOf(ns, id)
-            local series = ns.Market.Series(id, ns.Prices.HouseKey())
-            local n = #series
-            if n == 0 then return nil end
-            return { n = n, first = series[1], last = series[n], lastT = tonumber(series[n].t) or 0 }
-        end
-        local function marketTextOf(row)
-            return row and row.market and row.market:GetText() or ""
-        end
-        --- The base stub's FontString ClearAllPoints is a no-op, so a re-draw
-        --- ACCUMULATES points: a geometry read after a second draw would resolve
-        --- the first one (block [9]'s lesson). Clear before the draw to measure.
-        local function clearPts(rows)
-            for _, r in ipairs(rows) do
-                for _, c in ipairs({ r.icon, r.iconBorder, r.label, r.value, r.hint,
-                    r.market, r.strip }) do
-                    rawset(c, "__points", nil)
-                end
-                for _, b in ipairs(r.bars or {}) do rawset(b, "__points", nil) end
-            end
-        end
-
-        --- Every line drawn past the box it is anchored in (QM-139's own rule).
-        local function overflow(rows)
-            local bad = {}
-            for i, r in ipairs(rows) do
-                local tests = { { "label", r.label }, { "hint", r.hint }, { "market", r.market } }
-                for _, t in ipairs(tests) do
-                    local fs = t[2]
-                    if fs and (fs:IsShown() or t[1] == "label") then
-                        local box, inkW = rectIn(fs), fs:GetStringWidth()
-                        if box and inkW > box.w + 0.02 then
-                            bad[#bad + 1] = ("row %d %s ink %.1f > box %.1f"):format(i, t[1], inkW, box.w)
-                        end
-                    end
-                end
-            end
-            return bad
-        end
-        --- Two committed scans for the two pile items; the newest is 10 min old.
-        local function twoRecords()
-            return {
-                { t = NOW - 3600, auctions = 1000,
-                    items = { [2770] = at(2770, 200, 10, 2), [2589] = at(2589, 100, 20, 3) } },
-                { t = NOW - 600, auctions = 1200,
-                    items = { [2770] = at(2770, 300, 10, 2), [2589] = at(2589, 150, 20, 3) } },
-            }
-        end
-
-        -- (0) the marker text itself: PURE, one shape, the panel's own wording --
-        local ns = openAH(files, { bags = { [0] = { 2770, 2589 } }, scan = { count = 400 } })
-        local S = ns.AuctionPanel
-        check("[14] (0) the marker is the record's age in the panel's own wording",
-            S.ScanMark(NOW, NOW - 600) == MARK,
-            ("%q"):format(tostring(S.ScanMark(NOW, NOW - 600))))
-        check("[14] (0) ...minutes, hours and days: the bands the tooltip prints",
-            S.ScanMark(NOW, NOW - 90) == " \194\183 last scan 1m ago"
-                and S.ScanMark(NOW, NOW - 3 * 3600) == " \194\183 last scan 3h ago"
-                and S.ScanMark(NOW * 100, NOW * 100 - 50 * 3600) == " \194\183 last scan 2d ago",
-            ("%s | %s | %s"):format(tostring(S.ScanMark(NOW, NOW - 90)),
-                tostring(S.ScanMark(NOW, NOW - 3 * 3600)),
-                tostring(S.ScanMark(NOW * 100, NOW * 100 - 50 * 3600))))
-        check("[14] (0) ...and NO marker when no record is behind the number",
-            S.ScanMark(NOW, nil) == nil and S.ScanMark(NOW, 0) == nil and S.ScanMark(NOW, "x") == nil,
-            tostring(S.ScanMark(NOW, nil)))
-        -- The ONE composition point: the sentence plus the marker, once, and only
-        -- while a scan asks for it. Nothing else may append the marker.
-        local mk0 = { n = 1, first = at(2770, 300, 10, 2), last = at(2770, 300, 10, 2),
-            lastT = NOW - 600 }
-        check("[14] (0) the price line composes the sentence and the marker, once",
-            S.PriceLine(mk0, NOW, true) == S.MarketLine(mk0, NOW) .. MARK,
-            ("%q"):format(tostring(S.PriceLine(mk0, NOW, true))))
-        check("[14] (0) ...and composes it NOT AT ALL when no scan asks",
-            S.PriceLine(mk0, NOW, false) == S.MarketLine(mk0, NOW)
-                and S.PriceLine(mk0, NOW, nil) == S.MarketLine(mk0, NOW),
-            ("%q"):format(tostring(S.PriceLine(mk0, NOW, false))))
-
-        -- (d) NO scan: the panel is the pre-QM-152 one, byte for byte -------------
-        plant(ns, twoRecords())
-        clearPts(ahRows())
-        ns.AuctionPanel.Draw()
-        local rowO = rowFor(2770)
-        local idle = marketTextOf(rowO)
-        local idleWant = S.MarketLine(mkOf(ns, 2770), NOW)
-        check("[14] (d) no scan: the drawn line is MarketLine's own sentence, no marker",
-            idle ~= "" and idle == idleWant and not idle:find("last scan", 1, true),
-            ("%q vs %q"):format(idle, idleWant))
-        check("[14] (d) ...and the row keeps its strip and its bars (a record exists)",
-            rowO ~= nil and rowO.strip:IsShown() == true, rowO and rowO.strip:IsShown())
-        geoReset()
-        local idleSpill = overflow(ahRows())
-        check("[14] (d) ...every idle line fits its box", #idleSpill == 0,
-            table.concat(idleSpill, "; "))
-
-        -- (a) a scan runs over committed records: EVERY price line is dated ------
-        -- The panel's own C_Timer is captured so (c) can drive the observer's
-        -- watchdog; the spinner chain lands in the same table and is ignored.
-        local T = {}
-        override("C_Timer", { After = function(d, fn) T[#T + 1] = { d = d, fn = fn } end })
-        clearPts(ahRows())
-        _G.C_AuctionHouse.ReplicateItems()            -- the player's Scan button
-        check("[14] (a) fixture: the request is live and the panel redrew ITSELF",
-            ns.Market.ScanActive() == true and S.Scanning() == true,
-            tostring(select(2, ns.Market.ScanActive())))
-        local live = marketTextOf(rowFor(2770))
-        check("[14] (a) the market line ends with the LAST record's age",
-            live == idle .. MARK, ("%q vs %q"):format(live, idle .. MARK))
-        check("[14] (a) ...the numbers are still the last scan's (the marker is the change)",
-            live:sub(1, #idle) == idle, live:sub(1, #idle))
-        local bare, seen = {}, 0
-        for _, r in ipairs(ahRows()) do
-            local text = marketTextOf(r)
-            if text ~= "" then
-                seen = seen + 1
-                if text:sub(-#MARK) ~= MARK then bare[#bare + 1] = text end
-            end
-        end
-        check("[14] (a) ...EVERY drawn price line carries it (two rows, one age)",
-            seen == 2 and #bare == 0,
-            ("rows=%d bare=%s"):format(seen, table.concat(bare, " | ")))
-        geoReset()
-        local scanSpill = overflow(ahRows())
-        check("[14] (a) ...and the marked lines still fit their boxes", #scanSpill == 0,
-            table.concat(scanSpill, "; "))
-
-        -- (c) the scan ends and the recorder commits: marker gone, NEW numbers ---
-        local wd
-        for i = 1, #T do if T[i].d > 1 then wd = table.remove(T, i); break end end
-        check("[14] (c) fixture: the request armed the observer's own stall watchdog",
-            type(wd) == "table", wd and wd.d)
-        if wd then
-            override("time", function() return NOW + 61 end)
-            wd.fn()
-            override("time", function() return NOW end)
-        end
-        check("[14] (c) the request is dead: nothing is scanning any more",
-            ns.Market.ScanActive() == false and S.Scanning() == false,
-            tostring(select(2, ns.Market.ScanActive())))
-        plant(ns, {
-            { t = NOW - 3600, auctions = 1000, items = { [2770] = at(2770, 200, 10, 2) } },
-            { t = NOW - 600, auctions = 1200, items = { [2770] = at(2770, 300, 10, 2) } },
-            { t = NOW + 60, auctions = 1500, items = { [2770] = at(2770, 900, 12, 3) } },
-        })
-        ns.AuctionPanel.Draw()                        -- what the 6 s settle timer does
-        local after = marketTextOf(rowFor(2770))
-        check("[14] (c) after the commit the marker is GONE",
-            not after:find("last scan", 1, true), after)
-        check("[14] (c) ...and the numbers are the NEW record's",
-            after == S.MarketLine(mkOf(ns, 2770), NOW) and after ~= idle
-                and has(after, ns.Prices.Money(900)),
-            ("%q vs %q"):format(after, S.MarketLine(mkOf(ns, 2770), NOW)))
-
-        -- (b) a scan and NO committed record: no number may be drawn --------------
-        local nsE = openAH(files, { bags = { [0] = { 2770 } }, scan = { count = 400 } })
-        nsE.db.flags = nsE.db.flags or {}
-        nsE.db.flags.recorder = true                 -- the view is ON; no record exists
-        nsE.AuctionPanel.Draw()
-        local rowE = rowFor(2770)
-        check("[14] (b) no record and NO scan: no price line at all (today's panel)",
-            marketTextOf(rowE) == "" and rowE ~= nil and rowE.strip:IsShown() == false,
-            ("%q strip=%s"):format(marketTextOf(rowE), tostring(rowE and rowE.strip:IsShown())))
-        _G.C_AuctionHouse.ReplicateItems()
-        local empty = marketTextOf(rowFor(2770))
-        check("[14] (b) no record + a scan: the empty state, and not one digit",
-            empty == EMPTY and not empty:find("%d"), ("%q"):format(empty))
-        check("[14] (b) ...and its strip stays hidden (there are no bars to draw)",
-            rowFor(2770) ~= nil and rowFor(2770).strip:IsShown() == false,
-            rowFor(2770) and rowFor(2770).strip:IsShown())
-
-        -- (f) QM-166: the shell rule survives the RECORDER being OFF -------------
-        -- Recording OFF is not "no scan": the observer answers whatever the
-        -- recorder thinks (QM-141), and the panel's market view now reads the
-        -- STORED scans instead of going blank. So in ONE draw, with the flag
-        -- off and a scan live, the row with history keeps its bars AND its age
-        -- marker, and the row with no record still draws the empty line with no
-        -- strip. Break either half and this is a named FAIL, not a screenshot.
-        local nsF = openAH(files, { bags = { [0] = { 2770, 2589 } }, scan = { count = 400 } })
-        plant(nsF, { { t = NOW - 600, auctions = 1200,
-            items = { [2770] = at(2770, 300, 10, 2) } } })
-        nsF.db.flags.recorder = false                 -- the CPU workaround, ON
-        _G.C_AuctionHouse.ReplicateItems()            -- the player's Scan button
-        check("[14] (f) fixture: a scan is live and the recorder is OFF",
-            nsF.Market.ScanActive() == true and nsF.AuctionPanel.Scanning() == true
-                and nsF.db.flags.recorder == false,
-            ("phase=%s scanning=%s recorder=%s"):format(
-                tostring(select(2, nsF.Market.ScanActive())),
-                tostring(nsF.AuctionPanel.Scanning()), tostring(nsF.db.flags.recorder)))
-        local rowF = rowFor(2770)
-        check("[14] (f) recording OFF + a live scan: the row with history keeps its strip",
-            rowF ~= nil and rowF.strip:IsShown() == true
-                and marketTextOf(rowF) ~= "" and has(marketTextOf(rowF), "last scan"),
-            ("%q strip=%s"):format(tostring(marketTextOf(rowF)),
-                tostring(rowF and rowF.strip:IsShown())))
-        local rowF0 = rowFor(2589)
-        check("[14] (f) ...and the row with no record draws the empty line, strip hidden",
-            marketTextOf(rowF0) == EMPTY and rowF0 ~= nil
-                and rowF0.strip:IsShown() == false,
-            ("%q strip=%s"):format(tostring(marketTextOf(rowF0)),
-                tostring(rowF0 and rowF0.strip:IsShown())))
-
-        -- (e) the marker obeys QM-139's width rule: cut to fit, never overdraw ---
-        local nsW = openAH(files, { scale = 0.5, bags = { [0] = { 2770 } },
-            ah = { l = 100, b = 200, w = 600, h = 500 },
-            scan = { count = 400 }, noShow = true })
-        rect(_G.UIParent, 0, 0, 1280, 720)           -- a narrow screen: cap = 30%
-        plant(nsW, { { t = NOW - 600,
-            items = { [2770] = at(2770, 987654321, 4321, 123, 900000000, 800000000) } } })
-        fireEvent("AUCTION_HOUSE_SHOW")
-        clearPts(ahRows())
-        _G.C_AuctionHouse.ReplicateItems()
-        local iw = nsW.AuctionPanel.Info()
-        local cut = marketTextOf(rowFor(2770))
-        check("[14] (e) at the cap the panel holds its width, marker and all",
-            iw.w == iw.cap and math.abs(iw.w - 384) < 0.01, ("w %.2f cap %.2f"):format(iw.w, iw.cap))
-        check("[14] (e) ...the marked line is CUT to fit (three dots), never overdraw",
-            cut:sub(-3) == "..." and #cut > 20, cut)
-        geoReset()
-        local cutSpill = overflow(ahRows())
-        check("[14] (e) ...and no line exceeds the box it was anchored in", #cutSpill == 0,
-            table.concat(cutSpill, "; "))
-    end
 
     -- ============ 15 QM-164: ONE press on a row sells it at the median ========
     -- The player's request: "sell directly from the AH panel". The press is the

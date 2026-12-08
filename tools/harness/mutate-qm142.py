@@ -9,7 +9,7 @@ must print a real `FAIL  <check name>` line naming the check below.
   MA  the chip frame DRAWN AGAIN on the row (a Button with an "AH" label)
   MB  a left-click on the row writes a verdict again (the chip's old click)
   MC  the width need still counts the chip's 40 units
-  MD  the strip anchored where the chip's gap left it (2 + 6 from the row edge)
+  MD  (RETIRED, QM-174: the strip it anchored no longer exists)
 
 Run:  python tools/harness/mutate-qm142.py [tag ...]
 CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
@@ -52,12 +52,19 @@ ROW_CLICK = ('    row:SetScript("OnClick", function(self, button)\n'
              '        if button == "RightButton" then\n'
              '            return Panel:KeepRow(self)\n'
              '        end\n'
+             "        -- QM-164: the left release is this row's ONE sell press.\n"
+             '        if button == "LeftButton" then\n'
+             '            return Panel:SellRow(self)\n'
+             '        end\n'
              '    end)')
 ROW_CLICK_MUT = ('    row:SetScript("OnClick", function(self, button)\n'
                  '        if button == "RightButton" then\n'
                  '            return Panel:KeepRow(self)\n'
                  '        end\n'
-                 '        return Panel:KeepRow(self)\n'
+                 "        -- QM-164: the left release is this row's ONE sell press.\n"
+                 '        if button == "LeftButton" then\n'
+                 '            return Panel:KeepRow(self)   -- MUTANT MB: the chip\'s old click\n'
+                 '        end\n'
                  '    end)')
 
 NEED = '    local label = 33 + Ink(row.label) + ROW_INSET'
@@ -70,11 +77,11 @@ MUTANTS = [
     ("MA", "the chip frame drawn again on the row (a Button reading AH)", UI, ROW_ICON,
      CHIP_BLOCK, "no row carries a verdict chip"),
     ("MB", "a left-click on the row writes a verdict again (the chip's old click)", UI, ROW_CLICK,
-     ROW_CLICK_MUT, "a left-click where the chip was writes no verdict"),
+     ROW_CLICK_MUT, "a left-click on the row writes no verdict"),
     ("MC", "the width need still counts the chip's 40 units", UI, NEED,
      NEED_MUT, "the width need shrank by exactly the chip's old share"),
-    ("MD", "the strip anchored where the chip's gap left it", UI, STRIP,
-     STRIP_MUT, "the strip still ends on the row's inner edge"),
+    # QM-174: MD (the strip anchored where the chip left it) RETIRED -- the strip
+    # it anchored is gone with the market view, so there is nothing to mutate.
 ]
 
 

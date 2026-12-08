@@ -943,11 +943,19 @@ local function run(files)
         end
         check("[8] the Classic-era global is READ in exactly one place, in Posting.lua",
             #legacy == 1 and has(legacy[1], "Logic/Posting.lua"), table.concat(legacy, ", "))
+        -- QM-174: Logic/Market.lua's own AHOpen (the recorder's window probe)
+        -- died with the recorder, so Market.lua no longer READS the window at
+        -- all: its pin is now "never the Classic-era name"; UI/Auction.lua keeps
+        -- the full "reads AuctionHouseFrame" pin.
         for _, name in ipairs({ "Logic/Market.lua", "UI/Auction.lua" }) do
             local code = srcCode(name) or ""
-            check("[8] " .. name .. " reads AuctionHouseFrame, not the Classic-era name",
-                code:find('"AuctionHouseFrame"', 1, true) ~= nil
-                    and code:find('"AuctionFrame"', 1, true) == nil,
+            local label = " reads AuctionHouseFrame, not the Classic-era name"
+            local readsReal = code:find('"AuctionHouseFrame"', 1, true) ~= nil
+            if name == "Logic/Market.lua" then
+                label, readsReal = " never reads the Classic-era window name", true
+            end
+            check("[8] " .. name .. label,
+                readsReal and code:find('"AuctionFrame"', 1, true) == nil,
                 ("real=%s legacy=%s"):format(
                     tostring(code:find('"AuctionHouseFrame"', 1, true)),
                     tostring(code:find('"AuctionFrame"', 1, true))))

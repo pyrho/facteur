@@ -58,13 +58,13 @@ LOADED_GONE = "    -- (QM-138: the loaded line was dropped by this mutant)"
 TOC_GUARDED = "    local fromToc = Try(\"C_AddOns.GetAddOnMetadata\", \"Facteur\", \"Version\")"
 TOC_RAW = "    local fromToc = _G.C_AddOns.GetAddOnMetadata(\"Facteur\", \"Version\")"
 RECORDER_REPORT = ("    Report(isOn\n"
-                   "        and \"market recorder ON - it will record the next full Auctionator scan\"\n"
-                   "        or \"market recorder OFF - nothing is read or stored\")")
+                   "        and \"recorder ON - the own-auction log is recording (scans are Midas's now)\"\n"
+                   "        or \"recorder OFF - the own-auction log is not recording\")")
 RECORDER_RAW = ("    local say = ns.Print\n"
                 "    if type(say) == \"function\" then\n"
                 "        pcall(say, isOn\n"
-                "            and \"market recorder ON - it will record the next full Auctionator scan\"\n"
-                "            or \"market recorder OFF - nothing is read or stored\")\n"
+                "            and \"recorder ON - the own-auction log is recording (scans are Midas's now)\"\n"
+                "            or \"recorder OFF - the own-auction log is not recording\")\n"
                 "    end")
 
 # (tag, what, file, old, new, check name that must be caught)

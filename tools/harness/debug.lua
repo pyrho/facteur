@@ -378,12 +378,10 @@ local function run(files)
             return type(line) == "string" and line:sub(1, #SHAPE) == SHAPE
                 and has(line, name .. " probe:")
         end
-        said = {}; capture()
-        local scanLine = ns.Market.Probe()
-        check("[8] the Scan probe line starts with `Facteur <version> |`",
-            probeOk("scan", scanLine), scanLine)
-        check("[8] ...and its chat copy is that line without ns.Print's brand",
-            said[1] ~= nil and ("Facteur " .. said[1]) == scanLine, said[1])
+        -- QM-174: the Scan probe (M.Probe, a read of auction 0 of the replicate
+        -- list) died with the recorder, and so did its two pins here: the line
+        -- no longer exists. The Posts and Post probes below are unchanged.
+        check("[8] the Scan probe is gone from the market module", ns.Market.Probe == nil)
         said = {}; capture()
         local postsLine = ns.Market.PostsProbe()
         check("[8] the Posts probe line starts with `Facteur <version> |`",
@@ -398,8 +396,10 @@ local function run(files)
         -- (b)+(e) EVERY Diagnostics button: the hand list IS the set on the popup,
         -- and every line those clicks print wears the prefix. A new button with an
         -- unprefixed print, or a button missing from this list, fails here.
-        local HAND = { "Dump", "Mail", "Self-test", "Recorder: ", "Scan probe",
-            "Posts probe", "Market tip: ", "Post probe", "Panel market: ", "Copy" }
+        -- QM-174: "Scan probe", "Market tip: " and "Panel market: " left the
+        -- popup with the recorder / tooltip block / panel market view.
+        local HAND = { "Dump", "Mail", "Self-test", "Recorder: ",
+            "Posts probe", "Post probe", "Copy" }
         local popped = ns.DebugMenu.Popup()
         local buttons = {}
         for _, child in ipairs(rawget(popped, "__children") or {}) do
