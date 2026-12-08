@@ -184,6 +184,7 @@ SCRIPTS=(
     mutate-qm173.py
     mutate-qm176.py
     mutate-qm177.py
+    mutate-qm179.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

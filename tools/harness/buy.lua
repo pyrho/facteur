@@ -277,7 +277,8 @@ local function run(files)
         local ns = world({})
         check("[1] the buy module is wired as ns.Buy",
             type(ns.Buy) == "table", type(ns.Buy))
-        local fns = { "Shortfall", "Detail", "Quote", "PreFlight", "Ask", "MarketLine", "Status", "List" }
+        local fns = { "Shortfall", "Detail", "Quote", "PreFlight", "Ask", "MarketLine",
+            "Status", "List", "Unqueried", "AskUnqueried" }
         local missing = {}
         for _, name in ipairs(fns) do
             if type(ns.Buy[name]) ~= "function" then missing[#missing + 1] = name end
@@ -773,6 +774,37 @@ local function run(files)
         check("[9] (d) both silent -> the existing 'recorder has not scanned it' sentence",
             none == nil and noneWhy == "no market line for it: the recorder has not scanned it",
             tostring(noneWhy))
+    end
+
+    -- ==================================================================== 10
+    -- QM-179: the pre-flight's "ask the auction house for it first" is a PROMISE.
+    -- A press that meets it must issue that one search (never a purchase) and
+    -- keep its row; a searched-empty market is a different fact and asks nothing.
+    do
+        local ns = world({ open = true })          -- a house, nothing cached
+        local ok, why = ns.Buy.PreFlight(2589, 2)
+        check("[10] (a) an unasked item quotes the promise sentence",
+            ok == false and ns.Buy.Unqueried(why) == true, tostring(why))
+        check("[10] (a) ...a searched-empty market is NOT the promise",
+            ns.Buy.Unqueried("the market lists none of it right now") == false)
+        check("[10] (a) ...and neither is a missing price line",
+            ns.Buy.Unqueried("no market line for it: the recorder has not scanned it") == false)
+        check("[10] (b) the press's ask issues ONE query and moves the counter",
+            ns.Buy.AskUnqueried(2589, why) == true and AH.sent == 1
+                and ns.Buy.Status().asked == 1 and AH.asked.key == 2589,
+            ("sent=%s asked=%s key=%s"):format(tostring(AH.sent),
+                tostring(ns.Buy.Status().asked), tostring(AH.asked and AH.asked.key)))
+        check("[10] (b) ...a second press inside the gap sends nothing",
+            ns.Buy.AskUnqueried(2589, why) == false and AH.sent == 1, AH.sent)
+        check("[10] (b) ...and the ask was no purchase at all",
+            (AH.bought or 0) == 0, AH.bought)
+
+        ns = world({ open = true, has = { [2589] = true } })
+        local _, whyEmpty = ns.Buy.PreFlight(2589, 2)
+        check("[10] (c) a searched-empty refusal asks nothing (the client already answered)",
+            has(whyEmpty, "the market lists none of it right now")
+                and ns.Buy.AskUnqueried(2589, whyEmpty) == false and AH.sent == 0,
+            tostring(whyEmpty))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

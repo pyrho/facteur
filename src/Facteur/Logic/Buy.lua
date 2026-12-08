@@ -405,6 +405,11 @@ local function Plan(id, want, rows, source)
     return plan
 end
 
+--- QM-179: the ONE spelling of "nobody has issued the search yet". Quote composes
+--- it, B.Unqueried reads it; a second copy of these words anywhere in src/ is how
+--- the press's ask goes silently dead on a reword.
+local NO_LISTINGS = "no live listings: ask the auction house for it first"
+
 --- One sentence for the last refusal, and the counters the Dump prints.
 local function Refuse(why)
     S.refusals = S.refusals + 1
@@ -441,7 +446,7 @@ function B.Quote(itemID, want)
             if has then
                 why = "the market lists none of it right now"
             else
-                why = "no live listings: ask the auction house for it first"
+                why = NO_LISTINGS
             end
         else
             why = "the market lists none of it right now"
@@ -485,6 +490,23 @@ function B.Ask(itemID)
     S.asks[id] = now
     S.asked = S.asked + 1
     return true
+end
+
+--- QM-179: does this refusal mean "the client was never asked"? The press reads
+--- it so the sentence "ask the auction house for it first" is kept as a promise
+--- instead of a full stop. Exact compare: the sentence is composed here, once.
+function B.Unqueried(why)
+    return type(why) == "string" and why == NO_LISTINGS
+end
+
+--- QM-179: the promise behind that sentence -- issue the ONE search the refusal
+--- names. B.Ask is the ask (never a purchase) and keeps its own per-item gap, so
+--- a second press inside it answers false and nothing is hammered. Returns true
+--- only when the client really took the query; the caller keeps its row either
+--- way and says what happened.
+function B.AskUnqueried(itemID, why)
+    if not B.Unqueried(why) then return false end
+    return B.Ask(itemID) == true
 end
 
 -- ------------------------------------------------------------------ pre-flight

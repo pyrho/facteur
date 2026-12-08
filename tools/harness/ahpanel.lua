@@ -1964,6 +1964,63 @@ local function run(files)
                 and has(lastSaid(), "Buy refused: the market lists none of it right now"),
             ("res=%s said=%s"):format(tostring(pressedA3), lastSaid()))
 
+        -- (a4) QM-179: the cached listings DIE between the draw and the press --
+        -- The player's report: a row that quoted fine, then a BUY press that
+        -- "does nothing except make the row disappear". The pre-flight re-quotes,
+        -- the cache answers nothing, and the refusal's own sentence ("ask the
+        -- auction house for it first") is a PROMISE: the press must issue that
+        -- ONE query, keep the row, and say which item is short. A press that only
+        -- refuses is the silent no-op QM-150 outlawed.
+        ns = world({ commodity = COMMODITY })
+        -- A readable clock, so B.Ask's own per-item gap is exercised (a 0 clock
+        -- deliberately answers "one attempt per open").
+        override("GetTime", function() return 500 end)
+        rows = shortRows()
+        check("[13] (a4) fixture: the row opens with a live quote and no query sent",
+            #rows == 1 and type(rawget(rows[1], "__short").plan) == "table"
+                and AH13.sent == 0,
+            ("rows=%d sent=%d"):format(#rows, AH13.sent))
+        -- The client's cache is gone (the window was re-opened, the house
+        -- answered nothing): the SAME item, no rows and no search history.
+        installAH13({})
+        local pressedA4 = press(rows[1])
+        check("[13] (a4) a press whose listings vanished buys NOTHING",
+            pressedA4 == false and #AH13.starts + #AH13.confirms + #AH13.bids == 0,
+            ("res=%s starts=%d confirms=%d bids=%d"):format(tostring(pressedA4),
+                #AH13.starts, #AH13.confirms, #AH13.bids))
+        check("[13] (a4) ...but it SENDS the search the refusal promised",
+            AH13.sent == 1 and AH13.asked[1] == ITEM
+                and ns.Buy.Status().asked == 1,
+            ("sent=%d first=%s asked=%s"):format(AH13.sent, tostring(AH13.asked[1]),
+                tostring(ns.Buy.Status().asked)))
+        check("[13] (a4) ...says the gate, the item and the shortfall in chat",
+            has(lastSaid(), "Buy refused: no live listings: ask the auction house for it first")
+                and has(lastSaid(), ITEMS[ITEM].name) and has(lastSaid(), "2 still short"),
+            lastSaid())
+        check("[13] (a4) ...and KEEPS the row (the ask, not a silent removal)",
+            #shortRows() == 1 and rawget(shortRows()[1], "__buyID") == ITEM,
+            ("rows=%d"):format(#shortRows()))
+        check("[13] (a4) ...and the panel remembers the ask with the refusal",
+            type(ns.AuctionPanel.Info().lastBuy) == "table"
+                and ns.AuctionPanel.Info().lastBuy.ok == false
+                and ns.AuctionPanel.Info().lastBuy.asked == true,
+            tostring(ns.AuctionPanel.Info().lastBuy
+                and ns.AuctionPanel.Info().lastBuy.asked))
+        -- The client's results event redraws: the planless row still draws
+        -- (QM-157) and the draw does NOT send a second query for the item the
+        -- press just asked about (the panel's one pacing table).
+        ns.AuctionPanel.Draw()
+        check("[13] (a4) the redraw keeps the row and asks nothing twice",
+            #shortRows() == 1 and AH13.sent == 1,
+            ("rows=%d sent=%d"):format(#shortRows(), AH13.sent))
+        -- A second press inside B.Ask's own gap sends nothing and still SPEAKS
+        -- (the gate sentence, never silence).
+        local pressedA4b = press(shortRows()[1])
+        check("[13] (a4) a second press inside the gap sends nothing and still says why",
+            pressedA4b == false and AH13.sent == 1
+                and has(lastSaid(), "Buy refused: no live listings"),
+            ("res=%s sent=%d said=%s"):format(tostring(pressedA4b), AH13.sent, lastSaid()))
+
         -- (b) a refusal buys NOTHING and prints the gate's sentence ------------
         ns = world({ commodity = { [ITEM] = { { 51, 5, 400 } } } })  -- 4s vs a 3s cap
         rows = shortRows()
