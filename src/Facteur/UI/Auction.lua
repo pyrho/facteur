@@ -191,16 +191,26 @@ end
 -- ------------------------------------------------- the market view (QM-134)
 -- Every number here comes from Logic/Market.lua's readers (M.Series, M.Scans);
 -- this file owns no market state and writes nothing. The switch is read from the
--- saved flags on every draw, exactly like the recorder's own gate: a fresh save
--- has no `panelmarket` key and that counts as ON.
+-- saved flags on every draw: a fresh save has no `panelmarket` key and that
+-- counts as ON. QM-166: the STORED scans are read whether or not the recorder is
+-- running -- recording OFF is a fact about the next scan, never about the
+-- history already saved.
 
---- Is the panel's market view on? The recorder must be ON (there is nothing to
---- show without it) and the player's Diagnostics switch not OFF.
+--- Is the panel's market view on? The player's Diagnostics switch, and nothing
+--- else. It used to require `flags.recorder == true` as well, on the reasoning
+--- that there is nothing to show without it: true of a scan not yet made, false
+--- of the scans on disk. QM-162 made "recording off" the CPU workaround for a
+--- full Auctionator scan, and this gate then blanked every strip and price line
+--- on a panel whose history was intact (the 0.29.25 report, QM-166). Recording
+--- OFF stops the RECORDING; this view only reads Logic/Market.lua's saved table
+--- -- the same cheap half the buy quotes read -- so the two get one switch each.
+--- A missing flags table stays OFF: scans can only exist once flags.recorder was
+--- written, so that branch can never hide a stored record.
 local function MarketOn()
     local db = ns.db
     local flags = type(db) == "table" and db.flags
     if type(flags) ~= "table" then return false end
-    return flags.recorder == true and flags.panelmarket ~= false
+    return flags.panelmarket ~= false
 end
 Panel.MarketOn = MarketOn
 
