@@ -1196,6 +1196,16 @@ local function MarketLine()
     else
         lines[7] = "read cost  none yet (no read this session)"
     end
+    -- QM-173: the one-way Midas import. registered/fp/keys/rows are what Facteur
+    -- OFFERED; `ack=` appears only when Midas's IMPORT_COMPLETE callback fired.
+    -- READ-ONLY: it reads the saved scans and module state, never Midas's store.
+    if type(market.ImportLine) == "function" then
+        local okImp, imp = Quiet(market.ImportLine)
+        lines[#lines + 1] = okImp and tostring(imp)
+            or ("midas import: unreadable (" .. T(imp, 80) .. ")")
+    else
+        lines[#lines + 1] = "midas import: module line missing"
+    end
     return lines, ("recorder=%s house=%s scans=%s bytes=%s/%s session=%s"):format(
         st.on and "ON" or "OFF", T(st.house), T(st.scans), T(st.bytes), T(st.cap), T(st.session))
 end

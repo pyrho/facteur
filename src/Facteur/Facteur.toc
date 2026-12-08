@@ -4,7 +4,7 @@
 ## Author: pyrho
 ## Version: 0.29.26
 ## SavedVariables: FacteurDB
-## OptionalDeps: EllesmereUI, Syndicator, Pawn
+## OptionalDeps: EllesmereUI, Syndicator, Pawn, Midas
 ## IconTexture: Interface\AddOns\Facteur\Media\FacteurIcon32
 
 Core\Core.lua

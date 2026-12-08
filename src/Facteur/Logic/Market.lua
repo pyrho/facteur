@@ -2382,7 +2382,13 @@ end
 
 local function OnEvent(_, event, a1)
     if event == "ADDON_LOADED" then
-        if a1 == "Facteur" then M.Apply()
+        if a1 == "Facteur" then
+            M.Apply()
+            -- QM-173: the toc lists Midas in OptionalDeps, so its API exists by
+            -- the time this fires; the "Midas" branch below covers a client
+            -- that loads it late. No Midas -> no register, no error.
+            M.RegisterMidasImport()
+        elseif a1 == "Midas" then M.RegisterMidasImport()
         elseif a1 == "Auctionator" then Listen() end  -- QM-162: it may load after us
     elseif event == "AUCTION_HOUSE_SHOW" then
         state.ah = true
@@ -2541,6 +2547,245 @@ function M.Series(itemID, house)
         end
     end
     return out
+end
+
+-- ------------------------------------------------ QM-173: the one-way Midas import
+-- The recorder is being retired (QM-174), but the scans the player already owns
+-- are real history and Midas (1.3.7) is the permanent archive. Its public API
+-- takes foreign history through ONE door: MidasAPI.RegisterImportSource(def),
+-- the same contract as its built-in Auctionator/aux sources (Midas/Import.lua,
+-- lines 14-21 + 31-97; API.lua:324 validates the five members):
+--   def.name                 -- shown in Midas's import status
+--   def.Available()          -- bool: is this source present?
+--   def.Ready()              -- handle | nil; nil = "not yet", Midas retries
+--   def.Fingerprint(handle)  -- string; an unchanged string SKIPS the re-import
+--   def.Keys(handle)         -- array of keys, answered in ONE frame
+--   def.Rows(handle, key) -> itemKey, { [dayNumber] = { low, qty } } | nil
+-- Midas merges low = MIN / qty = MAX and its own scans win. ONE-WAY: nothing
+-- here reads Midas's store back, and a successful import leaves the stored
+-- scans where they are until QM-174 removes the recorder.
+--
+-- A stored scan is `{ t, agg }`, where M.AggPack packed
+-- ";id:min:n:units:median:d5;...". The day index is Midas's own: days since
+-- LOCAL midnight 2020-01-01 (Core.lua: time({ year = 2020, month = 1, day = 1,
+-- hour = 0 }); GetScanDay = floor((time() - SCAN_DAY_0) / 86400)). Replicating
+-- that call is what puts a row on the day Midas's own charts label.
+local IMPORT_NAME = "Facteur"
+local IMPORT_PRUNE_DAYS = 730          -- Midas.C.PRUNE_DAYS
+local ImportCache = nil                -- one decode per fingerprint
+local importState = { registered = false, err = nil, ack = nil }
+
+--- Midas's day index for an epoch stamp (nil when the clock is unusable).
+local function ImportDay(t)
+    local day0 = time({ year = 2020, month = 1, day = 1, hour = 0 })
+    local stamp = tonumber(t)
+    if type(day0) ~= "number" or day0 <= 0 or not stamp then return nil end
+    return math.floor((stamp - day0) / 86400)
+end
+
+--- Every stored scan of every house, oldest first. READ-ONLY over the saved
+--- table; a scan without an agg string has nothing to import.
+local function ImportScans()
+    local m = Market()
+    if not m or type(m.houses) ~= "table" then return {} end
+    local out = {}
+    for _, h in pairs(m.houses) do
+        local scans = type(h) == "table" and h.scans
+        if type(scans) == "table" then
+            for i = 1, #scans do
+                local sc = scans[i]
+                if type(sc) == "table" and type(sc.agg) == "string" and sc.agg ~= "" then
+                    out[#out + 1] = sc
+                end
+            end
+        end
+    end
+    table.sort(out, function(a, b) return (tonumber(a.t) or 0) < (tonumber(b.t) or 0) end)
+    return out
+end
+
+--- The handle Midas holds: the scans plus a CHEAP fingerprint (no string walk).
+--- count + newest stamp + packed bytes moves when a scan is appended, replaced
+--- or pruned -- exactly when a re-import is worth doing -- and stays put
+--- otherwise, so Midas's own store of `impSrc[name].fp` short-circuits it.
+local function ImportView()
+    local scans = ImportScans()
+    if #scans == 0 then return nil end
+    local newest, bytes = 0, 0
+    for i = 1, #scans do
+        local t = tonumber(scans[i].t) or 0
+        if t > newest then newest = t end
+        bytes = bytes + #scans[i].agg
+    end
+    return { scans = scans, fp = ("%d:%d:%d"):format(#scans, newest, bytes) }
+end
+
+--- Decode every stored scan ONCE per fingerprint into
+---   { fp, keys = { "2589", ... }, rows = { ["2589"] = { [day] = { low, qty } } }, count }
+--- Keys() must answer in one frame, so this is ONE walk over the packed strings
+--- (~13.5 ms per 400 KB string, QM-170's measurement) paid once, never per key;
+--- Rows() then answers in O(1). Several scans on one day merge with the same
+--- lattice Midas applies between sources: low = MIN, qty = MAX.
+local function ImportBuild(view)
+    local dec = { fp = view.fp, keys = {}, rows = {}, count = 0 }
+    local today = ImportDay(time())
+    if not today then return dec end
+    local minDay = today - IMPORT_PRUNE_DAYS
+    for i = 1, #view.scans do
+        local sc = view.scans[i]
+        local day = ImportDay(sc.t)
+        if day and day > minDay and day <= today + 1 then
+            for seg in sc.agg:gmatch(";([^;]+)") do
+                local idStr, rest = seg:match("^(%d+):(.+)$")
+                if idStr then
+                    local min, units = rest:match("^(%-?%d+):%d+:(%d+):")
+                    local id, low = tonumber(idStr), tonumber(min)
+                    if id and low and low > 0 and low <= 5e8 then
+                        local qty = tonumber(units) or 0
+                        if qty < 0 or qty > 1e5 then qty = 0 end
+                        local key = tostring(id)
+                        local days = dec.rows[key]
+                        if not days then
+                            days = {}
+                            dec.rows[key] = days
+                            dec.keys[#dec.keys + 1] = key
+                        end
+                        local rec = days[day]
+                        if not rec then
+                            days[day] = { low, qty }
+                            dec.count = dec.count + 1
+                        else
+                            if low < rec[1] then rec[1] = low end
+                            if qty > rec[2] then rec[2] = qty end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    table.sort(dec.keys)
+    return dec
+end
+
+local function ImportCacheFor(view)
+    if ImportCache and ImportCache.fp == view.fp then return ImportCache end
+    ImportCache = ImportBuild(view)
+    return ImportCache
+end
+
+--- Midas's contract, field for field (Midas/Import.lua:14-21). Every member is
+--- total: a missing scan, an unusable clock or a wrong handle answers nil/false
+--- instead of throwing inside Midas's pcall'd driver.
+function M.ImportDef()
+    return {
+        name = IMPORT_NAME,
+        Available = function()
+            local ok, view = pcall(ImportView)
+            return ok and view ~= nil
+        end,
+        Ready = function()
+            local ok, view = pcall(ImportView)
+            return (ok and view) or nil
+        end,
+        Fingerprint = function(handle)
+            if type(handle) ~= "table" or type(handle.fp) ~= "string" then
+                local ok, view = pcall(ImportView)
+                handle = ok and view or nil
+            end
+            return type(handle) == "table" and handle.fp or "0:0:0"
+        end,
+        Keys = function(handle)
+            if type(handle) ~= "table" then return {} end
+            local ok, dec = pcall(ImportCacheFor, handle)
+            return (ok and dec.keys) or {}
+        end,
+        Rows = function(handle, key)
+            if type(handle) ~= "table" then return nil end
+            local k = key
+            if type(k) == "number" then k = tostring(k) end
+            if type(k) ~= "string" then return nil end
+            local ok, dec = pcall(ImportCacheFor, handle)
+            local days = ok and dec.rows[k]
+            if not days then return nil end
+            -- fresh copy per call: Midas may keep or mutate its rows, never ours
+            local out = {}
+            for day, lq in pairs(days) do out[day] = { lq[1], lq[2] } end
+            return k, out
+        end,
+    }
+end
+
+--- Register ONCE per session, and only when Midas is really there. No Midas, an
+--- old MidasAPI without the door, or a throwing registration all read as "not
+--- registered" -- never an error the player sees. Midas's IMPORT_COMPLETE
+--- callback (API.lua:58) is its ack; we only record it.
+function M.RegisterMidasImport()
+    if importState.registered then return true end
+    local api = rawget(_G, "MidasAPI")
+    if type(api) ~= "table" or type(api.RegisterImportSource) ~= "function" then
+        importState.err = "MidasAPI absent"
+        return false, importState.err
+    end
+    local ok, res, why = pcall(api.RegisterImportSource, M.ImportDef())
+    if not ok then
+        importState.err = tostring(res)
+        return false, importState.err
+    end
+    if not res then
+        importState.err = tostring(why or "refused")
+        return false, importState.err
+    end
+    importState.registered = true
+    importState.err = nil
+    if type(api.RegisterCallback) == "function" then
+        pcall(api.RegisterCallback, "IMPORT_COMPLETE", function(_, payload)
+            if type(payload) == "table" and payload.source == IMPORT_NAME then
+                importState.ack = {
+                    at = time(),
+                    items = tonumber(payload.items) or 0,
+                    rows = tonumber(payload.rows) or 0,
+                }
+            end
+        end)
+    end
+    return true
+end
+
+--- What /fac debug prints: registered?, Midas present?, fingerprint, the keys
+--- and day-rows OFFERED (built read-only from the saved scans), and Midas's ack
+--- when its callback fired. Asks the client and Midas nothing.
+function M.ImportStatus()
+    local midas = type(rawget(_G, "MidasAPI")) == "table"
+    local ok, view = pcall(ImportView)
+    local keys, rows, fp = 0, 0, ""
+    if ok and view then
+        fp = view.fp
+        local okb, dec = pcall(ImportCacheFor, view)
+        if okb then keys, rows = #dec.keys, dec.count end
+    end
+    return {
+        registered = importState.registered,
+        err = importState.err,
+        midas = midas,
+        fingerprint = fp,
+        keys = keys,
+        rows = rows,
+        ack = importState.ack,
+    }
+end
+
+function M.ImportLine()
+    local st = M.ImportStatus()
+    local state = st.registered and "registered"
+        or ("not registered (" .. tostring(st.err or "no Midas") .. ")")
+    local line = ("midas import: %s  midas=%s  fp=%s  keys=%d  rows=%d"):format(
+        state, st.midas and "yes" or "no", st.fingerprint ~= "" and st.fingerprint or "-",
+        st.keys, st.rows)
+    if type(st.ack) == "table" then
+        line = line .. ("  ack=%d items/%d rows"):format(
+            tonumber(st.ack.items) or 0, tonumber(st.ack.rows) or 0)
+    end
+    return line
 end
 
 --- Scan `i`'s ladder for a watchlist item: { {unit, count, own, band, mine}, ... }
