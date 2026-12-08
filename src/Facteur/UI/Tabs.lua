@@ -7,9 +7,9 @@
 -- /midas trades), so the tab bar no longer creates that page.
 --
 --   Tabs.Install(frame, headH)  once, at the end of Main:Build(): the tab bar under
---                               the title band + the three pages
---   Tabs.Select(key)            "items" | "settings" | "orders": exactly one page shown,
---                               the page it reveals is repainted
+--                               the title band + the pages
+--   Tabs.Select(key)            "items" | "stock" | "settings" | "orders": exactly one
+--                               page shown, the page it reveals is repainted
 --   Tabs.Show(key)              build + show the WINDOW, then Select(key): what every
 --                               entry point (/fs, the minimap right-click, the
 --                               Settings button) calls
@@ -22,7 +22,7 @@
 -- the area under the tab bar, so a page both hides the list under it and eats every
 -- click aimed at it. `pages.items` is the matching marker frame: it carries no
 -- children, it is only shown while ITEMS is up, so "exactly one page is shown" is
--- one rule over every page.
+-- one rule over every page. QM-177's STOCK page joins SETTINGS and ORDERS here.
 --
 -- A fresh open always lands on ITEMS: the window's OnHide resets the selection (no
 -- last-tab memory in ns.db). Entry points call Show(key), i.e. Show the window and
@@ -42,15 +42,17 @@ ns.Tabs = Tabs
 
 local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
 
-Tabs.KEYS = { "items", "settings" }
-Tabs.LABELS = { items = "ITEMS", settings = "SETTINGS", orders = "ORDERS" }
+Tabs.KEYS = { "items", "stock", "settings" }
+Tabs.LABELS = { items = "ITEMS", stock = "STOCK", settings = "SETTINGS", orders = "ORDERS" }
 
 --- QM-080: the tab list for THIS install. The ORDERS tab only exists when the
 --- feature flag is on, and it is not created-then-hidden: with the flag off the
---- window has exactly the three tabs it had before (frame count identical to a
+--- window has exactly the tabs it had before (frame count identical to a
 --- client without the module). Called at Install; a flag flip needs a /reload.
+--- QM-177: STOCK sits before SETTINGS, so with ORDERS on the bar reads
+--- ITEMS / ORDERS / STOCK / SETTINGS.
 local function TabKeys()
-    local keys = { "items", "settings" }
+    local keys = { "items", "stock", "settings" }
     local orders = ns.Orders
     if type(orders) == "table" and type(orders.On) == "function" then
         local ok, on = pcall(orders.On)
@@ -87,7 +89,7 @@ end
 -- every function in this file (Lua 5.1 allows 60 per function).
 local S = {
     frame = nil, bar = nil, pages = {}, buttons = {}, errors = {},
-    current = "items", selects = 0, refreshes = { settings = 0 },
+    current = "items", selects = 0, refreshes = { settings = 0, stock = 0 },
 }
 
 --- A flat WHITE8X8 rectangle. The 4th CreateTexture argument is a draw sublevel,
@@ -148,6 +150,15 @@ local function Reveal(key)
             S.refreshes.orders = (S.refreshes.orders or 0) + 1
             local ok, err = pcall(o.Draw)
             if not ok then S.errors.orders = tostring(err) end
+        end
+    elseif key == "stock" then
+        -- QM-177: the STOCK page repaints from the floors/prices model; a tab
+        -- switch never scans and never writes.
+        local s = ns.StockUI
+        if type(s) == "table" and type(s.Draw) == "function" then
+            S.refreshes.stock = (S.refreshes.stock or 0) + 1
+            local ok, err = pcall(s.Draw)
+            if not ok then S.errors.stock = tostring(err) end
         end
     end
 end
@@ -274,6 +285,9 @@ function Tabs.Install(frame, headH)
     -- SETTINGS / ORDERS: built by their own modules into a page frame of this window
     local builders = {
         settings = function() return ns.Settings and ns.Settings.BuildPage end,
+        -- QM-177: the STOCK page (per-toon floors + Midas timing). Not flag
+        -- gated: it reads the floors, which always exist.
+        stock = function() return ns.StockUI and ns.StockUI.BuildPage end,
         -- QM-080: only asked for when the tab exists; a nil builder is not an
         -- error here (the flag decides, not a missing module)
         orders = function()

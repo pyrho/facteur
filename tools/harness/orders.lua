@@ -371,10 +371,11 @@ local function run(files)
         -- the window: three tabs, no page, and the module read is not reached
         ns.Main:Toggle()
         local keys = ns.Tabs.KEYS
-        -- QM-176: the GOLD tab retired; the flag-off bar is ITEMS / SETTINGS.
-        check("[1] the window has two tabs", #keys == 2, #keys)
-        check("[1] ...ITEMS / SETTINGS, in that order",
-            keys[1] == "items" and keys[2] == "settings",
+        -- QM-176 retired GOLD; QM-177 adds STOCK. The flag-off bar is
+        -- ITEMS / STOCK / SETTINGS.
+        check("[1] the window has three tabs", #keys == 3, #keys)
+        check("[1] ...ITEMS / STOCK / SETTINGS, in that order",
+            keys[1] == "items" and keys[2] == "stock" and keys[3] == "settings",
             table.concat(keys, ","))
         check("[1] selecting ORDERS answers false (no page exists)",
             ns.Tabs.Select("orders") == false)
@@ -387,8 +388,8 @@ local function run(files)
         nsB.Main:Toggle()
         check("[1] frame count with the flag off == frame count without the module",
             frameCount() == off, ("with=%d without=%d"):format(off, frameCount()))
-        check("[1] ...and the module-absent world has the same two tabs",
-            #nsB.Tabs.KEYS == 2)
+        check("[1] ...and the module-absent world has the same three tabs",
+            #nsB.Tabs.KEYS == 3)
 
         -- /fac debug: the one line that answers "where is the tab"
         local nsC = world(files, {})
@@ -402,9 +403,10 @@ local function run(files)
         local ns = world(files, { flag = true })
         ns.Main:Toggle()
         local keys = ns.Tabs.KEYS
-        check("[2] three tabs with the flag on", #keys == 3, #keys)
-        check("[2] ...ORDERS sits between ITEMS and SETTINGS",
-            keys[1] == "items" and keys[2] == "orders" and keys[3] == "settings",
+        check("[2] four tabs with the flag on", #keys == 4, #keys)
+        check("[2] ...ORDERS sits after ITEMS, STOCK before SETTINGS",
+            keys[1] == "items" and keys[2] == "orders" and keys[3] == "stock"
+            and keys[4] == "settings",
             table.concat(keys, ","))
         local page = ns.OrdersUI.Frame()
         check("[2] the page is built", type(page) == "table", tostring(page))
