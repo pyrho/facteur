@@ -1194,7 +1194,7 @@ local function run(files)
         local function clearChildPts(rows)
             for _, r in ipairs(rows) do
                 for _, c in ipairs({ r.icon, r.iconBorder,
-                    r.label, r.value, r.hint }) do
+                    r.label, r.value, r.price, r.hint }) do
                     rawset(c, "__points", nil)
                 end
             end
@@ -1462,7 +1462,7 @@ local function run(files)
         end
         local function clearPts(rows)
             for _, r in ipairs(rows) do
-                for _, c in ipairs({ r.icon, r.iconBorder, r.label, r.value, r.hint }) do
+                for _, c in ipairs({ r.icon, r.iconBorder, r.label, r.value, r.price, r.hint }) do
                     rawset(c, "__points", nil)
                 end
             end
@@ -2636,6 +2636,244 @@ local function run(files)
         check("[15] (f) a REFUSED press names its reason",
             has(block(ns.Debug.Build()), "press: refused - posting is off"),
             block(ns.Debug.Build()))
+    end
+
+    -- ====== 16 QM-181: the row shows the price the press would post at ========
+    -- The player's request: "The AH panel should show at which price the sell
+    -- will occur." The row's money column prints the SAME quote answer the press
+    -- hands the post plan (Posting.Price), so the row's number and the plan's
+    -- unitPrice agree TO THE COPPER; a stale record names its age; a row with no
+    -- quote is labelled as an estimate (never a copper number); and with the post
+    -- switch off the row is byte-identical to the pre-QM-181 one.
+    do
+        local LINEN, ORE, SILK = 2589, 2770, 8888
+        -- QM-152's trap: an age is only an age on a clock big enough to hold it
+        -- (a record stamped before 1970 has no positive t, and the plan rightly
+        -- answers nil). openAH plants a small clock; this block uses a real one.
+        local T16 = 1796000000
+
+        --- The client: deposits answer nothing (P.Duration falls back to 2/8/24,
+        --- index 3), commodity status answers per item, the throttle is ready.
+        local function installAH16()
+            override("C_AuctionHouse", {
+                GetItemCommodityStatus = function() return 1 end,
+                IsThrottledMessageSystemReady = function() return true end,
+                CalculateCommodityDeposit = function() return nil end,
+                CalculateItemDeposit = function() return nil end,
+            })
+        end
+
+        --- The recorder's one record: LINEN at `median` copper a unit, stamped
+        --- `age` seconds before this block's clock; Copper Ore at 240 for the
+        --- second priced row.
+        local function market16(ns, median, age)
+            local agg = ns.Market.AggPack({
+                { id = LINEN, min = 100, n = 3, units = 20, median = median, d5 = 100 },
+                { id = ORE, min = 200, n = 2, units = 10, median = 240, d5 = 200 },
+            })
+            ns.db.market = { v = 1, auctions = 1000, items = 2, ms = 1,
+                houses = { [ns.Prices.HouseKey() or "unknown"] = {
+                    scans = { { t = T16 - (age or 0), auctions = 1000, items = 2, agg = agg } } } },
+                watch = {} }
+        end
+
+        --- opts: switch (false = posting OFF), noline (no recorder record at all),
+        --- median, age (seconds), bank (a bank alt, so the row carries -> toon).
+        local function world(opts)
+            opts = opts or {}
+            local ns, contents = openAH(files, { noShow = true, bank = opts.bank })
+            override("time", function() return T16 end)
+            override("ItemLocation", { CreateFromBagAndSlot = function(bag, slot)
+                local id = (contents[bag] or {})[slot]
+                return { bag = bag, slot = slot, itemID = id }
+            end })
+            installAH16()
+            ns.db.flags = ns.db.flags or {}
+            ns.db.flags.recorder = true
+            if not opts.noline then market16(ns, opts.median or 150, opts.age) end
+            if opts.switch ~= false then ns.Posting.SetOn(true) end
+            fireEvent("AUCTION_HOUSE_SHOW")
+            return ns
+        end
+
+        --- The plan's input for a DRAWN row, exactly as UI/Auction.lua's PlanRow
+        --- builds it (the press's own adapter).
+        local function planRowOf(row)
+            return { itemID = rawget(row, "__itemID"), entry = rawget(row, "__entry"),
+                bag = rawget(row, "__bag"), slot = rawget(row, "__slot"),
+                name = rawget(row, "__name") }
+        end
+        local function priceOf(row) return row and rawget(row, "__price") end
+        local function priceText(row) return row and row.price and row.price:GetText() or nil end
+
+        --- Re-measure ONE row from scratch: the stub's FontString points ACCUMULATE
+        --- across draws, so they are cleared and the panel redraws before a read.
+        local function remeasure(ns)
+            for _, r in ipairs(ahRows()) do
+                for _, c in ipairs({ r.icon, r.iconBorder, r.label, r.value, r.price, r.hint }) do
+                    rawset(c, "__points", nil)
+                end
+            end
+            ns.AuctionPanel.Draw()
+            geoReset()
+        end
+
+        -- (a) ONE source of truth: the row's number IS the plan's unitPrice ------
+        local ns = world({})
+        local linen, ore, silk = rowFor(LINEN), rowFor(ORE), rowFor(SILK)
+        check("[16] (a) fixture: the pile draws Linen, Ore and Silkweave",
+            linen ~= nil and ore ~= nil and silk ~= nil, ids())
+        local lp = priceOf(linen)
+        check("[16] (a) the Linen row carries a PRICE answer (Posting.Price)",
+            type(lp) == "table" and lp.ok == true and lp.unit == 150,
+            type(lp) == "table" and tostring(lp.unit) or tostring(lp))
+        local plan = ns.Posting.PostPlan(planRowOf(linen))
+        check("[16] (a) ...and it equals the press's plan price TO THE COPPER",
+            type(plan) == "table" and type(lp) == "table" and lp.unit == plan.unitPrice
+                and lp.priceSource == plan.priceSource,
+            ("row %s vs plan %s"):format(tostring(lp and lp.unit),
+                tostring(plan and plan.unitPrice)))
+        check("[16] (a) every row with a price agrees with ITS plan to the copper",
+            (function()
+                for _, id in ipairs({ LINEN, ORE, SILK }) do
+                    local r = rowFor(id)
+                    local p = priceOf(r)
+                    if type(p) == "table" and p.ok == true then
+                        local pl = ns.Posting.PostPlan(planRowOf(r))
+                        if type(pl) ~= "table" or pl.unitPrice ~= p.unit then return false end
+                    end
+                end
+                return true
+            end)(), "a row and its plan disagree")
+        check("[16] (a) ...and the row prints that number in the money formatter",
+            priceText(linen) == "1s 50c ea", tostring(priceText(linen)))
+        check("[16] (a) ...so no second calculation exists to drift (the row's text is PriceText of the answer)",
+            priceText(linen) == ns.AuctionPanel.PriceText(lp, false), tostring(priceText(linen)))
+        check("[16] (a) Info() counts the priced rows", ns.AuctionPanel.Info().priced == 2,
+            ns.AuctionPanel.Info().priced)
+
+        -- (b) the plan's own price line carries the same number ----------------
+        check("[16] (b) the plan LINE carries the row's number (one fact, two surfaces)",
+            type(plan) == "table" and has(table.concat(plan.gates, " | "),
+                ns.Prices.Money(lp.unit)),
+            type(plan) == "table" and table.concat(plan.gates, " | ") or "-")
+
+        -- (c) a STALE record names its age on the row (QM-152's rule) -----------
+        local nsOld = world({ age = 30 * 3600 })
+        local oldRow = rowFor(LINEN)
+        local oldPrice = priceOf(oldRow)
+        local oldPlan = nsOld.Posting.PostPlan(planRowOf(oldRow))
+        check("[16] (c) a 30 h-old record is stained stale on the row",
+            type(oldPrice) == "table" and oldPrice.staleH == 30
+                and has(priceText(oldRow), "stale 30h"), tostring(priceText(oldRow)))
+        check("[16] (c) ...and the plan says the same 30 h",
+            type(oldPlan) == "table" and oldPlan.staleH == 30
+                and has(table.concat(oldPlan.gates, " | "), "stale 30 h"),
+            type(oldPlan) == "table" and table.concat(oldPlan.gates, " | ") or "-")
+        check("[16] (c) ...and the row still carries the NUMBER (dated, not hidden)",
+            has(priceText(oldRow), "1s 50c ea"), tostring(priceText(oldRow)))
+
+        -- (d) NO quote: an estimate is LABELLED, never dressed as a price ------
+        local nsNone = world({ noline = true })
+        local oreNone = rowFor(ORE)
+        local silkNone = rowFor(SILK)
+        check("[16] (d) no recorder record: the Ore row has no price at all",
+            (function()
+                local p = priceOf(oreNone)
+                return type(p) == "table" and p.ok == false and type(p.why) == "string"
+            end)(), tostring(priceOf(oreNone) and priceOf(oreNone).why))
+        check("[16] (d) ...its money column says `est. only`, never a copper number",
+            priceText(oreNone) == "est. only" and not priceText(oreNone):find("%d"),
+            tostring(priceText(oreNone)))
+        check("[16] (d) ...and the row still shows today's estimate in its sentence",
+            has(hintOf(oreNone), "15s 0c ea"), tostring(hintOf(oreNone)))
+        check("[16] (d) a row with no estimate anywhere says `no quote`",
+            priceText(silkNone) == "no quote", tostring(priceText(silkNone)))
+        check("[16] (d) ...and no press would have a number to post",
+            (function()
+                local p = nsNone.Posting.PostPlan(planRowOf(oreNone))
+                return p == nil
+            end)(), "the plan answered a price with no record behind it")
+        -- The hover says WHY there is no number (it must not stay silent).
+        local tipNone = {}
+        do
+            local savedAdd = rawget(_G.GameTooltip, "AddLine")
+            _G.GameTooltip.AddLine = function(_, text) tipNone[#tipNone + 1] = tostring(text) end
+            local enter = scriptOf(oreNone, "OnEnter")
+            pcall(enter, oreNone)
+            if savedAdd then rawset(_G.GameTooltip, "AddLine", savedAdd)
+            else rawset(_G.GameTooltip, "AddLine", nil) end
+        end
+        check("[16] (d) ...and the hover says the press would refuse, and why",
+            has(table.concat(tipNone, "\n"), "no quote - the press would refuse: "),
+            table.concat(tipNone, "\n"))
+
+        -- (e) the post switch OFF draws no price column at all ------------------
+        local nsOff = world({ switch = false })
+        local offRow = rowFor(LINEN)
+        check("[16] (e) with posting OFF the row carries no price answer",
+            rawget(offRow, "__price") == nil, tostring(rawget(offRow, "__price")))
+        check("[16] (e) ...and its money column is empty (the pre-QM-181 row)",
+            (priceText(offRow) or "") == "", tostring(priceText(offRow)))
+        check("[16] (e) ...and Info() counts no priced rows",
+            nsOff.AuctionPanel.Info().priced == 0, nsOff.AuctionPanel.Info().priced)
+
+        -- (f) the money column's geometry: the row's right edge, on the hint's
+        --     line, with the price measured into the width the row needs --------
+        local nsG = world({ bank = "Brinwen" })
+        local geoRow = rowFor(LINEN)
+        remeasure(nsG)
+        local rr, pr, vr, hr = rectIn(geoRow), rectIn(geoRow.price),
+            rectIn(geoRow.value), rectIn(geoRow.hint)
+        check("[16] (f) fixture: the bank alt gives the row a destination tag",
+            geoRow ~= nil and has(tostring(geoRow.value:GetText()), "Brinwen"),
+            geoRow and tostring(geoRow.value:GetText()))
+        check("[16] (f) the price is the row's RIGHTMOST column, inset by 2",
+            pr and rr and math.abs(pr.right - (rr.right - 2)) < 0.01,
+            pr and rr and ("price.right %.2f row.right %.2f"):format(pr.right, rr.right))
+        check("[16] (f) ...on the hint line (its centre, not the name's)",
+            pr and hr and math.abs((pr.top + pr.bottom) / 2 - (hr.top + hr.bottom) / 2) < 0.05,
+            pr and hr and ("price mid %.2f hint mid %.2f")
+                :format((pr.top + pr.bottom) / 2, (hr.top + hr.bottom) / 2))
+        check("[16] (f) ...and the destination sits LEFT of it, never over it",
+            vr and pr and vr.right <= pr.left - 5.9,
+            vr and pr and ("value.right %.2f price.left %.2f"):format(vr.right, pr.left))
+        -- The SAME world with the switch off, so the ONLY difference is the
+        -- money column (a different fixture would confound the destination tag).
+        local nsGOff = world({ bank = "Brinwen", switch = false })
+        check("[16] (f) ...and the price is measured into the row's width need",
+            nsG.AuctionPanel.Info().need > nsGOff.AuctionPanel.Info().need + 20,
+            ("need %.2f vs %.2f"):format(nsG.AuctionPanel.Info().need,
+                nsGOff.AuctionPanel.Info().need))
+
+        -- (g) the pure wording, one branch each -------------------------------
+        local PT = ns.AuctionPanel.PriceText
+        check("[16] (g) PriceText: a price is `money ea`", PT({ ok = true, unit = 150 }, false) == "1s 50c ea",
+            tostring(PT({ ok = true, unit = 150 }, false)))
+        check("[16] (g) ...a stale one adds the SAME `stale Nh` the plan says",
+            PT({ ok = true, unit = 150, staleH = 26 }, false) == "1s 50c ea \194\183 stale 26h",
+            tostring(PT({ ok = true, unit = 150, staleH = 26 }, false)))
+        check("[16] (g) ...no answer + an estimate -> `est. only`",
+            PT({ ok = false, why = "no" }, true) == "est. only",
+            tostring(PT({ ok = false }, true)))
+        check("[16] (g) ...no answer + no estimate -> `no quote`",
+            PT({ ok = false }, false) == "no quote" and PT(nil, false) == "no quote",
+            tostring(PT(nil, false)))
+
+        -- (h) the hover says the price, or why there is none -------------------
+        local function tipLines(target)
+            local tip = {}
+            local savedAdd = rawget(_G.GameTooltip, "AddLine")
+            _G.GameTooltip.AddLine = function(_, text) tip[#tip + 1] = tostring(text) end
+            local enter = scriptOf(target, "OnEnter")
+            pcall(enter, target)
+            if savedAdd then rawset(_G.GameTooltip, "AddLine", savedAdd)
+            else rawset(_G.GameTooltip, "AddLine", nil) end
+            return tip
+        end
+        local tip = table.concat(tipLines(geoRow), "\n")
+        check("[16] (h) the hover names the price AND its source",
+            has(tip, "post this stack at 1s 50c ea (the recorder's median)"), tip)
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
