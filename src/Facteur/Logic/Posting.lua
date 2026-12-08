@@ -627,6 +627,21 @@ end
 
 -- ------------------------------------------------------------------- the plan
 
+--- QM-172: the price source's FAIR price -- Midas's market answer, now the
+--- DEFAULT price a post is planned at (post AT the market, not a copper under
+--- it). Midas only: with no Midas fair the recorder's median stays the default,
+--- which is exactly what shipped in QM-153. nil when Midas has no answer, so
+--- every refusal sentence below stays the median path's own.
+local function FairLine(id)
+    local prices = ns.Prices
+    if type(prices) ~= "table" or type(prices.Quote) ~= "function" then return nil end
+    local ok, quote = pcall(prices.Quote, id, nil, "fair")
+    if not ok or type(quote) ~= "table" or quote.source ~= "Midas" then return nil end
+    local unit = Num(quote.unit)
+    if not unit or unit <= 0 then return nil end
+    return quote
+end
+
 --- THE plan for ONE auction: what a click would post, and every gate that has
 --- to pass first -- and NOT one call that posts anything. QM-153.
 ---
@@ -639,7 +654,8 @@ end
 --- Returns plan, nil when the auction may be posted as planned; nil, why at the
 --- first gate that refuses. The plan is:
 ---   itemID, name, units, unitPrice (copper PER UNIT, the recorder's median),
----   source ("median"|"quote"), stale (seconds|nil), staleH (hours|nil),
+---   source ("median"|"quote"), priceSource ("midas:fair"|"median" -- which
+---   SOURCE answered that price, QM-172), stale (seconds|nil), staleH (hours|nil),
 ---   deposit, cut, floor, floorWhy, duration (the client's index), hours,
 ---   override (true when Shift let a floor through), gates (one sentence per
 ---   gate, in the order they were checked)
@@ -686,16 +702,32 @@ function P.PostPlan(row, opts)
         gates[#gates + 1] = ("quote %s per unit (row %s, undercut %s)"):format(
             Money(unit), Money(Num(row.ahPrice or row.ahUnit or row.price) or 0), tostring(s.undercut))
     else
-        local t, why
-        unit, t, why = MedianLine(id, label)
-        if not unit then return refuse(why) end
-        local now = Epoch()
-        local age = (now > 0 and t and t > 0) and (now - t) or nil
+        -- QM-172: the DEFAULT post price is the market's fair price when Midas
+        -- has one (post AT the market, not a copper under it); the recorder's
+        -- median -- QM-153's default -- is the fallback, with its own staleness
+        -- rule. The undercut path is still the `source = "quote"` switch above,
+        -- untouched.
+        local fair = FairLine(id)
+        local word, age, tail
+        if fair then
+            unit, plan.priceSource, word = fair.unit, "midas:fair", "fair"
+            age = Num(fair.ageDays) and (fair.ageDays * 86400) or nil
+            tail = " (midas:fair)"
+        else
+            plan.priceSource, word = "median", "median"
+            local t, why
+            unit, t, why = MedianLine(id, label)
+            if not unit then return refuse(why) end
+            local now = Epoch()
+            age = (now > 0 and t and t > 0) and (now - t) or nil
+            tail = ""
+        end
         if age and age > STALE_SECS then
             plan.stale, plan.staleH = age, math.floor(age / 3600)
-            gates[#gates + 1] = ("median %s per unit - stale %d h"):format(Money(unit), plan.staleH)
+            gates[#gates + 1] = ("%s %s per unit%s - stale %d h")
+                :format(word, Money(unit), tail, plan.staleH)
         else
-            gates[#gates + 1] = ("median %s per unit"):format(Money(unit))
+            gates[#gates + 1] = ("%s %s per unit%s"):format(word, Money(unit), tail)
         end
         plan.deposit = P.Deposit(row, dur.index) or 0
         local minVendor = s.minVendor

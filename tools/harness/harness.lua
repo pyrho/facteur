@@ -1064,4 +1064,92 @@ function _G.InstallAuctionator(opts)
     return a
 end
 
+--- QM-172: the Midas fixture. Midas's public API is the GLOBAL `MidasAPI`
+--- (Midas/API.lua), so every suite seeds it through this function instead of
+--- hand-rolling a table that can clear a defect or invent one.
+---
+---   InstallMidas{ fair = { ["2589"] = 1200 }, current = { ["2589"] = 1500 },
+---                 quick = { ["2589"] = 600 },   odds = { ["2589"] = 0.62 } }
+---
+--- Tables are keyed by the item id as a STRING ("2589") -- Midas's own archive
+--- key form -- and a MISSING key answers nil, exactly as the real API documents
+--- ("every getter returns nil when Midas has no data (yet) - handle nil!").
+--- Prices are COPPER; `odds` are 0..1; `info[id]` (a table) becomes
+--- GetMarketInfo's answer and may carry `lastSeen` (epoch seconds). `item` may be
+--- an id, "2589", a link or "item:2589", as the real keyOf accepts.
+--- Degraded shapes: ready=false (IsReady() false -- before PLAYER_LOGIN),
+--- throw=true (every getter errors), noInfo=true (no GetMarketInfo at all),
+--- infoThrow=true (only GetMarketInfo errors).
+--- Returns the stub; `.calls` counts each getter (fair/current/quick/odds/info)
+--- and `.lastItem` is the last argument it was asked with.
+function _G.InstallMidas(opts)
+    opts = opts or {}
+    local m = { calls = { fair = 0, current = 0, quick = 0, odds = 0, info = 0 } }
+
+    --- Midas's keyOf, the forms it documents: number, "2589", a link, "item:2589".
+    local function keyOf(item)
+        if type(item) == "number" then
+            return item > 0 and tostring(math.floor(item)) or nil
+        end
+        if type(item) ~= "string" or item == "" then return nil end
+        local id = item:match("|Hitem:(%d+)") or item:match("^item:(%d+)")
+        if id then return id end
+        if item:match("^%d+$") then return item end
+        return nil
+    end
+
+    local function answer(kind, item)
+        m.calls[kind] = m.calls[kind] + 1
+        m.lastItem = item
+        if opts.throw then error("midas boom") end
+        local key = keyOf(item)
+        local prices = opts[kind]
+        return key and prices and prices[key] or nil
+    end
+
+    m.IsReady = function() return opts.ready ~= false end
+    m.GetVersion = function() return opts.version or "1.3.7", 1 end
+    m.GetFairPrice = function(item) return answer("fair", item) end
+    m.GetCurrentPrice = function(item) return answer("current", item) end
+    m.GetQuickSellPrice = function(item) return answer("quick", item) end
+    m.GetSellOdds = function(item, ask)
+        m.calls.odds = m.calls.odds + 1
+        m.lastAsk = ask
+        if opts.throw then error("midas boom") end
+        local key = keyOf(item)
+        if not key then return nil end
+        -- an explicit ask gets the model's answer only when the fixture has one:
+        -- the real API returns nil for an ask it cannot place on its curve.
+        if ask ~= nil and opts.oddsAt then return opts.oddsAt[key] end
+        return opts.odds and opts.odds[key] or nil
+    end
+    if not opts.noInfo then
+        m.GetMarketInfo = function(item)
+            m.calls.info = m.calls.info + 1
+            if opts.throw or opts.infoThrow then error("midas info boom") end
+            local key = keyOf(item)
+            if not key then return nil end
+            local given = opts.info and opts.info[key] or nil
+            local known = given
+                or (opts.fair and opts.fair[key]) or (opts.current and opts.current[key])
+                or (opts.quick and opts.quick[key]) or (opts.odds and opts.odds[key])
+            if not known then return nil end
+            -- a FRESH copy every call, per the API contract: a caller that
+            -- mutates it must not corrupt the fixture.
+            local out = {}
+            if type(given) == "table" then
+                for k, v in pairs(given) do out[k] = v end
+            end
+            if opts.fair and opts.fair[key] then out.fair = opts.fair[key] end
+            if opts.current and opts.current[key] then out.current = opts.current[key] end
+            if opts.quick and opts.quick[key] then out.quick = opts.quick[key] end
+            if opts.odds and opts.odds[key] then out.odds = opts.odds[key] end
+            out.itemKey = key
+            return out
+        end
+    end
+    _G.MidasAPI = m
+    return m
+end
+
 _G.RUN = run

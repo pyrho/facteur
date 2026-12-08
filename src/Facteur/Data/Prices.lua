@@ -2,7 +2,21 @@
 -- What the auction house thinks an item is worth, so the judge can say "put it
 -- on the AH" or "just vendor it" instead of quietly leaving it in the bags.
 --
--- ONE SOURCE: Auctionator's last-scanned per-item minimum (QM-124).
+-- QM-172: TWO SOURCES. MIDAS is the price source (installed, MIT, public API
+-- v1 on the global `MidasAPI`) and Auctionator is the FALLBACK. The pivot
+-- (player, 2026-12-07): Facteur keeps the logistics brain and stops being a
+-- market-data addon -- Auctionator's last-scanned minimum is "dumb guidance",
+-- Midas's generation-cached metrics are the market's own answer.
+--   * Judge's AH-vs-vendor verdict  -> MidasAPI.GetFairPrice     (kind "fair")
+--   * the post price (PostPlan)     -> MidasAPI.GetFairPrice     (kind "fair")
+--   * what a BUY costs right now    -> MidasAPI.GetCurrentPrice  (kind "current")
+--   * the vendor-line sanity check  -> MidasAPI.GetQuickSellPrice(kind "quick")
+-- Every one of them falls back to Auctionator's number, and every Midas getter
+-- is nil until Midas has data (API.lua: "every getter returns nil ... handle
+-- nil!"). No Midas, not ready, a throw, a 0 or a string -- all "no answer here",
+-- and the fallback is asked exactly as it was before QM-172.
+--
+-- AUCTIONATOR (still the fallback, and the only reader before QM-172):
 --   Auctionator v357 keeps a per-realm price database it deserializes at load
 --   (AUCTIONATOR_PRICE_DATABASE, CBOR-packed), so its numbers only exist in
 --   game -- never on disk. No other addon's saved variables are read here:
@@ -159,6 +173,133 @@ local function AuctionatorUnit(itemID, link)
     return math.floor(price + 0.5), age, via
 end
 
+-- ------------------------------------------------------------------- Midas
+-- QM-172: the market's own answer. Midas ships a public API v1 (Midas/API.lua,
+-- MIT, installed beside us): everything lives on the global `MidasAPI`, prices
+-- are COPPER, `item` accepts an itemID / "1529" / a link / "item:1529", and
+-- EVERY getter returns nil when Midas has no data yet. So this source is
+-- nil-first: no global, IsReady() false, a throw, a 0 or a string all mean "no
+-- answer here" and the Auctionator fallback is asked exactly as before.
+-- ONE getter per consumer, because "which number is this" is the whole point:
+--   fair    GetFairPrice       the verdict price and the post price
+--   current GetCurrentPrice    what buying costs NOW
+--   quick   GetQuickSellPrice  the liquidation sanity check
+local MIDAS_GETTERS = {
+    fair = "GetFairPrice", current = "GetCurrentPrice", quick = "GetQuickSellPrice",
+}
+
+--- Wall clock in seconds, or 0 when the client will not say (an age is then
+--- nil, never invented).
+local function Epoch()
+    local fn = rawget(_G, "time")
+    if type(fn) ~= "function" then return 0 end
+    local ok, t = pcall(fn)
+    return (ok and type(t) == "number" and t > 0) and t or 0
+end
+
+--- The MidasAPI global, only when it says it is ready. `IsReady()` is false
+--- before PLAYER_LOGIN (API.lua: `M.db ~= nil`), and asking then would answer
+--- nil for every item -- which is "no price", not "no scan".
+local function MidasAPI()
+    local api = rawget(_G, "MidasAPI")
+    if type(api) ~= "table" then return nil end
+    local ready = rawget(api, "IsReady")
+    if type(ready) == "function" then
+        local ok, on = pcall(ready)
+        if not ok or on ~= true then return nil end
+    end
+    return api
+end
+
+--- The item arguments to try, in order: the row's own LINK first (Auctionator
+--- is asked that way, QM-107) and the bare id second. Midas resolves a suffixed
+--- link to its BASE item (API.lua keyOf), so this is a key-form question, not a
+--- suffix one -- both forms reach the same archive row.
+local function MidasArgs(itemID, link)
+    if type(link) == "string" and link ~= "" then return { link, itemID } end
+    return { itemID }
+end
+
+--- ONE Midas getter's price for the item, or nil. A throw is "no price", never
+--- a broken judge (the same discipline AuctionatorUnit keeps).
+local function MidasUnit(api, kind, itemID, link)
+    local get = rawget(api, MIDAS_GETTERS[kind] or MIDAS_GETTERS.fair)
+    if type(get) ~= "function" then return nil end
+    for _, arg in ipairs(MidasArgs(itemID, link)) do
+        local ok, value = pcall(get, arg)
+        if ok and Worth(value) then return math.floor(value + 0.5) end
+    end
+    return nil
+end
+
+--- `GetMarketInfo` once: the sell ODDS (the Judge's secondary signal), the
+--- quick price and lastSeen (the age of the scan behind the numbers). A fresh
+--- copy Midas hands out, per its API contract; nil is the normal "nothing".
+local function MidasInfo(api, itemID, link)
+    local get = rawget(api, "GetMarketInfo")
+    if type(get) ~= "function" then return nil end
+    for _, arg in ipairs(MidasArgs(itemID, link)) do
+        local ok, value = pcall(get, arg)
+        if ok and type(value) == "table" then return value end
+    end
+    return nil
+end
+
+--- The Midas answer for ONE item and one kind:
+--- { unit, source = "Midas", kind, odds|nil, quick|nil, ageDays|nil } | nil.
+--- `odds` is the chance one 48 h auction at the fair price sells (0..1) -- the
+--- Judge's SECONDARY signal (QM-172: it never changes a verdict here).
+local function MidasQuote(kind, itemID, link)
+    local api = MidasAPI()
+    if not api then return nil end
+    local unit = MidasUnit(api, kind, itemID, link)
+    if not unit then return nil end
+    local out = { unit = unit, source = "Midas", kind = kind }
+    local info = MidasInfo(api, itemID, link)
+    if type(info) == "table" then
+        if Worth(info.quick) then out.quick = math.floor(info.quick + 0.5) end
+        local odds = tonumber(info.odds)
+        if odds and odds == odds and odds > 0 and odds <= 1 then out.odds = odds end
+        local seen, now = tonumber(info.lastSeen), Epoch()
+        if seen and seen > 0 and now > seen then out.ageDays = (now - seen) / 86400 end
+    end
+    return out
+end
+
+--- Can Midas answer a price right now? Display only: the price path asks it per
+--- call. False before PLAYER_LOGIN and with the addon absent.
+function Prices.MidasReady()
+    return MidasAPI() ~= nil
+end
+
+--- Midas's own version, for /fac debug: "1.3.7" or nil.
+function Prices.MidasVersion()
+    local api = MidasAPI()
+    local fn = type(api) == "table" and rawget(api, "GetVersion") or nil
+    if type(fn) ~= "function" then return nil end
+    local ok, version = pcall(fn)
+    return (ok and type(version) == "string") and version or nil
+end
+
+--- The odds ONE 48 h auction at `ask` sells (0..1), or nil when Midas has none.
+--- `ask` omitted = the current price, per Midas's own contract; QM-172 passes the
+--- fair price so the number matches the verdict line. The SECONDARY signal: the
+--- Judge stores it on the row and the verdict tail may mention it, and no
+--- decision rule reads it.
+function Prices.Odds(itemID, link, ask)
+    local api = MidasAPI()
+    local get = type(api) == "table" and rawget(api, "GetSellOdds") or nil
+    local id = tonumber(itemID)
+    if type(get) ~= "function" or not id then return nil end
+    for _, arg in ipairs(MidasArgs(id, link)) do
+        local ok, value = pcall(get, arg, ask)
+        if ok and type(value) == "number" and value == value and value > 0 and value <= 1 then
+            return value
+        end
+    end
+    return nil
+end
+
 --- The auction-house key this client files scans under:
 --- "gm<GetCurrentGameModeRecordID>-<UnitFactionGroup>", or nil when the client
 --- will not say yet (no game mode / no faction). Auctionator keys its own
@@ -178,21 +319,38 @@ end
 -- QM-107: `viaTally` is the same keyed-by-item map for the answers that DID
 -- arrive, recording WHICH Auctionator key answered ("link" = the suffix-aware
 -- gr key, "id" = the bare item id).
-local tally, viaTally = {}, {}
+-- QM-172: `kindTally` says which Midas number answered ("fair"/"current"/
+-- "quick") for the items Midas priced, so the dump can name the source per line.
+local tally, viaTally, kindTally = {}, {}, {}
 
 function Prices.ResetTally()
-    tally, viaTally = {}, {}
+    tally, viaTally, kindTally = {}, {}, {}
 end
 
 --- The counts behind the "auc=m none=k" part of the /fac debug line: how many
---- distinct items of the last pass Auctionator priced, and how many it did not.
+--- distinct items of the last pass each source priced, and how many nothing did.
+--- QM-172: Midas answers first, so `midas` is the count it priced and `auc` is
+--- what the Auctionator fallback had to cover.
 function Prices.Tally()
-    local auc, none = 0, 0
+    local midas, auc, none = 0, 0, 0
     for _, source in pairs(tally) do
-        if source == "Auctionator" then auc = auc + 1
+        if source == "Midas" then midas = midas + 1
+        elseif source == "Auctionator" then auc = auc + 1
         else none = none + 1 end
     end
-    return auc, none
+    return midas, auc, none
+end
+
+--- How many Midas-priced items of the last pass answered each KIND of getter
+--- (fair / current / quick) -- "who priced what" for /fac debug.
+function Prices.KindTally()
+    local fair, current, quick = 0, 0, 0
+    for _, kind in pairs(kindTally) do
+        if kind == "fair" then fair = fair + 1
+        elseif kind == "current" then current = current + 1
+        elseif kind == "quick" then quick = quick + 1 end
+    end
+    return fair, current, quick
 end
 
 --- How many Auctionator-priced items of the last pass answered through each
@@ -207,30 +365,50 @@ function Prices.ViaTally()
     return link, id
 end
 
---- The unit price for ONE item and where it came from, or nil when Auctionator
---- has none: { unit = copper, source = "Auctionator", ageDays = days|nil,
---- via = "link"|"id"|nil }.
+--- The unit price for ONE item and where it came from, or nil when neither
+--- source has one: { unit = copper, source = "Midas"|"Auctionator",
+--- kind = "fair"|"current"|"quick" (Midas only), via = "link"|"id"|nil,
+--- ageDays = days|nil, odds = 0..1|nil, quick = copper|nil }.
+---
+--- QM-172: `kind` picks WHICH market number the caller wants:
+---   "fair"    (default) the verdict price, and the price a post is planned at
+---   "current" what buying costs RIGHT NOW (the BUY's ceiling)
+---   "quick"   what a fast sale is worth (the vendor line's sanity check)
+--- Midas answers first when it is installed, ready and has that number;
+--- Auctionator is the fallback for the SAME call -- it only has one number (its
+--- last-scanned minimum), so every kind falls back to it unchanged.
 --- QM-107: `link` is the row's own item link. On Forever a random-suffix item is
 --- priced under `gr:<id>:<suffix>`, so Auctionator is asked by LINK first; the id
 --- stays the fallback. `via` says which key answered, so a mismatch is visible
 --- in /fac debug instead of only in a screenshot.
-function Prices.Quote(itemID, link)
+function Prices.Quote(itemID, link, kind)
     local id = tonumber(itemID)
     if not id then return nil end
+    if kind ~= "current" and kind ~= "quick" then kind = "fair" end
+    local midas = MidasQuote(kind, id, link)
+    if midas then
+        tally[id] = "Midas"
+        kindTally[id] = kind
+        viaTally[id] = nil
+        return midas
+    end
     local unit, age, via = AuctionatorUnit(id, link)
     if unit then
         tally[id] = "Auctionator"
         viaTally[id] = via
+        kindTally[id] = nil
         return { unit = unit, source = "Auctionator", ageDays = age, via = via }
     end
     tally[id] = "none"
     viaTally[id] = nil
+    kindTally[id] = nil
     return nil
 end
 
---- Which source priced one item, or nil: always "Auctionator". `link` is the
---- row's own link (QM-107): passing it keeps the answer -- and the `via` tally --
---- on the suffix-aware key the row actually asked with.
+--- Which source priced one item, or nil: "Midas" when its market answered,
+--- "Auctionator" for the fallback. `link` is the row's own link (QM-107):
+--- passing it keeps the answer -- and the `via` tally -- on the key the row
+--- actually asked with.
 function Prices.Provenance(itemID, link)
     local quote = Prices.Quote(itemID, link)
     if not quote then return nil end
@@ -238,14 +416,17 @@ function Prices.Provenance(itemID, link)
 end
 
 --- The source QM asks, and what it answered, for a "no price" reason:
---- " (Auctionator 12c)" / " (Auctionator -)". A source that HAS a price but lost
---- the AH rule still shows its number -- the row then says why it was left alone
---- instead of pretending nothing was ever priced.
---- Reads AuctionatorUnit directly (never Quote): a diagnostic must not move the
+--- " (Midas 12c)" / " (Auctionator 12c)" / " (Auctionator -)". A source that HAS
+--- a price but lost the AH rule still shows its number -- the row then says why
+--- it was left alone instead of pretending nothing was ever priced.
+--- Reads the sources directly (never Quote): a diagnostic must not move the
 --- tally it is read beside.
 function Prices.TriedText(itemID, link)
     local id = tonumber(itemID)
-    local unit = id and AuctionatorUnit(id, link)
+    if not id then return nil end
+    local midas = MidasQuote("fair", id, link)
+    if midas then return " (Midas " .. Prices.Money(midas.unit) .. ")" end
+    local unit = AuctionatorUnit(id, link)
     return " (Auctionator " .. (unit and Prices.Money(unit) or "-") .. ")"
 end
 
@@ -283,11 +464,14 @@ function Prices.Money(copper)
 end
 
 --- Worth the AH rather than the vendor?
---- returns worth(bool), netCopper, vendorCopper, unitCopper, source, ageDays, why
---- (unit = the cheapest AH buyout for ONE item, nil when Auctionator has none;
---- the verdict text shows it so a manual price check reads the same number).
---- QM-124: `source` is always "Auctionator" and rides through to the row, so the
---- verdict never has to guess where its number came from.
+--- returns worth(bool), netCopper, vendorCopper, unitCopper, source, ageDays, why,
+--- quote (unit = the market price for ONE item, nil when nothing has one; the
+--- verdict text shows it so a manual price check reads the same number).
+--- QM-172: `source` is "Midas" or "Auctionator" and rides through to the row, so
+--- the verdict never has to guess where its number came from; `quote` is the
+--- whole price record (odds, quick) for the callers that want the secondary
+--- signals. THE DECISION RULES DID NOT CHANGE: the same 10s floor, the same 2x
+--- vendor ratio, the same three why-codes.
 --- QM-053: the 7th value is the WHY-CODE -- "ok" when it is worth the AH,
 --- otherwise "no_quote" | "under_floor" | "thin_margin" -- so the row can name
 --- the gate that refused instead of blaming a missing price it plainly has.
@@ -301,45 +485,73 @@ function Prices:Compare(entry)
 
     -- QM-107: the row's own link, so a random-suffix item is priced off ITS
     -- Auctionator row (`gr:<id>:<suffix>`) and not the plain item's.
-    local quote = Prices.Quote(entry.itemID, entry.link)
-    if not quote then return false, nil, vendor, nil, nil, nil, "no_quote" end
+    -- QM-172: "fair" is the verdict price -- Midas's market answer, Auctionator
+    -- as the fallback.
+    local quote = Prices.Quote(entry.itemID, entry.link, "fair")
+    if not quote then return false, nil, vendor, nil, nil, nil, "no_quote", nil end
     local unit, source, ageDays = quote.unit, quote.source, quote.ageDays
 
     local net = math.floor(unit * count * AH_CUT)
-    if net < MIN_NET then return false, net, vendor, unit, source, ageDays, "under_floor" end
-    if not tradeGood and vendor > 0 and net < vendor * VENDOR_RATIO then
-        return false, net, vendor, unit, source, ageDays, "thin_margin"
+    if net < MIN_NET then return false, net, vendor, unit, source, ageDays, "under_floor", quote end
+    -- QM-172: the sanity comparison is fed the QUICK-SELL value when Midas has
+    -- one -- what the stack would really fetch fast is a better "the vendor
+    -- already wins" test than the vendor's own copper, and a fair price below
+    -- it means the item is a vendor item however the fair number reads. The
+    -- vendor value RETURNED stays the vendor's, so "Vendor 1s 20c" still means
+    -- the vendor's number; only the gate's yardstick moves.
+    local liquid = unitVendor
+    local liquidKind = "vendor"
+    if Worth(quote.quick) and quote.quick > liquid then
+        liquid, liquidKind = quote.quick, "quick"
     end
-    return true, net, vendor, unit, source, ageDays, "ok"
+    liquid = (liquid or 0) * count
+    -- the yardstick the gate actually used rides the price record, so a refusal
+    -- sentence can name it instead of contradicting itself.
+    quote.liquid, quote.liquidKind = liquid, liquidKind
+    if not tradeGood and liquid > 0 and net < liquid * VENDOR_RATIO then
+        return false, net, vendor, unit, source, ageDays, "thin_margin", quote
+    end
+    return true, net, vendor, unit, source, ageDays, "ok", quote
 end
 
---- The tail of an AH verdict: " (78c ea, 3h)" = cheapest unit buyout and how old
---- that price is. QM-124: one source, so the age is Auctionator's, in DAYS
---- (Auctionator.Database:GetPriceAge, Source/Database/Mixin.lua:183), and it is
---- only said once the price is past a week -- " (12s 34c ea, 9d old)". "" when
---- there is no unit price.
-function Prices.Detail(unit, ageDays)
+--- The tail of an AH verdict: " (78c ea, 3h)" = the market unit price and how
+--- old the scan behind it is. QM-124: Auctionator's age is in DAYS
+--- (Auctionator.Database:GetPriceAge, Source/Database/Mixin.lua:183) and it is
+--- only said once the price is past a week -- " (12s 34c ea, 9d old)".
+--- QM-172: Midas's age is its last scan day (GetMarketInfo's lastSeen), and when
+--- it has a sell ODDS the tail says so -- " (12s 34c ea, sell 62%)" -- as a
+--- SECONDARY signal the player can weigh. It never changes a verdict.
+--- "" when there is no unit price.
+function Prices.Detail(unit, ageDays, odds)
     if type(unit) ~= "number" then return "" end
     local parts = { Prices.Money(unit) .. " ea" }
     if type(ageDays) == "number" and ageDays > AUC_STALE_DAYS then
         parts[#parts + 1] = ("%dd old"):format(math.floor(ageDays))
     end
+    local pct = tonumber(odds)
+    if pct and pct > 0 and pct <= 1 then
+        parts[#parts + 1] = ("sell %d%%"):format(math.floor(pct * 100 + 0.5))
+    end
     return " (" .. table.concat(parts, ", ") .. ")"
 end
 
---- What /fac debug prints, without asking a price: whether Auctionator can
---- answer (`auctionator`), the last judged pass counted per distinct item
---- (`auc`/`none`), how many distinct items were asked and how many got a number
---- (`seen`/`priced`), and which Auctionator KEY answered those (`viaLink`/`viaID`).
+--- What /fac debug prints, without asking a price: whether each source can
+--- answer (`midas`, `auctionator`), the last judged pass counted per distinct
+--- item and per source (`midas`/`auc`/`none`), how many distinct items were asked
+--- and how many got a number (`seen`/`priced`), which Auctionator KEY answered
+--- (`viaLink`/`viaID`), and which Midas getter answered (`fair`/`current`/`quick`).
 function Prices.Status()
-    local auc, none = Prices.Tally()
+    local midasN, auc, none = Prices.Tally()
+    local fair, current, quick = Prices.KindTally()
     local viaLink, viaID = Prices.ViaTally()
     local seen, priced = 0, 0
     for _, source in pairs(tally) do
         seen = seen + 1
-        if source == "Auctionator" then priced = priced + 1 end
+        if source ~= "none" then priced = priced + 1 end
     end
-    return { auctionator = Prices.AuctionatorReady(),
+    return { midas = Prices.MidasReady(), midasVersion = Prices.MidasVersion(),
+        midasPriced = midasN, midasFair = fair, midasCurrent = current, midasQuick = quick,
+        auctionator = Prices.AuctionatorReady(),
         auc = auc, none = none, seen = seen, priced = priced,
         viaLink = viaLink, viaID = viaID }
 end

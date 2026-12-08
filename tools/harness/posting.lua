@@ -1383,6 +1383,95 @@ local function run(files)
             ok == false and why == "no auction house API on this client", tostring(why))
     end
 
+    -- ============================================ 12 QM-172: the fair post price
+    -- P.PostPlan's DEFAULT price is the market's FAIR price when Midas has one
+    -- (post AT the market); the recorder's median is the fallback and the
+    -- undercut path is still the `source = "quote"` switch. Every stub posting
+    -- call is a bomb here, so "the plan posts nothing" is proven by execution.
+    do
+        local NOW = 1796000000
+        local function packed(id, min, n, units, median, d5)
+            return (";%d:%d:%d:%d:%d:%d;"):format(id, min, n, units, median, d5)
+        end
+        local function scan(t, aggstr)
+            return { t = t, auctions = 1, items = 1, watch = 0, ms = 1, wf = 1,
+                secret = 0, skipped = 0, agg = aggstr, lad = "" }
+        end
+        local function fairWorld(houses)
+            local db = { post = { amelia = { on = true } },
+                flags = { recorder = true },
+                market = { v = 1, houses = houses or {}, watch = {} } }
+            local world_ = world({ db = db, open = true })
+            override("time", function() return NOW end)
+            AH.d1, AH.d3, AH.ready = 100, 1200, true
+            AH.bomb = true
+            installBags({ [0] = { { itemID = 2589, count = 6 } } })
+            return world_
+        end
+        local linen = { itemID = 2589, qty = 6, vendor = 100, name = "Linen Cloth",
+            bag = 0, slot = 1, ahPrice = 15500 }
+        local twoScans = { unknown = { scans = {
+            scan(NOW - 3600, packed(2589, 14000, 3, 5, 15200, 14900)) } } }
+
+        -- (a) Midas has a fair price: the plan posts AT it, not the median.
+        local ns = fairWorld(twoScans)
+        local m = InstallMidas({ fair = { ["2589"] = 16000 },
+            info = { ["2589"] = { lastSeen = NOW - 3600 } } })
+        local plan, why = ns.Posting.PostPlan(linen)
+        local gates = type(plan) == "table" and table.concat(plan.gates, " | ") or ""
+        check("[12] (a) the plan prices at Midas's FAIR price, not the median",
+            type(plan) == "table" and plan.unitPrice == 16000 and plan.priceSource == "midas:fair",
+            ("unitPrice=%s source=%s why=%s"):format(tostring(plan and plan.unitPrice),
+                tostring(plan and plan.priceSource), tostring(why)))
+        check("[12] (a) ...GetFairPrice was the getter that answered", m.calls.fair >= 1,
+            "calls.fair=" .. tostring(m.calls.fair))
+        check("[12] (a) ...and the gate line says who priced it",
+            has(gates, "fair 1g 60s per unit (midas:fair)"), gates)
+        check("[12] (a) ...it posted nothing (the bomb stayed armed)",
+            AH.posted == 0, AH.posted)
+        check("[12] (a) ...the plan's price source is on the debug line",
+            has(ns.Debug.Build(), "price=midas:fair"), "no price=midas:fair in the dump")
+
+        -- (b) no Midas: the recorder's median takes over again, unchanged.
+        ns = fairWorld(twoScans)
+        local medPlan, medWhy = ns.Posting.PostPlan(linen)
+        check("[12] (b) without Midas the plan prices at the median, and says so",
+            type(medPlan) == "table" and medPlan.unitPrice == 15200
+                and medPlan.priceSource == "median"
+                and has(table.concat(medPlan.gates, " | "), "median 1g 52s per unit"),
+            ("unitPrice=%s source=%s why=%s"):format(tostring(medPlan and medPlan.unitPrice),
+                tostring(medPlan and medPlan.priceSource), tostring(medWhy)))
+
+        -- (c) Midas ready but silent for this item: the median, not a refusal.
+        ns = fairWorld(twoScans)
+        InstallMidas({ fair = { ["2593"] = 9000 } })
+        local silentPlan, silentWhy = ns.Posting.PostPlan(linen)
+        check("[12] (c) a nil fair price falls back to the median instead of refusing",
+            type(silentPlan) == "table" and silentPlan.unitPrice == 15200
+                and silentPlan.priceSource == "median",
+            ("unitPrice=%s source=%s why=%s"):format(tostring(silentPlan and silentPlan.unitPrice),
+                tostring(silentPlan and silentPlan.priceSource), tostring(silentWhy)))
+
+        -- (d) the undercut rule is still the existing switch, untouched.
+        ns = fairWorld(twoScans)
+        InstallMidas({ fair = { ["2589"] = 16000 } })
+        local qPlan, qWhy = ns.Posting.PostPlan(linen, { source = "quote" })
+        check("[12] (d) `source=quote` still takes the undercut path (15500 - 1c)",
+            type(qPlan) == "table" and qPlan.unitPrice == 15499 and qPlan.source == "quote",
+            ("unitPrice=%s why=%s"):format(tostring(qPlan and qPlan.unitPrice), tostring(qWhy)))
+
+        -- (e) an old scan behind the fair price says its age, as the median does.
+        ns = fairWorld(twoScans)
+        InstallMidas({ fair = { ["2589"] = 16000 },
+            info = { ["2589"] = { lastSeen = NOW - 2 * 86400 } } })
+        local oldPlan, oldWhy = ns.Posting.PostPlan(linen)
+        check("[12] (e) a fair price from a 2-day-old scan says its age",
+            type(oldPlan) == "table" and oldPlan.staleH == 48
+                and has(table.concat(oldPlan.gates, " | "), "fair 1g 60s per unit (midas:fair) - stale 48 h"),
+            tostring(oldWhy) .. " | " .. tostring(type(oldPlan) == "table"
+                and table.concat(oldPlan.gates, " | ") or "-"))
+    end
+
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
     if failures > 0 then error("posting: " .. failures .. " failure(s)", 0) end
 end
