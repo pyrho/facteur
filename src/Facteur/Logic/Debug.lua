@@ -1082,7 +1082,7 @@ local function MarketLine()
         return { "unreadable (" .. T(st, 80) .. ")" }
     end
     local lines = {}
-    lines[1] = ("recorder=%s (own-auction log only)  stored scans=%s (legacy, offered to Midas)"):format(
+    lines[1] = ("recorder=%s (Posting's stored-scan median)  stored scans=%s (legacy, offered to Midas)"):format(
         st.on and "ON" or "OFF", T(st.scans))
     -- QM-173: the one-way Midas import. registered/fp/keys/rows are what Facteur
     -- OFFERED; `ack=` appears only when Midas's IMPORT_COMPLETE callback fired.
@@ -1097,65 +1097,15 @@ local function MarketLine()
     return lines, ("recorder=%s scans=%s"):format(st.on and "ON" or "OFF", T(st.scans))
 end
 
--- --------------------------------------------------------------- QM-126: posts
---- The own-auction log: what the diff has recorded, how the auctions ended, and
---- what the four time-left bands mean in seconds -- all measured from the
---- player's own auctions. READ-ONLY and idempotent: PostsStatus() reads ns.db
---- and module state and asks the client nothing, so a dump taken twice says the
---- same thing.
+-- --------------------------------------------------------------- QM-175: posts
+--- RETIRED (QM-126 -> QM-175): the own-auction log is gone. Its records, its
+--- events and this section's measurements were a second copy of what Midas
+--- keeps (a profit-and-loss ledger read from auction mail, with `GetTradeStats`
+--- and `GetNetWorth`), so the log and its numbers went with it. The section
+--- stays as ONE line, so a player who used to read `posts` here is pointed at
+--- the addon that owns the record now instead of at a label that vanished.
 local function PostsLine()
-    local market = ns.Market
-    if type(market) ~= "table" or type(market.PostsStatus) ~= "function" then
-        return { "the own-auction log is not loaded (Logic/Market.lua)" }
-    end
-    local ok, st = pcall(market.PostsStatus)
-    if not ok or type(st) ~= "table" then
-        return { "unreadable (" .. T(st, 80) .. ")" }
-    end
-    local lines = {}
-    lines[1] = ("log=%s  records=%s/%s  (%s open, %s closed)  unnamed=%s  queued=%s  bytes=%s  in the owned list=%s  reads=%s"):format(
-        st.on and "ON" or "OFF", T(st.records), T(st.cap), T(st.open), T(st.closed),
-        T(st.unnamed), T(st.queued), T(st.bytes), T(st.owned), T(st.reads))
-    -- QM-136: `status` is a proven source too -- the owned row's own field.
-    lines[2] = ("ended  sold=%s  expired=%s  cancelled=%s  gone=%s  (proven: chat=%s mail=%s event=%s status=%s, inferred=%s)"):format(
-        T(st.sold), T(st.expired), T(st.cancelled), T(st.gone),
-        T(st.chat), T(st.mail), T(st.event), T(st.status), T(st.inferred))
-    lines[3] = ("evidence  chat format=%s  expiry format=%s  mail invoice=%s  inbox=%s%s"):format(
-        st.chatPattern and "ok" or "absent on this client",
-        st.expirePattern and "ok" or "absent on this client",
-        st.invoice and "yes" or "no", st.inbox and "yes" or "no",
-        st.err and ("  last read: " .. T(st.err)) or "")
-    -- The band table: the (band, seconds) pairs the client itself hands over,
-    -- folded per band. Empty until the first owned auction is read.
-    local bands = type(market.Bands) == "function" and market.Bands() or {}
-    local keys, parts = {}, {}
-    for k in pairs(bands) do keys[#keys + 1] = k end
-    table.sort(keys)
-    for i = 1, #keys do
-        local b = bands[keys[i]]
-        parts[#parts + 1] = ("%s: %s..%ss n=%s"):format(T(keys[i]), T(b.min), T(b.max), T(b.n))
-    end
-    lines[4] = "bands  " .. (#parts > 0 and table.concat(parts, "  ") or "none measured yet")
-    local last = st.last
-    if type(last) == "table" then
-        -- QM-131: a record can be real (an id, a quantity, a price) while its
-        -- NAME is not yet known -- the owned row carried no link and the item
-        -- was not cached at post time. Name it by its id. (`LinkName(nil)`
-        -- answers "?" and used to stop the fallback dead, even when a name WAS
-        -- stored, so this reads the link's bracket itself.)
-        local what = type(last.link) == "string" and last.link:match("%[(.-)%]") or nil
-        if not what then what = last.name end
-        if type(what) ~= "string" or what == "" then what = "item " .. T(last.item) end
-        lines[5] = ("last  #%s %s %s x%s @%s  -> %s%s"):format(
-            T(last.id), T(last.char), T(what, 40), T(last.qty),
-            last.unit and (T(last.unit) .. "c/unit") or "?",
-            T(last.outcome or "open"), last.outSrc and ("/" .. T(last.outSrc)) or "")
-    else
-        lines[5] = "last  no record yet (post one auction to start the log)"
-    end
-    return lines, ("log=%s records=%s open=%s sold=%s expired=%s cancelled=%s gone=%s"):format(
-        st.on and "ON" or "OFF", T(st.records), T(st.open), T(st.sold), T(st.expired),
-        T(st.cancelled), T(st.gone))
+    return { "retired - see Midas (/midas trades)" }
 end
 
 -- -------------------------------------------------------------- QM-132: posting

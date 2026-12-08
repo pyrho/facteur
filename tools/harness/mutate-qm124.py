@@ -55,7 +55,8 @@ SUITE = "prices.lua"
 # occurs exactly once, so a rewrite that moves the code reads INVALID, never a
 # silent pass.
 QUOTE_CALL = "    local unit, age, via = AuctionatorUnit(id, link)\n"
-QUOTE_MISS = '    tally[id] = "none"\n    viaTally[id] = nil\n    return nil\n'
+QUOTE_MISS = ('    tally[id] = "none"\n    viaTally[id] = nil\n'
+              '    kindTally[id] = nil\n    return nil\n')
 ZERO_GUARD = "    if not answered or not Worth(price) then return nil end\n"
 LINK_CALL = "        local ok, value = pcall(byLink, AUC_CALLER, link)\n"
 AUC_TALLY = '        tally[id] = "Auctionator"\n        viaTally[id] = via\n'

@@ -7,13 +7,15 @@
 QM-087: Logic/Judge.lua's reagent branch is the player's rule ("always send
 reagents to AH", 2026-12-01) and QM-023's "a material with no price is left
 alone and never parked on the bank alt" is superseded for reagents. Two suites
-must hold it, so a regression cannot slip through on one of them:
+held it (pricesgate.lua and goldfoot.lua); goldfoot retired with the GOLD tab:
 
   M1  an unquoted reagent is parked in `look` again (QM-023's policy restored)
-      -> must FAIL goldfoot.lua  ([7] no-quote reagent -> auction ...)
       -> must FAIL pricesgate.lua ([1] Mageweave Cloth 1x, no quote -> auction)
-  M2  Prices.TriedText is deleted (the QM-041 source list becomes unreachable)
-      -> must FAIL goldfoot.lua  ([7] QM-041: Prices.TriedText is reachable ...)
+
+QM-176 retired the GOLD tab and deleted goldfoot.lua, the second suite these
+two mutants leaned on, so M2 (Prices.TriedText reachable -> FAIL goldfoot.lua
+[7] QM-041) lost its only guard and went with it: the check it proved was the
+gold ledger's, and the gold ledger is gone. M1 keeps the live guard.
 
 Run:  python tools/harness/mutate-qm087.py
 CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
@@ -45,15 +47,8 @@ MUTANTS = [
          '        return AuctionVerdict("reagent -> AH (no Auctionator price yet)", hint)\n',
          '        return "look", "No AH price yet", nil, hint   -- MUTANT M1: the pile is back\n'),
     ], [
-        ("goldfoot.lua", "[7] no-quote reagent -> auction"),
+        # QM-176: goldfoot.lua (the second guard) retired with the GOLD tab.
         ("pricesgate.lua", "no quote -> auction"),
-    ]),
-    ("M2-tried-text-unreachable", [
-        (PRICES,
-         'function Prices.TriedText(itemID, link)',
-         'local function TriedTextGone(itemID)   -- MUTANT M2: the source list is gone'),
-    ], [
-        ("goldfoot.lua", "[7] QM-124: Prices.TriedText is reachable"),
     ]),
 ]
 

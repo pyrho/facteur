@@ -39,8 +39,8 @@ POSTING = "Logic/Posting.lua"
 SUITE = "posting.lua"
 
 # MA: the price comes from P.Quote (the row's own price minus the undercut).
-MEDIAN_CALL = ('        unit, t, why = MedianLine(id, label)\n'
-               '        if not unit then return refuse(why) end')
+MEDIAN_CALL = ('            unit, t, why = MedianLine(id, label)\n'
+               '            if not unit then return refuse(why) end')
 # MB: no record answers 1 copper instead of its own gate sentence.
 NO_RECORD = ('    if type(series) ~= "table" or #series == 0 then\n'
              '        return nil, nil, ("median: no scan has seen %s"):format(label)\n'

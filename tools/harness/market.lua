@@ -759,6 +759,36 @@ local function run(files)
             request == 0, request)
     end
 
+    -- ------------------------------------------- [15] QM-175: the log's records
+    -- The own-auction log is retired; a save written before the retirement still
+    -- carries its rows (`market.posts` + the `postsBytes` cap counter). The purge
+    -- must drop BOTH and leave the rest of the market table alone -- and a save
+    -- that never had them must come out of a load untouched (no table created).
+    do
+        local ns, _, db = world({ db = function()
+            return { flags = { recorder = true },
+                market = { v = 1, houses = { Horde = { scans = {} } },
+                    posts = { { id = 7, item = 2589, qty = 20 } }, postsBytes = 4096 } }
+        end })
+        local m = db.market
+        check("[15] a pre-retirement save loses the log's rows on load",
+            type(m) == "table" and m.posts == nil and m.postsBytes == nil,
+            ("posts=%s postsBytes=%s"):format(type(m.posts), type(m.postsBytes)))
+        check("[15] ...and the rest of the market table survives it",
+            type(m) == "table" and m.v == 1 and type(m.houses) == "table"
+                and type(m.houses.Horde) == "table",
+            ("v=%s houses=%s"):format(tostring(m and m.v), type(m and m.houses)))
+
+        local ns2, _, db2 = world({ db = function()
+            return { flags = { recorder = true }, market = { v = 1, houses = {} } }
+        end })
+        local m2 = db2.market
+        check("[15] a save that never had the log keeps its market table as is",
+            type(m2) == "table" and m2.v == 1 and m2.posts == nil
+                and type(ns2.Market.PurgeRetired) == "function",
+            ("market=%s purge=%s"):format(type(m2), type(ns2.Market.PurgeRetired)))
+    end
+
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
 end
 
