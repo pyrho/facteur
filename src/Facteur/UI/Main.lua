@@ -129,6 +129,10 @@ local COLOR = {
     -- at 240/301/183. The two greys are 41 apart from each other, so a chip a
     -- player must tell from both needs a hue, not another grey.
     disenchant = "ffa64dff",
+    -- QM-183: EQUIP is azure (hue 210) -- the one hue the six existing tags do
+    -- not use. Its nearest neighbour is auction at 123 RGB units, the same
+    -- distance the DE violet was picked at: far enough to read as its own chip.
+    equip   = "ff4d9dff",
     vendor  = "ffa2a5a9",
     look    = "ff7a7d82",
 }
@@ -137,6 +141,7 @@ local TAG = {
     mail    = "MAIL",
     auction = "AH",
     disenchant = "DE",
+    equip   = "EQUIP",
     vendor  = "VEND",
     look    = "LOOK",
 }
@@ -150,7 +155,7 @@ end
 --- QM-093: the long word a tooltip line uses when the chip's abbreviation would
 --- read as a code ("DE - Disenchant here: ..." says nothing a player can parse).
 --- Falls back to the chip's own tag, so a verdict added later is never blank.
-local WORD = { disenchant = "Disenchant" }
+local WORD = { disenchant = "Disenchant", equip = "Equip" }
 function Main.VerdictWord(verdict)
     return WORD[verdict] or Main.VerdictTag(verdict)
 end
@@ -169,6 +174,7 @@ Main.DOT = DOT
 local CYCLE = { "keep", "mail", "auction", "disenchant", "vendor", "look" }
 local SECTION_LABEL = {
     keep = "Keep", auction = "Auction house", disenchant = "Disenchant",
+    equip = "Equip",
     vendor = "Vendor", look = "Look",
     muted = "Muted",
 }
@@ -875,6 +881,16 @@ function Main.ClickChip(row, backwards)
     if InCombat() then return end
     local e = row and row.__entry
     if type(e) ~= "table" or not e.itemID then return end
+    -- QM-183: an EQUIP row is a floor, not a suggestion. A chip click that
+    -- walked off it would be the per-item escape this card leaves to its own
+    -- card, so the press says the gate and changes nothing.
+    if row.__verdict == "equip" then
+        local equip = ns.Equip
+        local gate = type(equip) == "table" and type(equip.Gate) == "function"
+            and equip.Gate(e.itemID) or nil
+        ns.Print(gate or "it is in an equipment set")
+        return
+    end
     local verdict, to = Main.NextVerdict(e, row.__verdict, backwards)
     if not verdict then return end
     if HideMenu then HideMenu() end
@@ -1033,7 +1049,10 @@ local function Analyze(rows)
     local all = ShownRows(rows)
     rows = GroupRows(all)
     local d = { rows = rows, total = #rows, value = 0,
-        counts = { keep = 0, mail = 0, auction = 0, disenchant = 0, vendor = 0, look = 0, muted = 0 } }
+        -- QM-183: `equip` is a key here or the first set item aborts the whole
+        -- Build (counts[v] + 1 on a nil). Order mirrors the draw: equip first.
+        counts = { equip = 0, keep = 0, mail = 0, auction = 0, disenchant = 0,
+            vendor = 0, look = 0, muted = 0 } }
     -- 0.19.5: a muted verdict's rows are drawn under "Muted", so they count under
     -- "Muted" and not under their own verdict, and they are not mail targets. The
     -- summary bar, the mail button, the section badges and the list all read this
@@ -1079,11 +1098,17 @@ local function SummaryText(d)
         mail = mail .. " (" .. table.concat(parts, ", ") .. ")"
     end
     local out = {
-        n == 1 and "1 item" or ("%d items"):format(n),
-        ("keep %d"):format(d.counts.keep),
-        mail,
-        ("AH %d"):format(d.counts.auction),
+        n == 1 and "1 item" or (("%d items"):format(n)),
     }
+    -- QM-183: the EQUIP pile has its own token, right after the item count (it
+    -- is the first section drawn), and only when it has rows -- the DE token's
+    -- rule, so a bag with no set items reads exactly as before.
+    if (d.counts.equip or 0) > 0 then
+        out[#out + 1] = ("equip %d"):format(d.counts.equip)
+    end
+    out[#out + 1] = ("keep %d"):format(d.counts.keep)
+    out[#out + 1] = mail
+    out[#out + 1] = ("AH %d"):format(d.counts.auction)
     -- QM-093: the DE pile gets its own token, right beside AH, and only when it
     -- has rows (a permanent "DE 0" on every bag is noise). It is NOT added into
     -- the mail number: that one is what Fill sends, and QM-029 owns what it counts.
@@ -1162,7 +1187,11 @@ local function BuildSections(d)
             if v == "auction" then s.mixedAuction = s.mixedAuction + 1 end
         end
     end
-    local seq = { "keep" }
+    -- QM-183: EQUIP draws FIRST -- above Keep. It is the one pile the player
+    -- must never act on, so it is the row of headers he reads before anything
+    -- else; `equip` never carries a destination, so it can never be routed into
+    -- a mail:<toon> section (DeliveryTo refuses it).
+    local seq = { "equip", "keep" }
     for _, to in ipairs(d.targets) do seq[#seq + 1] = "mail:" .. to end
     -- QM-093: the local Disenchant pile sits where the AH pile does -- after the
     -- outgoing mail, before Vendor (it is loot you act on here, not a sale).
@@ -1482,6 +1511,10 @@ local BlockWords = {
     -- choose it; Judge.FloorStatus carries the answer here as `blockedWord`.
     -- A static spelling here would be a second composition point for one fact.
     quest = "a quest item",
+    -- QM-183: a floored item that is also in an equipment set is off limits to
+    -- the floor pass, so its hint says why instead of naming toons Fill will
+    -- never serve.
+    equip = "it is in an equipment set",
 }
 
 function Main.FloorHint(itemID)

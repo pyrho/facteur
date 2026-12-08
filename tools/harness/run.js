@@ -16,6 +16,7 @@ const files = [
   'Logic/Gold.lua',
   'Logic/Credits.lua',
   'Logic/Scan.lua',
+  'Logic/Equip.lua',
   'Logic/Disenchant.lua',
   'Logic/Judge.lua',
   'Logic/Syndicator.lua',

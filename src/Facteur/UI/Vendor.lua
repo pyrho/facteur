@@ -247,6 +247,17 @@ end
 
 -- ------------------------------------------------------------------ the list
 
+--- QM-183: a set item is never staged for sale here. The verdict already
+--- answers `equip`, so this can only fire for a row judged before the item
+--- joined a set (a stale row keeps its old verdict until the next scan) -- and
+--- that is exactly the row that would otherwise be sold by mistake.
+local function SetItem(itemID)
+    local equip = ns.Equip
+    if type(equip) ~= "table" or type(equip.IsSetItem) ~= "function" then return false end
+    local ok, yes = pcall(equip.IsSetItem, itemID)
+    return ok and yes == true
+end
+
 --- Everything the scan classifies `vendor`, one row per itemID with its stacks
 --- summed -- the same rows /fac draws in its Vendor section. A keep, quest or
 --- soulbound-upgrade row is not here: the verdict decides, never this file.
@@ -257,7 +268,8 @@ function Vendor.Collect()
     if not ok or type(judged) ~= "table" then return out end
     for _, r in ipairs(judged) do
         local e = type(r) == "table" and type(r.entry) == "table" and r.entry or nil
-        if e and r.verdict == "vendor" and not r.questItem and e.itemID then
+        if e and r.verdict == "vendor" and not r.questItem and e.itemID
+            and not SetItem(e.itemID) then
             local group = byID[e.itemID]
             local count = tonumber(e.count) or 1
             if group then
