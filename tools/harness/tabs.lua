@@ -163,8 +163,9 @@ local function settings() return _G.FacteurSettings end
 --- The pages' IsShown() as one string: "items=true settings=false".
 local function shownLine(ns)
     local info = ns.Tabs.Info()
-    return ("items=%s settings=%s"):format(
-        tostring(info.shown.items), tostring(info.shown.settings))
+    return ("items=%s stock=%s settings=%s"):format(
+        tostring(info.shown.items), tostring(info.shown.stock),
+        tostring(info.shown.settings))
 end
 
 --- How many of the pages are shown right now.
@@ -182,7 +183,7 @@ local function tabButtons()
     for _, f in ipairs(frames) do
         if rawget(f, "__kind") == "Button" and f.label and type(f.label.GetText) == "function" then
             local t = f.label:GetText()
-            if (t == "ITEMS" or t == "SETTINGS") and rawget(f, "__key") then
+            if (t == "ITEMS" or t == "SETTINGS" or t == "STOCK") and rawget(f, "__key") then
                 found[rawget(f, "__key")] = f
             end
         end
@@ -249,10 +250,12 @@ local function run(files)
         local ns = world(files)
         ns.Main:Toggle()
         local btns = tabButtons()
-        check("[1] two tabs exist: ITEMS, SETTINGS (real buttons)",
-            btns.items and btns.settings and true or false)
-        check("[1] ...and the module names exactly those two keys, in that order",
-            #ns.Tabs.KEYS == 2 and ns.Tabs.KEYS[1] == "items" and ns.Tabs.KEYS[2] == "settings")
+        check("[1] three tabs exist: ITEMS, STOCK, SETTINGS (real buttons)",
+            btns.items and btns.stock and btns.settings and true or false)
+        check("[1] ...and the module names exactly those three keys, in that order",
+            #ns.Tabs.KEYS == 3 and ns.Tabs.KEYS[1] == "items" and ns.Tabs.KEYS[2] == "stock"
+            and ns.Tabs.KEYS[3] == "settings",
+            table.concat(ns.Tabs.KEYS, ","))
         -- QM-176: the GOLD tab is gone, by name and by frame.
         check("[1] ...and no GOLD tab is built any more", btns.gold == nil,
             btns.gold and "still there")
@@ -269,7 +272,9 @@ local function run(files)
             p1 ~= nil and p1[1] == "TOPLEFT" and p1[5] == -38, p1 and tostring(p1[5]))
 
         -- the player path: a click on each tab
-        local ok, err = click(btns.settings)
+        local ok, err = click(btns.stock)
+        check("[1] clicking STOCK selects it", ok and ns.Tabs.Current() == "stock", err)
+        ok, err = click(btns.settings)
         check("[1] clicking SETTINGS selects it", ok and ns.Tabs.Current() == "settings", err)
         ok, err = click(btns.items)
         check("[1] clicking ITEMS goes back", ok and ns.Tabs.Current() == "items", err)
@@ -348,13 +353,16 @@ local function run(files)
 
         -- frame occlusion: a page must sit above everything the list draws, and
         -- eat the mouse, or clicks fall through to rows under it
+        -- QM-177: every PAGE frame (a third one now exists) is skipped the same
+        -- way, and so are its children.
+        local pages = { [settings()] = true, [_G.FacteurStock] = true }
         local maxOther = 0
         walk(win(), function(w)
-            if w ~= win() and w ~= settings() then
-                -- skip the page's own descendants
+            if w ~= win() and not pages[w] then
+                -- skip the pages' own descendants
                 local p, inPage = rawget(w, "__parent"), false
                 while p do
-                    if p == settings() then inPage = true break end
+                    if pages[p] then inPage = true break end
                     p = rawget(p, "__parent")
                 end
                 if not inPage and level(w) > maxOther then maxOther = level(w) end

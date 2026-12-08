@@ -326,7 +326,7 @@ end
 ---   2 low (2318 -34) unknown=1           ...and one floor nobody could answer
 ---   unknown (syndicator off, 3 floored)  no floor could be answered at all
 ---   none low
-local function Stock()
+local function StockPassLine()
     local judge = ns.Judge
     if type(judge) ~= "table" or type(judge.StockPass) ~= "function" then
         return { "unknown (judge missing)" }, "unknown"
@@ -351,6 +351,26 @@ local function Stock()
     local more = low > #cells and (" +%d"):format(low - #cells) or ""
     return { ("%d low (%s%s)%s"):format(low, table.concat(cells, ", "), more, tail) },
         ("%d low"):format(low)
+end
+
+--- QM-177: the STOCK page's per-toon line, APPENDED under the pass summary above
+--- (the `stock:` label is QM-098's; the page's line is a continuation, so the
+--- dump keeps exactly one `stock:` row). Shape, pinned by stockux:
+---   ui toons=4 selected=Brinwen . Brinwen floors=3 short=2 units=6 up=1 wait=0
+---   normal=1 nodata=1 . ...
+--- READ-ONLY: UI.StockUI.DebugLines builds nothing and draws nothing.
+local function Stock()
+    local lines, chat = StockPassLine()
+    local ui = ns.StockUI
+    if type(ui) == "table" and type(ui.DebugLines) == "function" then
+        local okLines, extra = Quiet(ui.DebugLines)
+        if okLines and type(extra) == "table" then
+            for _, line in ipairs(extra) do
+                if type(line) == "string" and line ~= "" then lines[#lines + 1] = line end
+            end
+        end
+    end
+    return lines, chat
 end
 
 local function Scan(ctx)

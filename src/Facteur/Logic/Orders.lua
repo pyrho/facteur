@@ -790,6 +790,42 @@ function O.Cancel(toon, itemID)
     return true
 end
 
+--- QM-177: write ONE toon's KEEP floor (`hold`) for one item -- the
+--- per-character rule the stock page edits. It is the same row `O.Hold` reads,
+--- so nothing new is modelled: `stock[toonKey][itemKey].hold`. `count` <= 0 (or
+--- nil) CLEARS the per-toon rule, which puts the toon back on the everyone-floor
+--- (`Judge.Minimum`, not the "*" mirror: see UI/Stock.lua's Floor() note).
+--- The row is kept when it still carries an order or a recipe link -- a floor is
+--- one field, not the row's owner. Refuses a non-toon or a non-item write.
+function O.SetHold(toon, itemID, count)
+    if type(toon) ~= "string" or toon == "" then return false, "no toon" end
+    local id = tonumber(itemID)
+    local ik = ItemKey(id)
+    if not id or not ik then return false, "no item" end
+    local book, key = ToonStore(toon, true)
+    if not book then return false, "no save" end
+    -- The account row is a MIGRATION SEED, never an edit target from here: a
+    -- per-toon write must not land on "*" and change every character's floor.
+    if key == "*" then return false, "the account floor is Judge's" end
+    local n = math.floor(tonumber(count) or 0)
+    local row = book[ik]
+    if n <= 0 then
+        if type(row) == "table" then
+            row.hold = nil
+            if not (row.order or row.source or row.detached or row.recipe) then
+                book[ik] = nil
+            end
+        end
+        return true, key
+    end
+    if type(row) ~= "table" then row = { at = Epoch() }; book[ik] = row end
+    row.toon = tostring(toon)
+    row.hold = n
+    row.name = O.Name(id)
+    row.at = Epoch()
+    return true, key
+end
+
 -- ------------------------------------------------------------------ the actions
 
 --- BUY: STAGING ONLY. Open the auction house is the player's window; this says

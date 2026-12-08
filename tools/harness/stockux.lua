@@ -1,0 +1,651 @@
+-- stockux.lua -- QM-177 evidence: the STOCK page (UI/Stock.lua).
+-- Run AFTER harness.lua (it uses that strict widget/API stub); it replaces RUN,
+-- so it runs on its own:
+--
+--   cd tools/harness && node run.js <addonDir> harness.lua stockux.lua
+--
+-- Blocks:
+--   [1]  wiring: ns.StockUI loaded, the page builds inside the window, the
+--        STOCK tab exists and shows it.
+--   [2]  (a) the toon selector: every character EXCEPT the bank alt, one at a
+--        time; the bank alt is refused by name; < / > step and wrap.
+--   [3]  (b) the rows + a floor edit through the PLAYER path (row click ->
+--        editor -> SET): it writes the EXISTING per-character rule and the
+--        shortfall re-queries (pinned before/after).
+--   [4]  (c) clearing the per-toon floor falls back to the everyone-floor; an
+--        item with no everyone-floor leaves the list.
+--   [5]  (d) the timing chip: all four states from the Midas numbers, the two
+--        boundaries, and "no data" even when Auctionator has a price.
+--   [6]  (e) a 0-floor item is addable through the + ITEM search, and removable.
+--   [7]  (f) the bank alt's BUY band IS the shortfall query's own answer.
+--   [8]  /fac debug: the `ui toons=` line under `stock:`, byte-identical twice.
+--   [9]  geometry: the popups are DIALOG and above the page, inside it, with no
+--        overlapping chips and no text box overrunning its column.
+--   [10] no skin: the page still builds and draws.
+
+unpack = unpack or table.unpack
+
+local out = print
+local failures, passes = 0, 0
+local function check(name, cond, detail)
+    if cond then
+        passes = passes + 1
+        out("PASS  " .. name)
+    else
+        failures = failures + 1
+        out("FAIL  " .. name .. (detail ~= nil and ("  :: " .. tostring(detail)) or ""))
+    end
+end
+
+local function has(text, needle)
+    return type(text) == "string" and text:find(needle, 1, true) ~= nil
+end
+
+-- ----------------------------------------------------------------- the world
+local baseline = {}
+for k in pairs(_G) do baseline[k] = true end
+local originals = {}
+
+local function override(name, value)
+    local head, field = name:match("^([^%.]+)%.(.+)$")
+    if head then
+        local holder = _G[head]
+        if type(holder) ~= "table" then holder = {}; _G[head] = holder end
+        if originals[name] == nil then originals[name] = { value = holder[field] } end
+        holder[field] = value
+        return
+    end
+    if originals[name] == nil then
+        originals[name] = { had = rawget(_G, name) ~= nil, value = rawget(_G, name) }
+    end
+    _G[name] = value
+end
+
+local function reset()
+    for name, o in pairs(originals) do
+        local head, field = name:match("^([^%.]+)%.(.+)$")
+        if head then
+            if type(_G[head]) == "table" and o.value ~= nil then _G[head][field] = o.value end
+        else
+            _G[name] = o.had and o.value or nil
+        end
+    end
+    originals = {}
+    for k in pairs(_G) do
+        if not baseline[k] then _G[k] = nil end
+    end
+    _G.SlashCmdList = {}
+    _G.UISpecialFrames = {}
+    _G.FacteurDB = nil
+end
+
+local frames = {}
+
+--- Wrap CreateFrame BEFORE the load so every frame is visible to the suite, and
+--- record what the strict stub forgets: size, anchors, mouse, frame level.
+local function instrument()
+    local base = _G.CreateFrame
+    override("CreateFrame", function(kind, name, parent, template)
+        local w = base(kind, name, parent, template)
+        frames[#frames + 1] = w
+        local ct = w.CreateTexture
+        w.CreateTexture = function(self, ...)
+            local t = ct(self, ...)
+            t.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+            t.SetHeight = function(s, hh) rawset(s, "__h", hh) end
+            return t
+        end
+        w.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+        w.SetHeight = function(s, hh) rawset(s, "__h", hh) end
+        w.EnableMouse = function(s, v) rawset(s, "__mouse", v ~= false) end
+        w.SetPoint = function(s, ...)
+            local pts = rawget(s, "__pts") or {}
+            pts[#pts + 1] = { ... }
+            rawset(s, "__pts", pts)
+        end
+        w.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
+        return w
+    end)
+end
+
+local LoadFile = _G.LoadFile or function(file, ns)
+    local chunk, err = load(file.code, "@" .. file.name)
+    if not chunk then error("LOAD error: " .. file.name .. ": SYNTAX " .. tostring(err), 0) end
+    local ok, e = pcall(chunk, "Facteur", ns)
+    if not ok then error("LOAD error: " .. file.name .. ": " .. tostring(e), 0) end
+    return true
+end
+
+local function loadFresh(files)
+    local ns = {}
+    for _, f in ipairs(files) do LoadFile(f, ns) end
+    return ns
+end
+
+local chat = {}
+local CHARS = { "Nocturne", "Brinwen", "Amelia", "Coppegate" }
+
+-- The market, in the card's own numbers: Linen Cloth 2s 45c now / 3s 10c fair
+-- (245 < 310 x 0.8 = 248 -> a discount), Copper Ore 13s / 10s (wait), Silverleaf
+-- flat (normal). Light Leather is deliberately absent (no data).
+local MIDAS = {
+    fair = { ["2589"] = 310, ["2770"] = 1000, ["765"] = 1000 },
+    current = { ["2589"] = 245, ["2770"] = 1300, ["765"] = 1000 },
+}
+
+-- What each toon holds, per item (bags + bank + mail in the real API; the
+-- fixture answers `bags`, which is what HeldFrom sums).
+local HELD = {
+    Nocturne = { [2589] = 20 },
+    Brinwen = { [2589] = 12, [2770] = 5, [765] = 25, [2318] = 10, [3322] = 1 },
+    Amelia = { [2589] = 25 },
+    Coppegate = { [2589] = 40 },
+}
+
+--- One fresh addon, instrumented, nothing built yet.
+local function world(files, opts)
+    opts = opts or {}
+    reset()
+    frames = {}
+    chat = {}
+    instrument()
+    override("C_ChatInfo", { Print = function(t) chat[#chat + 1] = tostring(t) end })
+    local held = opts.held or HELD
+    local chars = opts.chars or CHARS
+    override("Syndicator", { API = {
+        GetAllCharacters = function()
+            local list = {}
+            for _, n in ipairs(chars) do list[#list + 1] = n .. "-Forever" end
+            return list
+        end,
+        GetByCharacterFullName = function()
+            local bags = {}
+            for _, n in ipairs(chars) do
+                if held[n] then
+                    for id, count in pairs(held[n]) do
+                        bags[#bags + 1] = { itemID = id, itemCount = count }
+                    end
+                end
+            end
+            return { bags = { [0] = bags } }
+        end,
+        GetInventoryInfoByItemID = function(itemID)
+            local id = tonumber(itemID)
+            local rows = {}
+            for _, n in ipairs(chars) do
+                local count = held[n] and held[n][id]
+                if count then
+                    -- the API's per-item record names the character WITHOUT the
+                    -- realm (`character`), while GetAllCharacters is "Name-Realm"
+                    rows[#rows + 1] = { character = n, bags = count,
+                        bank = 0, mail = 0 }
+                end
+            end
+            return { characters = rows, guilds = {} }
+        end,
+        IsReady = function() return true end,
+    } })
+    if opts.midas ~= false then _G.InstallMidas(opts.midas or MIDAS) end
+    if opts.auctionator then
+        -- the fixture RETURNS the stub; the global is the caller's to set
+        _G.Auctionator = _G.InstallAuctionator(opts.auctionator)
+    end
+    if opts.player then
+        override("UnitName", function() return opts.player, nil end)
+    end
+    local db = { minPerToon = opts.minPerToon, stock = opts.stock }
+    if db.minPerToon == nil and opts.floors ~= false then db.minPerToon = { [2589] = 20 } end
+    if db.stock == nil and opts.stock ~= false then
+        db.stock = { brinwen = {
+            ["2770"] = { hold = 20 }, ["765"] = { hold = 20 }, ["2318"] = { hold = 20 },
+        } }
+    end
+    _G.FacteurDB = db
+    local ns = loadFresh(files)
+    ns.db.roles = { bank = opts.bank or "Coppegate" }
+    ns.db.known = opts.known
+        or { Nocturne = true, Brinwen = true, Amelia = true, Coppegate = true }
+    ns.Synd.Invalidate()
+    return ns
+end
+
+-- ------------------------------------------------------------------ readers
+local function kids(w) return rawget(w, "__children") or {} end
+local function walk(w, fn)
+    fn(w)
+    for _, k in ipairs(kids(w)) do walk(k, fn) end
+end
+local function page() return _G.FacteurStock end
+local function win() return _G.FacteurFrame end
+local function click(btn, ...)
+    if type(btn) ~= "table" or type(btn.__scripts) ~= "table"
+        or type(btn.__scripts.OnClick) ~= "function" then
+        return false, "no OnClick"
+    end
+    return pcall(btn.__scripts.OnClick, btn, ...)
+end
+local function fire(w, ev, ...)
+    local cb = type(rawget(w, "__scripts")) == "table" and rawget(w, "__scripts")[ev] or nil
+    if type(cb) ~= "function" then return false, "no " .. tostring(ev) end
+    return pcall(cb, w, ...)
+end
+local function texts(frame, acc)
+    acc = acc or {}
+    for _, kid in ipairs(kids(frame)) do
+        if rawget(kid, "__kind") == "FontString" then acc[#acc + 1] = kid:GetText() end
+        texts(kid, acc)
+    end
+    return acc
+end
+local function findText(frame, needle)
+    for _, t in ipairs(texts(frame)) do
+        if type(t) == "string" and t:find(needle, 1, true) then return t end
+    end
+end
+local function findButton(root, pred)
+    local found
+    walk(root, function(w)
+        if not found and rawget(w, "__kind") == "Button" and pred(w) then found = w end
+    end)
+    return found
+end
+local function byLabel(root, text)
+    return findButton(root, function(w)
+        local t = w.label and type(w.label.GetText) == "function" and w.label:GetText()
+        return t == text
+    end)
+end
+local function rectOf(w)
+    local size = rawget(w, "__size") or {}
+    local pt = (rawget(w, "__pts") or {})[1]
+    if not pt then return nil end
+    return { left = tonumber(pt[4]) or 0, top = -(tonumber(pt[5]) or 0),
+        w = tonumber(size[1]), h = tonumber(size[2]) }
+end
+local function overlaps(a, b)
+    if not a or not b or not a.w or not b.w then return false end
+    return a.left < b.left + b.w and b.left < a.left + a.w
+end
+
+--- The drawn rows, by item id (the page's own S.rows through a redraw).
+local function drawn(ns)
+    local map = {}
+    local ok, rows = pcall(ns.StockUI.Rows, ns.StockUI.Selected())
+    if ok and type(rows) == "table" then
+        for _, r in ipairs(rows) do map[r.id] = r end
+    end
+    return map
+end
+
+-- ===========================================================================
+local function run(files)
+
+    -- ================================================= [1] wiring + the tab
+    do
+        local ns = world(files)
+        check("[1] ns.StockUI loaded with its entry points",
+            type(ns.StockUI) == "table"
+            and type(ns.StockUI.BuildPage) == "function"
+            and type(ns.StockUI.Draw) == "function"
+            and type(ns.StockUI.Timing) == "function"
+            and type(ns.StockUI.Rows) == "function",
+            type(ns.StockUI))
+        check("[1] the tab bar lists STOCK before SETTINGS",
+            ns.Tabs.KEYS[1] == "items" and ns.Tabs.KEYS[2] == "stock"
+            and ns.Tabs.KEYS[3] == "settings", table.concat(ns.Tabs.KEYS, ","))
+        ns.Main:Toggle()
+        local ok, err = ns.Tabs.Select("stock")
+        check("[1] selecting STOCK builds the page inside the window and shows it",
+            ok == true and page() ~= nil and page():IsShown() == true, err)
+        check("[1] ...and it is the only page up",
+            (function()
+                local n = 0
+                for _, key in ipairs(ns.Tabs.KEYS) do
+                    if ns.Tabs.Info().shown[key] then n = n + 1 end
+                end
+                return n
+            end)() == 1)
+        check("[1] the page is a child of FacteurFrame, not a second window",
+            page() ~= nil and rawget(page(), "__parent") == win())
+    end
+
+    -- ================================================= [2] (a) the selector
+    do
+        local ns = world(files)
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        local names = {}
+        for _, t in ipairs(ns.StockUI.Toons()) do names[#names + 1] = t.name end
+        local list = table.concat(names, ",")
+        local bankShown = false
+        for _, n in ipairs(names) do if n == "Coppegate" then bankShown = true end end
+        check("[2] the selector excludes the bank alt",
+            #names == 3 and not bankShown and names[1] == "Nocturne", list)
+        check("[2] ...and every other character is there",
+            has(list, "Brinwen") and has(list, "Amelia"), list)
+        check("[2] the bank alt cannot be selected by name",
+            ns.StockUI.Select("Coppegate") == false
+            and ns.StockUI.Selected() ~= "Coppegate", tostring(ns.StockUI.Selected()))
+        check("[2] one toon at a time: selecting Brinwen shows exactly his name",
+            ns.StockUI.Select("Brinwen") == true
+            and ns.StockUI.Selected() == "Brinwen"
+            and findText(page(), "Brinwen") ~= nil, tostring(ns.StockUI.Selected()))
+        ns.StockUI.Step(-1)
+        check("[2] < / > step to the next character and wrap",
+            ns.StockUI.Selected() == "Amelia", tostring(ns.StockUI.Selected()))
+        ns.StockUI.Step(1)
+        check("[2] ...stepping back returns to Brinwen",
+            ns.StockUI.Selected() == "Brinwen", tostring(ns.StockUI.Selected()))
+        ns.StockUI.Select("Nocturne")
+        ns.StockUI.Step(-1)
+        check("[2] ...and a step off the first wraps to the last",
+            ns.StockUI.Selected() == "Brinwen", tostring(ns.StockUI.Selected()))
+    end
+
+    -- ================================================= [3] (b) rows + edit
+    do
+        local ns = world(files)
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        ns.StockUI.Select("Brinwen")
+        local map = drawn(ns)
+        check("[3] one row per floored item, with his stock, his floor and the shortfall",
+            map[2589] and map[2589].floor == 20 and map[2589].held == 12
+            and map[2589].short == 8 and map[2589].override == false
+            and map[2770] and map[2770].floor == 20 and map[2770].short == 15
+            and map[2770].override == true
+            and map[765] and map[765].short == 0
+            and map[2318] and map[2318].short == 10,
+            ("2589=%s/%s/%s 2770=%s 765=%s 2318=%s"):format(
+                tostring(map[2589] and map[2589].held), tostring(map[2589] and map[2589].floor),
+                tostring(map[2589] and map[2589].short),
+                tostring(map[2770] and map[2770].short),
+                tostring(map[765] and map[765].short),
+                tostring(map[2318] and map[2318].short)))
+        check("[3] the row says his stock and the shortfall on screen",
+            findText(page(), "have 12") ~= nil and findText(page(), "+8") ~= nil,
+            tostring(findText(page(), "have 12") or "none") .. " / "
+            .. tostring(findText(page(), "+8") or "none"))
+        -- the PLAYER path: click the row, type a floor, press SET
+        local row = findButton(page(), function(w) return rawget(w, "__id") == 2589 end)
+        check("[3] clicking his item's row opens the editor", row ~= nil
+            and select(1, click(row)) == true and _G.FacteurStockEdit:IsShown() == true)
+        local edit = _G.FacteurStockEdit
+        edit.box:SetText("30")
+        ns.StockUI.EditSubmit()
+        local stored = ns.db.stock.brinwen and ns.db.stock.brinwen["2589"]
+        check("[3] a per-toon edit writes the EXISTING per-character rule",
+            type(stored) == "table" and stored.hold == 30
+            and ns.db.minPerToon[2589] == 20,
+            ("stock=%s minPerToon=%s"):format(
+                type(stored) == "table" and tostring(stored.hold) or type(stored),
+                tostring(ns.db.minPerToon[2589])))
+        local after = drawn(ns)
+        check("[3] ...and the shortfall re-queries in place (30 - 12 = +18, not +8)",
+            after[2589] and after[2589].short == 18 and after[2589].override == true,
+            tostring(after[2589] and after[2589].short))
+    end
+
+    -- ================================================= [4] (c) clearing
+    do
+        local ns = world(files)
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        ns.StockUI.Select("Brinwen")
+        ns.StockUI.SetFloor("Brinwen", 2589, 35)
+        local before = drawn(ns)
+        check("[4] the override is his own row in the existing store (35)",
+            ns.db.stock.brinwen["2589"].hold == 35 and before[2589].short == 23,
+            tostring(ns.db.stock.brinwen["2589"].hold))
+        ns.StockUI.ClearFloor("Brinwen", 2589)
+        local after = drawn(ns)
+        check("[4] clearing the per-toon floor falls back to the everyone-floor",
+            after[2589] and after[2589].floor == 20 and after[2589].override == false
+            and after[2589].short == 8 and ns.db.stock.brinwen["2589"] == nil,
+            ("floor=%s override=%s short=%s row=%s"):format(
+                tostring(after[2589] and after[2589].floor),
+                tostring(after[2589] and after[2589].override),
+                tostring(after[2589] and after[2589].short),
+                type(ns.db.stock.brinwen["2589"])))
+        -- an item with NO everyone-floor leaves the list entirely
+        ns.StockUI.ClearFloor("Brinwen", 2770)
+        check("[4] an item with no everyone-floor drops off his list when cleared",
+            drawn(ns)[2770] == nil and ns.db.stock.brinwen["2770"] == nil,
+            tostring(ns.db.stock.brinwen["2770"]))
+        check("[4] ...the everyone-floored item is still there for everyone",
+            drawn(ns)[2589] ~= nil and #ns.StockUI.FlooredIDs("Amelia") == 1)
+    end
+
+    -- ================================================= [5] (d) the chip
+    do
+        local ns = world(files)
+        local T = ns.StockUI.Timing
+        local function key(f, c) return T(f, c).key end
+        check("[5] the chip reads Midas's two numbers: all four states",
+            key(310, 245) == "up" and T(310, 245).label == "stock up"
+            and key(1000, 1300) == "wait" and T(1000, 1300).label == "wait"
+            and key(1000, 1000) == "normal" and T(1000, 1000).label == "normal"
+            and key(nil, nil) == "nodata" and T(nil, nil).label == "no data",
+            ("up=%s wait=%s normal=%s nodata=%s"):format(
+                key(310, 245), key(1000, 1300), key(1000, 1000), tostring(key(nil, nil))))
+        check("[5] the thresholds are strict at 0.8 / 1.2 (248 is normal, 1201 waits)",
+            key(310, 247) == "up" and key(310, 248) == "normal"
+            and key(1000, 1200) == "normal" and key(1000, 1201) == "wait",
+            ("247=%s 248=%s 1200=%s 1201=%s"):format(
+                key(310, 247), key(310, 248), key(1000, 1200), key(1000, 1201)))
+        local text = ns.StockUI.ChipText(310, 245)
+        check("[5] a priced chip still shows both numbers",
+            text == "stock up \194\183 now 2s 45c \194\183 fair 3s 10c", tostring(text))
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        ns.StockUI.Select("Brinwen")
+        local map = drawn(ns)
+        check("[5] the page's rows carry the four states from the Midas fixture",
+            map[2589].chip == "up" and map[2770].chip == "wait"
+            and map[765].chip == "normal" and map[2318].chip == "nodata",
+            ("2589=%s 2770=%s 765=%s 2318=%s"):format(
+                tostring(map[2589].chip), tostring(map[2770].chip),
+                tostring(map[765].chip), tostring(map[2318].chip)))
+        check("[5] ...and the numbers are drawn under the chip",
+            findText(page(), "now 2s 45c") ~= nil
+            and findText(page(), "fair 3s 10c") ~= nil,
+            tostring(findText(page(), "now 2s 45c")))
+    end
+
+    -- ================================================= [5b] Midas silent
+    do
+        -- Auctionator KNOWS Linen Cloth; the chip still refuses to quote it,
+        -- because a chip is Midas's opinion or nothing.
+        local ns = world(files, { midas = false, auctionator = { prices = { ["2589"] = 500 } } })
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        ns.StockUI.Select("Brinwen")
+        local map = drawn(ns)
+        local quote = ns.Prices.Quote(2589)
+        check("[5] Midas silent -> `no data`, even though Auctionator has a price",
+            map[2589].chip == "nodata" and type(quote) == "table"
+            and tonumber(quote.unit) == 500,
+            ("chip=%s quote=%s"):format(tostring(map[2589].chip), tostring(quote and quote.unit)))
+        ns.StockUI.Timing = ns.StockUI.Timing
+        check("[5] ...and one number alone is still `no data`",
+            ns.Prices and ns.StockUI.Timing(310, nil).key == "nodata",
+            tostring(ns.StockUI.Timing(310, nil).key))
+    end
+
+    -- ================================================= [6] (e) + ITEM search
+    do
+        local ns = world(files)
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        ns.StockUI.Select("Brinwen")
+        check("[6] the item starts with no floor at all",
+            drawn(ns)[3322] == nil and ns.Orders.Hold("Brinwen", 3322) == nil)
+        ns.StockUI.AddOpen()
+        local pop = _G.FacteurStockAdd
+        check("[6] + ITEM opens the search popup for the selected toon",
+            pop ~= nil and pop:IsShown() == true and pop.toon == "Brinwen")
+        pop.box:Insert("soul")
+        local hits = ns.StockUI.SearchChanged(pop.box)
+        check("[6] typing a name lists the index's own rows",
+            hits >= 1 and pop.resultRows[1]:IsShown() == true
+            and pop.resultRows[1].fsName:GetText() == "Soulbound Plate",
+            tostring(hits) .. " " .. tostring(pop.resultRows[1].fsName:GetText()))
+        click(pop.resultRows[1])
+        check("[6] clicking a row picks the item's ID, not its text",
+            pop.picked == 3322, tostring(pop.picked))
+        pop.qty:SetText("15")
+        check("[6] ADD writes the per-toon floor", ns.StockUI.AddSubmit() == true
+            and ns.db.stock.brinwen["3322"] and ns.db.stock.brinwen["3322"].hold == 15,
+            type(ns.db.stock.brinwen["3322"]))
+        local map = drawn(ns)
+        check("[6] a 0-floor item is addable via the search",
+            map[3322] ~= nil and map[3322].floor == 15
+            and map[3322].held == 1 and map[3322].short == 14,
+            ("row=%s floor=%s short=%s"):format(type(map[3322]),
+                tostring(map[3322] and map[3322].floor), tostring(map[3322] and map[3322].short)))
+        ns.StockUI.ClearFloor("Brinwen", 3322)
+        check("[6] ...and removable (the row and the saved rule both go)",
+            drawn(ns)[3322] == nil and ns.db.stock.brinwen["3322"] == nil,
+            type(ns.db.stock.brinwen["3322"]))
+        check("[6] a bad quantity writes nothing",
+            ns.StockUI.AddFloor("Brinwen", 3322, 0) == false
+            and ns.db.stock.brinwen["3322"] == nil)
+    end
+
+    -- ================================================= [7] (f) the BUY band
+    do
+        -- the bank alt IS the playing toon here: his own view answers "what
+        -- should I BUY", from B.List -- the shortfall query itself.
+        local ns = world(files, {
+            bank = "Nocturne",
+            chars = { "Nocturne", "Brinwen", "Amelia" },
+            held = { Nocturne = { [2589] = 20 }, Brinwen = { [2589] = 12 },
+                Amelia = { [2589] = 25 } },
+            known = { Nocturne = true, Brinwen = true, Amelia = true },
+        })
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        local buy = ns.StockUI.BuyLine()
+        check("[7] on the bank alt the bottom band answers the shortfall query",
+            type(buy) == "table" and buy.units == 3 and buy.cost == 735,
+            type(buy) == "table" and ("units=%s cost=%s"):format(buy.units, buy.cost) or type(buy))
+        local rows = ns.Buy.List()
+        local units, cost = 0, 0
+        for _, r in ipairs(rows) do
+            local w = tonumber(r.want) or 0
+            if w > 0 then
+                units = units + w
+                if type(r.line) == "table" and tonumber(r.line.unit) then
+                    cost = cost + w * tonumber(r.line.unit)
+                end
+            end
+        end
+        check("[7] the bottom cost line is the shortfall query's own answer",
+            buy and units == buy.units and cost == buy.cost,
+            ("query units=%s cost=%s vs band units=%s cost=%s"):format(
+                units, cost, buy and buy.units or "?", buy and buy.cost or "?"))
+        check("[7] ...and it is drawn in the card's words",
+            findText(page(), "BUY \194\183 3 units short \194\183 est. 7s 35c") ~= nil,
+            tostring(findText(page(), "BUY")))
+    end
+
+    -- ================================================= [7b] not the bank alt
+    do
+        local ns = world(files)
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        local buy, why = ns.StockUI.BuyLine()
+        check("[7] off the bank alt the band says whose list it is",
+            buy == nil and why == "not the bank alt"
+            and findText(page(), "BUY list is the bank alt's") ~= nil,
+            tostring(why))
+    end
+
+    -- ================================================= [8] the debug line
+    do
+        local ns = world(files)
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        ns.StockUI.Select("Brinwen")
+        local first = ns.Debug.Build()
+        local second = ns.Debug.Build()
+        local labels = select(2, first:gsub("\nstock%s*:", ""))
+        check("[8] /fac debug keeps ONE `stock:` label and adds the page's `ui` line",
+            labels == 1 and has(first, "ui toons=3 selected=Brinwen"),
+            tostring(labels) .. " " .. tostring(first:match("ui toons[^\n]*")))
+        check("[8] ...per toon: floors, shortfall and the four chip tallies",
+            has(first, "Brinwen floors=4 short=3 units=33 up=1 wait=1 normal=1 nodata=1"),
+            tostring(first:match("ui toons[^\n]*")))
+        check("[8] ...and the dump is byte-identical twice", first == second)
+    end
+
+    -- ================================================= [9] geometry
+    do
+        local ns = world(files)
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        ns.StockUI.AddOpen()
+        local pg = page()
+        local edit, add = _G.FacteurStockEdit, _G.FacteurStockAdd
+        local pgLevel = pg:GetFrameLevel() or 1
+        check("[9] both popups are DIALOG and above the page",
+            edit:GetFrameStrata() == "DIALOG" and add:GetFrameStrata() == "DIALOG"
+            and (edit:GetFrameLevel() or 0) > pgLevel and (add:GetFrameLevel() or 0) > pgLevel,
+            ("edit=%s/%s add=%s/%s page=%s"):format(
+                tostring(edit:GetFrameStrata()), tostring(edit:GetFrameLevel()),
+                tostring(add:GetFrameStrata()), tostring(add:GetFrameLevel()), tostring(pgLevel)))
+        local pw, ph = 618, 497
+        local ok, why = true, nil
+        for _, pop in ipairs({ edit, add }) do
+            local sz = rawget(pop, "__size") or {}
+            local pt = (rawget(pop, "__pts") or {})[1]
+            local left, top = tonumber(pt[4]) or 0, -(tonumber(pt[5]) or 0)
+            if left < 0 or top < 0 or left + sz[1] > pw or top + sz[2] > ph then
+                ok, why = false, ("%dx%d at %d,%d"):format(sz[1] or 0, sz[2] or 0, left, top)
+            end
+        end
+        check("[9] ...and contained by the page", ok, why)
+        local set = byLabel(edit, "SET")
+        local keep = byLabel(edit, "KEEP 12") or byLabel(edit, "KEEP ?")
+        local everyone = byLabel(edit, "EVERYONE")
+        local rects = { rectOf(set), rectOf(keep), rectOf(everyone) }
+        local crossing
+        for i = 1, #rects do
+            for j = i + 1, #rects do
+                if overlaps(rects[i], rects[j]) then crossing = ("%d/%d"):format(i, j) end
+            end
+        end
+        check("[9] the editor's SET / KEEP / EVERYONE chips do not overlap",
+            set and keep and everyone and crossing == nil, crossing)
+        local overrun
+        for i = 1, 8 do
+            local row = ns.StockUI.Frame() and findButton(pg, function(w)
+                return rawget(w, "__index") == i
+            end) or nil
+            if row and row:IsShown() and row.fsNums then
+                local ink = row.fsNums:GetStringWidth() or 0
+                local span = row.fsNums:GetWidth() or 0
+                if ink > span + 0.001 then overrun = ("row %d: %.1f > %.1f"):format(i, ink, span) end
+            end
+        end
+        check("[9] no row's numbers line overruns its own box", overrun == nil, overrun)
+    end
+
+    -- ================================================= [10] no skin
+    do
+        local ns = world(files)
+        ns.Skin = nil
+        local ok, err = pcall(ns.Main.Toggle, ns.Main)
+        check("[10] without ns.Skin the window and the STOCK page still build",
+            ok and win() ~= nil and page() ~= nil, err)
+        local okSel = ns.Tabs.Select("stock")
+        check("[10] ...the tab still switches and the rows still compute",
+            okSel == true and page():IsShown() == true
+            and #ns.StockUI.Toons() == 3, tostring(okSel))
+    end
+
+    out(("\n%d passed, %d failure(s)"):format(passes, failures))
+    if failures > 0 then error("stockux failures: " .. failures) end
+end
+
+_G.RUN = run

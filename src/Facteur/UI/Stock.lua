@@ -1,0 +1,1176 @@
+-- UI/Stock.lua
+-- QM-177: the STOCK page -- "how many of each floored item does THIS toon
+-- keep, and is now a good moment to buy the rest?"
+--
+-- A PAGE of the one /fac window (UI/Tabs.lua builds it, like SETTINGS and
+-- ORDERS), never a window of its own. It answers two questions with data that
+-- already exists:
+--
+--   1. per toon, one row per FLOORED item: what he holds NOW, his floor, the
+--      shortfall, and Midas's timing chip ("stock up" / "wait" / "normal" /
+--      "no data");
+--   2. on the BANK ALT, the account's BUY need at the bottom: the units short
+--      and what they cost at today's prices -- read from Logic/Buy.lua's own
+--      list (B.List), the same query the shortfall BUY draws. No second
+--      arithmetic.
+--
+-- The floor model is NOT invented here. QM-020a's floor is the everyone-floor
+-- (`ns.db.minPerToon`, Judge:Minimum/SetMinimum). QM-080's per-character rule is
+-- `ns.db.stock[toonKey][itemKey].hold` (Logic/Orders.lua, O.Key/ToonStore; this
+-- card adds O.SetHold). The page READS both and WRITES only the per-character
+-- rule:
+--
+--   floor for (toon, item) = the toon's own hold, else the everyone-floor.
+--
+-- Note the deliberate omission of O.Hold's "*" row: "*" is a MIGRATION SEED
+-- (O.Migrate copies minPerToon into it once). After the settings page's
+-- SetMinimum the seed can be stale, and the live everyone-floor is Judge's
+-- number. Same rule, one writer, no stale mirror on this page.
+--
+-- The timing chip is MIDAS's opinion, from ONE `MidasAPI.GetMarketInfo` call
+-- (Midas/API.lua's public API v1 answers { fair, current, ... } together). It is
+-- nil-first: no global, IsReady() false, a throw, a string or a 0 all mean "no
+-- data" -- and there is NO Auctionator fallback, because another source's price
+-- wearing Midas's badge would be a different claim.
+--
+-- Facteur computes; the player clicks. This file has no transaction call of any
+-- kind: no BuyItem, no PostItem, no mail.
+--
+-- Physical-pixel text (Skin.TextPx), the live skin's palette and the QM-078
+-- padding rule (the inset is a POSITION on both edges, not only a width) are the
+-- same primitives UI/Orders.lua and UI/Vendor.lua use.
+
+local _, ns = ...
+
+local UI = {}
+ns.StockUI = UI
+
+-- QM-177: the chip's thresholds. NAMED CONSTANTS, not settings (the card's
+-- rule): a price below 0.8 x fair is "stock up", a price above 1.2 x fair is
+-- "wait", anything between is "normal". Grow a setting when the player asks for
+-- one; until then one number, one place.
+UI.DISCOUNT = 0.8
+UI.PREMIUM = 1.2
+
+-- Rows on screen at once; the wheel moves the window over a longer list.
+local POOL = 8
+local ADD_ROWS = 4            -- result rows in the + ITEM popup
+local PAD = 12
+local ROW_H = 38
+local ROW_GAP = 2
+local HEAD_TOP = 8
+local LINE1 = -4
+local LINE2 = -20
+
+-- QM-149's rule, one page over: ONE anchor column table, read by the header AND
+-- the rows, so a label cannot drift off the values under it. `x` is derived
+-- from the running cursor except the last column, which hangs off the table's
+-- RIGHT edge.
+local TABLE_W = 618 - PAD * 2
+local COLUMNS = {
+    { key = "name",  head = "ITEM",   w = 250 },
+    { key = "have",  head = "HAVE",   w = 70 },
+    { key = "floor", head = "FLOOR",  w = 70 },
+    { key = "short", head = "SHORT",  w = 56 },
+    { key = "chip",  head = "TIMING", w = 124, right = true },
+}
+do
+    local cursor = 0
+    for _, c in ipairs(COLUMNS) do
+        if c.right then
+            c.x = TABLE_W - c.w
+        else
+            c.x = cursor
+            cursor = cursor + c.w + 6
+        end
+    end
+end
+
+local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
+local DOT = "\194\183"             -- U+00B7 middle dot, written as an escape
+
+-- The skin's tokens with literals only as a fallback, so the page still builds
+-- (and still reads) without UI/Skin.lua -- the tabs suite builds every page with
+-- ns.Skin = nil.
+local C = {
+    panel     = { 0.051, 0.059, 0.075, 1.00 },
+    panelAlt  = { 0.078, 0.090, 0.114, 1.00 },
+    bg        = { 0.039, 0.043, 0.055, 1.00 },
+    text      = { 0.957, 0.961, 0.969, 1.00 },
+    textDim   = { 0.569, 0.584, 0.620, 1.00 },
+    textMuted = { 0.400, 0.420, 0.470, 1.00 },
+    accent    = { 0.345, 0.651, 1.000, 0.90 },
+    warn      = { 0.940, 0.720, 0.250, 1.00 },
+    divider   = { 1.000, 1.000, 1.000, 0.08 },
+    hover     = { 1.000, 1.000, 1.000, 0.07 },
+}
+if type(ns.Skin) == "table" and type(ns.Skin.T) == "table" then
+    for k, v in pairs(ns.Skin.T) do C[k] = v end
+end
+local function Ink(name) return ns.Ink(name) end
+
+-- Everything kept between calls lives in one table: chunk locals are upvalues for
+-- every function here and Lua 5.1 allows 60 per function.
+local S = {
+    frame = nil, rows = {}, pool = {}, toons = {}, selected = nil, index = 1,
+    offset = 0, draws = 0, edits = 0, adds = 0, built = 0, rowsTop = 82,
+    edit = nil, add = nil, buttons = {}, heads = {}, errors = {},
+}
+
+-- ------------------------------------------------------------------ helpers
+
+--- Physical-pixel text: the size is stated in DEVICE pixels and divided by the
+--- live uiScale, so 0.5 / 0.64 / 0.75 / 1.0 rasterise the same string.
+local function Px(fs, which)
+    local skin = ns.Skin
+    if fs and type(skin) == "table" and type(skin.TextPx) == "function" then
+        local px = type(skin.PX) == "table" and skin.PX[which]
+        if px then skin.TextPx(fs, px) end
+    end
+    return fs
+end
+
+--- A fontstring WITH a template (a fontless string raises on SetText inside a
+--- build on this client -- the half-built-window failure), sized in device px.
+local function FS(parent, template, which, text)
+    local fs = ns.FontString(parent, nil, "OVERLAY", template or "GameFontNormalSmall")
+    if fs and text then fs:SetText(text) end
+    if fs then Px(fs, which or "meta") end
+    return fs
+end
+
+--- A flat WHITE8X8 rectangle. The 4th CreateTexture argument is a draw sublevel,
+--- hard-capped to [-8, 7] on Forever: clamp it (an over-cap call aborts the
+--- whole Build with no BugSack line).
+local function Solid(parent, layer, sub, col, alpha)
+    local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil,
+        math.max(-8, math.min(7, sub or 0)))
+    t:SetTexture(WHITE8X8)
+    ns.PaintTex(t, col, alpha)
+    return t
+end
+
+--- A number the client or a neighbour gave us, or nil. A secret number throws on
+--- arithmetic, so it is refused here (Logic/Buy.lua's Num, same direction).
+local function Num(v)
+    if type(v) ~= "number" then return nil end
+    local fn = rawget(_G, "issecretvalue")
+    if type(fn) == "function" then
+        local ok, secret = pcall(fn, v)
+        if ok and secret then return nil end
+    end
+    return v
+end
+
+--- copper -> "2s 45c" through the addon's ONE money voice.
+local function Money(copper)
+    local prices = ns.Prices
+    if type(prices) == "table" and type(prices.Money) == "function" then
+        return prices.Money(copper)
+    end
+    return tostring(math.floor(tonumber(copper) or 0)) .. "c"
+end
+
+local function ItemName(id)
+    local name = ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, id)
+    if type(name) == "string" and name ~= "" then return name end
+    name = ns.Call({ "C_Item.GetItemNameByID" }, id)
+    if type(name) == "string" and name ~= "" then return name end
+    return "item " .. tostring(math.floor(tonumber(id) or 0))
+end
+
+local function Orders()
+    local o = ns.Orders
+    if type(o) == "table" and type(o.Hold) == "function" then return o end
+    return nil
+end
+
+local function Judge()
+    local j = ns.Judge
+    if type(j) == "table" and type(j.Minimum) == "function" then return j end
+    return nil
+end
+
+--- What `toon` holds of itemID right now (bags + bank + mail), nil when
+--- Syndicator cannot answer. Dot-declared on purpose: Synd.Held takes no self.
+local function Held(toon, itemID)
+    local synd = ns.Synd
+    if type(synd) ~= "table" or type(synd.Held) ~= "function" then return nil end
+    local ok, n = pcall(synd.Held, toon, itemID)
+    if ok then return Num(n) end
+    return nil
+end
+
+-- ------------------------------------------------------------- the timing chip
+
+--- The MidasAPI global, only when it says it is ready (false before
+--- PLAYER_LOGIN, and asking then answers nil for every item).
+local function Midas()
+    local api = rawget(_G, "MidasAPI")
+    if type(api) ~= "table" then return nil end
+    local ready = rawget(api, "IsReady")
+    if type(ready) == "function" then
+        local ok, on = pcall(ready)
+        if not ok or on ~= true then return nil end
+    end
+    return api
+end
+
+--- Midas's two numbers for ONE item in ONE call, or nil.
+--- { fair = copper|nil, current = copper|nil } -- at least one is a number.
+--- Midas/API.lua's GetMarketInfo answers both together; a link first (suffix
+--- gear resolves to its base item) then the bare id, the same order Data/Prices
+--- asks the getters in. nil is the normal "nothing": no fallback source here.
+function UI.Market(itemID, link)
+    local api = Midas()
+    local get = type(api) == "table" and rawget(api, "GetMarketInfo") or nil
+    local id = tonumber(itemID)
+    if type(get) ~= "function" or not id then return nil end
+    local args = { id }
+    if type(link) == "string" and link ~= "" then args = { link, id } end
+    for _, arg in ipairs(args) do
+        local ok, info = pcall(get, arg)
+        if ok and type(info) == "table" then
+            local fair, current = Num(info.fair), Num(info.current)
+            if (fair and fair > 0) or (current and current > 0) then
+                return {
+                    fair = (fair and fair > 0) and math.floor(fair + 0.5) or nil,
+                    current = (current and current > 0) and math.floor(current + 0.5) or nil,
+                }
+            end
+        end
+    end
+    return nil
+end
+
+--- The DECISION, pure: numbers in, a chip out. THIS is the whole rule.
+---   current <  fair x UI.DISCOUNT  -> "stock up"  (a real discount)
+---   current >  fair x UI.PREMIUM   -> "wait"      (paying over the odds)
+---   in between                     -> "normal"
+---   either number missing          -> "no data"   (never a guess)
+function UI.Timing(fair, current)
+    local f, c = Num(fair), Num(current)
+    if not f or not c or f <= 0 or c <= 0 then
+        return { key = "nodata", label = "no data" }
+    end
+    if c < f * UI.DISCOUNT then return { key = "up", label = "stock up" } end
+    if c > f * UI.PREMIUM then return { key = "wait", label = "wait" } end
+    return { key = "normal", label = "normal" }
+end
+
+--- The numbers the chip read: "now 2s 45c . fair 3s 10c" (one half when only
+--- one number came back, "" when neither did). The card's wording, once.
+function UI.ChipDetail(fair, current)
+    local parts = {}
+    if Num(current) then parts[#parts + 1] = "now " .. Money(current) end
+    if Num(fair) then parts[#parts + 1] = "fair " .. Money(fair) end
+    return table.concat(parts, " " .. DOT .. " ")
+end
+
+--- The chip as ONE sentence -- the verdict, then the numbers it read, so a
+--- "normal" is never a number-less shrug ("normal . now 2s 45c . fair 3s 10c").
+function UI.ChipText(fair, current)
+    local t = UI.Timing(fair, current)
+    local detail = UI.ChipDetail(fair, current)
+    if detail == "" then return t.label, t.key end
+    return t.label .. " " .. DOT .. " " .. detail, t.key
+end
+
+-- -------------------------------------------------------------------- the model
+
+--- Every character the selector may show: QM-121's roster (O.Toons -- the
+--- playing toon, the bank alt and Syndicator's known names) MINUS the bank alt
+--- (QM-096's rule: the bank alt is the sink, never a stocked toon).
+function UI.Toons()
+    local out, seen = {}, {}
+    local bank = type(ns.Alts) == "table" and type(ns.Alts.Bank) == "function"
+        and ns.Alts:Bank() or nil
+    local o = Orders()
+    if o and type(o.Toons) == "function" then
+        local ok, got = pcall(o.Toons)
+        if ok and type(got) == "table" then
+            for _, t in ipairs(got) do
+                local name = type(t) == "table" and t.name or nil
+                if type(name) == "string" and name ~= ""
+                    and not (type(t) == "table" and t.bank)
+                    and not (bank and ns.SameToon(name, bank))
+                    and not seen[name:lower()] then
+                    seen[name:lower()] = true
+                    out[#out + 1] = t
+                end
+            end
+        end
+    end
+    if #out == 0 then
+        -- no Orders module (an older install) or an empty roster: the playing
+        -- toon, unless HE is the bank alt. Never an invented name.
+        local me = type(ns.PlayerName) == "function" and ns.PlayerName() or nil
+        if type(me) == "string" and me ~= "" and not (bank and ns.SameToon(me, bank)) then
+            out[1] = { name = me, me = true }
+        end
+    end
+    return out
+end
+
+--- The floor `toon` must hold of itemID: his own per-character rule first, then
+--- the everyone-floor (Judge.Minimum). nil = the item is not floored for him.
+--- Returns floor, isOverride.
+function UI.Floor(toon, itemID)
+    local o = Orders()
+    if o then
+        local ok, row = pcall(o.Row, toon, itemID)
+        local n = ok and type(row) == "table" and Num(row.hold) or nil
+        if n and n > 0 then return math.floor(n), true end
+    end
+    local j = Judge()
+    if j then
+        local ok, n = pcall(j.Minimum, j, itemID)
+        n = ok and Num(n) or nil
+        if n and n > 0 then return math.floor(n), false end
+    end
+    return nil, false
+end
+
+--- Every item id floored for `toon`: the everyone-floors (minPerToon, read
+--- through Judge so a cleared floor drops off) UNION his own saved holds.
+function UI.FlooredIDs(toon)
+    local set = {}
+    local db = type(ns.db) == "table" and ns.db or {}
+    local floors = type(db.minPerToon) == "table" and db.minPerToon or {}
+    local j = Judge()
+    for key in pairs(floors) do
+        local id = tonumber(key)
+        if id then
+            local ok, n = false, nil
+            if j then ok, n = pcall(j.Minimum, j, id) end
+            if ok and Num(n) and n > 0 then set[id] = true end
+        end
+    end
+    local o = Orders()
+    local key = o and type(o.Key) == "function" and o.Key(toon) or nil
+    local stock = type(db.stock) == "table" and db.stock or nil
+    local book = key and stock and stock[key] or nil
+    if type(book) == "table" then
+        for ik, row in pairs(book) do
+            local id = tonumber(ik)
+            if id and type(row) == "table" and Num(row.hold) and row.hold > 0 then set[id] = true end
+        end
+    end
+    local ids = {}
+    for id in pairs(set) do ids[#ids + 1] = id end
+    table.sort(ids)
+    return ids
+end
+
+--- One row per floored item for `toon`, fully computed:
+--- { id, name, floor, override, held, short, fair, current, chip, chipText }.
+--- `held` nil = Syndicator cannot say (short is then nil, never 0: "don't
+--- know" is not "ok"). This is the only place the shortfall is computed.
+function UI.Rows(toon)
+    local out = {}
+    if type(toon) ~= "string" or toon == "" then return out end
+    for _, id in ipairs(UI.FlooredIDs(toon)) do
+        local floor, override = UI.Floor(toon, id)
+        local held = Held(toon, id)
+        local short = (held ~= nil and floor ~= nil) and math.max(0, floor - held) or nil
+        local mk = UI.Market(id) or {}
+        local chipText, chipKey = UI.ChipText(mk.fair, mk.current)
+        out[#out + 1] = {
+            id = id, name = ItemName(id), floor = floor, override = override,
+            held = held, short = short, fair = mk.fair, current = mk.current,
+            chip = chipKey, chipText = chipText,
+        }
+    end
+    return out
+end
+
+--- The header's numbers off the rows the page is drawing: floors, how many are
+--- short, the units they are short by, and one tally per chip state.
+function UI.Totals(rows)
+    local t = { floored = 0, short = 0, units = 0, up = 0, wait = 0, normal = 0, nodata = 0 }
+    for _, r in ipairs(type(rows) == "table" and rows or {}) do
+        t.floored = t.floored + 1
+        if (r.short or 0) > 0 then
+            t.short = t.short + 1
+            t.units = t.units + r.short
+        end
+        local k = r.chip
+        if k == "up" then t.up = t.up + 1
+        elseif k == "wait" then t.wait = t.wait + 1
+        elseif k == "normal" then t.normal = t.normal + 1
+        else t.nodata = t.nodata + 1 end
+    end
+    return t
+end
+
+--- The bank alt's answer to "what should I BUY for this toon": the units the
+--- account's floors are short of and what they cost at today's prices, read from
+--- Logic/Buy.lua's OWN list (B.List -- the query the shortfall BUY draws).
+--- nil (plus the reason) when this toon is not the bank alt or Buy is absent.
+--- `cost` only counts rows with a price; `unpriced` is how many the market could
+--- not price, so the estimate can never look complete when it is not.
+function UI.BuyLine()
+    local alts = ns.Alts
+    if type(alts) ~= "table" or type(alts.IsMe) ~= "function" then return nil, "no alt roles" end
+    local okMe, me = pcall(alts.IsMe, alts, "bank")
+    if not okMe or not me then return nil, "not the bank alt" end
+    local B = ns.Buy
+    if type(B) ~= "table" or type(B.List) ~= "function" then return nil, "no buy module" end
+    local ok, rows = pcall(B.List)
+    if not ok or type(rows) ~= "table" then return nil, "buy list unreadable" end
+    local units, cost, unpriced = 0, 0, 0
+    for _, r in ipairs(rows) do
+        local want = Num(r.want) or 0
+        if want > 0 then
+            units = units + want
+            local unit = type(r.line) == "table" and Num(r.line.unit) or nil
+            if unit and unit > 0 then
+                cost = cost + want * unit
+            else
+                unpriced = unpriced + 1
+            end
+        end
+    end
+    local text
+    if units == 0 then
+        text = "BUY " .. DOT .. " nothing short of the floors"
+    else
+        text = ("BUY %s %d unit%s short %s est. %s"):format(DOT, units,
+            units == 1 and "" or "s", DOT, Money(cost))
+        if unpriced > 0 then
+            text = text .. (" %s %d unpriced"):format(DOT, unpriced)
+        end
+    end
+    return { units = units, cost = cost, unpriced = unpriced, rows = #rows, text = text }
+end
+
+-- --------------------------------------------------------------------- the edits
+
+--- Write `toon`'s per-character floor for one item (the existing rule store),
+--- then redraw: the row's shortfall is re-queried from the model, in place.
+--- n <= 0 clears the rule -> the toon falls back to the everyone-floor.
+function UI.SetFloor(toon, itemID, n)
+    local o = Orders()
+    if type(o) ~= "table" or type(o.SetHold) ~= "function" then return false, "no floor store" end
+    local ok, res, why = pcall(o.SetHold, toon, itemID, n)
+    if not ok then return false, tostring(res) end
+    if res ~= true then return false, tostring(why or "refused") end
+    S.edits = S.edits + 1
+    UI.Draw()
+    return true
+end
+
+--- Clear the toon's own floor: back to the everyone-floor (or off the list when
+--- the item has none).
+function UI.ClearFloor(toon, itemID) return UI.SetFloor(toon, itemID, 0) end
+
+--- The "keep N" quick-set: N = what the toon holds RIGHT NOW, so one press says
+--- "keep exactly what he has". Refuses when the stock cannot be read (a guessed
+--- floor is worse than none).
+function UI.KeepHave(toon, itemID)
+    local held = Held(toon, itemID)
+    if not held then return false, "cannot read his stock" end
+    if held <= 0 then return false, "he holds none of it" end
+    return UI.SetFloor(toon, itemID, held)
+end
+
+--- Add a floor row for a fresh item (the + ITEM popup's write). Same store,
+--- same rule: the per-character floor, never a new model.
+function UI.AddFloor(toon, itemID, n)
+    local id = tonumber(itemID)
+    if not id then return false, "no item" end
+    local count = math.floor(tonumber(n) or 0)
+    if count <= 0 then return false, "no quantity" end
+    local ok, why = UI.SetFloor(toon, id, count)
+    if ok then S.adds = S.adds + 1 end
+    return ok, why
+end
+
+--- Pick the toon on screen. Refuses a name that is not in the selector's list
+--- (the bank alt in particular: it is a sink, not a stocked toon).
+function UI.Select(name)
+    for i, t in ipairs(S.toons) do
+        if ns.SameToon(t.name, name) then
+            S.selected, S.index, S.offset = t.name, i, 0
+            UI.Draw()
+            return true
+        end
+    end
+    return false
+end
+
+function UI.Selected() return S.selected end
+
+--- Move the selection by `step` (+1 / -1), wrapping. One toon at a time.
+function UI.Step(step)
+    local n = #S.toons
+    if n == 0 then return false end
+    local i = (S.index - 1 + (tonumber(step) or 0)) % n + 1
+    S.selected, S.index, S.offset = S.toons[i].name, i, 0
+    UI.Draw()
+    return true
+end
+
+--- Scroll the row window. The wheel is the player's path; the suite calls it.
+function UI.Scroll(delta)
+    local maxOffset = math.max(0, #S.rows - POOL)
+    local n = S.offset + (tonumber(delta) or 0)
+    if n < 0 then n = 0 end
+    if n > maxOffset then n = maxOffset end
+    if n == S.offset then return false end
+    S.offset = n
+    UI.Draw()
+    return true
+end
+
+-- ------------------------------------------------------------- the + ITEM search
+-- The QM-123/161 pattern: the SEARCH itself is the index's (ns.ItemIndex.Search
+-- ranks names; ns.ItemIndex.Resolve answers a link / an id / a name exactly one
+-- item carries). What is reused is that machinery, not the + ORDER popup: that
+-- one writes an ORDER (O.Add), and this one writes a per-toon FLOOR.
+
+--- Run the index search for the popup's field. Returns how many rows it drew.
+--- A bare id or a pasted link resolves at once and lists nothing.
+function UI.SearchChanged(box)
+    local pop = S.add
+    if type(pop) ~= "table" then return 0 end
+    if pop.__syncing then return type(pop.results) == "table" and #pop.results or 0 end
+    local text = type(box) == "table" and box:GetText() or ""
+    text = tostring(text or "")
+    pop.picked = nil
+    local id = tonumber(text) or tonumber(text:match("item:(%d+)"))
+    local rows = {}
+    if id then
+        pop.picked = math.floor(id)
+    elseif #text >= 2 then
+        local index = ns.ItemIndex
+        if type(index) == "table" and type(index.Search) == "function" then
+            local ok, got = pcall(index.Search, text, ADD_ROWS)
+            if ok and type(got) == "table" then rows = got end
+        end
+    end
+    pop.results = rows
+    for i, host in ipairs(pop.resultRows or {}) do
+        local r = rows[i]
+        if r then
+            host.__id = tonumber(r.itemID)
+            host.__name = r.name
+            host.fsName:SetText(tostring(r.name or ("item " .. tostring(r.itemID))))
+            host:Show()
+        else
+            host.__id, host.__name = nil, nil
+            host:Hide()
+        end
+    end
+    if type(pop.box.SyncHint) == "function" then pop.box.SyncHint() end
+    return #rows
+end
+
+--- A result row was clicked: the row's id is the pick (a NUMBER, never text).
+function UI.PickResult(i)
+    local pop = S.add
+    local host = type(pop) == "table" and pop.resultRows and pop.resultRows[i] or nil
+    if type(host) ~= "table" or not host.__id then return false end
+    pop.picked, pop.pickedName = host.__id, host.__name
+    pop.__syncing = true
+    pop.box:SetText(host.__name or tostring(host.__id))
+    pop.__syncing = nil
+    -- the list has done its job; the pick is the answer
+    pop.results = {}
+    for _, h in ipairs(pop.resultRows) do h:Hide() end
+    return true
+end
+
+--- Resolve whatever the field holds (the pick first, then the index's own
+--- resolution -- the same door UI/Orders.lua's ResolveItem uses).
+function UI.Resolve(text)
+    local pop = S.add
+    if type(pop) == "table" and pop.picked then return pop.picked end
+    local index = ns.ItemIndex
+    if type(index) == "table" and type(index.Resolve) == "function" then
+        local ok, id, why = pcall(index.Resolve, tostring(text or ""))
+        if ok then
+            if tonumber(id) then return math.floor(tonumber(id)) end
+            if type(why) == "string" and why ~= "" then return nil, why end
+        end
+    end
+    local id = tonumber(text) or tonumber(tostring(text or ""):match("item:(%d+)"))
+    if id then return math.floor(id) end
+    return nil, "paste an item link or type the item id"
+end
+
+--- Open the + ITEM popup for the selected toon.
+function UI.AddOpen()
+    local pop = S.add
+    if type(pop) ~= "table" or not S.selected then return false end
+    if type(S.edit) == "table" and S.edit:IsShown() then S.edit:Hide() end
+    pop.toon = S.selected
+    pop.picked, pop.pickedName, pop.results = nil, nil, {}
+    pop.__syncing = true
+    pop.box:SetText("")
+    pop.qty:SetText("20")
+    pop.__syncing = nil
+    UI.SearchChanged(nil)
+    pop.title:SetText("FLOOR AN ITEM FOR " .. tostring(S.selected):upper())
+    pop:Show()
+    return true
+end
+
+function UI.AddClose()
+    if S.add then S.add:Hide() end
+end
+
+--- ADD: write the per-toon floor. `n` is the box's number (20 when blank), and
+--- the id is resolved from the pick / the index.
+function UI.AddSubmit()
+    local pop = S.add
+    if type(pop) ~= "table" then return false, "no popup" end
+    local toon = pop.toon or S.selected
+    local id, why = UI.Resolve(pop.box:GetText())
+    if not id then
+        ns.Print("stock: " .. tostring(why))
+        return false, why
+    end
+    local n = math.floor(tonumber(pop.qty:GetText()) or 20)
+    local ok, err = UI.AddFloor(toon, id, n)
+    if not ok then
+        ns.Print("stock: " .. tostring(err))
+        return false, err
+    end
+    ns.Print(("stock: %s keeps %d of %s"):format(tostring(toon), n, ItemName(id)))
+    UI.AddClose()
+    return true
+end
+
+-- ------------------------------------------------------------------ the editor
+
+--- Open the row editor for (toon, item): the current floor in the box, the keep
+--- quick-set labelled with what he holds, and the everyone-floor fallback.
+function UI.EditOpen(row)
+    local pop = S.edit
+    local id = type(row) == "table" and tonumber(row.id or row.__id) or nil
+    if type(pop) ~= "table" or not id then return false end
+    if type(S.add) == "table" and S.add:IsShown() then S.add:Hide() end
+    local rec = nil
+    for _, r in ipairs(S.rows) do
+        if r.id == id then rec = r break end
+    end
+    rec = rec or { id = id, name = type(row) == "table" and row.name or row.__name }
+    pop.toon, pop.id = S.selected, id
+    pop.title:SetText(tostring(rec.name or ItemName(id)))
+    pop.who:SetText(("floor for %s %s has %s"):format(tostring(S.selected), DOT,
+        rec.held ~= nil and tostring(rec.held) or "?"))
+    pop.box:SetText(rec.floor and tostring(rec.floor) or "")
+    pop.keep:SetText(rec.held ~= nil and ("KEEP " .. tostring(rec.held)) or "KEEP ?")
+    pop.keep.__held = rec.held
+    pop:Show()
+    return true
+end
+
+function UI.EditClose()
+    if S.edit then S.edit:Hide() end
+end
+
+--- SET: the number in the box becomes the toon's floor. Blank/0 clears -> the
+--- everyone-floor.
+function UI.EditSubmit()
+    local pop = S.edit
+    if type(pop) ~= "table" or not pop.id then return false, "no row" end
+    local text = tostring(pop.box:GetText() or ""):gsub("%s", "")
+    local n = 0
+    if text ~= "" then
+        if not text:match("^%d+$") then
+            ns.Print(("stock: couldn't read \"%s\" - type a whole number (blank clears)"):format(text))
+            return false, "not a number"
+        end
+        n = tonumber(text)
+    end
+    local ok, err = UI.SetFloor(pop.toon, pop.id, n)
+    if not ok then
+        ns.Print("stock: " .. tostring(err))
+        return false, err
+    end
+    if n > 0 then
+        ns.Print(("stock: %s keeps %d of %s"):format(tostring(pop.toon), n, ItemName(pop.id)))
+    else
+        ns.Print(("stock: %s is back on the everyone-floor for %s"):format(
+            tostring(pop.toon), ItemName(pop.id)))
+    end
+    UI.EditClose()
+    return true
+end
+
+-- ------------------------------------------------------------------- the drawing
+
+local function Place(host, page, y)
+    host:ClearAllPoints()
+    host:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -y)
+    host:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -y)
+end
+
+--- The chip's ink: the discount is the accent (a good moment), paying over the
+--- odds is the warning amber, `normal`/`no data` stay text greys.
+local function ChipInk(key)
+    if key == "up" then return Ink("accent") end
+    if key == "wait" then return Ink("warn") end
+    if key == "normal" then return Ink("textDim") end
+    return Ink("textMuted")
+end
+
+local function PaintRow(row, r)
+    row.fsName:SetText(tostring(r.name or ""))
+    row.fsHave:SetText(r.held ~= nil and ("have " .. tostring(r.held)) or "have ?")
+    row.fsFloor:SetText(r.floor and ("floor " .. tostring(r.floor)) or "floor -")
+    if r.short == nil then
+        row.fsShort:SetText("?")
+        ns.PaintText(row.fsShort, Ink("textMuted"))
+    elseif r.short > 0 then
+        row.fsShort:SetText("+" .. tostring(r.short))
+        ns.PaintText(row.fsShort, Ink("warn"))
+    else
+        row.fsShort:SetText("ok")
+        ns.PaintText(row.fsShort, Ink("textDim"))
+    end
+    local timing = UI.Timing(r.fair, r.current)
+    row.fsChip:SetText(timing.label)
+    ns.PaintText(row.fsChip, ChipInk(timing.key))
+    local detail = UI.ChipDetail(r.fair, r.current)
+    row.fsNums:SetText(detail ~= "" and detail or "no Midas price")
+    ns.PaintText(row.fsNums, Ink("textMuted"))
+    -- a per-character override wears the accent so "why is his floor 30 when
+    -- everyone needs 20" is answered on the row itself
+    ns.PaintText(row.fsFloor, r.override and Ink("accent") or Ink("textDim"))
+    row.__id, row.__name = r.id, r.name
+end
+
+local function MakeRow(page, i)
+    local row = CreateFrame("Button", nil, page)
+    row:SetSize(TABLE_W, ROW_H)
+    row.ground = Solid(row, "BACKGROUND", -5, C.panelAlt, 0.55)
+    row.ground:SetAllPoints(row)
+    row.hl = Solid(row, "HIGHLIGHT", 0, C.hover)
+    row.hl:SetAllPoints(row)
+    local function cell(key)
+        local c
+        for _, col in ipairs(COLUMNS) do if col.key == key then c = col end end
+        local fs = FS(row, "GameFontNormalSmall", "body")
+        fs:SetPoint("TOPLEFT", row, "TOPLEFT", c.x, LINE1)
+        fs:SetWidth(c.w)
+        fs:SetJustifyH(c.right and "RIGHT" or "LEFT")
+        return fs
+    end
+    row.fsName = cell("name")
+    row.fsHave = cell("have")
+    row.fsFloor = cell("floor")
+    row.fsShort = cell("short")
+    row.fsChip = cell("chip")
+    ns.PaintText(row.fsName, Ink("text"))
+    ns.PaintText(row.fsHave, Ink("textDim"))
+    -- the numbers line: the chip's own sentence, under the name
+    row.fsNums = FS(row, "GameFontNormalSmall", "meta")
+    row.fsNums:SetPoint("TOPLEFT", row, "TOPLEFT", COLUMNS[1].x, LINE2)
+    row.fsNums:SetWidth(COLUMNS[1].w + COLUMNS[2].w + COLUMNS[3].w)
+    row.fsNums:SetJustifyH("LEFT")
+    row:SetScript("OnClick", function(self) UI.EditOpen({ id = self.__id, name = self.__name }) end)
+    row.__index = i
+    return row
+end
+
+--- Re-draw the page from the model. No scan, no cached answer: a floor edit or
+--- a price change is visible on the next draw, in place.
+function UI.Draw()
+    local page = S.frame
+    if not page then return 0 end
+    S.draws = S.draws + 1
+    local toons = UI.Toons()
+    S.toons = toons
+    local sel, index
+    for i, t in ipairs(toons) do
+        if S.selected and ns.SameToon(t.name, S.selected) then sel, index = t.name, i end
+    end
+    if not index then
+        sel = toons[1] and toons[1].name or nil
+        index = 1
+        S.offset = 0
+    end
+    S.selected, S.index = sel, index
+    if S.who then
+        S.who:SetText(sel or "no characters")
+        ns.PaintText(S.who, sel and Ink("text") or Ink("textMuted"))
+    end
+    if S.count then
+        S.count:SetText(#toons > 0 and ("%d/%d"):format(index, #toons) or "")
+        ns.PaintText(S.count, Ink("textMuted"))
+    end
+    local prev, nxt = S.buttons.prev, S.buttons.next
+    if prev then if #toons > 1 then prev:Show() else prev:Hide() end end
+    if nxt then if #toons > 1 then nxt:Show() else nxt:Hide() end end
+
+    local rows = sel and UI.Rows(sel) or {}
+    S.rows = rows
+    local totals = UI.Totals(rows)
+    if S.header then
+        S.header:SetText(("per-toon floors %s %d item%s %s %d short (%d units)"):format(
+            DOT, totals.floored, totals.floored == 1 and "" or "s", DOT, totals.short, totals.units))
+        ns.PaintText(S.header, Ink("textDim"))
+    end
+
+    local maxOffset = math.max(0, #rows - POOL)
+    if S.offset > maxOffset then S.offset = maxOffset end
+    if S.offset < 0 then S.offset = 0 end
+    local rn = 0
+    for i = 1, POOL do
+        local host = S.pool[i]
+        local r = rows[S.offset + i]
+        if host and r then
+            rn = rn + 1
+            PaintRow(host, r)
+            Place(host, page, S.rowsTop + (rn - 1) * (ROW_H + ROW_GAP))
+            host:Show()
+        elseif host then
+            host:Hide()
+        end
+    end
+    if S.empty then
+        if #rows == 0 then
+            if not sel then
+                S.empty:SetText("No characters to stock. Set the bank alt in SETTINGS.")
+            else
+                S.empty:SetText(("No floors for %s. + ITEM sets one for him."):format(tostring(sel)))
+            end
+            S.empty:Show()
+        else
+            S.empty:Hide()
+        end
+    end
+
+    -- the bank alt's BUY band, and the sentence when it does not apply
+    local buy = UI.BuyLine()
+    if S.buy then
+        if buy then
+            S.buy:SetText(buy.text)
+            ns.PaintText(S.buy, Ink("text"))
+        else
+            local me = type(ns.PlayerName) == "function" and ns.PlayerName() or "not him"
+            S.buy:SetText(("BUY list is the bank alt's %s this is %s"):format(DOT, tostring(me)))
+            ns.PaintText(S.buy, Ink("textMuted"))
+        end
+        S.buy:Show()
+    end
+    if S.footer then
+        S.footer:SetText("click a row to set his floor " .. DOT
+            .. " blank clears to the everyone-floor")
+        ns.PaintText(S.footer, Ink("textMuted"))
+    end
+    return #rows
+end
+
+-- --------------------------------------------------------------- the popups
+
+local function Backdrop(p, w, h)
+    p:SetSize(w, h)
+    p:SetBackdrop({
+        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = true, tileSize = 8, edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+    })
+    p:SetBackdropColor(0, 0, 0, 0.96)
+    p:EnableMouse(true)
+    return p
+end
+
+--- A chip: a Button with a label and a ground, the QM-036/Eui square press.
+local function Chip(parent, text, width, handler)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(width, 20)
+    b.label = FS(b, "GameFontNormalSmall", "meta", text)
+    b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
+    b.label:SetJustifyH("CENTER")
+    ns.PaintText(b.label, Ink("text"))
+    b.ground = Solid(b, "BACKGROUND", -5, C.panelAlt, 1)
+    b.ground:SetAllPoints(b)
+    if type(ns.Skin) == "table" and type(ns.Skin.ChipPress) == "function" then
+        b:SetScript("OnMouseDown", function() ns.Skin.ChipPress(b) end)
+    end
+    b:SetScript("OnClick", function() if handler then handler() end end)
+    return b
+end
+
+--- An EditBox the player is meant to click into, so it carries what the working
+--- filter box carries: a font object (a bare EditBox draws no text and no
+--- caret), the body size in physical pixels, text insets, a ground, a border and
+--- an optional placeholder hint that hides while the field has text or focus.
+--- One composition point (UI/Orders.lua's Field is the same shape).
+local function Field(parent, w, h, placeholder)
+    local box = CreateFrame("EditBox", nil, parent)
+    box:SetSize(w or 120, h or 20)
+    box:SetAutoFocus(false)
+    box:SetMaxLetters(120)
+    box:SetFontObject(_G.GameFontHighlightSmall or "GameFontHighlightSmall")
+    Px(box, "body")
+    box:SetTextInsets(6, 6, 0, 0)
+    ns.PaintText(box, Ink("text"))
+    local ground = Solid(box, "BACKGROUND", -4, C.panelAlt, 1)
+    ground:SetAllPoints(box)
+    if type(ns.Skin) == "table" and type(ns.Skin.Border) == "function" then
+        ns.Skin.Border(box, C.divider, 1)
+    end
+    box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    if type(placeholder) == "string" and placeholder ~= "" then
+        local hint = FS(box, "GameFontNormalSmall", "meta", placeholder)
+        hint:SetPoint("LEFT", box, "LEFT", 6, 0)
+        hint:SetWidth((w or 120) - 12)
+        ns.PaintText(hint, Ink("textMuted"))
+        box.placeholder = hint
+        box.SyncHint = function()
+            local empty = (box:GetText() or "") == ""
+            if empty and not box:HasFocus() then hint:Show() else hint:Hide() end
+        end
+        box.SyncHint()
+    end
+    return box
+end
+
+--- The ROW EDITOR: one item, one toon. Built once, on the page.
+local function BuildEdit(page)
+    local pop = CreateFrame("Frame", "FacteurStockEdit", page, "BackdropTemplate")
+    pop:SetFrameStrata("DIALOG")
+    pop:SetFrameLevel((page:GetFrameLevel() or 1) + 40)
+    Backdrop(pop, 320, 136)
+    pop:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -62)
+
+    pop.title = FS(pop, "GameFontNormal", "body")
+    pop.title:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -10)
+    pop.title:SetWidth(300)
+    pop.title:SetJustifyH("LEFT")
+    ns.PaintText(pop.title, Ink("text"))
+
+    pop.who = FS(pop, "GameFontNormalSmall", "meta")
+    pop.who:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -28)
+    pop.who:SetWidth(300)
+    pop.who:SetJustifyH("LEFT")
+    ns.PaintText(pop.who, Ink("textDim"))
+
+    pop.box = Field(pop, 70, 20, "N")
+    pop.box:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -50)
+
+    local set = Chip(pop, "SET", 56, function() UI.EditSubmit() end)
+    set:SetPoint("TOPLEFT", pop, "TOPLEFT", 90, -50)
+    pop.keep = Chip(pop, "KEEP ?", 76, function()
+        local held = tonumber(pop.keep.__held)
+        if not held or held <= 0 then
+            ns.Print("stock: cannot read his stock - type a number instead")
+            return
+        end
+        pop.box:SetText(tostring(held))
+        UI.EditSubmit()
+    end)
+    pop.keep:SetPoint("TOPLEFT", pop, "TOPLEFT", 152, -50)
+    local no = Chip(pop, "EVERYONE", 76, function()
+        pop.box:SetText("")
+        UI.EditSubmit()
+    end)
+    no:SetPoint("TOPLEFT", pop, "TOPLEFT", 234, -50)
+    local close = Chip(pop, "CLOSE", 60, function() UI.EditClose() end)
+    close:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -100)
+
+    pop.box:SetScript("OnEnterPressed", function() UI.EditSubmit() end)
+    pop.box:SetScript("OnEscapePressed", function() UI.EditClose() end)
+    pop:Hide()
+    return pop
+end
+
+--- The + ITEM popup: the index's search, a picked item and the units to keep.
+local function BuildAdd(page)
+    local pop = CreateFrame("Frame", "FacteurStockAdd", page, "BackdropTemplate")
+    pop:SetFrameStrata("DIALOG")
+    pop:SetFrameLevel((page:GetFrameLevel() or 1) + 40)
+    Backdrop(pop, 340, 200)
+    pop:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -62)
+
+    pop.title = FS(pop, "GameFontNormalSmall", "meta")
+    pop.title:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -10)
+    pop.title:SetWidth(320)
+    pop.title:SetJustifyH("LEFT")
+    ns.PaintText(pop.title, Ink("text"))
+
+    pop.box = Field(pop, 320, 20, "item name, id or link")
+    pop.box:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -28)
+
+    pop.results = {}
+    pop.resultRows = {}
+    for i = 1, ADD_ROWS do
+        local row = CreateFrame("Button", nil, pop)
+        row:SetSize(320, 18)
+        row:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -(54 + (i - 1) * 19))
+        row.fsName = FS(row, "GameFontNormalSmall", "meta")
+        row.fsName:SetPoint("LEFT", row, "LEFT", 0, 0)
+        row.fsName:SetWidth(310)
+        row.fsName:SetJustifyH("LEFT")
+        ns.PaintText(row.fsName, Ink("text"))
+        row:SetScript("OnClick", function() UI.PickResult(i) end)
+        row:Hide()
+        pop.resultRows[i] = row
+    end
+
+    local qlabel = FS(pop, "GameFontNormalSmall", "meta", "keeps")
+    qlabel:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -139)
+    qlabel:SetWidth(40)
+    qlabel:SetJustifyH("LEFT")
+    ns.PaintText(qlabel, Ink("textDim"))
+    pop.qty = Field(pop, 60, 20, "N")
+    pop.qty:SetPoint("TOPLEFT", pop, "TOPLEFT", 56, -134)
+    local add = Chip(pop, "ADD", 56, function() UI.AddSubmit() end)
+    add:SetPoint("TOPLEFT", pop, "TOPLEFT", 126, -134)
+    local close = Chip(pop, "CLOSE", 60, function() UI.AddClose() end)
+    close:SetPoint("TOPLEFT", pop, "TOPLEFT", 190, -134)
+
+    pop.box:SetScript("OnTextChanged", function(box) UI.SearchChanged(box) end)
+    pop.box:SetScript("OnEnterPressed", function() UI.AddSubmit() end)
+    pop.box:SetScript("OnEscapePressed", function() UI.AddClose() end)
+    pop:Hide()
+    return pop
+end
+
+-- --------------------------------------------------------------- the page
+
+--- Build the page into the /fac window and return it. Always built (the page
+--- has no feature flag of its own: it reads the floors, which always exist).
+function UI.BuildPage(parent, width, height, pageLevel)
+    if S.frame then return S.frame end
+    local page = CreateFrame("Frame", "FacteurStock", parent)
+    if pageLevel then page:SetFrameLevel(pageLevel) end
+    page:SetSize(width or 618, height or 490)
+    page:EnableMouse(true)
+    S.frame = page
+    S.built = S.built + 1
+
+    local ground = Solid(page, "BACKGROUND", -7, C.bg or C.panel, 1)
+    ground:SetAllPoints(page)
+
+    local title = FS(page, "GameFontNormal", "title", "STOCK")
+    title:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -HEAD_TOP)
+    ns.PaintText(title, Ink("text"))
+    if type(ns.Skin) == "table" and type(ns.Skin.TitleRule) == "function" then
+        ns.Skin.TitleRule(page, title)
+    end
+    S.title = title
+
+    S.header = FS(page, "GameFontNormalSmall", "meta")
+    S.header:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -(HEAD_TOP + 18))
+    S.header:SetWidth(420)
+    ns.PaintText(S.header, Ink("textDim"))
+
+    -- + ITEM: the door is a button (the player does not type commands)
+    local add = Chip(page, "+ ITEM", 72, function() UI.AddOpen() end)
+    add:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -HEAD_TOP - 2)
+    S.buttons.add = add
+
+    -- the toon selector: < name 1/4 >, one character at a time
+    local prev = Chip(page, "<", 20, function() UI.Step(-1) end)
+    prev:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -(HEAD_TOP + 36))
+    S.buttons.prev = prev
+    S.who = FS(page, "GameFontNormalSmall", "body")
+    S.who:SetPoint("LEFT", prev, "RIGHT", 6, 0)
+    S.who:SetWidth(140)
+    S.who:SetJustifyH("LEFT")
+    ns.PaintText(S.who, Ink("text"))
+    local nxt = Chip(page, ">", 20, function() UI.Step(1) end)
+    nxt:SetPoint("LEFT", S.who, "RIGHT", 6, 0)
+    S.buttons.next = nxt
+    S.count = FS(page, "GameFontNormalSmall", "meta")
+    S.count:SetPoint("LEFT", nxt, "RIGHT", 6, 0)
+    S.count:SetWidth(50)
+    S.count:SetJustifyH("LEFT")
+    ns.PaintText(S.count, Ink("textMuted"))
+
+    -- the column header: ONE anchor table, the same the rows read
+    S.rowsTop = HEAD_TOP + 74
+    S.heads = {}
+    for _, c in ipairs(COLUMNS) do
+        local fs = FS(page, "GameFontNormalSmall", "meta", c.head)
+        fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + c.x, -(S.rowsTop - 14))
+        fs:SetWidth(c.w)
+        fs:SetJustifyH(c.right and "RIGHT" or "LEFT")
+        ns.PaintText(fs, Ink("textMuted"))
+        S.heads[c.key] = fs
+    end
+
+    S.empty = FS(page, "GameFontNormal", "body")
+    S.empty:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -S.rowsTop)
+    S.empty:SetWidth(TABLE_W)
+    S.empty:SetJustifyH("LEFT")
+    ns.PaintText(S.empty, Ink("textMuted"))
+
+    S.pool = {}
+    for i = 1, POOL do
+        local row = MakeRow(page, i)
+        row:Hide()
+        S.pool[i] = row
+    end
+
+    -- the bottom band: the bank alt's BUY answer, and the row hint
+    S.buy = FS(page, "GameFontNormalSmall", "body")
+    S.buy:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", PAD, 34)
+    S.buy:SetWidth(TABLE_W)
+    S.buy:SetJustifyH("LEFT")
+    ns.PaintText(S.buy, Ink("text"))
+    S.footer = FS(page, "GameFontNormalSmall", "meta")
+    S.footer:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", PAD, 16)
+    S.footer:SetWidth(TABLE_W)
+    S.footer:SetJustifyH("LEFT")
+
+    -- the wheel scrolls the row window (the player's path over a long list)
+    page:EnableMouseWheel(true)
+    page:SetScript("OnMouseWheel", function(_, delta) UI.Scroll(-(tonumber(delta) or 0)) end)
+
+    S.edit = BuildEdit(page)
+    S.add = BuildAdd(page)
+
+    -- a scale change re-states every physical-pixel string (Skin's own watcher
+    -- has already refreshed the scale and fonts when this fires)
+    local watch = CreateFrame("Frame", nil, page)
+    watch:RegisterEvent("UI_SCALE_CHANGED")
+    watch:SetScript("OnEvent", function() UI.Draw() end)
+
+    UI.Draw()
+    return page
+end
+
+--- The page frame (for the suite and for a /fac debug reader). Never builds.
+function UI.Frame() return S.frame end
+
+-- ------------------------------------------------------------------- readers
+
+--- Read-only state for /fac debug and the suite. Never builds, selects or draws.
+function UI.Info()
+    local chips = { up = 0, wait = 0, normal = 0, nodata = 0 }
+    for _, r in ipairs(S.rows) do chips[r.chip] = (chips[r.chip] or 0) + 1 end
+    return {
+        built = S.frame ~= nil, selected = S.selected, index = S.index,
+        toons = #S.toons, rows = #S.rows, offset = S.offset, draws = S.draws,
+        edits = S.edits, adds = S.adds, chips = chips, errors = S.errors,
+    }
+end
+
+--- One `ui ...` line for /fac debug: per toon, his floors, his shortfall and
+--- the chip tally -- the same numbers the page draws, from the same model.
+--- READ-ONLY and idempotent: it builds nothing, selects nothing, draws nothing.
+function UI.DebugLines()
+    local toons = UI.Toons()
+    local line = ("ui toons=%d selected=%s"):format(#toons, tostring(S.selected or "-"))
+    local shown = 0
+    for _, t in ipairs(toons) do
+        if shown >= 4 then
+            line = line .. (" %s +%d more"):format(DOT, #toons - shown)
+            break
+        end
+        local totals = UI.Totals(UI.Rows(t.name))
+        line = line .. (" %s %s floors=%d short=%d units=%d up=%d wait=%d normal=%d nodata=%d")
+            :format(DOT, tostring(t.name), totals.floored, totals.short, totals.units,
+                totals.up, totals.wait, totals.normal, totals.nodata)
+        shown = shown + 1
+    end
+    return { line }
+end
