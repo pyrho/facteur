@@ -661,7 +661,13 @@ function Panel.Shortfalls()
                     -- the purchase today -- the query's own `why` first, the
                     -- quote's refusal second -- for the press and the hover.
                     missing = missing + 1
-                    if type(why) == "string" and why:find("no live listings", 1, true) then
+                    -- QM-179: "the client was never asked" is Buy's own
+                    -- predicate (one spelling of the sentence, beside the
+                    -- sentence); the substring is gone, and an older Buy module
+                    -- without it simply asks nothing (the soft-dependency rule).
+                    local unqueried = type(B.Unqueried) == "function"
+                        and B.Unqueried(why)
+                    if unqueried then
                         unquoted[#unquoted + 1] = id
                     end
                     out[#out + 1] = {
@@ -1587,8 +1593,27 @@ function Panel:BuyRow(row)
             rowWhy = d.why
         end
         local said = tostring(rowWhy or why or "the pre-flight refused it")
+        -- QM-179: the client's cached listings can die between the draw and the
+        -- press. "ask the auction house for it first" is a PROMISE, not a full
+        -- stop: issue that ONE search (B.AskUnqueried -- a query, never a
+        -- purchase) and KEEP the row. Its results land as the client's own
+        -- event, which redraws the row with a live quote.
+        local asked = false
+        if type(B.AskUnqueried) == "function" then
+            asked = B.AskUnqueried(itemID, said) == true
+        end
+        if asked then
+            -- The panel's pacing table, the same one PumpAsk stamps: a query
+            -- sent here must not cost the next draw a duplicate ask.
+            state.askedAt[itemID] = Now()
+            state.asked = state.asked + 1
+        end
         state.lastBuy = { itemID = itemID, name = name, ok = false, why = said,
-            want = want, at = Now() }
+            want = want, asked = asked, at = Now() }
+        if asked then
+            return Refuse(said, ("Buy refused: %s -- done: asked the auction house about %s, the row stays; press BUY again when its results land (%d still short).")
+                :format(said, name, want))
+        end
         return Refuse(said, "Buy refused: " .. said)
     end
     local client = rawget(_G, "C_AuctionHouse")
