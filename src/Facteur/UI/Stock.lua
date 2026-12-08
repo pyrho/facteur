@@ -1004,9 +1004,17 @@ local function BuildAdd(page)
         local row = CreateFrame("Button", nil, pop)
         row:SetSize(320, 18)
         row:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -(54 + (i - 1) * 19))
+        -- QM-178: the row's ground lives ON THE BUTTON (a texture region of its
+        -- own, like MakeRow's), not on a child frame -- the euitheme [7] walk only
+        -- counts flat art the button itself carries, and a label-only Button is
+        -- the exact shape it reads as "no flat art".
+        row.ground = Solid(row, "BACKGROUND", -5, C.panelAlt, 0.55)
+        row.ground:SetAllPoints(row)
+        row.hl = Solid(row, "HIGHLIGHT", 0, C.hover)
+        row.hl:SetAllPoints(row)
         row.fsName = FS(row, "GameFontNormalSmall", "meta")
-        row.fsName:SetPoint("LEFT", row, "LEFT", 0, 0)
-        row.fsName:SetWidth(310)
+        row.fsName:SetPoint("LEFT", row, "LEFT", 6, 0)
+        row.fsName:SetWidth(304)
         row.fsName:SetJustifyH("LEFT")
         ns.PaintText(row.fsName, Ink("text"))
         row:SetScript("OnClick", function() UI.PickResult(i) end)
