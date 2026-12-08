@@ -404,7 +404,13 @@ local state = { rows = {}, shown = false, side = nil, anchored = nil, moved = fa
     -- post (until AUCTION_HOUSE_AUCTION_CREATED / POST_ERROR / the window
     -- closing), which the row draws as "posting..."; `lastPost` is the outcome
     -- /fac debug prints. No timer and no queue: one press, one call.
-    posting = false, postPending = nil, lastPost = nil }
+    posting = false, postPending = nil, lastPost = nil,
+    -- QM-182: the row buy press. `buyPending` is the ONE press the client has
+    -- not answered yet (its fields are the proof's inputs: the purse before the
+    -- call, the plan's cost and units, the seq an older timer must not settle);
+    -- `buyBlocked` is the session's one-bit finding -- this client refuses the
+    -- purchase path from an addon, so it is never asked twice.
+    buyPending = nil, buyBlocked = false, buySeq = 0 }
 
 -- QM-061: every string states its size in PHYSICAL pixels (Skin.PX role), the
 -- template only picks the face.
@@ -1650,8 +1656,8 @@ function Panel:HoverBuy(row)
         GameTooltip:AddLine("Disabled in combat: nothing can be bought.",
             ns.Shade(C.textMuted))
     else
-        GameTooltip:AddLine("BUY: this item's shortfall, pre-flighted first. One press, one item.",
-            ns.Shade(C.textDim))
+        GameTooltip:AddLine("BUY: this item's shortfall, pre-flighted first. One press, one item. " ..
+            "The purchase is booked only when the client proves it.", ns.Shade(C.textDim))
     end
     local cut = rawget(row, "__cut")
     if type(cut) == "table" then
@@ -1660,6 +1666,150 @@ function Panel:HoverBuy(row)
         end
     end
     GameTooltip:Show()
+end
+
+-- ------------------------------------------- QM-182: a purchase is PROVEN
+-- The purchase calls are RESTRICTED on this client (`HasRestrictions`,
+-- `AllowedWhenUntainted`, and `StartCommoditiesPurchase` is hwevent/noscript): an
+-- addon caller is REFUSED by the client with no Lua error at all, so ns.PCall
+-- answers ok=true / res=nil. 0.29.28 booked the units and printed "bought" on
+-- exactly that answer -- the player's report: "the chat log says it bought it,
+-- but in reality it did not". A press now claims a purchase ONLY when the spend
+-- is PROVEN:
+--   a. the purse fell by at least the plan's cost across the attempt, or
+--   b. the client said so itself (COMMODITY_PURCHASE_SUCCEEDED for our item), or
+--   c. the client's own buy dialog is OPEN -- which is a QUESTION, not a
+--      purchase: the press then says "accept it there" and books nothing yet.
+-- Anything else is the refusal sentence, and NOTHING is booked.
+local REFUSED_PROTECTED = "the client refused the buy: the purchase path is " ..
+    "protected on this client -- nothing was spent"
+local BUY_TIMEOUT = 2   -- seconds the client's own answer gets before the press
+                        -- says it was refused (the client's own BuyDialog makes
+                        -- the same 2 s Purchasing -> Waiting move)
+
+--- What the player carries right now, or nil when the client will not say.
+--- nil is "cannot prove", never "nothing was spent": a client without GetMoney
+--- is read through the client's own event (b) instead.
+local function Purse()
+    local fn = rawget(_G, "GetMoney")
+    if type(fn) ~= "function" then return nil end
+    local ok, v = pcall(fn)
+    if not ok then return nil end
+    return tonumber(v)
+end
+
+--- Is the client's OWN buy dialog up? It is a field of the client's auction
+--- frame on this client's shared AH UI (AuctionHouseFrame.BuyDialog); a client
+--- without one answers false and the press has no dialog to point the player at.
+local function BuyDialogOpen()
+    local ahf = AuctionFrame()
+    local dlg = type(ahf) == "table" and rawget(ahf, "BuyDialog") or nil
+    if type(dlg) ~= "table" or type(dlg.IsShown) ~= "function" then return false end
+    local ok, shown = pcall(dlg.IsShown, dlg)
+    return (ok and shown) and true or false
+end
+
+--- The pre-flight-only shape: what to buy, and where the client's own frame is.
+--- ONE sentence, the plan's own numbers, so it cannot drift from the row's.
+local function PlanSentence(plan)
+    return ("buy it in the AH's own browse frame: %d at %s = %s"):format(
+        plan.units, Money(plan.minUnit), Money(plan.cost))
+end
+
+--- QM-182: the client answered a press (or did not) -- book ONLY proof.
+--- outcome: "sent" (measured on the spot) | "money" | "succeeded" | "failed" |
+--- "timeout" | "closed" | "press". Idempotent: no pending, no work.
+--- Returns true only when units were actually booked.
+function Panel:BuySettle(outcome, eventItemID)
+    local p = state.buyPending
+    if type(p) ~= "table" then return false end
+    -- Somebody else's purchase: the player buying in Blizzard's own frame while
+    -- our press is out is not our spend.
+    if eventItemID ~= nil and tonumber(eventItemID) and tonumber(eventItemID) ~= p.itemID then
+        return false
+    end
+    state.buyPending = nil
+    local itemID, name = p.itemID, tostring(p.name or "?")
+    local cost = tonumber(p.cost) or 0
+    local purse, spend = Purse(), 0
+    if purse and tonumber(p.before) then
+        spend = tonumber(p.before) - purse
+        if spend < 0 then spend = 0 end
+    end
+    -- (a) the purse, (b) the client's own word.
+    local proven = (cost > 0 and spend >= cost) or outcome == "succeeded"
+    local rows = type(p.rows) == "table" and p.rows or {}
+    -- A spend that is SMALLER than the plan is not nothing: the client took
+    -- something (fewer units, a moved price). Book exactly the plan rows the
+    -- money covers and say the rest never went through -- a "nothing was spent"
+    -- sentence here would be the same lie in the other direction.
+    local booked, bookedUnits, bookedCost = {}, 0, 0
+    if proven then
+        booked, bookedUnits, bookedCost = rows, tonumber(p.units) or 0, cost
+    elseif spend > 0 then
+        -- Commodity units are divisible; an item auction is whole or nothing.
+        local left = spend
+        for i = 1, #rows do
+            local r = rows[i]
+            local unit, total = tonumber(r.unit) or 0, tonumber(r.total) or 0
+            local qty = tonumber(r.quantity) or 0
+            if r.kind == "commodity" and unit > 0 then
+                local take = math.min(qty, math.floor(left / unit))
+                if take > 0 then
+                    booked[#booked + 1] = { kind = r.kind, quantity = take, unit = unit,
+                        total = take * unit }
+                    left = left - take * unit
+                    bookedUnits = bookedUnits + take
+                    bookedCost = bookedCost + take * unit
+                end
+            elseif total > 0 and left >= total then
+                booked[#booked + 1] = r
+                left = left - total
+                bookedUnits = bookedUnits + qty
+                bookedCost = bookedCost + total
+            end
+        end
+    end
+    if bookedUnits > 0 then
+        for i = 1, #booked do
+            local r = booked[i]
+            ns.Print(("bought %s x%d @ %s = %s"):format(
+                name, r.quantity, Money(r.unit), Money(r.total)))
+        end
+        state.bought[itemID] = (tonumber(state.bought[itemID]) or 0) + bookedUnits
+        local want = tonumber(p.want) or bookedUnits
+        local left = math.max(0, want - bookedUnits)
+        state.lastBuy = { itemID = itemID, name = name, ok = true, want = want,
+            units = bookedUnits, cost = bookedCost, rows = #booked, short = left,
+            cover = p.cover, proved = proven and outcome or "partial", at = Now() }
+        state.lastBlock = nil
+        ns.Print(("bought %d of the %d wanted for %s"):format(bookedUnits, want, Money(bookedCost)))
+        if left > 0 then
+            if proven then
+                ns.Print(("%d still to buy of %s: the market had only %d")
+                    :format(left, name, bookedUnits))
+            else
+                ns.Print(("the client took only %d of the %d: the rest never went through")
+                    :format(bookedUnits, tonumber(p.units) or 0))
+                ns.Print(("%d still to buy of %s"):format(left, name))
+            end
+        end
+        if frame and state.shown then Panel.Draw() end
+        return true
+    end
+    -- NOT a purchase. A client that ANSWERS NOTHING is the finding this session
+    -- needed: it is never asked again, so a press cannot spam
+    -- ADDON_ACTION_BLOCKED lines at the player. A window closed or a press that
+    -- pre-empted its own answer is NOT that finding.
+    if p.kind ~= "item" and (outcome == "timeout" or outcome == "failed" or outcome == "sent") then
+        state.buyBlocked = true
+    end
+    state.lastBuy = { itemID = itemID, name = name, ok = false, why = REFUSED_PROTECTED,
+        want = p.want, cover = p.cover, proved = false, at = Now() }
+    Refuse(REFUSED_PROTECTED, REFUSED_PROTECTED)
+    if type(p.plan) == "table" then ns.Print(PlanSentence(p.plan)) end
+    if frame and state.shown then Panel.Draw() end
+    return false
 end
 
 --- QM-147: ONE press = one item's shortfall. Every gate that can refuse runs
@@ -1748,60 +1898,92 @@ function Panel:BuyRow(row)
         return Refuse("no auction house API on this client",
             "Buy refused: no auction house API on this client.")
     end
-    local got, spent, lines, failed, dialog = 0, 0, {}, nil, false
+    -- QM-182: one unanswered press at a time. The client answers on its own
+    -- schedule (an event and/or the purse), so a second press would be a second
+    -- purchase. A pending press is settled FIRST, by the purse, so a late answer
+    -- cannot book twice.
+    if state.buyPending then Panel:BuySettle("press") end
+    -- QM-182: a client that already refused the COMMODITY path is not asked
+    -- again this session -- the press states the plan and stops (one blocked
+    -- call, not one per press). Per path, not global: an item buyout is a
+    -- different call and keeps its own chance.
+    local commodityPlan = type(plan.rows[1]) == "table" and plan.rows[1].kind == "commodity"
+    if commodityPlan and state.buyBlocked then
+        state.lastBuy = { itemID = itemID, name = name, ok = false,
+            why = REFUSED_PROTECTED, want = want, cover = cover, at = Now() }
+        Refuse(REFUSED_PROTECTED, REFUSED_PROTECTED)
+        ns.Print(PlanSentence(plan))
+        Panel.Draw()
+        return false
+    end
+    -- The attempt, ONE round: a commodity plan goes as a single call for the
+    -- whole quantity (the client walks the cheapest listings, which is what the
+    -- plan composed -- one dialog, not one per listing); each item auction is
+    -- its own buyout. NEVER ConfirmCommoditiesPurchase from here: on this client
+    -- the confirm is the PLAYER's click in the client's own buy dialog, and a
+    -- confirm sent behind their back would accept a price they never saw.
+    local before = Purse()
+    local failed
     for i = 1, #plan.rows do
         local r = plan.rows[i]
         local okCall, res
         if r.kind == "commodity" then
-            okCall, res = ns.PCall("C_AuctionHouse.StartCommoditiesPurchase", itemID, r.quantity)
-            if okCall and res ~= false then
-                dialog = true
-                okCall, res = ns.PCall("C_AuctionHouse.ConfirmCommoditiesPurchase", itemID, r.quantity)
-            end
+            okCall, res = ns.PCall("C_AuctionHouse.StartCommoditiesPurchase", itemID, plan.units)
+            if not okCall then failed = tostring(res) end
+            if okCall and res == false then failed = "the client refused it" end
         else
             okCall, res = ns.PCall("C_AuctionHouse.PlaceBid", r.auctionID, r.total)
+            if not okCall then failed = tostring(res) end
+            if okCall and res == false then failed = "the client refused it" end
         end
-        if not okCall then
-            failed = tostring(res)
-            break
-        elseif res == false then
-            failed = "the client refused it"
-            break
-        end
-        got = got + r.quantity
-        spent = spent + (tonumber(r.total) or 0)
-        lines[#lines + 1] = ("bought %s x%d @ %s = %s"):format(
-            name, r.quantity, Money(r.unit), Money(r.total))
+        if failed then break end
+        if r.kind == "commodity" then break end   -- one call covers the quantity
     end
-    for i = 1, #lines do ns.Print(lines[i]) end
     if failed then
-        -- Never a silent nothing: the client's own words, and the half-state
-        -- named (a refused confirm leaves Blizzard's buy dialog up).
-        ns.Print(("the client refused: %s - %d of %d units went through")
-            :format(failed, got, plan.units))
-        if dialog then
-            ns.Print("if the auction house's buy dialog is open, close it: nothing more is sent.")
-        end
+        -- The client's own words: a throw, or an explicit false. Nothing sent.
+        local why = ("the client refused the buy: %s - nothing was spent"):format(failed)
+        state.lastBuy = { itemID = itemID, name = name, ok = false, why = failed,
+            want = want, cover = cover, at = Now() }
+        Refuse(why, why)
+        ns.Print(PlanSentence(plan))
+        Panel.Draw()
+        return false
     end
-    local left = math.max(0, want - got)
-    if got > 0 then
-        state.bought[itemID] = (tonumber(state.bought[itemID]) or 0) + got
-        state.lastBuy = { itemID = itemID, name = name, ok = true, want = want,
-            units = got, cost = spent, rows = #lines, short = left,
-            cover = cover, why = failed, at = Now() }
-        state.lastBlock = failed
-        ns.Print(("bought %d of the %d wanted for %s"):format(got, want, Money(spent)))
-        if left > 0 then
-            ns.Print(("%d still to buy of %s: the market had only %d")
-                :format(left, name, got))
-        end
+    -- Sent. Nothing is booked yet: the answer is the client's.
+    state.buySeq = (tonumber(state.buySeq) or 0) + 1
+    local seq = state.buySeq
+    state.buyPending = { itemID = itemID, name = name, want = want, rows = plan.rows,
+        units = plan.units, cost = plan.cost, cover = cover, plan = plan,
+        kind = commodityPlan and "commodity" or "item",
+        before = before, at = Now(), seq = seq }
+    -- (a) measured on the spot: a client that spends synchronously is settled
+    -- now -- the full plan, or the part the money actually covered.
+    local now = Purse()
+    if before and now and (before - now) > 0 then
+        return Panel:BuySettle("sent")
+    end
+    ns.Print(("sent the buy for %d %s at %s = %s - nothing is booked until the client answers")
+        :format(plan.units, name, Money(plan.minUnit), Money(plan.cost)))
+    if BuyDialogOpen() then
+        -- (c) the client is ASKING the player. Not a purchase, and not a refusal.
+        ns.Print("the client's own buy dialog is open: accept it there - " ..
+            "nothing is booked until the money leaves your purse.")
     else
-        state.lastBuy = { itemID = itemID, name = name, ok = false,
-            why = failed or "the client took nothing", want = want, at = Now() }
-        state.lastBlock = failed or "the client took nothing"
+        -- No dialog, so the answer can only be the client's event or the purse.
+        -- One bounded wait, then the press says what it saw.
+        local boot = type(C_Timer) == "table" and rawget(C_Timer, "After") or nil
+        if type(boot) == "function" then
+            pcall(boot, BUY_TIMEOUT, function()
+                if type(state.buyPending) == "table" and state.buyPending.seq == seq then
+                    Panel:BuySettle("timeout")
+                end
+            end)
+        else
+            Panel:BuySettle("timeout")
+        end
     end
     Panel.Draw()
-    return got > 0
+    return false
 end
 
 -- -------------------------------------------------- QM-164: the SELL press
@@ -2091,6 +2273,9 @@ function Panel:Close()
     state.shown = false
     -- QM-164: a post the client never answered does not outlive the window.
     if state.postPending then Panel:PostSettled("closed") end
+    -- QM-182: same for a buy -- settled by the purse, so a purchase that happened
+    -- is still booked and one that did not is still refused.
+    if state.buyPending then Panel:BuySettle("closed") end
     if frame and frame:IsShown() then frame:Hide() end
     StopRetry()            -- a hidden panel gets no OnUpdate; drop the loop anyway
     return true
@@ -2146,6 +2331,10 @@ function Panel.Info()
         lastPost = state.lastPost,
         postPending = state.postPending,
         posting = state.posting and true or false,
+        -- QM-182: the row BUY press -- the client's unanswered purchase, if any,
+        -- and the session's finding that this client refuses the path.
+        buyPending = state.buyPending,
+        buyBlocked = state.buyBlocked and true or false,
     }
 end
 
@@ -2163,6 +2352,12 @@ pcall(boot.RegisterEvent, boot, "AUCTION_HOUSE_AUCTION_CREATED")
 -- QM-164: the client's OTHER answer to a post -- its own error -- so "posting..."
 -- cannot outlive the attempt.
 pcall(boot.RegisterEvent, boot, "AUCTION_HOUSE_POST_ERROR")
+-- QM-182: the client's own answer to a purchase, and the money that proves one.
+-- A purchase is a server round trip: the press books nothing until one of these
+-- says the spend happened.
+pcall(boot.RegisterEvent, boot, "COMMODITY_PURCHASE_SUCCEEDED")
+pcall(boot.RegisterEvent, boot, "COMMODITY_PURCHASE_FAILED")
+pcall(boot.RegisterEvent, boot, "PLAYER_MONEY")
 pcall(boot.RegisterEvent, boot, "BAG_UPDATE")
 pcall(boot.RegisterEvent, boot, "UI_SCALE_CHANGED")
 pcall(boot.RegisterEvent, boot, "ITEM_DATA_LOAD_RESULT")
@@ -2188,6 +2383,20 @@ boot:SetScript("OnEvent", function(_, event, itemID, success)
     end
     if event == "AUCTION_HOUSE_POST_ERROR" then
         return Panel:PostSettled("failed")
+    end
+    -- QM-182: the client's answer to a purchase. `succeeded` carries the item id
+    -- where this client sends one; BuySettle ignores an answer for another item
+    -- (the player's own purchase in Blizzard's frame is not our spend).
+    if event == "COMMODITY_PURCHASE_SUCCEEDED" then
+        return Panel:BuySettle("succeeded", itemID)
+    end
+    if event == "COMMODITY_PURCHASE_FAILED" then
+        return Panel:BuySettle("failed", itemID)
+    end
+    if event == "PLAYER_MONEY" then
+        -- A purse change with nothing pending is not ours: never a redraw.
+        if state.buyPending then return Panel:BuySettle("money") end
+        return
     end
     if event == "UI_SCALE_CHANGED" then
         -- QM-120: the pooled rows carry the OLD scale's geometry; re-lay them.
