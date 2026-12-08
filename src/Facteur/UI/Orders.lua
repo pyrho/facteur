@@ -189,6 +189,9 @@ end
 --- QM-150: call one Logic entry point. A missing module names ITSELF; a throw
 --- says what it said. The functions print their own refusals (one sentence per
 --- gate), so nothing is swallowed here and nothing is said twice.
+--- QM-168: the call's own returns come back to the caller (`true, ...`), so a
+--- handler that hands the VERDICT on (CancelGroup's `false, why`) can say it
+--- instead of dropping it on the floor.
 local function Fire(module, name, ...)
     local mod = rawget(ns, module)
     local fn = type(mod) == "table" and rawget(mod, name) or nil
@@ -196,12 +199,12 @@ local function Fire(module, name, ...)
         ns.Print(("orders: %s.%s is missing - reload the interface"):format(module, name))
         return false
     end
-    local ok, err = pcall(fn, ...)
+    local ok, a, b = pcall(fn, ...)
     if not ok then
-        ns.Print(("orders: %s.%s failed - %s"):format(module, name, tostring(err)))
+        ns.Print(("orders: %s.%s failed - %s"):format(module, name, tostring(a)))
         return false
     end
-    return true
+    return true, a, b
 end
 
 --- One pooled row: five text fields on two lines plus three action buttons.
@@ -441,11 +444,21 @@ local function MakeGroupHeader(page, i)
         end
     end)
     host.cancel = Chip(host, "X", 20, -8, function()
-        local orders = ns.Orders
-        if type(orders.CancelGroup) == "function" then
-            orders.CancelGroup(host.__toon, host.__recipeID)
-            UI.Draw()
+        -- QM-168: the band's X goes through the same funnel as the row X. It
+        -- used to call CancelGroup behind a `type(...) == "function"` guard and
+        -- drop the verdict: a refusal was a silent no-op, the same defect class
+        -- this card fixes one row lower.
+        local ok, done, n = Fire("Orders", "CancelGroup", host.__toon, host.__recipeID)
+        if not ok then return end
+        local rows = math.floor(tonumber(n) or 0)
+        if done then
+            ns.Print(("orders: cancelled %d row%s of recipe %s"):format(rows,
+                rows == 1 and "" or "s", tostring(host.__recipeID)))
+        else
+            ns.Print(("orders: recipe %s has no rows to cancel - reopen the page")
+                :format(tostring(host.__recipeID)))
         end
+        UI.Draw()
     end)
     return host
 end
