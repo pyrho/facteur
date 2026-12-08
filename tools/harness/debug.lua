@@ -203,6 +203,14 @@ local function run(files)
         text = ok and text or ""
         local ordered, why = inOrder(text)
         check("[1] every section header, in the card's order", ordered, why)
+        -- QM-175: the own-auction log is RETIRED. Its section survives as ONE
+        -- line pointing at the addon that owns the record now (Midas's ledger
+        -- and /midas trades), and none of the log's old counters moved in.
+        local postsDump = text:match("\nposts      : ([^\n]*)")
+        check("[1] the posts section is ONE line: retired - see Midas (/midas trades)",
+            postsDump == "retired - see Midas (/midas trades)", tostring(postsDump))
+        check("[1] ...and carries none of the log's retired counters",
+            not has(text, "records=") and not has(text, "queued="), "records=/queued= found")
         -- QM-069: the header-mark line exists before the window is up, and says
         -- so instead of inventing a rect nobody drew.
         check("[1] the header line says the window is not built yet",
@@ -383,11 +391,6 @@ local function run(files)
         -- no longer exists. The Posts and Post probes below are unchanged.
         check("[8] the Scan probe is gone from the market module", ns.Market.Probe == nil)
         said = {}; capture()
-        local postsLine = ns.Market.PostsProbe()
-        check("[8] the Posts probe line starts with `Facteur <version> |`",
-            probeOk("posts", postsLine), postsLine)
-        check("[8] ...and its chat copy matches", ("Facteur " .. tostring(said[1])) == postsLine, said[1])
-        said = {}; capture()
         local postLine = ns.Posting.Probe()
         check("[8] the Post probe line starts with `Facteur <version> |`",
             probeOk("post", postLine), postLine)
@@ -398,8 +401,9 @@ local function run(files)
         -- unprefixed print, or a button missing from this list, fails here.
         -- QM-174: "Scan probe", "Market tip: " and "Panel market: " left the
         -- popup with the recorder / tooltip block / panel market view.
+        -- QM-175: "Posts probe" left with the own-auction log.
         local HAND = { "Dump", "Mail", "Self-test", "Recorder: ",
-            "Posts probe", "Post probe", "Copy" }
+            "Post probe", "Copy" }
         local popped = ns.DebugMenu.Popup()
         local buttons = {}
         for _, child in ipairs(rawget(popped, "__children") or {}) do

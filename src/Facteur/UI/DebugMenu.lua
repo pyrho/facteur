@@ -223,9 +223,10 @@ local function ActCopy()
     Report(msg)
 end
 
---- QM-125: the market recorder's switch, as a BUTTON (the standing rule: no
+--- QM-125: the stored-scan median switch, as a BUTTON (the standing rule: no
 --- slash line to type). The label always says what the flag currently is, so
--- the state is readable without pressing it.
+-- the state is readable without pressing it. QM-175: the own-auction log it
+--- used to gate is retired; the flag now gates Logic/Posting.lua's median rung.
 local function RecorderLabel()
     local db = ns.db
     local on = type(db) == "table" and type(db.flags) == "table" and db.flags.recorder == true
@@ -243,25 +244,11 @@ local function ActRecorder()
     local label, isOn = RecorderLabel()
     if state.recorder then state.recorder:SetText(label) end
     Report(isOn
-        and "recorder ON - the own-auction log is recording (scans are Midas's now)"
-        or "recorder OFF - the own-auction log is not recording")
+        and "recorder ON - Posting's median reads Facteur's stored scans (Midas is the price source)"
+        or "recorder OFF - Posting's median falls back to Midas and Auctionator")
 end
 
 -- -------------------------------------------------------------------- frame
-
---- QM-126: ONE line about the owned-auction list -- which `status` values it
---- carries, whether timeLeftSeconds is filled, and what the two mail-subject
---- format strings say. Read-only: it stores nothing.
-local function ActPostsProbe()
-    local market = ns.Market
-    if type(market) ~= "table" or type(market.PostsProbe) ~= "function" then
-        return Report("the own-auction log is not loaded (Logic/Market.lua)")
-    end
-    local ok, line = Quiet(market.PostsProbe)
-    if not ok then return Report("the posts probe failed: " .. tostring(line)) end
-    Render({ tostring(line or "posts probe: nothing to read") }, "probe")
-    Report("posts probe - the line is in the box")
-end
 
 --- QM-132: the posting probe -- ONE chat line, nothing posted. The client
 --- answers the three questions a real post needs (the duration set, the
@@ -342,12 +329,12 @@ local function Build()
     MakeButton(f, "Dump", 74, PAD, ActDump)
     MakeButton(f, "Mail", 74, PAD + 80, ActMail)
     MakeButton(f, "Self-test", 88, PAD + 160, ActTest)
-    -- QM-125: the market recorder, on its own row under the three actions.
+    -- QM-125: the stored-scan median switch (the `recorder` key), on its own
+    -- row under the three actions.
     local label = RecorderLabel()
     state.recorder = MakeButton(f, label, 118, PAD, ActRecorder, -(HEAD_H + 6) - ROW_STEP)
-    -- QM-126: the own-auction log's probe, on a third row (LIST_TOP follows ROWS).
-    MakeButton(f, "Posts probe", 96, PAD, ActPostsProbe, -(HEAD_H + 6) - 2 * ROW_STEP)
-    -- QM-132: the posting probe, on its own fourth row (LIST_TOP follows ROWS).
+    -- QM-132: the posting probe (QM-175 removed the own-auction log's probe
+    -- from the row between them; the slot stays empty).
     MakeButton(f, "Post probe", 96, PAD, ActPostProbe, -(HEAD_H + 6) - 3 * ROW_STEP)
 
     -- The list: a multi-line, read-only EditBox inside a scroll frame -- the
