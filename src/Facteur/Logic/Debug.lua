@@ -1294,9 +1294,35 @@ local function PostingLine()
     else
         lines[5] = "plan: none yet (a caller must plan a row: QM-154's button)"
     end
-    return lines, ("posting=%s set=%s rule=%s undercut=%s hours=%s plan=%s last=%s"):format(
+    -- QM-164: the last row PRESS's outcome (posted / filled / refused + why).
+    -- READ-ONLY: the panel's Info() is counter-free and asks the client nothing,
+    -- so a second dump is byte-identical.
+    local panel = ns.AuctionPanel
+    local press
+    if type(panel) == "table" and type(panel.Info) == "function" then
+        local okP, info = pcall(panel.Info)
+        press = okP and type(info) == "table" and info.lastPost or nil
+    end
+    if type(press) == "table" then
+        local what
+        if press.mode == "posted" then
+            what = ("posted %s x%s at %s per unit via %s"):format(
+                T(press.name), T(press.units), T(cash(press.unitPrice)), T(press.call))
+        elseif press.mode == "filled" then
+            what = ("filled the sell frame with %s per unit for %s x%s"):format(
+                T(cash(press.unitPrice)), T(press.name), T(press.units))
+        else
+            what = "refused - " .. T(press.why)
+        end
+        if type(press.settled) == "string" then what = what .. "  (" .. T(press.settled) .. ")" end
+        lines[6] = "press: " .. what
+    else
+        lines[6] = "press: none yet (left-click a row: one press, one auction)"
+    end
+    return lines, ("posting=%s set=%s rule=%s undercut=%s hours=%s plan=%s press=%s last=%s"):format(
         st.on and "ON" or "OFF", T(st.set), T(st.rule), T(st.undercut), T(st.hours),
         plan and T(plan.source) or (type(st.planWhy) == "string" and "refused" or "none"),
+        type(press) == "table" and T(press.mode or "refused") or "none",
         type(st.last) == "string" and T(st.last) or "-")
 end
 

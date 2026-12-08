@@ -666,6 +666,10 @@ function P.PostPlan(row, opts)
     local plan = { itemID = id, name = name, units = units, source = source,
         duration = nil, hours = nil, deposit = 0, cut = 0, floor = 0,
         floorWhy = nil, stale = nil, staleH = nil, override = false,
+        -- QM-164: the row's own ItemLocation rides along, because a caller that
+        -- posts (or fills Blizzard's sell frame) needs it and re-deriving it
+        -- would read the bags a second time on a stack the player may have moved.
+        location = loc,
         gates = gates }
     local dur = P.Duration({ itemID = id, qty = units, location = loc })
     plan.duration, plan.hours = dur.index, dur.hours
@@ -875,6 +879,85 @@ local function CommodityWhy(row)
     end
     if type(ah.GetItemCommodityStatus) ~= "function" then return "no commodity call" end
     return "the client refused"
+end
+
+-- ------------------------------------------------------------ QM-164: the call
+
+--- ONE post call for ONE planned auction -- the GO half of the AH panel's row
+--- press, and the only place in src/ that spells a post call (the suite's
+--- guardrail pins that to this file).
+---
+--- It is NOT the confirm: the client answers `true` when it wants the PLAYER to
+--- confirm, and its own dialog makes the ConfirmPost* call when the player
+--- clicks ACCEPT. Nothing here ever calls ConfirmPostItem/ConfirmPostCommodity,
+--- and nothing here posts twice.
+---
+--- Returns ok, res, word, why, mode:
+---   ok     the call was made and the client answered
+---   res    the client's own answer: true = it is asking the player,
+---          false = it posted without asking
+---   word   which call was made (nil when none was)
+---   why    the refusal sentence when ok is false (never a generic "can't")
+---   mode   "commodity" | "item"
+--- A refusal is: no plan location, no units/price/duration, no C_AuctionHouse,
+--- an item whose commodity status the client cannot answer, a call that THREW,
+--- or an answer that is nil. The caller decides what to do next (the panel
+--- fills Blizzard's sell frame); this function does not fall back by itself.
+function P.PostAuction(plan)
+    plan = type(plan) == "table" and plan or {}
+    local id, loc = Num(plan.itemID), plan.location
+    local units, duration, unit = Num(plan.units), Num(plan.duration), Num(plan.unitPrice)
+    if loc == nil then return false, nil, nil, "the plan carries no item location" end
+    if not units or units < 1 then return false, nil, nil, "the plan carries no units" end
+    if not unit or unit < 1 then return false, nil, nil, "the plan carries no price" end
+    if not duration or duration < 1 then return false, nil, nil, "the plan carries no duration" end
+    local ah = rawget(_G, "C_AuctionHouse")
+    if type(ah) ~= "table" then
+        return false, nil, nil, "no auction house API on this client"
+    end
+    -- Commodity decides WHICH call, through the same answer P.Context's gates
+    -- read; a client that cannot say is a refusal, never a guess.
+    local commodity = Commodity({ itemID = id, location = loc })
+    local word, ok, res
+    if commodity == true then
+        word = "C_AuctionHouse.PostCommodity"
+        ok, res = ns.PCall(word, loc, duration, units, unit)
+    elseif commodity == false then
+        -- PostItem's buyout is the WHOLE auction, so a per-unit plan becomes
+        -- unit x quantity here (the client's own GetPostDetails does the same
+        -- with its price box).
+        word = "C_AuctionHouse.PostItem"
+        ok, res = ns.PCall(word, loc, duration, units, nil, unit * units)
+    else
+        return false, nil, nil,
+            "the client does not know whether this item is a commodity (" ..
+            CommodityWhy({ itemID = id, location = loc }) .. ")"
+    end
+    if not ok then
+        return false, nil, word, ("the client's %s threw: %s"):format(word, tostring(res))
+    end
+    if res == nil then
+        return false, nil, word, ("the client's %s gave no answer"):format(word)
+    end
+    -- The client took it and is asking the player: the pre-flight's `pending`
+    -- gate is true until its answer lands (AUCTION_HOUSE_AUCTION_CREATED, its
+    -- POST_ERROR, or the window closing). Released by P.Settle(), never by a
+    -- timer -- a post is not retried by a clock in this addon.
+    if res == true then state.pending = true end
+    return true, res, word, nil, commodity and "commodity" or "item"
+end
+
+--- The client answered: nothing is pending any more. Called by the panel on
+--- AUCTION_HOUSE_AUCTION_CREATED / AUCTION_HOUSE_POST_ERROR / AUCTION_HOUSE_CLOSED.
+--- Idempotent: clearing a clear flag moves nothing.
+function P.Settle()
+    state.pending = false
+end
+
+--- Is a post the client already took still unanswered? (The panel's own
+--- "already posting" guard reads this; so can a future surface.)
+function P.Held()
+    return state.pending == true
 end
 
 --- Everything the eight gates look at, gathered once. `row` is the drawn row

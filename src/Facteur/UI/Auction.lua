@@ -700,7 +700,14 @@ local state = { rows = {}, shown = false, side = nil, anchored = nil, moved = fa
     -- QM-147: the shortfall block. `shorts` is what the last draw drew, `bought`
     -- the units this session has paid for per item (they arrive by mail, so the
     -- floor's own number does not move), `askedAt` the per-item search clock.
-    shorts = {}, bought = {}, askedAt = {}, asked = 0, lastBuy = nil }
+    shorts = {}, bought = {}, askedAt = {}, asked = 0, lastBuy = nil,
+    -- QM-164: the row sell press. `posting` is the SYNCHRONOUS in-flight guard
+    -- (set before the post call, released on its answer, so a re-entrant second
+    -- press cannot double-post); `postPending` is the client's own unanswered
+    -- post (until AUCTION_HOUSE_AUCTION_CREATED / POST_ERROR / the window
+    -- closing), which the row draws as "posting..."; `lastPost` is the outcome
+    -- /fac debug prints. No timer and no queue: one press, one call.
+    posting = false, postPending = nil, lastPost = nil }
 
 -- QM-061: every string states its size in PHYSICAL pixels (Skin.PX role), the
 -- template only picks the face.
@@ -1397,7 +1404,12 @@ local function RowAt(i)
     -- sized and anchored by LayoutRow on every draw (QM-120)
     -- The client only delivers an OnClick for a button registered here, and only
     -- a registered drag button starts a drag: both lists are the feature.
-    row:RegisterForClicks("RightButtonUp")
+    -- QM-164: LEFT (on RELEASE, never on press -- a press-registered left button
+    -- would fire at the start of every drag) is the row's sell press; RIGHT is
+    -- still `keep`. A drag released over the row is one more press of the same
+    -- switch, and the client's own confirm dialog is what stands between it and
+    -- a posted auction.
+    row:RegisterForClicks("RightButtonUp", "LeftButtonUp")
     row:RegisterForDrag("LeftButton")
 
     local hl = row:CreateTexture(nil, "HIGHLIGHT")
@@ -1524,8 +1536,14 @@ local function RowAt(i)
         end
         GameTooltip:AddLine("Drag: pick it up, then drop it in the sell box",
             ns.Shade(C.textDim))
+        -- QM-164: what the left release now does, and that one press is ONE
+        -- stack (the panel posts the stack it would have dragged).
+        GameTooltip:AddLine("Left-click: post this stack at the recorder's median - one press, one auction",
+            ns.Shade(C.textDim), true)
         GameTooltip:AddLine("Right-click: not for the AH (keep it)", ns.Shade(C.textDim))
-        GameTooltip:AddLine("Disabled in combat", ns.Shade(C.textMuted))
+        if InCombat() then
+            GameTooltip:AddLine("Disabled in combat", ns.Shade(C.textMuted))
+        end
         -- QM-139: whatever the panel had to cut for its width is shown in FULL
         -- here -- the row still tells the player the whole sentence.
         local cut = rawget(self, "__cut")
@@ -1550,6 +1568,10 @@ local function RowAt(i)
     row:SetScript("OnClick", function(self, button)
         if button == "RightButton" then
             return Panel:KeepRow(self)
+        end
+        -- QM-164: the left release is this row's ONE sell press.
+        if button == "LeftButton" then
+            return Panel:SellRow(self)
         end
     end)
 
@@ -2036,6 +2058,13 @@ function Panel.Draw()
         rawset(row, "__name", d.name)
         rawset(row, "__valuetext", d.to and ("-> " .. d.to) or "")
         rawset(row, "__hinttext", tostring(d.reason or ""))
+        -- QM-164: a row whose post the client has taken says so until the
+        -- client's own answer lands (CREATED / POST_ERROR / the window closing).
+        -- Written into `__hinttext` so Lay's FitText and the hover show it too.
+        local pend = state.postPending
+        if type(pend) == "table" and pend.itemID == d.itemID then
+            rawset(row, "__hinttext", "posting...")
+        end
         local count = (d.total > 1) and (" " .. COUNT_HEX .. "x" .. d.total .. "|r") or ""
         rawset(row, "__count", count)
         row.label:SetText(d.name .. count)
@@ -2352,6 +2381,207 @@ function Panel:BuyRow(row)
     return got > 0
 end
 
+-- -------------------------------------------------- QM-164: the SELL press
+
+--- The plan's input: the DRAWN row keeps its Judge entry under `__entry` (the
+--- panel's own private keys), while Posting.RowFields reads `entry` / `itemID`.
+--- ONE adapter here, so the logic layer is handed the row shape it documents
+--- instead of a widget with this file's field names. The units are the FIRST
+--- stack's (a row can fold several) -- exactly the stack the drag would pick up.
+local function PlanRow(row)
+    local id = RowItem(row)
+    if not id then return nil end
+    local entry = rawget(row, "__entry")
+    return {
+        itemID = id,
+        entry = type(entry) == "table" and entry or nil,
+        bag = rawget(row, "__bag"),
+        slot = rawget(row, "__slot"),
+        name = RowName(row, id),
+    }
+end
+
+--- The sell frame this client stages a post in, chosen by the client's OWN
+--- dispatcher (Blizzard_AuctionHouseFrame:SetPostItem picks CommoditiesSellFrame
+--- or ItemSellFrame from the item's commodity status and sets the item).
+--- Returns frame, commodity, nil | nil, nil, why. Every call pcall'd: a client
+--- that will not stage the item is a sentence, never a crash.
+local function StageSellFrame(plan)
+    local ahf = rawget(_G, "AuctionHouseFrame")
+    if type(ahf) ~= "table" then return nil, nil, "no auction house frame on this client" end
+    local loc = plan.location
+    if loc == nil then return nil, nil, "the plan carries no item location" end
+    local ah = rawget(_G, "C_AuctionHouse")
+    local status
+    if type(ah) == "table" and type(ah.GetItemCommodityStatus) == "function" then
+        local ok, v = pcall(ah.GetItemCommodityStatus, loc)
+        status = ok and tonumber(v) or nil
+    end
+    if status == nil then
+        return nil, nil, "the client does not know whether this item is a commodity"
+    end
+    local commodity = (status == 1)     -- Enum.ItemCommodityStatus.Commodity
+    -- The client's own dispatcher, read off the LAZY frame with rawget (this
+    -- file's one way of touching AuctionHouseFrame) and type-checked: it picks
+    -- the sell frame for this item kind and sets the item. It spends nothing --
+    -- the auction action is the player's click on the frame's own Post button --
+    -- and the src/ guardrails skip this one spelling for that reason.
+    local dispatch = rawget(ahf, "SetPostItem")
+    if type(dispatch) == "function" then
+        pcall(dispatch, ahf, loc)
+    end
+    local frame = nil
+    if commodity then
+        frame = rawget(ahf, "CommoditiesSellFrame")
+    else
+        frame = rawget(ahf, "ItemSellFrame")
+    end
+    if type(frame) ~= "table" then
+        -- NEVER the other frame: its price box means something else (per unit
+        -- vs the whole auction), and a fill into the wrong one is a wrong price.
+        return nil, commodity, "the sell frame is not built yet"
+    end
+    if type(frame.SetItem) == "function" then
+        -- The dispatcher may refuse (a client that will not stage this item);
+        -- the sub-frame's own SetItem is the last honest attempt, and the price
+        -- write below is what the player reads either way.
+        pcall(frame.SetItem, frame, loc)
+    end
+    return frame, commodity, nil
+end
+
+--- QM-164's NO-GO shape: put the item and the plan's median into Blizzard's OWN
+--- sell frame and let the player press its Post button. ONE attempt: no retry,
+--- no timer. Returns true, commodity, price | false, commodity, why.
+function Panel:FillSellFrame(plan)
+    plan = type(plan) == "table" and plan or {}
+    local unit = tonumber(plan.unitPrice)
+    local units = tonumber(plan.units) or 1
+    if not unit or unit < 1 then return false, nil, "the plan carries no price" end
+    local frame, commodity, why = StageSellFrame(plan)
+    if not frame then return false, commodity, why end
+    -- A commodity's box is PER UNIT; the item frame's box is the whole auction's
+    -- buyout (PostItem takes a buyout, and the client's own GetPostDetails feeds
+    -- that box's amount straight in). Same money, two shapes.
+    local price = commodity and unit or unit * units
+    local box = rawget(frame, "PriceInput")
+    if type(box) ~= "table" or type(box.SetAmount) ~= "function" then
+        return false, commodity, "the sell frame has no price box"
+    end
+    pcall(box.SetAmount, box, price)
+    local qty = rawget(frame, "QuantityInput")
+    if commodity and type(qty) == "table" and type(qty.SetQuantity) == "function" then
+        pcall(qty.SetQuantity, qty, units)
+    end
+    local dur = rawget(frame, "Duration")
+    if type(dur) == "table" and type(dur.SetDuration) == "function" and tonumber(plan.duration) then
+        pcall(dur.SetDuration, dur, tonumber(plan.duration))
+    end
+    if type(frame.UpdatePostState) == "function" then pcall(frame.UpdatePostState, frame) end
+    return true, commodity, price
+end
+
+--- QM-164: ONE press on a pile row = ONE planned auction. The plan runs FIRST
+--- (the recorder's median, the money floors and the eight pre-flight gates, all
+--- as data): a plan refusal prints its own gate sentence and NOTHING is called.
+--- A plan that passes tries the client's post call ONCE -- the client's confirm
+--- dialog, which the PLAYER clicks, is the confirmation: never a second call from
+--- here -- and on ANY refusal (no API, a throw, no answer) the press falls back
+--- to filling Blizzard's sell frame with the same median, so a press always ends
+--- somewhere the player can see. No queue, no timer, no loop over rows; a second
+--- press while one is in flight refuses.
+function Panel:SellRow(row)
+    local id = RowItem(row)
+    if not id then return Refuse("row lost its item id", "That row lost its item id.") end
+    local name = RowName(row, id)
+    local P = ns.Posting
+    local function said(ok, why)
+        state.lastPost = { itemID = id, name = name, ok = ok, why = why, at = Now() }
+    end
+    if InCombat() then
+        said(false, "in combat")
+        return Refuse("in combat", "Not while in combat: nothing was posted.")
+    end
+    if state.posting then
+        said(false, "already posting")
+        return Refuse("already posting",
+            "Post refused: already posting - the first press has not been answered yet.")
+    end
+    if type(P) ~= "table" or type(P.PostPlan) ~= "function" then
+        said(false, "the posting logic is not loaded")
+        return Refuse("the posting logic is not loaded",
+            "Post refused: the posting logic is not loaded.")
+    end
+    -- The client took an earlier post and has not answered: its dialog (or the
+    -- answer) is still out, so a second call would be a second auction.
+    if type(P.Held) == "function" and P.Held() == true then
+        said(false, "already posting")
+        return Refuse("already posting",
+            "Post refused: already posting - the client's confirmation is still up " ..
+            "(close the auction house and reopen it to clear it).")
+    end
+    local plan, why = P.PostPlan(PlanRow(row))
+    if type(plan) ~= "table" then
+        local gate = tostring(why or "the pre-flight refused it")
+        said(false, gate)
+        return Refuse(gate, "Post refused: " .. gate)
+    end
+    if type(P.PostAuction) ~= "function" then
+        said(false, "the posting logic cannot post")
+        return Refuse("the posting logic cannot post", "Post refused: the posting logic cannot post.")
+    end
+    -- The synchronous in-flight flag: set BEFORE the call and released on its
+    -- answer, so a press that re-enters from inside the call cannot double-post.
+    state.posting = true
+    local ok, res, word, whyCall = P.PostAuction(plan)
+    state.posting = false
+    if ok then
+        state.postPending = { itemID = id, name = name, units = plan.units,
+            unitPrice = plan.unitPrice, at = Now() }
+        state.lastPost = { itemID = id, name = name, ok = true, mode = "posted",
+            call = word, res = res, units = plan.units, unitPrice = plan.unitPrice, at = Now() }
+        state.lastBlock = nil
+        if res == true then
+            ns.Print(("posting %s x%d at %s per unit - confirm it in the client's dialog")
+                :format(name, plan.units, Money(plan.unitPrice)))
+        else
+            ns.Print(("posted %s x%d at %s per unit - the client posted it without asking")
+                :format(name, plan.units, Money(plan.unitPrice)))
+        end
+        Panel.Draw()
+        return true
+    end
+    -- ANY refusal: the honest NO-GO shape, same median, Blizzard's own Post.
+    local filled, commodity, extra = Panel:FillSellFrame(plan)
+    if filled then
+        state.lastPost = { itemID = id, name = name, ok = true, mode = "filled",
+            why = whyCall, commodity = commodity, units = plan.units,
+            unitPrice = plan.unitPrice, at = Now() }
+        state.lastBlock = nil
+        ns.Print(("median %s filled into the sell frame - review and confirm")
+            :format(Money(plan.unitPrice)))
+        Panel.Draw()
+        return true
+    end
+    local sentence = tostring(whyCall or "the client refused it")
+    said(false, sentence .. " - and the sell frame: " .. tostring(extra or "could not be filled"))
+    return Refuse(sentence, "Post refused: " .. sentence)
+end
+
+--- QM-164: the client's answer landed (AUCTION_HOUSE_AUCTION_CREATED, its own
+--- POST_ERROR, or the window closed): nothing is pending, the row stops saying
+--- "posting..." and the pre-flight's `pending` gate reopens. Idempotent, no
+--- timer, and safe with the window already hidden.
+function Panel:PostSettled(why)
+    if type(state.lastPost) == "table" then state.lastPost.settled = why end
+    state.postPending = nil
+    if type(ns.Posting) == "table" and type(ns.Posting.Settle) == "function" then
+        pcall(ns.Posting.Settle)
+    end
+    if frame and frame:IsShown() and state.shown then Panel.Draw() end
+    return true
+end
+
 --- Drag start: pick the row's own stack up onto the cursor. Never posts: the drop
 --- on Blizzard's sell frame is Blizzard's. Refused in combat. The slot is re-read
 --- first, so a stack that moved since the row was drawn is not picked up blind.
@@ -2442,6 +2672,8 @@ end
 --- AUCTION_HOUSE_CLOSED: put it away. The frame is kept for the next visit.
 function Panel:Close()
     state.shown = false
+    -- QM-164: a post the client never answered does not outlive the window.
+    if state.postPending then Panel:PostSettled("closed") end
     if frame and frame:IsShown() then frame:Hide() end
     -- QM-141: the observer must not ping a closed panel, and the ONE ticker
     -- dies with the window (both idempotent).
@@ -2514,6 +2746,11 @@ function Panel.Info()
         -- Both are reads; the count is the LAST draw's waiting set.
         iconsPending = WaitCount(),
         iconsAsked = iconAsked,
+        -- QM-164: the row sell press -- the last outcome (posted / filled /
+        -- refused + why) and the client's unanswered post, if any.
+        lastPost = state.lastPost,
+        postPending = state.postPending,
+        posting = state.posting and true or false,
     }
 end
 
@@ -2528,6 +2765,9 @@ local boot = CreateFrame("Frame")
 pcall(boot.RegisterEvent, boot, "AUCTION_HOUSE_SHOW")
 pcall(boot.RegisterEvent, boot, "AUCTION_HOUSE_CLOSED")
 pcall(boot.RegisterEvent, boot, "AUCTION_HOUSE_AUCTION_CREATED")
+-- QM-164: the client's OTHER answer to a post -- its own error -- so "posting..."
+-- cannot outlive the attempt.
+pcall(boot.RegisterEvent, boot, "AUCTION_HOUSE_POST_ERROR")
 pcall(boot.RegisterEvent, boot, "BAG_UPDATE")
 pcall(boot.RegisterEvent, boot, "UI_SCALE_CHANGED")
 pcall(boot.RegisterEvent, boot, "ITEM_DATA_LOAD_RESULT")
@@ -2551,6 +2791,14 @@ boot:SetScript("OnEvent", function(_, event, itemID, success)
     end
     if event == "REPLICATE_ITEM_LIST_UPDATE" then
         return ArmScanRefresh()
+    end
+    -- QM-164: the client answered a post (it landed, or its own error). Either
+    -- way nothing is pending any more; the redraw is PostSettled's own.
+    if event == "AUCTION_HOUSE_AUCTION_CREATED" then
+        return Panel:PostSettled("created")
+    end
+    if event == "AUCTION_HOUSE_POST_ERROR" then
+        return Panel:PostSettled("failed")
     end
     if event == "UI_SCALE_CHANGED" then
         -- QM-120: the pooled rows carry the OLD scale's geometry; re-lay them.

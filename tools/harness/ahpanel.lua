@@ -805,18 +805,20 @@ local function run(files)
             fresh and tostring(fresh.verdict))
         check("[3] it picked nothing up and sold nothing", #pickups == 0 and #uses == 0)
 
-        -- QM-142: the chip is gone, so a LEFT-click on the row -- where the chip
-        -- used to be -- writes nothing. The row registers its right button only
-        -- (+ the drag); the right-click above is the panel's remaining verdict path.
+        -- QM-142/QM-164: the chip is gone, and the row's LEFT release is now the
+        -- SELL press (one press, one auction) -- never a verdict path. It writes
+        -- no override, and it goes through Posting.PostPlan (here the master
+        -- switch is OFF, so the plan refuses and says so).
         local silk = rowFor(8888)
         local regs = {}
         for _, b in ipairs(rawget(silk, "__clicks") or {}) do regs[b] = true end
         local beforeL = ns.Judge:OverrideCount()
         local hLeft = scriptOf(silk, "OnClick")
         local resL = hLeft and hLeft(silk, "LeftButton")
-        check("[3] a left-click where the chip was writes no verdict",
-            resL == nil and ns.Judge:OverrideCount() == beforeL and overrideOf(ns, 8888) == nil
-                and regs.LeftButtonUp == nil and rowFor(8888) ~= nil,
+        check("[3] a left-click is the SELL press now, and writes no verdict",
+            type(resL) == "boolean" and ns.Judge:OverrideCount() == beforeL
+                and overrideOf(ns, 8888) == nil and regs.LeftButtonUp == true
+                and rowFor(8888) ~= nil,
             tostring(resL) .. " / " .. tostring(overrideOf(ns, 8888)))
 
         -- A row with no item id: nothing written, nothing thrown.
@@ -851,18 +853,19 @@ local function run(files)
         check("[4] the panel no longer exposes a chip cycle",
             type(ns.AuctionPanel.CycleRow) ~= "function")
 
-        -- A left click where the chip used to sit writes nothing: the row registers
-        -- its right button (and the drag), nothing else.
+        -- A left click is the row's SELL press now (QM-164), not a verdict: it
+        -- writes no override, and the row registers BOTH buttons -- right keeps,
+        -- left posts at the median (on release, never on press).
         local before = ns.Judge:OverrideCount()
         local regs = {}
         for _, b in ipairs(rawget(row, "__clicks") or {}) do regs[b] = true end
         local hLeft = scriptOf(row, "OnClick")
         local resL = hLeft and hLeft(row, "LeftButton")
         check("[4] a left-click on the row writes no verdict",
-            resL == nil and ns.Judge:OverrideCount() == before and rowFor(2770) ~= nil,
+            type(resL) == "boolean" and ns.Judge:OverrideCount() == before and rowFor(2770) ~= nil,
             tostring(resL) .. " / " .. tostring(ns.Judge:OverrideCount()))
-        check("[4] ...and the row registers its right button only",
-            regs.RightButtonUp == true and regs.LeftButtonUp == nil,
+        check("[4] ...and the row registers both buttons (right = keep, left = the sell press)",
+            regs.RightButtonUp == true and regs.LeftButtonUp == true,
             table.concat(rawget(row, "__clicks") or {}, ","))
 
         -- The panel's REMAINING verdict path, named: right-click = keep. It still
@@ -905,12 +908,22 @@ local function run(files)
             movedRes == false and #pickups == 0 and has(nsM.AuctionPanel.Info().lastBlock, "stack moved"),
             tostring(nsM.AuctionPanel.Info().lastBlock) .. " / " .. #pickups)
 
-        -- The static proof: this file never posts. Read the shipped text itself.
+        -- The static proof: this file spells NO posting API. Read the shipped text
+        -- itself. QM-164: the panel does post now -- through Logic/Posting.lua's
+        -- P.PostPlan / P.PostAuction -- so the needles are the four
+        -- C_AuctionHouse entry points and the two ways to drive Blizzard's own
+        -- Post button; `AuctionHouseFrame:SetPostItem` (the sell-frame staging
+        -- call) is Blizzard's frame method and is read with rawget, not spelled
+        -- as a call.
         local code = srcText("UI/Auction.lua")
         check("[5] the file under test is the shipped UI/Auction.lua", type(code) == "string" and #code > 1000,
             type(code))
-        code = code or ""
-        local needles = { "PostItem", "PostButton:Click", "Click(" }
+        -- The guardrail's own rule: prose about the posting API is allowed
+        -- everywhere, so strip the comments before scanning the CODE.
+        code = (code or ""):gsub("%-%-[^\n]*", "")
+        local needles = { "C_AuctionHouse.PostItem", "C_AuctionHouse.PostCommodity",
+            "C_AuctionHouse.ConfirmPostItem", "C_AuctionHouse.ConfirmPostCommodity",
+            "PostButton:Click", "Click(" }
         local found = {}
         for _, n in ipairs(needles) do
             local at = code:find(n, 1, true)
@@ -919,12 +932,12 @@ local function run(files)
                 found[#found + 1] = n .. " @line " .. (line + 1)
             end
         end
-        out(("      grep UI/Auction.lua (%d bytes): PostItem=%s PostButton:Click=%s Click(=%s  -> %s"):format(
-            #code, tostring(code:find("PostItem", 1, true) ~= nil),
+        out(("      grep UI/Auction.lua (%d bytes): C_AuctionHouse.PostItem=%s PostButton:Click=%s Click(=%s  -> %s"):format(
+            #code, tostring(code:find("C_AuctionHouse.PostItem", 1, true) ~= nil),
             tostring(code:find("PostButton:Click", 1, true) ~= nil),
             tostring(code:find("Click(", 1, true) ~= nil),
             #found == 0 and "none found" or table.concat(found, "; ")))
-        check("[5] the file contains no PostItem, no PostButton:Click and no Click( at all",
+        check("[5] the file spells no C_AuctionHouse posting call and clicks no Blizzard button",
             #found == 0, table.concat(found, "; "))
         check("[5] ...positive control: the same scan DOES find the pickup it is meant to make",
             code:find("C_Container.PickupContainerItem", 1, true) ~= nil)
@@ -1093,8 +1106,8 @@ local function run(files)
         local beforeL = ns.Judge:OverrideCount()
         local hL = rowL and scriptOf(rowL, "OnClick")
         local resL = hL and hL(rowL, "LeftButton")
-        check("[7] ...and a left-click where the chip was still writes nothing",
-            resL == nil and ns.Judge:OverrideCount() == beforeL and overrideOf(ns, 2589) == nil,
+        check("[7] ...and a left-click is the sell press (it writes no verdict either)",
+            type(resL) == "boolean" and ns.Judge:OverrideCount() == beforeL and overrideOf(ns, 2589) == nil,
             tostring(resL))
     end
 
@@ -3365,6 +3378,295 @@ local function run(files)
         local cutSpill = overflow(ahRows())
         check("[14] (e) ...and no line exceeds the box it was anchored in", #cutSpill == 0,
             table.concat(cutSpill, "; "))
+    end
+
+    -- ============ 15 QM-164: ONE press on a row sells it at the median ========
+    -- The player's request: "sell directly from the AH panel". The press is the
+    -- pile row's LEFT release; it plans the row FIRST (P.PostPlan: the recorder's
+    -- median, the money floors, the eight gates), then tries the client's post
+    -- call ONCE (P.PostAuction -- never a confirm call: the client's dialog is
+    -- the player's click), and on ANY refusal fills Blizzard's OWN sell frame
+    -- with the same median. No queue, no timer, no loop; a second press while
+    -- one is in flight refuses; combat refuses; /fac debug records the outcome.
+    do
+        local LINEN, ORE = 2589, 2770
+        local NOW = 1000 + 3 * 3600           -- openAH's planted clock
+
+        local AH15, SELL15
+
+        --- The client: the two posting calls COUNTED and able to answer, throw
+        --- or RE-ENTER (a second press from inside the first one), the commodity
+        --- status per item, and a ready throttle. The two Confirm calls are a
+        --- BOMB: the press must never confirm on the player's behalf.
+        local function installAH15(spec)
+            local function post(word)
+                return function(...)
+                    AH15.posted = AH15.posted + 1
+                    AH15.log[#AH15.log + 1] = word
+                    AH15.args = { ... }
+                    if type(spec.reenter) == "function" then spec.reenter() end
+                    if spec.answer == "throw" then error("the client refused the post", 0) end
+                    if spec.answer == "nil" then return nil end
+                    return spec.answer
+                end
+            end
+            local status = spec.status or {}
+            override("C_AuctionHouse", {
+                GetItemCommodityStatus = function(loc)
+                    local id = type(loc) == "table" and loc.itemID or nil
+                    if id == nil then return nil end
+                    return status[id] == true and 1 or 0
+                end,
+                IsThrottledMessageSystemReady = function() return true end,
+                -- No deposits: P.Duration falls back to the 2/8/24 set (index 3).
+                CalculateCommodityDeposit = function() return nil end,
+                CalculateItemDeposit = function() return nil end,
+                PostCommodity = post("PostCommodity"),
+                PostItem = post("PostItem"),
+                ConfirmPostCommodity = function() error("THE PRESS CONFIRMED BY ITSELF", 0) end,
+                ConfirmPostItem = function() error("THE PRESS CONFIRMED BY ITSELF", 0) end,
+            })
+        end
+
+        --- Blizzard's sell frame as the client has it: the dispatcher, the two
+        --- sub-frames and their boxes. Every write is recorded, so "the frame
+        --- received the item and the price" is a number, not a promise.
+        local function installSell15(ah)
+            local function frame(which)
+                local f = {}
+                f.PriceInput = { SetAmount = function(self, v)
+                    SELL15.price, SELL15.which = v, which
+                end }
+                f.QuantityInput = { SetQuantity = function(self, v) SELL15.qty = v end }
+                f.Duration = { SetDuration = function(self, v) SELL15.dur = v end }
+                f.SetItem = function(self, loc) SELL15.item, SELL15.which = loc, which end
+                f.UpdatePostState = function() SELL15.updates = SELL15.updates + 1 end
+                return f
+            end
+            if type(ah) ~= "table" then return end
+            ah.SetPostItem = function(self, loc) SELL15.staged = loc; return true end
+            ah.CommoditiesSellFrame = frame("commodity")
+            ah.ItemSellFrame = frame("item")
+        end
+
+        --- opts: status (per-item commodity map), answer, reenter, switch (false =
+        --- the posting master switch OFF), recorder (false = the recorder never
+        --- ran), combat, median, bags.
+        local function world(opts)
+            opts = opts or {}
+            AH15 = { posted = 0, log = {}, args = nil }
+            SELL15 = { updates = 0 }
+            local ns, contents, ah = openAH(files, { noShow = true, combat = opts.combat,
+                bags = opts.bags })
+            -- The row's own ItemLocation, with the item id read back, so the
+            -- client stub can answer per item (the real constructor knows it).
+            override("ItemLocation", { CreateFromBagAndSlot = function(bag, slot)
+                local id = (contents[bag] or {})[slot]
+                return { bag = bag, slot = slot, itemID = id }
+            end })
+            installAH15(opts)
+            installSell15(ah)
+            ns.db.flags = ns.db.flags or {}
+            ns.db.flags.recorder = opts.recorder ~= false
+            if opts.scan ~= false then
+                local agg = ns.Market.AggPack({
+                    { id = LINEN, min = 100, n = 3, units = 20, median = opts.median or 150, d5 = 100 },
+                    { id = ORE, min = 200, n = 2, units = 10, median = 240, d5 = 200 },
+                })
+                ns.db.market = { v = 1, auctions = 1000, items = 2, ms = 1,
+                    houses = { [ns.Prices.HouseKey() or "unknown"] = {
+                        scans = { { t = NOW, auctions = 1000, items = 2, agg = agg } } } },
+                    watch = {} }
+            end
+            if opts.switch ~= false then ns.Posting.SetOn(true) end
+            fireEvent("AUCTION_HOUSE_SHOW")
+            return ns
+        end
+
+        local function press(row)
+            local h = row and scriptOf(row, "OnClick")
+            if not h then return nil end
+            return h(row, "LeftButton")
+        end
+        local function lastSaid() return said[#said] or "" end
+        local function everSaid(text)
+            for _, l in ipairs(said) do if has(l, text) then return true end end
+            return false
+        end
+
+        -- (a) a PLAN refusal prints the plan's own gate sentence, calls nothing --
+        local ns = world({ switch = false, status = { [LINEN] = true } })
+        local row = rowFor(LINEN)
+        check("[15] (a) fixture: the pile draws the Linen row", row ~= nil, ids())
+        local res = press(row)
+        check("[15] (a) with the master switch OFF the press posts AND fills nothing",
+            res == false and AH15.posted == 0 and SELL15.price == nil,
+            ("res=%s posted=%d price=%s"):format(tostring(res), AH15.posted, tostring(SELL15.price)))
+        check("[15] (a) ...and prints the PLAN's gate sentence, verbatim",
+            has(lastSaid(), "Post refused: posting is off"), lastSaid())
+        check("[15] (a) ...and the panel remembers the refusal with its reason",
+            ns.AuctionPanel.Info().lastPost ~= nil and ns.AuctionPanel.Info().lastPost.ok == false
+                and ns.AuctionPanel.Info().lastPost.why == "posting is off",
+            tostring(ns.AuctionPanel.Info().lastPost and ns.AuctionPanel.Info().lastPost.why))
+
+        ns = world({ scan = false, status = { [LINEN] = true } })
+        row = rowFor(LINEN)
+        res = press(row)
+        check("[15] (a) a recorder that never saw the item refuses with ITS sentence",
+            res == false and AH15.posted == 0 and SELL15.price == nil
+                and has(lastSaid(), "Post refused: median: no scan has seen Linen Cloth"),
+            lastSaid())
+
+        -- (b) the GO: exactly one call, the plan's args, then "posting..." ------
+        ns = world({ status = { [LINEN] = true }, answer = true })
+        row = rowFor(LINEN)
+        res = press(row)
+        check("[15] (b) the GO makes EXACTLY ONE posting call",
+            res == true and AH15.posted == 1,
+            ("res=%s posted=%d log=%s"):format(tostring(res), AH15.posted,
+                table.concat(AH15.log, ",")))
+        check("[15] (b) ...PostCommodity, with the PLAN's duration, quantity and median",
+            AH15.log[1] == "PostCommodity" and AH15.args[1] ~= nil
+                and AH15.args[2] == 3 and AH15.args[3] == 6 and AH15.args[4] == 150,
+            ("log=%s dur=%s q=%s unit=%s"):format(table.concat(AH15.log, ","),
+                tostring(AH15.args[2]), tostring(AH15.args[3]), tostring(AH15.args[4])))
+        check("[15] (b) ...and NEVER a confirm call (the client's dialog is the player's)",
+            not has(table.concat(AH15.log, ","), "Confirm") and SELL15.price == nil,
+            table.concat(AH15.log, ","))
+        check("[15] (b) ...the chat says what was posted and who confirms",
+            has(lastSaid(), "posting Linen Cloth x6 at 1s 50c per unit - confirm it in the client's dialog"),
+            lastSaid())
+        check("[15] (b) ...and the row says posting... until the client answers",
+            hintOf(rowFor(LINEN)) == "posting...", tostring(hintOf(rowFor(LINEN))))
+        check("[15] (b) ...the panel holds it as a posted press with no fill",
+            ns.AuctionPanel.Info().postPending ~= nil
+                and ns.AuctionPanel.Info().lastPost.mode == "posted",
+            tostring(ns.AuctionPanel.Info().lastPost and ns.AuctionPanel.Info().lastPost.mode))
+
+        -- ...and an answer of `false` is a post that went through without asking.
+        ns = world({ status = { [LINEN] = true }, answer = false })
+        res = press(rowFor(LINEN))
+        check("[15] (b) a client that posts without asking says so, and no fill happens",
+            res == true and AH15.posted == 1 and SELL15.price == nil
+                and has(lastSaid(), "the client posted it without asking"),
+            lastSaid())
+
+        -- (c) a CALL refusal falls back to the price-filler ----------------------
+        ns = world({ status = { [LINEN] = true } })      -- answer nil: no answer
+        row = rowFor(LINEN)
+        res = press(row)
+        check("[15] (c) a refused call falls back to the sell frame, not to silence",
+            res == true and AH15.posted == 1 and SELL15.item ~= nil,
+            ("res=%s posted=%d staged=%s"):format(tostring(res), AH15.posted,
+                tostring(SELL15.item ~= nil)))
+        check("[15] (c) ...the frame received the ROW's item and the plan's median",
+            SELL15.item ~= nil and SELL15.item.itemID == LINEN and SELL15.item.bag == 0
+                and SELL15.item.slot == 1 and SELL15.price == 150 and SELL15.which == "commodity"
+                and SELL15.qty == 6 and SELL15.dur == 3,
+            ("item=%s price=%s which=%s qty=%s dur=%s"):format(
+                tostring(SELL15.item and SELL15.item.itemID), tostring(SELL15.price),
+                tostring(SELL15.which), tostring(SELL15.qty), tostring(SELL15.dur)))
+        check("[15] (c) ...and the chat names the median it filled",
+            has(lastSaid(), "median 1s 50c filled into the sell frame - review and confirm"),
+            lastSaid())
+        check("[15] (c) ...the panel remembers a FILL, with the call's refusal named",
+            ns.AuctionPanel.Info().lastPost.mode == "filled"
+                and has(ns.AuctionPanel.Info().lastPost.why, "gave no answer"),
+            tostring(ns.AuctionPanel.Info().lastPost and ns.AuctionPanel.Info().lastPost.why))
+
+        -- ...and a NON-commodity fills the ITEM frame with the whole-auction buyout.
+        ns = world({ status = {} })                      -- Linen is not a commodity here
+        res = press(rowFor(LINEN))
+        check("[15] (c) a non-commodity fills the ITEM frame with the whole-auction buyout",
+            res == true and SELL15.which == "item" and SELL15.price == 900
+                and AH15.log[1] == "PostItem" and AH15.args[5] == 900,
+            ("which=%s price=%s log=%s buyout=%s"):format(tostring(SELL15.which),
+                tostring(SELL15.price), table.concat(AH15.log, ","),
+                tostring(AH15.args[5])))
+
+        -- ...and a fill that cannot land says BOTH halves of the failure.
+        ns = world({ status = { [LINEN] = true } })
+        local ah = _G.AuctionHouseFrame
+        rawset(ah, "CommoditiesSellFrame", nil)
+        res = press(rowFor(LINEN))
+        check("[15] (c) a client with no sell frame refuses with both sentences",
+            res == false and has(lastSaid(), "Post refused: the client's C_AuctionHouse.PostCommodity gave no answer")
+                and has(ns.AuctionPanel.Info().lastPost.why, "the sell frame is not built yet"),
+            lastSaid() .. " | " .. tostring(ns.AuctionPanel.Info().lastPost.why))
+
+        -- (d) a second press while one is in flight refuses ----------------------
+        -- (d1) re-entrant: the client's own call presses again from inside it.
+        local inner, rowD
+        ns = world({ status = { [LINEN] = true }, answer = true,
+            reenter = function() inner = press(rowD) end })
+        rowD = rowFor(LINEN)
+        res = press(rowD)
+        check("[15] (d) a press that re-enters from inside the call DOUBLE-POSTS nothing",
+            res == true and AH15.posted == 1 and inner == false,
+            ("res=%s inner=%s posted=%d"):format(tostring(res), tostring(inner), AH15.posted))
+        check("[15] (d) ...the inner press says already posting",
+            everSaid("Post refused: already posting - the first press has not been answered yet."),
+            lastSaid())
+
+        -- (d2) the client took the post and has not answered: still in flight.
+        ns = world({ status = { [LINEN] = true }, answer = true })
+        local rowP = rowFor(LINEN)
+        press(rowP)
+        local res2 = press(rowP)
+        check("[15] (d) a second press while the client's confirmation is up refuses",
+            res2 == false and AH15.posted == 1
+                and has(lastSaid(), "Post refused: already posting - the client's confirmation is still up"),
+            lastSaid())
+        fireEvent("AUCTION_HOUSE_AUCTION_CREATED")
+        check("[15] (d) ...the client's own answer releases it (row, panel and gate)",
+            ns.AuctionPanel.Info().postPending == nil and ns.Posting.Held() == false
+                and hintOf(rowFor(LINEN)) ~= "posting...",
+            tostring(hintOf(rowFor(LINEN))))
+        local res3 = press(rowFor(LINEN))
+        check("[15] (d) ...and the next press posts again", res3 == true and AH15.posted == 2,
+            AH15.posted)
+
+        -- (e) combat refuses before any call ------------------------------------
+        ns = world({ status = { [LINEN] = true }, answer = true, combat = true })
+        res = press(rowFor(LINEN))
+        check("[15] (e) in combat the press posts AND fills nothing",
+            res == false and AH15.posted == 0 and SELL15.price == nil,
+            ("res=%s posted=%d price=%s"):format(tostring(res), AH15.posted, tostring(SELL15.price)))
+        check("[15] (e) ...says so, and remembers why",
+            has(lastSaid(), "Not while in combat: nothing was posted.")
+                and ns.AuctionPanel.Info().lastPost.why == "in combat",
+            lastSaid() .. " | " .. tostring(ns.AuctionPanel.Info().lastPost.why))
+
+        -- (f) /fac debug's posting section carries the press outcome ------------
+        local function block(text)
+            local lines = {}
+            for line in (tostring(text) .. "\n"):gmatch("([^\n]*)\n") do
+                -- The posting section's FIRST line carries the label and every
+                -- later one the continuation indent, so the press line is found
+                -- by its words, not by a column.
+                if line:find("press: ", 1, true) then lines[#lines + 1] = line end
+            end
+            return table.concat(lines, "\n")
+        end
+        ns = world({ status = { [LINEN] = true }, answer = true })
+        press(rowFor(LINEN))
+        local dumped = block(ns.Debug.Build())
+        check("[15] (f) a POSTED press is on /fac debug, with its call",
+            has(dumped, "press: posted Linen Cloth x6 at 1s 50c per unit via C_AuctionHouse.PostCommodity"),
+            dumped)
+        check("[15] (f) ...and two dumps carry the same press line", dumped == block(ns.Debug.Build()),
+            dumped)
+        ns = world({ status = { [LINEN] = true } })
+        press(rowFor(LINEN))
+        check("[15] (f) a FILLED press reads as a fill",
+            has(block(ns.Debug.Build()),
+                "press: filled the sell frame with 1s 50c per unit for Linen Cloth x6"),
+            block(ns.Debug.Build()))
+        ns = world({ switch = false, status = { [LINEN] = true } })
+        press(rowFor(LINEN))
+        check("[15] (f) a REFUSED press names its reason",
+            has(block(ns.Debug.Build()), "press: refused - posting is off"),
+            block(ns.Debug.Build()))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

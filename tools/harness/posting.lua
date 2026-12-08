@@ -116,18 +116,26 @@ local SECRET = 77777
 -- The auction house the client would answer with. EVERY call is counted, so
 -- "the probe posts nothing" is a number and not a promise.
 local AH = { calls = {}, posted = 0, open = false, commodity = nil, ready = nil,
-    d1 = nil, d3 = nil, throwing = false, itemDeposit = nil, bomb = false }
+    d1 = nil, d3 = nil, throwing = false, itemDeposit = nil, bomb = false,
+    log = {}, args = nil, answer = nil }
 
 local function installAH()
     -- The four posting calls are a BOMB when `AH.bomb` is armed: QM-153's plan
     -- must never reach one, and an execution that would have died proves it
     -- better than a counter nobody reads. The counter stays, so the shipped
     -- paths can still assert `posted == 0` without arming anything.
+    -- QM-164: `AH.answer` is what the client says back (true = it wants the
+    -- player's confirm, false = it posted without asking, "nil" = no answer,
+    -- "throw" = the call threw), and `AH.log`/`AH.args` are WHAT was called.
     local function post(word)
-        return function()
+        return function(...)
             AH.posted = AH.posted + 1
+            AH.log[#AH.log + 1] = word
+            AH.args = { ... }
             if AH.bomb then error("THE PLAN CALLED " .. word, 0) end
-            return false
+            if AH.answer == "throw" then error("the client refused the post", 0) end
+            if AH.answer == "nil" then return nil end
+            return AH.answer or false
         end
     end
     override("C_AuctionHouse", {
@@ -187,6 +195,7 @@ local function world(opts)
     AH.calls, AH.posted, AH.open = {}, 0, opts.open == true
     AH.commodity, AH.ready, AH.d1, AH.d3 = nil, nil, nil, nil
     AH.throwing, AH.itemDeposit, AH.asked, AH.bomb = false, nil, nil, false
+    AH.log, AH.args, AH.answer = {}, nil, opts.answer
     if opts.noAH then
         _G.C_AuctionHouse = nil
     else
@@ -705,11 +714,26 @@ local function run(files)
                 tostring(pageNs.Posting.Settings().minVendor))
         end
 
-        -- NOTHING ELSE in src/ draws a Post button: the master switch OFF is the
-        -- default, and this card ships no posting control outside the settings.
+        -- QM-164: the panel DOES post now -- ONE left press on a row -- so the
+        -- QM-132 claim is narrowed to what is still true and is the reason the
+        -- switch exists: no posting CONTROL is drawn on the panel (no POST
+        -- button), and every post it makes walks through Logic/Posting.lua's
+        -- plan (PostPlan) and its one call (PostAuction) -- never a posting API
+        -- spelled here, and never the confirm.
         local auctionCode = srcCode("UI/Auction.lua") or ""
-        check("[5] the AH panel carries no Post button in this build",
-            not auctionCode:find("Post", 1, true), "UI/Auction.lua mentions Post")
+        -- Prose about the posting API is allowed everywhere (the guardrail's own
+        -- rule): read the CODE, not the comments.
+        local auctionBody = auctionCode:gsub("%-%-[^\n]*", "")
+        check("[5] the AH panel draws no POST button (its posting control is the row press)",
+            not auctionBody:find('"POST"', 1, true)
+                and not auctionBody:find("PostButton", 1, true)
+                and not auctionBody:find("C_AuctionHouse.Post", 1, true),
+            "UI/Auction.lua draws or spells a posting call")
+        check("[5] ...and the press goes through the logic layer's plan and its ONE call",
+            auctionBody:find("PostPlan", 1, true) ~= nil
+                and auctionBody:find("PostAuction", 1, true) ~= nil
+                and auctionBody:find("ConfirmPost", 1, true) == nil,
+            "UI/Auction.lua does not funnel the press through Posting.PostPlan/PostAuction")
         local settingsCode = srcCode("UI/Settings.lua") or ""
         check("[5] ...and the settings page is the ONLY place the group is built",
             settingsCode:find("BuildPostingGroup", 1, true) ~= nil, "no group in Settings.lua")
@@ -1254,6 +1278,109 @@ local function run(files)
         check("[10] ...and a refusal is printed with its own sentence",
             has(refusedBlock, "plan: refused - median: no scan has seen Linen Cloth"),
             refusedBlock)
+    end
+
+    -- ============================================ 11 QM-164: the ONE post call
+    -- P.PostAuction is the GO half of the AH panel's row press: ONE call per
+    -- plan, the commodity/item shape taken from the client's own commodity
+    -- status, the args the PLAN decided -- and NEVER a Confirm* call: the
+    -- client's own dialog, which the player clicks, is the confirmation. A
+    -- refusal comes back as a sentence so the caller can fall back to the
+    -- sell-frame fill (the panel does; this module never falls back by itself).
+    do
+        local loc = { bag = 0, slot = 1 }     -- ItemLocation.CreateFromBagAndSlot's stub
+        local function planOf(opts)
+            opts = opts or {}
+            return { itemID = opts.itemID or 2589, units = opts.units or 6,
+                duration = opts.duration or 3, unitPrice = opts.unitPrice or 150,
+                location = opts.location or loc }
+        end
+
+        -- (a) a commodity: PostCommodity(loc, duration, quantity, unitPrice) ----
+        local ns = world({ open = true })
+        AH.commodity, AH.answer = true, true
+        local ok, res, word, why, mode = ns.Posting.PostAuction(planOf())
+        check("[11] (a) a commodity plan makes exactly ONE posting call",
+            ok == true and AH.posted == 1 and #AH.log == 1,
+            ("ok=%s posted=%d log=%s"):format(tostring(ok), AH.posted, table.concat(AH.log, ",")))
+        check("[11] (a) ...it is PostCommodity, with the plan's own args",
+            word == "C_AuctionHouse.PostCommodity" and mode == "commodity"
+                and AH.args[1] == loc and AH.args[2] == 3 and AH.args[3] == 6
+                and AH.args[4] == 150,
+            ("word=%s mode=%s args=%s/%s/%s/%s"):format(tostring(word), tostring(mode),
+                tostring(AH.args[1] == loc), tostring(AH.args[2]), tostring(AH.args[3]),
+                tostring(AH.args[4])))
+        check("[11] (a) ...and the client's `true` is the needs-confirmation GO",
+            res == true and ns.Posting.Held() == true and ns.Posting.Status().pending == true,
+            ("res=%s held=%s"):format(tostring(res), tostring(ns.Posting.Held())))
+        check("[11] (a) ...it never confirmed on the player's behalf",
+            (table.concat(AH.log, ",")):find("Confirm", 1, true) == nil and AH.posted == 1,
+            table.concat(AH.log, ","))
+        -- The pre-flight's own gate is what a second press meets through the plan.
+        local gateOk, gateWhy = ns.Posting.Preflight({ enabled = true, ahOpen = true,
+            combat = false, scanning = false, throttled = true,
+            pending = ns.Posting.Held(), units = true, locked = false })
+        check("[11] (a) while it is held the pre-flight refuses `a post is already pending`",
+            gateOk == false and gateWhy == "a post is already pending", tostring(gateWhy))
+        ns.Posting.Settle()
+        check("[11] (a) ...and the client's answer releases it",
+            ns.Posting.Held() == false and ns.Posting.Status().pending == false,
+            tostring(ns.Posting.Held()))
+
+        -- (b) a non-commodity: PostItem(loc, duration, quantity, nil, buyout) ---
+        ns = world({ open = true })
+        AH.commodity, AH.answer = false, false
+        ok, res, word, why, mode = ns.Posting.PostAuction(planOf({ unitPrice = 120, units = 5 }))
+        check("[11] (b) an item plan makes ONE PostItem with a WHOLE-auction buyout",
+            ok == true and AH.posted == 1 and word == "C_AuctionHouse.PostItem"
+                and mode == "item" and AH.args[2] == 3 and AH.args[3] == 5
+                and AH.args[4] == nil and AH.args[5] == 600,
+            ("ok=%s word=%s q=%s bid=%s buyout=%s"):format(tostring(ok), tostring(word),
+                tostring(AH.args[3]), tostring(AH.args[4]), tostring(AH.args[5])))
+        check("[11] (b) ...a `false` answer is a post that went through without asking",
+            res == false and ns.Posting.Held() == false, tostring(res))
+
+        -- (c) the refusals, each with its own sentence -------------------------
+        ns = world({ open = true })
+        AH.commodity = true
+        local noLoc = planOf()
+        noLoc.location = nil
+        ok, res, word, why = ns.Posting.PostAuction(noLoc)
+        check("[11] (c) no item location refuses with its own sentence",
+            ok == false and why == "the plan carries no item location" and AH.posted == 0,
+            ("why=%s posted=%d"):format(tostring(why), AH.posted))
+        ok, res, word, why = ns.Posting.PostAuction(planOf({ units = 0 }))
+        check("[11] (c) no units refuses", ok == false and why == "the plan carries no units",
+            tostring(why))
+        ok, res, word, why = ns.Posting.PostAuction(planOf({ unitPrice = 0 }))
+        check("[11] (c) no price refuses", ok == false and why == "the plan carries no price",
+            tostring(why))
+        AH.answer = "throw"
+        ok, res, word, why = ns.Posting.PostAuction(planOf())
+        check("[11] (c) a throwing call refuses and NAMES the call",
+            ok == false and word == "C_AuctionHouse.PostCommodity"
+                and has(why, "threw") and has(why, "C_AuctionHouse.PostCommodity"),
+            tostring(why))
+        AH.answer = "nil"
+        ok, res, word, why = ns.Posting.PostAuction(planOf())
+        check("[11] (c) a call that answers nothing refuses too",
+            ok == false and has(why, "gave no answer"), tostring(why))
+        check("[11] (c) ...and a refused call is never held as pending",
+            ns.Posting.Held() == false, tostring(ns.Posting.Held()))
+
+        -- the client cannot say whether the item is a commodity: no guess ----
+        local beforeCall = AH.posted
+        AH.answer, AH.commodity = nil, nil
+        ok, res, word, why = ns.Posting.PostAuction(planOf())
+        check("[11] (c) an unknown commodity status refuses instead of guessing",
+            ok == false and word == nil and has(why, "does not know whether this item is a commodity"),
+            tostring(why))
+        check("[11] (c) ...and it called nothing", AH.posted == beforeCall, AH.posted - beforeCall)
+
+        local noAH = world({ open = true, noAH = true })
+        ok, res, word, why = noAH.Posting.PostAuction(planOf())
+        check("[11] (c) no auction house API refuses with its own sentence",
+            ok == false and why == "no auction house API on this client", tostring(why))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
