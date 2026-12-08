@@ -48,6 +48,10 @@
 --        exactly what the linear decoder answers, a hole stays a hole, a second
 --        scan decodes independently, a pruned scan frees its index, and a
 --        record that is not sorted keeps the old walk.
+--   [21] QM-173: the one-way Midas import source -- the def's six members match
+--        Midas/API.lua's validation, Keys covers every stored id, Rows are
+--        low=min/qty=units on Midas's own day index, Midas absent is a clean
+--        no-op, and the fingerprint is stable until storage moves.
 
 unpack = unpack or table.unpack
 
@@ -142,7 +146,13 @@ local SECRET = 77777   -- the value issecretvalue answers true for
 local function installClock()
     CLOCK.epoch = CLOCK.epoch + 3600
     CLOCK.prof = 0
-    override("time", function() return CLOCK.epoch end)
+    -- QM-173: time({...}) is the client's local-calendar call; the addon uses it
+    -- for Midas's day index, so the stub must answer a TABLE (os.time is the
+    -- same local conversion fengari gives) while time() keeps the test clock.
+    override("time", function(tbl)
+        if type(tbl) == "table" then return os.time(tbl) end
+        return CLOCK.epoch
+    end)
     override("GetTime", function() return 1000 end)
     override("debugprofilestop", function()
         CLOCK.prof = CLOCK.prof + CLOCK.step
@@ -1763,6 +1773,169 @@ local function run(files)
             ("builds %s/%s walks %s/%s entries %s/%s"):format(tostring(c1.builds),
                 tostring(c2.builds), tostring(c1.walks), tostring(c2.walks),
                 tostring(c1.entries), tostring(c2.entries)))
+    end
+
+    -- ------------------------------------- [21] QM-173: the Midas import source
+    do
+        -- Midas's day-0 epoch is LOCAL midnight 2020-01-01 (Midas/Core.lua:28,
+        -- SCAN_DAY_0 = time({ year = 2020, month = 1, day = 1, hour = 0 })), so
+        -- the suite computes the expected day with the SAME call the addon
+        -- makes -- not a number copied from one machine's timezone.
+        local D0 = os.time({ year = 2020, month = 1, day = 1, hour = 0 })
+        local function dayOf(t) return math.floor((t - D0) / 86400) end
+        -- three scans, two items: 2589 on every day, 2770 on the outer two.
+        local S1 = ";2589:100:3:40:120:150;2770:500:1:1:500:500;"
+        local S2 = ";2589:90:2:25:95:100;"
+        local S3 = ";2589:80:2:30:85:90;2770:450:2:6:460:480;"
+        local now
+        local function store(e)
+            now = e
+            return { flags = { recorder = false }, market = { v = 1, watch = {},
+                houses = { ["Realm Alliance"] = { scans = {
+                    { t = e - 3 * 86400, agg = S1 },
+                    { t = e - 2 * 86400, agg = S2 },
+                    { t = e - 1 * 86400, agg = S3 },
+                } } } } }
+        end
+
+        -- Midas/API.lua:324 validation, copied field for field: a def is accepted
+        -- only with all six members and those types.
+        local function midasAccepts(def)
+            return type(def) == "table" and type(def.name) == "string"
+                and type(def.Available) == "function" and type(def.Ready) == "function"
+                and type(def.Fingerprint) == "function" and type(def.Keys) == "function"
+                and type(def.Rows) == "function"
+        end
+
+        --- QM-172's Midas fixture (harness.lua InstallMidas) extended with the
+        --- IMPORT half the real API.lua documents: RegisterImportSource validates
+        --- the def exactly as API.lua:324 does, RegisterCallback keeps the
+        --- IMPORT_COMPLETE listener, Fire() is how Midas announces the merge.
+        local function installImportMidas()
+            local m = type(_G.InstallMidas) == "function" and _G.InstallMidas({})
+                or { IsReady = function() return true end,
+                     GetVersion = function() return "1.3.7", 1 end }
+            m.sources, m.callbacks = {}, {}
+            function m.RegisterImportSource(def)
+                if not midasAccepts(def) then
+                    return false, "need { name, Available, Ready, Fingerprint, Keys, Rows } - see Import.lua"
+                end
+                m.sources[#m.sources + 1] = def
+                return true
+            end
+            function m.RegisterCallback(event, fn)
+                if type(event) ~= "string" or type(fn) ~= "function" then return false end
+                m.callbacks[event] = m.callbacks[event] or {}
+                m.callbacks[event][#m.callbacks[event] + 1] = fn
+                return true
+            end
+            function m.Fire(event, payload)
+                for _, fn in ipairs(m.callbacks[event] or {}) do fn(event, payload) end
+            end
+            _G.MidasAPI = m
+            return m
+        end
+
+        local ns = world({ on = false, db = store })
+        local midas = installImportMidas()
+        fire("ADDON_LOADED", "Facteur")
+
+        local st = ns.Market.ImportStatus()
+        check("[21] (a) ADDON_LOADED registers ONE source with Midas",
+            #midas.sources == 1 and st.registered == true,
+            ("sources=%d registered=%s err=%s"):format(#midas.sources,
+                tostring(st.registered), tostring(st.err)))
+        local def = midas.sources[1]
+        check("[21] (a) the def matches API.lua's contract field-for-field",
+            midasAccepts(def) and def.name == "Facteur",
+            def and ("name=%s %s/%s/%s/%s/%s"):format(tostring(def.name),
+                type(def.Available), type(def.Ready), type(def.Fingerprint),
+                type(def.Keys), type(def.Rows)) or "no def registered")
+        check("[21] (a) Available answers true and Ready hands a handle while scans exist",
+            def and def.Available() == true and type(def.Ready()) == "table",
+            def and ("available=%s ready=%s"):format(tostring(def.Available()),
+                type(def.Ready())) or "no def")
+
+        -- (b) every item id of every stored scan is offered exactly once
+        local handle = def and def.Ready()
+        local keys = (def and def.Keys(handle)) or {}
+        local set = {}
+        for i = 1, #keys do set[tostring(keys[i])] = true end
+        check("[21] (b) Keys covers every id in the stored scans (3 scans, 2 items)",
+            #keys == 2 and set["2589"] and set["2770"], table.concat(keys, ","))
+
+        -- (c) low = min, qty = units, day = Midas's day index
+        local d1, d2, d3 = dayOf(now - 3 * 86400), dayOf(now - 2 * 86400), dayOf(now - 1 * 86400)
+        local key, rows
+        if def then key, rows = def.Rows(handle, "2589") end
+        local okC = key == "2589" and type(rows) == "table"
+            and type(rows[d1]) == "table" and rows[d1][1] == 100 and rows[d1][2] == 40
+            and type(rows[d2]) == "table" and rows[d2][1] == 90 and rows[d2][2] == 25
+            and type(rows[d3]) == "table" and rows[d3][1] == 80 and rows[d3][2] == 30
+        check("[21] (c) Rows carry low=min, qty=units on Midas's own day index",
+            okC, ("key=%s d1=%s d2=%s d3=%s"):format(tostring(key),
+                tostring(rows and rows[d1] and rows[d1][1]),
+                tostring(rows and rows[d2] and rows[d2][1]),
+                tostring(rows and rows[d3] and rows[d3][1])))
+        local r2
+        if def then local _, rr = def.Rows(handle, 2770); r2 = rr end
+        check("[21] (c) ... a numeric key answers the same rows, and qty is that scan's units",
+            type(r2) == "table" and r2[d1] and r2[d1][1] == 500 and r2[d1][2] == 1
+                and r2[d3] and r2[d3][1] == 450 and r2[d3][2] == 6,
+            ("d1=%s/%s d3=%s/%s"):format(tostring(r2 and r2[d1] and r2[d1][1]),
+                tostring(r2 and r2[d1] and r2[d1][2]),
+                tostring(r2 and r2[d3] and r2[d3][1]),
+                tostring(r2 and r2[d3] and r2[d3][2])))
+        check("[21] (c) ... and the day is Midas's index, not a raw epoch/86400",
+            type(rows) == "table" and rows[d1] ~= nil
+                and rows[math.floor((now - 3 * 86400) / 86400)] == nil,
+            ("day=%d raw=%d"):format(d1, math.floor((now - 3 * 86400) / 86400)))
+
+        -- Midas's ack: the IMPORT_COMPLETE callback it documents.
+        midas.Fire("IMPORT_COMPLETE", { source = "Facteur", items = 2, rows = 5 })
+        local ackLine = ns.Market.ImportLine()
+        check("[21] (a) Midas's IMPORT_COMPLETE ack reaches the debug line",
+            has(ackLine, "ack=2 items/5 rows") and has(ackLine, "registered"), ackLine)
+
+        -- (e) the fingerprint is cheap, stable, and moves only with storage
+        local fp1 = def and def.Fingerprint(handle)
+        local fp2 = def and def.Fingerprint(def.Ready())
+        check("[21] (e) the fingerprint is stable across calls when storage is unchanged",
+            type(fp1) == "string" and fp1 == fp2 and fp1 == ns.Market.ImportStatus().fingerprint,
+            tostring(fp1) .. " / " .. tostring(fp2))
+        local scans = ns.db.market.houses["Realm Alliance"].scans
+        scans[#scans + 1] = { t = now, agg = ";2589:70:1:10:70:70;" }
+        check("[21] (e) ... and it changes as soon as a scan is stored",
+            def and def.Fingerprint(def.Ready()) ~= fp1,
+            tostring(fp1) .. " -> " .. tostring(def and def.Fingerprint(def.Ready())))
+
+        -- (d) no Midas: no register, no error, and the dump says so
+        local ns2 = world({ on = false, db = store })
+        local okFire = pcall(fire, "ADDON_LOADED", "Facteur")
+        local st2 = ns2.Market.ImportStatus()
+        check("[21] (d) Midas absent -> no register, no error",
+            okFire and st2.registered == false and st2.midas == false
+                and tostring(st2.err) == "MidasAPI absent",
+            ("fire=%s registered=%s midas=%s err=%s"):format(tostring(okFire),
+                tostring(st2.registered), tostring(st2.midas), tostring(st2.err)))
+        check("[21] (d) ... and the debug line reads it, not a failure",
+            has(ns2.Market.ImportLine(), "not registered (MidasAPI absent)"),
+            ns2.Market.ImportLine())
+
+        -- no stored scans, with Midas: offered cleanly as nothing
+        local ns3 = world({ on = false })
+        local m3 = installImportMidas()
+        fire("ADDON_LOADED", "Facteur")
+        local def3 = m3.sources[1]
+        check("[21] (d) no stored scans: Available=false, Ready=nil, Keys={}",
+            def3 ~= nil and def3.Available() == false and def3.Ready() == nil
+                and #def3.Keys(def3.Ready()) == 0,
+            def3 and ("available=%s ready=%s keys=%d"):format(tostring(def3.Available()),
+                tostring(def3.Ready()), #def3.Keys(def3.Ready())) or "not registered")
+        check("[21] (d) ... and a nil handle never throws in Fingerprint/Rows",
+            def3 ~= nil and tostring(def3.Fingerprint(nil)) == "0:0:0"
+                and def3.Rows(nil, "2589") == nil,
+            def3 and tostring(def3.Fingerprint(nil)) or "not registered")
     end
 
     -- ---------------------------------------------------------- [14] guardrail
