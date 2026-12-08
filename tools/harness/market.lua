@@ -43,6 +43,11 @@
 --        read triggers ONE more pass in the same slot (5 percent, at most 3
 --        passes, cancelled by a new session), and `captured=` says how much of
 --        the live list the stored scan saw.
+--   [20] QM-170: the stored `agg` string is decoded ONCE per scan per session
+--        (a sparse id index, memoized session-side and bounded), a hit answers
+--        exactly what the linear decoder answers, a hole stays a hole, a second
+--        scan decodes independently, a pruned scan frees its index, and a
+--        record that is not sorted keeps the old walk.
 
 unpack = unpack or table.unpack
 
@@ -1628,6 +1633,136 @@ local function run(files)
         check("[19] (e) ... and the cost numbers cover every row it read",
             (c4.rows or 0) == 3000 and (c4.slices or 0) > 20,
             ("rows=%s slices=%s"):format(tostring(c4.rows), tostring(c4.slices)))
+    end
+
+    -- ------------------------- [20] QM-170: the agg read path is decoded ONCE
+    -- The AH panel asks M.Series for every row times every stored scan on every
+    -- redraw; a stored scan is one packed `agg` string of thousands of items.
+    -- These checks pin the memo: one decode per scan per session, the same
+    -- answer as the linear decoder (holes included), independent decodes per
+    -- scan, the bound, and the fallback for a record that is not sorted.
+    do
+        local HOUSE = "gm1000-Alliance"
+        local ns0 = world({ fix = listFix({}) })
+        local Market = ns0.Market
+
+        --- One stored scan of `n` items: id = 100000 + 7i, every field distinct
+        --- so a hit for the WRONG id cannot pass by accident.
+        local function scanOf(t, n, seed)
+            local list = {}
+            seed = seed or 0
+            for i = 1, n do
+                list[i] = { id = 100000 + i * 7, min = 1000 + i + seed, n = 1 + i % 5,
+                    units = 10 + i + seed, median = 1500 + i + seed, d5 = 1200 + i + seed }
+            end
+            return { t = t, agg = Market.AggPack(list), auctions = n }
+        end
+        local function plant(scans)
+            ns0.db.market = { houses = { [HOUSE] = { scans = scans } } }
+        end
+
+        local one = scanOf(1800000000, 60)
+        plant({ one })
+
+        -- (a) ONE decode for N lookups: six rows, then a second draw
+        local b0 = Market.AggCache()
+        local rows = { 100007, 100049, 100112, 100238, 100399, 100007 }
+        local got = {}
+        for i = 1, #rows do got[i] = Market.Series(rows[i], HOUSE) end
+        local miss = Market.Series(100001, HOUSE)          -- an id the string lacks
+        Market.Series(rows[1], HOUSE)                      -- a second draw of one row
+        local b1 = Market.AggCache()
+        check("[20] (a) six rows plus a second draw decode the scan ONCE",
+            b1.builds - b0.builds == 1 and b1.walks == b0.walks,
+            ("builds %d->%d walks %s->%s"):format(b0.builds, b1.builds,
+                tostring(b0.walks), tostring(b1.walks)))
+
+        -- (b) byte-identical to the linear decoder, holes included
+        local point = got[4] and got[4][1]
+        local oracle = Market.AggUnpack(one.agg)[100238]
+        local keys = {}
+        if type(point) == "table" then
+            for k in pairs(point) do keys[#keys + 1] = tostring(k) end
+            table.sort(keys)
+        end
+        check("[20] (b) a hit carries exactly {t,min,n,units,median,d5} and the oracle's numbers",
+            type(point) == "table" and point.t == one.t and #keys == 6
+                and table.concat(keys, ",") == "d5,median,min,n,t,units"
+                and oracle ~= nil and point.min == oracle.min and point.n == oracle.n
+                and point.units == oracle.units and point.median == oracle.median
+                and point.d5 == oracle.d5,
+            type(point) == "table" and ("keys=%s min=%s n=%s units=%s median=%s d5=%s"):format(
+                table.concat(keys, ","), tostring(point.min), tostring(point.n),
+                tostring(point.units), tostring(point.median), tostring(point.d5)) or "no point")
+        check("[20] (b) an id the string does not hold is a HOLE, not a hit",
+            type(miss) == "table" and #miss == 0,
+            type(miss) == "table" and ("points=%d"):format(#miss) or tostring(miss))
+        check("[20] (b) a nil or non-numeric id still answers an empty series",
+            #Market.Series(nil, HOUSE) == 0 and #Market.Series("x", HOUSE) == 0, "-")
+
+        -- (c) a second scan decodes independently
+        local two = scanOf(1800090000, 60, 5000)
+        plant({ one, two })
+        local b2 = Market.AggCache()
+        local pair = Market.Series(100238, HOUSE)
+        local b3 = Market.AggCache()
+        check("[20] (c) a second scan decodes on its own and both points answer",
+            b3.builds - b2.builds == 1 and #pair == 2
+                and pair[1].min == 1034 and pair[2].min == 6034,
+            ("builds +%d points=%d mins=%s/%s"):format(b3.builds - b2.builds, #pair,
+                tostring(pair[1] and pair[1].min), tostring(pair[2] and pair[2].min)))
+
+        -- (d) the bound, two halves. A scan pruned out of the save frees its
+        -- index at the next decode, so a replaced/pruned record cannot hold
+        -- memory to /reload; the cap holds however many scans the save carries.
+        local three = scanOf(1800180000, 60, 9000)
+        plant({ two, three })                       -- `one` was pruned away
+        local kept = Market.Series(100238, HOUSE)   -- touches two (hit), three (build + sweep)
+        local b4 = Market.AggCache()
+        check("[20] (d) a pruned scan's index is dropped and the live ones stay",
+            #kept == 2 and b4.entries == 2,
+            ("points=%d entries=%s (want 2)"):format(#kept, tostring(b4.entries)))
+
+        local many = {}
+        for i = 1, b4.cap + 2 do
+            local a = 200000 + i * 2
+            many[i] = { t = 1800200000 + i, auctions = 2,
+                agg = Market.AggPack({ { id = a, min = i, n = 1, units = 1, median = i, d5 = i },
+                    { id = a + 1, min = i, n = 2, units = 2, median = i, d5 = i } }) }
+        end
+        plant(many)
+        for i = 1, #many do Market.Series(200000 + i * 2, HOUSE) end
+        local b5 = Market.AggCache()
+        check("[20] (d) the memo holds the cap and never more (66 scans touched)",
+            b5.entries == b5.cap and b5.items <= b5.itemCap,
+            ("entries=%d/%d items=%d/%d scans=%d"):format(b5.entries, b5.cap,
+                b5.items, b5.itemCap, #many))
+
+        -- (e) a record that is not cleanly ascending keeps the OLD path: the
+        -- same answers, one whole-string walk per lookup, decoded once
+        local dirty = { t = 1800300000, auctions = 2,
+            agg = ";300002:9:2:2:9:9;300001:7:1:1:7:7;" }
+        plant({ dirty })
+        local w0 = Market.AggCache()
+        local hi, lo = Market.Series(300002, HOUSE), Market.Series(300001, HOUSE)
+        local w1 = Market.AggCache()
+        check("[20] (e) a descending (dirty) record still answers, through the linear walk",
+            #hi == 1 and hi[1].min == 9 and #lo == 1 and lo[1].min == 7
+                and w1.walks - w0.walks == 2,
+            ("hi=%s lo=%s walks +%d"):format(tostring(hi[1] and hi[1].min),
+                tostring(lo[1] and lo[1].min), w1.walks - w0.walks))
+        check("[20] (e) ... and it was decoded ONCE, not once per lookup",
+            w1.builds - w0.builds == 1, ("builds +%d"):format(w1.builds - w0.builds))
+
+        -- (f) the diagnostics are a READ, and the recorder's own commit path is
+        -- untouched: blocks [3], [15] and [16] above read the SAME M.Series.
+        local c1 = Market.AggCache()
+        local c2 = Market.AggCache()
+        check("[20] (f) reading the cache status moves no counter",
+            c1.builds == c2.builds and c1.walks == c2.walks and c1.entries == c2.entries,
+            ("builds %s/%s walks %s/%s entries %s/%s"):format(tostring(c1.builds),
+                tostring(c2.builds), tostring(c1.walks), tostring(c2.walks),
+                tostring(c1.entries), tostring(c2.entries)))
     end
 
     -- ---------------------------------------------------------- [14] guardrail

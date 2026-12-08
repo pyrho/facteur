@@ -66,6 +66,15 @@ local K = {
     -- that size, so the cap bounds the file without ever biting a normal week.
     bytes = 8 * 1024 * 1024,
     watchDays = 30,
+    -- QM-170: the decoded-read memo (below, at AggBuild). One sparse id index
+    -- per stored scan, built on first touch and reused: 2 numbers per 8
+    -- segments, measured 65 KB for the player's 380 KB / 15,000-item scan. The
+    -- `{ [id] = { min, n, units, median, d5 } }` shape costs 6.4 MB for that
+    -- same scan (89 MB over 14), so the cap is what keeps addon memory flat:
+    -- 64 entries covers one house's maxScans (60) without thrashing, and 400k
+    -- indexed segments is ~1.7 MB at the measured 4.3 bytes per segment.
+    aggMemo = 64,
+    aggItems = 400000,
     ladderMult = 1.5,
     ladderMax = 40,
     unknown = "unknown",
@@ -452,6 +461,177 @@ local function AggFind(str, id)
         if got == id then return { min = min, n = n, units = units, median = median, d5 = d5 } end
     end
     return nil
+end
+
+-- ------------------------------------------- QM-170: the decoded-read memo
+-- A stored scan is ONE packed `agg` string (the player's largest: 379,614
+-- chars, ~15,000 items) and every reader used to walk the WHOLE string per item
+-- (AggFind). The AH panel asks M.Series for six rows times EVERY stored scan on
+-- every redraw -- the client's addon CPU profiler showed Facteur at 83% and 7
+-- fps. Measured on a real Lua 5.1 with a 401 KB / 15,000-item string: 84 such
+-- lookups over 14 scans cost 1.8 SECONDS per draw.
+--
+-- The string is packed in ASCENDING id order (Build sorts before it packs), so
+-- ONE light walk builds a sparse id -> byte-offset index -- two numbers per
+-- AGG_STRIDE segments, measured 65 KB for that scan -- and a lookup binary-
+-- searches to the one block that can hold the id and parses at most AGG_STRIDE
+-- segments: 1.8 ms for the same 84 lookups. One build costs 13.5 ms, so a cold
+-- first draw over 14 scans pays ~190 ms ONCE per session.
+--
+-- The memo is SESSION-SIDE and keyed by the scan TABLE, never written on the
+-- record: the saved record is serialised wholesale, so a field on it would be
+-- persisted. It is bounded twice (K.aggMemo entries, K.aggItems indexed
+-- segments) and it drops the index of any scan the saved lists no longer hold,
+-- so a pruned or replaced scan frees its index instead of holding it to /reload.
+local AGG_STRIDE = 8
+local AggMemo = {}
+local aggHeld, aggCounted, aggBuilds, aggWalks = 0, 0, 0, 0
+
+--- Drop ONE index and keep the budget counters honest.
+local function AggDrop(key)
+    local ent = AggMemo[key]
+    if not ent then return end
+    AggMemo[key] = nil
+    aggHeld = aggHeld - 1
+    aggCounted = aggCounted - (tonumber(ent.count) or 0)
+end
+
+--- Drop the indexes of scans the saved table no longer holds: a prune, a
+--- replaced record (Commit writes a NEW table into the slot) and a house
+--- dropped by hand all land here. READ-ONLY over the saved table; it runs once
+--- per build, never per lookup, so a draw never pays for it.
+local function AggSweep()
+    if aggHeld == 0 then return end
+    local m = Market()
+    if type(m) ~= "table" or type(m.houses) ~= "table" then return end
+    local live, any = {}, false
+    for _, h in pairs(m.houses) do
+        local scans = type(h) == "table" and h.scans
+        if type(scans) == "table" then
+            any = true
+            for i = 1, #scans do live[scans[i]] = true end
+        end
+    end
+    if not any then return end
+    for k in pairs(AggMemo) do
+        if not live[k] then AggDrop(k) end
+    end
+end
+
+--- Still over budget with 60+ live scans? Evict in hash order. The cap is a
+--- bound on MEMORY, not a promise that every stored scan stays decoded.
+local function AggTrim()
+    while aggHeld > 0 and (aggHeld > K.aggMemo or aggCounted > K.aggItems) do
+        local dropped = false
+        for k in pairs(AggMemo) do AggDrop(k); dropped = true; break end
+        if not dropped then return end
+    end
+end
+
+--- The index of one packed string: every AGG_STRIDE-th segment's first id and
+--- byte offset, ascending, plus a `clean` flag. `clean` is the ONLY thing that
+--- licenses the binary search: a string that is not cleanly ascending (a
+--- duplicate id, an unparsable segment) keeps the old linear walk, so a corrupt
+--- or hand-edited record answers exactly what AggFind answered.
+local function AggBuild(str)
+    local sp, count, last, clean = {}, 0, nil, true
+    local pos = 1
+    while true do
+        local s = str:find(";", pos, true)
+        if not s then break end
+        local e = str:find(";", s + 1, true)
+        if not e then break end        -- an unterminated tail: gmatch stops there too
+        count = count + 1
+        -- EVERY segment's id is read, not only each block head: a descent or a
+        -- duplicate INSIDE a block would put an id where the binary search does
+        -- not look, and that is the one way this index may not be trusted.
+        local id = tonumber(str:match("^(%d+):", s + 1))
+        if not id or (last and id <= last) then clean = false end
+        if count % AGG_STRIDE == 1 then
+            if id then
+                sp[#sp + 1] = id
+                sp[#sp + 1] = s + 1
+            else
+                clean = false
+            end
+        end
+        if id then last = id end
+        pos = e
+    end
+    if count == 0 or #sp == 0 then clean = false end
+    return { src = str, sp = sp, count = count, clean = clean }
+end
+
+--- The memo entry for one stored scan, built on first touch and validated
+--- against the string it was built from, so a record whose `agg` changed is
+--- rebuilt instead of answered from a stale index.
+local function AggIndex(scan)
+    if type(scan) ~= "table" then return nil end
+    local str = scan.agg
+    if type(str) ~= "string" or str == "" then return nil end
+    local ent = AggMemo[scan]
+    if ent and ent.src == str then return ent end
+    AggSweep()
+    ent = AggMemo[scan]
+    if ent and ent.src == str then return ent end      -- the sweep kept it
+    local ix = AggBuild(str)
+    aggBuilds = aggBuilds + 1
+    if ent then
+        aggCounted = aggCounted - (tonumber(ent.count) or 0)
+        ent.src, ent.sp, ent.count, ent.clean = ix.src, ix.sp, ix.count, ix.clean
+        aggCounted = aggCounted + ix.count
+        return ent
+    end
+    AggMemo[scan] = ix
+    aggHeld = aggHeld + 1
+    aggCounted = aggCounted + ix.count
+    AggTrim()
+    return ix
+end
+
+--- One item out of one STORED scan, through its memo. Same answer as
+--- AggFind(scan.agg, id), same hole semantics (no record -> nil).
+local function AggOf(scan, id)
+    if type(id) ~= "number" then return nil end
+    local ent = AggIndex(scan)
+    if not ent then return nil end
+    local str = ent.src
+    if not ent.clean then
+        aggWalks = aggWalks + 1                       -- the old path: dirty records only
+        return AggFind(str, id)
+    end
+    local sp = ent.sp
+    local lo, hi = 1, #sp / 2
+    while lo < hi do
+        local mid = math.floor((lo + hi + 1) / 2)
+        if sp[mid * 2 - 1] <= id then lo = mid else hi = mid - 1 end
+    end
+    local pos = sp[lo * 2]
+    for _ = 1, AGG_STRIDE do
+        local e = str:find(";", pos, true)
+        if not e then return nil end
+        local got, min, n, units, median, d5 = AggFields(str:sub(pos, e - 1))
+        if got == id then
+            return { min = min, n = n, units = units, median = median, d5 = d5 }
+        end
+        pos = e + 1
+    end
+    return nil
+end
+
+--- QM-170 diagnostics, READ-ONLY and idempotent (no write, no counter moved):
+--- how many stored strings were DECODED (one per scan per session, normally),
+--- how many lookups still took the whole-string walk (a dirty record), and what
+--- the memo holds right now. The market suite pins the 1-build-per-scan rule
+--- through this instead of through /fac debug, whose lines are pinned exactly.
+function M.AggCache()
+    local entries, items = 0, 0
+    for _, ent in pairs(AggMemo) do
+        entries = entries + 1
+        items = items + (tonumber(ent.count) or 0)
+    end
+    return { builds = aggBuilds, walks = aggWalks, entries = entries, items = items,
+        cap = K.aggMemo, itemCap = K.aggItems }
 end
 
 --- lad: ";id=unit:count:own:band:mine,unit:count:...;id=...;" -- the WATCHLIST
@@ -1084,7 +1264,8 @@ local function Ctx(m, itemID, unit)
     if type(scans) ~= "table" then return ctx end
     for i = #scans, 1, -1 do
         local sc = scans[i]
-        local rec = AggFind(sc.agg, itemID)
+        -- QM-170: through the scan's memo, the same lookup M.Series makes.
+        local rec = type(sc) == "table" and AggOf(sc, itemID) or nil
         if rec then
             ctx.scanT = tonumber(sc.t) or 0
             ctx.min = rec.min
@@ -2351,9 +2532,11 @@ function M.Series(itemID, house)
     if not id then return out end
     local scans = M.Scans(house)
     for i = 1, #scans do
-        local rec = AggFind(scans[i].agg, id)
+        local scan = scans[i]
+        -- QM-170: the memo of the stored scan, not a fresh walk of its string.
+        local rec = type(scan) == "table" and AggOf(scan, id) or nil
         if rec then
-            out[#out + 1] = { t = scans[i].t, min = rec.min, n = rec.n, units = rec.units,
+            out[#out + 1] = { t = scan.t, min = rec.min, n = rec.n, units = rec.units,
                 median = rec.median, d5 = rec.d5 }
         end
     end
