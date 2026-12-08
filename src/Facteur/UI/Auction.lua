@@ -107,19 +107,23 @@ local SCAN_GLYPH_W = 10        -- the glyph's box, PHYSICAL px (a stable label x
 local BAR_W, BAR_GAP, BAR_MAX, BAR_BARS = 3, 1, 12, 7
 -- QM-154: the price LINE. One scan's point is a DASH the width of its own bar
 -- column and one physical pixel tall.
--- QM-167: the segment between two scans is a CONNECTED POLYLINE, rasterised at
--- whole physical px on the strip's box: SEG_COLS one-pixel columns from one
--- vertex to the next, each as tall as the line's rise inside that column. Every
--- vertex still lands exactly on a scan's median row, so the slope is the DATA --
--- nothing is averaged between two records. A rotated hairline (QM-017's
--- SetRotation) would antialias into a wedge at 12 px of height and could not be
--- pinned in whole px, so the diagonal is drawn by the pixel grid instead; a rise
--- steeper than one pixel per column degenerates to a vertical run per column,
--- and that stair is the diagonal's limit, not a smoothing of it.
-local LINE_H = 1               -- physical px: the dash's / a line column's base
+-- QM-171: the segment between two scans is a CATMULL-ROM SPLINE through the same
+-- vertices -- it INTERPOLATES, so every vertex still lands exactly on a scan's
+-- median row and nothing between two records is invented. Rasterised at whole
+-- physical px (QM-061): sampled once per physical column, then walked one pixel
+-- at a time, so no two drawn pixels are more than 1 px apart on either axis --
+-- the QM-167 stair (a flat 3-4 px run per column) is gone. A rotated hairline
+-- (QM-017's SetRotation) would antialias into a wedge at 12 px of height and
+-- could not be pinned in whole px, so the curve is drawn by the pixel grid.
+local LINE_H = 1               -- physical px: a point's / a line pixel's height
 local SEG_COLS = BAR_W + BAR_GAP   -- physical px a segment crosses: the column's
                                    -- own 3 px plus the 1 px gap to the next
 local VERTEX_X = (BAR_W - 1) / 2   -- a vertex sits on its column's middle pixel
+local CR_TENSION = 0.5         -- QM-171: the spline's standard tension (the
+                               -- classic uniform Catmull-Rom's 1/2)
+local SEG_PX_MAX = 48          -- QM-171: one segment's pixel-pool cap. A walk
+                               -- covers <= SEG_COLS columns and each column can
+                               -- rise at most BAR_MAX - 1 rows: 4*11 + 1 < 48.
 local BAR_ALPHA = 0.55         -- the volume bar: QM-044's TOP white-ramp step
 local STRIP_GAP = 6            -- between the name line and the strip (QM-142: the
                                -- strip now ends on the row's inner edge, so this is
@@ -562,6 +566,77 @@ local function RowGeometry(row, mk)
     return rowH, labelBox, lineGap, hintBox, topPad
 end
 
+--- QM-171: a solid-colour texture (moved up from below Build so the spline's
+--- lazily-created pixel pool can use it from LayoutRow).
+local function Solid(parent, layer, sublevel, col, alpha)
+    local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil, math.max(-8, math.min(7, sublevel or 0)))
+    t:SetTexture(WHITE8X8)
+    ns.PaintTex(t, col, alpha)
+    return t
+end
+
+--- QM-171: the uniform Catmull-Rom spline, in its Hermite form: p1/p2 are the
+--- two vertices the curve PASSES THROUGH (t=0 -> p1, t=1 -> p2), and the end
+--- tangents come from their neighbours p0/p3 at CR_TENSION. This is the classic
+--- matrix with the standard 1/2 tension -- written out so the tension is a named
+--- constant and the curve's ends are visible where they belong.
+local function CatmullRom(p0, p1, p2, p3, t)
+    local t2 = t * t
+    local t3 = t2 * t
+    local m1 = CR_TENSION * (p2 - p0)     -- tangent at p1
+    local m2 = CR_TENSION * (p3 - p1)     -- tangent at p2
+    return (2 * t3 - 3 * t2 + 1) * p1 + (t3 - 2 * t2 + t) * m1
+        + (-2 * t3 + 3 * t2) * p2 + (t3 - t2) * m2
+end
+
+--- QM-171: ONE run of consecutive samples as a Catmull-Rom path, at whole
+--- physical px. `run` is the sample indices (ascending), `ph` their median rows
+--- (1..cap) and `cap` the strip's own top row. Returns a list of
+--- `{ s = segment, x = column, y = row }` in WALK order: the first pixel IS the
+--- run's first vertex and every later pixel is exactly 1 px from the one before
+--- it on either axis (the curve is sampled once per physical column, then each
+--- column-to-column rise is walked a pixel at a time). The phantom control
+--- points are a REFLECTED clamp (p0 = 2*p1 - p2 at the start, p3 = 2*p2 - p1 at
+--- the end): the curve starts and ends ON the first/last median, the end tangent
+--- is the chord's own -- so a 2-sample run is the exact straight segment and a
+--- longer run does not flatten at its ends -- and the sampled row is clipped to
+--- the strip's 1..cap band (a spline may overshoot two records; ink outside the
+--- box would be a value the data never had). The caller hands in ONE run only:
+--- a hole is never inside it.
+local function SplineRun(run, ph, cap)
+    local out = {}
+    local m = #run
+    local px = (run[1] - 1) * SEG_COLS + VERTEX_X
+    local py = ph[run[1]]
+    out[1] = { s = run[1], x = px, y = py }
+    for k = 1, m - 1 do
+        local a, b = run[k], run[k + 1]
+        local yA, yB = ph[a], ph[b]
+        local yP = (k > 1) and ph[run[k - 1]] or (2 * yA - yB)
+        local yN = (k + 2 <= m) and ph[run[k + 2]] or (2 * yB - yA)
+        local xa = (a - 1) * SEG_COLS + VERTEX_X
+        local xb = (b - 1) * SEG_COLS + VERTEX_X
+        for x = xa + 1, xb do
+            local t = (x - xa) / (xb - xa)      -- uniform x: t is linear in x
+            local iy = math.floor(CatmullRom(yP, yA, yB, yN, t) + 0.5)
+            if iy < 1 then iy = 1 elseif iy > cap then iy = cap end
+            local dy = iy - py
+            local steps = (dy < 0) and -dy or dy
+            if steps < 1 then steps = 1 end
+            -- the column at the right vertex belongs to the NEXT segment (the
+            -- one that starts there); the run's last vertex has no segment of
+            -- its own, so it stays with this one.
+            local s = (x < xb) and a or ((b < run[m]) and b or a)
+            for q = 1, steps do
+                out[#out + 1] = { s = s, x = x,
+                    y = py + math.floor(dy * q / steps + 0.5) }
+            end
+            py = iy
+        end
+    end
+    return out
+end
+
 --- QM-120: a pile row's geometry, applied on EVERY call -- the pool outlives a
 --- uiScale change, and the height is content. The shared block is QM-160's
 --- RowGeometry; what is left here is the PILE's own: the "-> toon" value rides
@@ -633,33 +708,53 @@ local function LayoutRow(row)
                 end
             end
         end
-        -- QM-167: the median line BETWEEN two scans. A segment crosses SEG_COLS
-        -- physical columns from one vertex to the next; each column is 1 px wide
-        -- and as tall as the line's rise inside it (a flat segment is a 1 px
-        -- rule, a steep one a vertical run -- the raster's own stair). The first
-        -- column starts on the lower scan's median row and the last one ends on
-        -- the higher's, so the vertices ARE the medians: the line is the data.
+        -- QM-171: the median line BETWEEN two scans, as a Catmull-Rom SPLINE
+        -- through those same (x, median) vertices. It interpolates, so the line
+        -- still passes through every scan's median -- QM-167's honesty rule, no
+        -- value invented between two records -- and it bends between them
+        -- instead of breaking at each one. The raster walks the curve one
+        -- physical pixel at a time, so no two drawn pixels are more than 1 px
+        -- apart on either axis: the QM-167 stair is gone. A run of consecutive
+        -- samples is its OWN curve -- a hole ends a run, so no segment crosses a
+        -- gap (QM-043/QM-154) -- and its ends sit ON the first/last median. Two
+        -- samples draw the straight chord (a reflected clamp is the chord), one
+        -- sample keeps its dot and draws no segment.
+        local segN = {}                -- pixels actually drawn per segment
         for i = 1, BAR_BARS - 1 do
-            local seg = row.segs[i]
-            local y, y2 = ph[i], ph[i + 1]
-            if seg then
-                if y and y2 then
-                    local r0, r1 = y - LINE_H, y2 - LINE_H
-                    local x0 = (i - 1) * (BAR_W + BAR_GAP) + VERTEX_X
-                    for c = 1, SEG_COLS do
-                        local a = math.floor(r0 + (r1 - r0) * (c - 1) / SEG_COLS + 0.5)
-                        local b = math.floor(r0 + (r1 - r0) * c / SEG_COLS + 0.5)
-                        local lo = math.min(a, b)
-                        local t = seg[c]
-                        t:SetSize(px, (math.abs(a - b) + LINE_H) * px)
-                        t:ClearAllPoints()
-                        t:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT",
-                            (x0 + c - 1) * px, lo * px)
-                        ns.PaintTex(t, C.accent, 1)
-                        t:Show()
+            segN[i] = 0
+            local pool = row.segs[i]
+            for j = 1, #pool do pool[j]:Hide() end
+        end
+        do
+            local run = {}
+            for i = 1, n + 1 do
+                local y = ph[i]
+                if y then
+                    run[#run + 1] = i
+                elseif #run > 0 then
+                    if #run > 1 then
+                        local path = SplineRun(run, ph, cap)
+                        for q = 1, #path do
+                            local p = path[q]
+                            local k = segN[p.s] + 1
+                            if k <= SEG_PX_MAX then
+                                segN[p.s] = k
+                                local pool = row.segs[p.s]
+                                local t = pool[k]
+                                if not t then
+                                    t = Solid(row.strip, "ARTWORK", 1, C.accent)
+                                    pool[k] = t
+                                end
+                                t:SetSize(px, px)
+                                t:ClearAllPoints()
+                                t:SetPoint("BOTTOMLEFT", row.strip, "BOTTOMLEFT",
+                                    p.x * px, (p.y - LINE_H) * px)
+                                ns.PaintTex(t, C.accent, 1)
+                                t:Show()
+                            end
+                        end
                     end
-                else
-                    for c = 1, SEG_COLS do seg[c]:Hide() end
+                    run = {}
                 end
             end
         end
@@ -728,13 +823,6 @@ local function FS(parent, template, role)
         ns.Skin.TextPx(fs, PX[role or "body"] or 8)
     end
     return fs
-end
-
-local function Solid(parent, layer, sublevel, col, alpha)
-    local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil, math.max(-8, math.min(7, sublevel or 0)))
-    t:SetTexture(WHITE8X8)
-    ns.PaintTex(t, col, alpha)
-    return t
 end
 
 local function InCombat()
@@ -1501,10 +1589,12 @@ local function RowAt(i)
     end)
     strip:Hide()
     row.strip = strip
-    -- QM-154/QM-167: the VOLUME bar, the PRICE dash (one per column) and the
-    -- line's SEGMENTS -- SEG_COLS one-pixel columns per adjacent pair of scans,
-    -- six pairs at most (the strip's 7 columns). ARTWORK sublevels keep the line
-    -- above the bars in the one place they could touch.
+    -- QM-154/QM-167/QM-171: the VOLUME bar, the PRICE point (one per column) and
+    -- the line's SEGMENTS -- one pool per adjacent pair of scans, holding that
+    -- segment's 1 px spline pixels in WALK order. The pixel pools are filled
+    -- lazily by the first draw that needs them (a segment is 4..~12 pixels, so
+    -- pre-making 48 per pair would be mostly hidden textures); ARTWORK sublevels
+    -- keep the line above the bars in the one place they could touch.
     row.bars = {}
     row.dots = {}
     row.segs = {}
@@ -1515,12 +1605,7 @@ local function RowAt(i)
         row.dots[i]:Hide()
     end
     for i = 1, BAR_BARS - 1 do
-        local seg = {}
-        for c = 1, SEG_COLS do
-            seg[c] = Solid(strip, "ARTWORK", 1, C.accent)
-            seg[c]:Hide()
-        end
-        row.segs[i] = seg
+        row.segs[i] = {}
     end
 
     row.market = FS(row, "GameFontNormalSmall", "meta")

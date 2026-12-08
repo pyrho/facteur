@@ -1502,27 +1502,125 @@ local function run(files)
             return list
         end
 
-        --- A shown segment as "left/bottom/height" per column, in physical px off
-        --- the strip's bottom-left corner (uiScale 1 here: 1 unit = 1 px). The
-        --- bottom of column 1 is the older scan's median row; the TOP of column 4
-        --- (bottom + height - 1) is the newer one's -- the vertex pin.
-        local function segCols(row, i)
+        --- QM-171: one segment's drawn pixels in WALK order -- { x, y } in
+        --- physical px off the strip's bottom-left corner (uiScale 1 here), y =
+        --- the pixel's row (bottom + 1, the same convention pointYs uses for a
+        --- dot). The pool is in walk order by construction, so a max-step test
+        --- reads consecutive pixels of the CURVE, never a sorted set.
+        local function segPixels(row, i)
             local seg = row and row.segs and row.segs[i]
+            if not seg then return {} end
             geoReset()
             local s = rectIn(row.strip)
             local out = {}
-            for c = 1, 4 do
-                local r = seg and seg[c] and rectIn(seg[c])
-                if not r or not s then
-                    out[c] = "?"
-                else
-                    out[c] = ("%d/%d/%d"):format(
-                        math.floor(r.left - s.left + 0.5),
-                        math.floor(r.bottom - s.bottom + 0.5),
-                        math.floor(r.h + 0.5))
+            for c = 1, #seg do
+                local t = seg[c]
+                if t and t:IsShown() then
+                    local r = rectIn(t)
+                    if r and s then
+                        out[#out + 1] = { x = math.floor(r.left - s.left + 0.5),
+                            y = math.floor(r.bottom - s.bottom + 0.5) + 1 }
+                    end
                 end
             end
-            return table.concat(out, " ")
+            return out
+        end
+
+        --- One segment's pixels as "x/y x/y ...", the diagnostic AND the pin.
+        local function pixStr(list)
+            local t = {}
+            for i = 1, #list do t[i] = list[i].x .. "/" .. list[i].y end
+            return table.concat(t, " ")
+        end
+
+        --- Every drawn line pixel of the row, segments in index order.
+        local function linePixels(row)
+            local out = {}
+            for i = 1, 6 do
+                local px = segPixels(row, i)
+                for j = 1, #px do out[#out + 1] = px[j] end
+            end
+            return out
+        end
+
+        --- QM-171 (a): the worst Chebyshev distance from a median VERTEX (the
+        --- drawn dot, unchanged from QM-154) to the nearest DRAWN LINE pixel.
+        --- The dot does not count as the line: the curve itself must reach every
+        --- real value, or it is a fitted shape wearing the data's colour.
+        local function worstVertexGap(row)
+            local lp = linePixels(row)
+            geoReset()
+            local s = rectIn(row and row.strip)
+            local worst, at, idx = 0, -1, 0
+            for i = 1, 7 do
+                local d = row and row.dots and row.dots[i]
+                if d and d:IsShown() and s then
+                    idx = idx + 1
+                    local dr = rectIn(d)
+                    local vx = math.floor(dr.left - s.left + 0.5)
+                    local vy = math.floor(dr.bottom - s.bottom + 0.5) + 1
+                    local best = 999
+                    for j = 1, #lp do
+                        local dx, dy = lp[j].x - vx, lp[j].y - vy
+                        if dx < 0 then dx = -dx end
+                        if dy < 0 then dy = -dy end
+                        local m = (dx > dy) and dx or dy
+                        if m < best then best = m end
+                    end
+                    if best > worst then worst, at = best, idx end
+                end
+            end
+            return worst, at
+        end
+
+        --- QM-171 (b): the largest step between two CONSECUTIVE drawn pixels of
+        --- one run, on either axis. Adjacent segments join only when their x's
+        --- meet; a hidden segment is a HOLE, so its neighbours are different
+        --- runs (a gap is not a step). The QM-167 raster drew one texture per
+        --- COLUMN, so this read the column's 3-4 px rise; a spline walked one
+        --- pixel at a time caps it at 1.
+        local function maxStep(row)
+            local worst, at, prev = 0, "", nil
+            for i = 1, 6 do
+                local px = segPixels(row, i)
+                if #px == 0 then
+                    prev = nil
+                else
+                    if prev and px[1].x ~= prev.x + 1 then prev = nil end
+                    for j = 1, #px do
+                        if prev then
+                            local dx, dy = px[j].x - prev.x, px[j].y - prev.y
+                            if dx < 0 then dx = -dx end
+                            if dy < 0 then dy = -dy end
+                            local m = (dx > dy) and dx or dy
+                            if m > worst then
+                                worst, at = m, ("seg %d px %d (%d/%d -> %d/%d)"):format(
+                                    i, j, prev.x, prev.y, px[j].x, px[j].y)
+                            end
+                        end
+                        prev = px[j]
+                    end
+                end
+            end
+            return worst, at
+        end
+
+        --- QM-171 (d): every pixel within 1 px of the straight chord between two
+        --- vertices -- the integer cross-product distance over the chord's
+        --- length, so no float rasteriser is re-implemented here.
+        local function onChord(list, x1, y1, x2, y2)
+            local dx, dy = x2 - x1, y2 - y1
+            local tol = math.sqrt(dx * dx + dy * dy) + 0.001
+            local worst, detail = 0, "empty"
+            for i = 1, #list do
+                local p = list[i]
+                local err = math.abs(dy * (p.x - x1) - dx * (p.y - y1))
+                if err > worst then
+                    worst, detail = err, ("%d/%d is %.1f from the chord"):format(
+                        p.x, p.y, err)
+                end
+            end
+            return #list > 1 and worst <= tol, detail
         end
 
         --- QM-154: the price LINE's value is its points' POSITION, not their 1 px
@@ -1574,19 +1672,38 @@ local function run(files)
         check("[10] (a) three scans draw three bars",
             row3 and #shownBars(row3) == 3 and math.abs((select(1, sizeAs(row3.strip)) or -1) - 11) < 0.01,
             row3 and (#shownBars(row3) .. " bars, strip " .. tostring(select(1, sizeAs(row3.strip)))))
-        -- QM-167: the LINE between scans is a polyline, one segment per adjacent
-        -- pair. This window's medians are 100/200/300 on its OWN 100..300 range,
-        -- i.e. rows 1/7/12 (r = 0/6/11), so every column below is a literal from
-        -- the raster and NOT a re-run of the draw's own helper: segment 1 runs
-        -- from row 0 up to row 6, segment 2 from 6 up to 11, each in 4 one-pixel
-        -- columns (left = 1..4, then 5..8, the (i-1)*4+1 tiling).
+        -- QM-167: the LINE between scans is one segment per adjacent pair.
+        -- QM-171: each segment is now a Catmull-Rom SPLINE path walked one pixel
+        -- at a time. This window's medians are 100/200/300 on its OWN 100..300
+        -- range, i.e. rows 1/7/12, so the curve rises 11 rows over the strip's
+        -- 8 px and every column carries a vertical run. The literals ARE the
+        -- raster -- (x/y) per drawn pixel, in walk order -- not a re-run of the
+        -- draw's own helper: segment 1 starts ON vertex 1/1 (row 1) and segment 2
+        -- starts ON 5/7 and ends ON 9/12 (the newest median).
         local segs3 = shownSegs(row3)
         check("[10] (a) a 3-scan window draws TWO segments (one per adjacent pair)",
             #segs3 == 2 and segs3[1] == 1 and segs3[2] == 2, table.concat(segs3, ","))
-        local c31, c32 = segCols(row3, 1), segCols(row3, 2)
-        check("[10] (a) ...and each segment ends exactly on the scans' median rows (0->6, 6->11)",
-            c31 == "1/0/3 2/2/2 3/3/3 4/5/2" and c32 == "5/6/2 6/7/3 7/9/2 8/10/2",
-            c31 .. " | " .. c32)
+        local p31, p32 = segPixels(row3, 1), segPixels(row3, 2)
+        check("[10] (a) QM-171 the spline's pixels follow the curve (literal walk, 1->7->12)",
+            pixStr(p31) == "1/1 2/2 2/3 3/4 4/5 4/6"
+                and pixStr(p32) == "5/7 6/8 7/9 7/10 8/11 9/12",
+            pixStr(p31) .. " | " .. pixStr(p32))
+        -- QM-171 (a) THE HONESTY PIN: the curve must pass within 1 px of EVERY
+        -- median vertex. Read against the dots (the QM-154 vertex marks, which
+        -- this card did not touch), so a fitted curve -- one that smooths the
+        -- shape instead of interpolating the data -- fails even though it looks
+        -- right. A dot is not a substitute for the line: only drawn LINE pixels
+        -- count.
+        local gap3, at3 = worstVertexGap(row3)
+        check("[10] (a) QM-171 the spline passes within 1 px of every median vertex",
+            gap3 <= 1, ("worst gap %d px at vertex %d"):format(gap3, at3))
+        -- QM-171 (b) SMOOTHNESS: consecutive drawn pixels of one run are at most
+        -- 1 px apart on either axis, so the QM-167 stair (a whole 3-4 px column
+        -- byte per step) is gone. The max step is pinned at 1, not merely capped:
+        -- the walk always advances a pixel, so 0 would mean nothing was drawn.
+        local step3, atStep3 = maxStep(row3)
+        check("[10] (b) QM-171 the drawn curve steps 1 px at a time (no stair)",
+            step3 == 1, ("max step %d px -- %s"):format(step3, atStep3))
 
         local ns9 = openAH(files, { bags = { [0] = { 2770 } } })
         -- 9 scans whose NEWEST 7 window ({800..200}) has a different shape from
@@ -1630,6 +1747,16 @@ local function run(files)
         end
         check("[10] (a) ...bar i sits (i-1) * 4 px right of the strip's left edge",
             posOK, table.concat(posDetail, ","))
+        -- QM-171: seven vertices in one run -- the case the spline exists for.
+        -- The same two pins as the 3-scan window, on the full strip: every median
+        -- reached (a) and a 1 px walk between pixels (b).
+        local gap9, at9 = worstVertexGap(row9)
+        check("[10] (a) QM-171 ...and a 7-scan spline still passes within 1 px of all seven medians",
+            gap9 <= 1, ("worst gap %d px at vertex %d"):format(gap9, at9))
+        local step9, atStep9 = maxStep(row9)
+        check("[10] (b) QM-171 ...and its 33 px are walked 1 px at a time",
+            step9 == 1, ("max step %d px -- %s"):format(step9, atStep9))
+
 
         -- (b) heights against a hand computation ------------------------------
         -- Rising {100,200,300,400}: (v-100)/300*11 + 1, rounded -> 1,5,8,12.
@@ -1695,6 +1822,44 @@ local function run(files)
         check("[10] (b) ...and the row draws one segment per adjacent pair (3)",
             #segsB == 3 and segsB[1] == 1 and segsB[2] == 2 and segsB[3] == 3,
             table.concat(segsB, ","))
+        -- QM-171 (a): the rising-4 row's curve reaches all four medians (rows
+        -- 1/5/9/12) and is walked a pixel at a time, like the 3- and 7-scan rows.
+        local gapB, atB = worstVertexGap(rowB)
+        check("[10] (a) QM-171 ...the 4-scan spline passes within 1 px of every median",
+            gapB <= 1, ("worst gap %d px at vertex %d"):format(gapB, atB))
+        local stepB, atStepB = maxStep(rowB)
+        check("[10] (b) QM-171 ...and its pixels step 1 px at a time",
+            stepB == 1, ("max step %d px -- %s"):format(stepB, atStepB))
+        -- QM-171 (a) THE FITTED-CURVE NEGATIVE: a peak (100 -> 300 -> 100) is
+        -- where an APPROXIMATING curve is unmistakable -- a B-spline through
+        -- these three medians would sit 4 rows BELOW the peak. The honesty pin
+        -- is read on this shape for exactly that reason: a curve that smooths
+        -- instead of interpolating cannot pass it.
+        local nsPeak = openAH(files, { bags = { [0] = { 2770 } } })
+        plant(nsPeak, {
+            { t = NOW - 1800, items = { [2770] = at(2770, 100, 10, 2) } },
+            { t = NOW - 900, items = { [2770] = at(2770, 300, 10, 2) } },
+            { t = NOW, items = { [2770] = at(2770, 100, 10, 2) } },
+        })
+        nsPeak.AuctionPanel.Draw()
+        local peakRow = rowFor(2770)
+        local gapPk, atPk = worstVertexGap(peakRow)
+        check("[10] (a) QM-171 a peak's spline still touches the median at the top (within 1 px)",
+            gapPk <= 1 and sameList(pointYs(peakRow), { 1, 12, 1 }),
+            ("worst gap %d px at vertex %d; dots %s"):format(gapPk, atPk,
+                table.concat(pointYs(peakRow), ",")))
+        local stepPk = maxStep(peakRow)
+        check("[10] (b) QM-171 ...and the peak is walked 1 px at a time too",
+            stepPk == 1, ("max step %d px"):format(stepPk))
+        -- ...and the SHAPE is the spline's, not a straightened polyline: past the
+        -- peak the curve HANGS HIGH (the tangent at the top is flat), so the
+        -- pixels below the peak differ from the chord by a row. Pinned as the
+        -- walk itself, so replacing the spline with per-pair chords fails here
+        -- even though it would still touch every vertex.
+        check("[10] (b) QM-171 ...and past the peak the curve hangs high (the spline's shape)",
+            pixStr(segPixels(peakRow, 1)) == "1/1 2/2 2/3 2/4 3/5 3/6 3/7 3/8 4/9 4/10 4/11"
+                and pixStr(segPixels(peakRow, 2)) == "5/12 6/11 7/10 7/9 7/8 8/7 8/6 8/5 8/4 9/3 9/2 9/1",
+            pixStr(segPixels(peakRow, 1)) .. " | " .. pixStr(segPixels(peakRow, 2)))
         -- (a) QM-154: the bars are scaled to the WINDOW'S OWN VOLUME -- the SAME
         -- 20 units draw a full bar in a 20-max window and a half one in a 40-max
         -- window, with the price held flat so the line cannot answer for them.
@@ -1759,6 +1924,18 @@ local function run(files)
         check("[10] (b) a flat window draws flat HALF-height points and bars, never dividing by zero",
             sameList(flat, { 6, 6 }) and sameList(flatBars, { 6, 6 }),
             table.concat(flat, ",") .. " / " .. table.concat(flatBars, ","))
+        -- QM-171 (d): a COLLINEAR run renders straight -- here a flat one, which
+        -- is the strict case: one pixel per column, all on the same row, from the
+        -- first vertex to the last, with no vertical run and no overshoot.
+        local flatPix = linePixels(rowP)
+        local flatOK, flatDetail = true, {}
+        for i = 1, #flatPix do
+            if flatPix[i].y ~= 6 then flatOK = false end
+            flatDetail[i] = flatPix[i].x .. "/" .. flatPix[i].y
+        end
+        check("[10] (d) QM-171 a flat run renders a straight 1 px rule (y = 6, x = 1..5)",
+            flatOK and #flatPix == 5 and flatPix[1].x == 1 and flatPix[#flatPix].x == 5,
+            table.concat(flatDetail, " "))
 
         -- (e) ONE scan: the line degenerates to a DOT -- drawn, not hidden -----
         local rowA1 = rowA
@@ -1793,10 +1970,10 @@ local function run(files)
             #holeDots == 2 and sameList(holeDots, { 1, 12 }), table.concat(holeDots, ","))
         check("[10] (c) ...and no segment crosses the hole",
             #shownSegs(rowHole) == 0, #shownSegs(rowHole))
-        -- QM-167: a hole BREAKS the line but does not end it -- with five columns
-        -- and the third one empty, the pairs (1,2) and (4,5) still draw and the
-        -- two pairs that touch the hole do not. A segment spanning the hole (the
-        -- MB mutant) is exactly the invented slope the hole rule forbids.
+        -- QM-167/QM-171: a hole BREAKS the line but does not end it -- with five
+        -- columns and the third one empty, the runs (1,2) and (4,5) still draw
+        -- and the pairs that touch the hole do not. A segment spanning the hole
+        -- (the MB mutant) is exactly the invented slope the hole rule forbids.
         local nsHole5 = openAH(files, { bags = { [0] = { 2770 } } })
         plant(nsHole5, {
             { t = NOW - 3600, items = { [2770] = at(2770, 100, 10, 2) } },
@@ -1806,14 +1983,39 @@ local function run(files)
             { t = NOW, items = { [2770] = at(2770, 300, 10, 2) } },
         })
         nsHole5.AuctionPanel.Draw()
-        local hole5 = shownSegs(rowFor(2770))
+        local rowHole5 = rowFor(2770)
+        local hole5 = shownSegs(rowHole5)
         check("[10] (c) a hole breaks the line and it RESUMES past it (pairs 1 and 4 only)",
             #hole5 == 2 and hole5[1] == 1 and hole5[2] == 4, table.concat(hole5, ","))
+        -- QM-171: the gap must stay EMPTY in the drawn set, not merely be two
+        -- pools that happen to be drawn: no line pixel may sit between the first
+        -- run's LAST vertex column (x = 5, sample 2) and the resumed run's first
+        -- one (x = 13, sample 4).
+        local holePix = linePixels(rowHole5)
+        local gapLo, gapHi = 6, 12
+        if #hole5 == 2 then
+            local a = segPixels(rowHole5, hole5[1])
+            local b = segPixels(rowHole5, hole5[2])
+            if #a > 0 then gapLo = a[#a].x + 1 end
+            if #b > 0 then gapHi = b[1].x - 1 end
+        end
+        local inGap = 0
+        for i = 1, #holePix do
+            local x = holePix[i].x
+            if x >= gapLo and x <= gapHi then inGap = inGap + 1 end
+        end
+        check("[10] (c) QM-171 ...and no drawn pixel crosses the gap (columns 6..12 stay empty)",
+            #holePix > 0 and gapLo == 6 and gapHi == 12 and inGap == 0,
+            ("%d pixels, %d in the gap %d..%d"):format(#holePix, inGap, gapLo, gapHi))
+        local gapHole5 = worstVertexGap(rowHole5)
+        check("[10] (c) QM-171 ...while each side's curve still reaches its own medians",
+            gapHole5 <= 1, ("worst gap %d px"):format(gapHole5))
 
-        -- QM-167 (c) the DEGENERATE step: a 2-scan window whose medians are the
-        -- window's floor and ceiling rises 11 rows in 4 columns. No column can
-        -- carry less than a 3-row run there, so the diagonal IS the stair -- the
-        -- limit case the pixel grid allows, pinned as literals (r0=0, r1=11).
+        -- QM-171 (d) the DEGENERATES. A 2-scan window is the STRAIGHT chord: with
+        -- the run's phantoms reflected the end tangents are the chord's own, so
+        -- the curve is the line, walked a pixel at a time (11 rows over 4 px).
+        -- Every pixel sits within 1 px of that chord (the cross-product test),
+        -- and the literals pin the walk itself.
         local nsSteep = openAH(files, { bags = { [0] = { 2770 } } })
         plant(nsSteep, {
             { t = NOW - 900, items = { [2770] = at(2770, 100, 10, 2) } },
@@ -1821,9 +2023,18 @@ local function run(files)
         })
         nsSteep.AuctionPanel.Draw()
         local steepRow = rowFor(2770)
-        local steep1 = segCols(steepRow, 1)
-        check("[10] (c) a steep step degenerates to the stair (4,4,3,4 px runs from row 0 to 11)",
-            #shownSegs(steepRow) == 1 and steep1 == "1/0/4 2/3/4 3/6/3 4/8/4", steep1)
+        local steep1 = segPixels(steepRow, 1)
+        check("[10] (d) QM-171 a 2-scan window is the straight chord, walked a px at a time",
+            pixStr(steep1) == "1/1 2/2 2/3 2/4 3/5 3/6 3/7 4/8 4/9 5/10 5/11 5/12",
+            pixStr(steep1))
+        local on, onDetail = onChord(steep1, 1, 1, 5, 12)
+        check("[10] (d) QM-171 ...and every drawn pixel lies within 1 px of that chord",
+            on, onDetail)
+        check("[10] (d) QM-171 ...and it starts and ends ON the two medians",
+            #steep1 > 1 and steep1[1].x == 1 and steep1[1].y == 1
+                and steep1[#steep1].x == 5 and steep1[#steep1].y == 12,
+            ("%d/%d .. %d/%d"):format(steep1[1] and steep1[1].x or -1,
+                steep1[1] and steep1[1].y or -1, steep1[#steep1].x, steep1[#steep1].y))
         local holeInfo = nsHole.AuctionPanel.Info()
         check("[10] (c) ...and /fac debug counts the 2 drawn bars, not the 3 columns",
             holeInfo.bars == 2 and holeInfo.lines == 1,
