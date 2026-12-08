@@ -57,6 +57,22 @@ local function MyClass()
     return classFile:upper()
 end
 
+--- QM-183: the equipment set an item id belongs to, or nil. ONE reader for the
+--- whole addon: the verdict, the override refusal (Judge:SetOverride), the
+--- fill/panel gate (Judge.DeliveryTo) and the floor pass all ask it, so no two
+--- surfaces can disagree about which set an item is in. ns.Equip owns the
+--- snapshot (Logic/Equip.lua); this never keeps a second copy of it.
+--- Declared up here because DeliveryTo (far below) reads it too: a local
+--- declared after a function body is a GLOBAL inside that body.
+local function EquipSetName(itemID)
+    local equip = ns.Equip
+    if type(equip) ~= "table" or type(equip.SetName) ~= "function" then return nil end
+    local ok, name = pcall(equip.SetName, itemID)
+    if ok and type(name) == "string" and name ~= "" then return name end
+    return nil
+end
+Judge.EquipSetName = EquipSetName
+
 --------------------------------------------------------------------------------
 -- QM-077: WEARABILITY -- the ARGUMENT SHAPE proved, and the gate NAMED.
 --
@@ -667,6 +683,11 @@ function Judge.DeliveryTo(row)
     -- walked straight through to the attach click.
     local entry = type(row.entry) == "table" and row.entry or nil
     if entry and entry.bound then return nil end
+    -- QM-183: ... and a set item never rides the mailbox or the AH pile. The
+    -- verdict already answers `equip`; this is the second lock, for a row judged
+    -- before the item joined a set (a stale row keeps its old verdict until the
+    -- next scan, and the panels read rows, not the judge).
+    if entry and EquipSetName(entry.itemID) then return nil end
     local verdict = row.verdict
     if verdict ~= "mail" and verdict ~= "auction" and verdict ~= "disenchant" then return nil end
     local to = row.to
@@ -893,9 +914,32 @@ local function BindWord(entry)
 end
 Judge.BindWord = BindWord
 
+--- QM-183: the EQUIP row's sentence. "Equip beats every other verdict except
+--- BoP" is honoured by the WORD, never by the route: a bound set item prints the
+--- client's own binding first ("BoP - In equipment set PVP") because that is the
+--- fact the item's tooltip shows, while the verdict stays `equip` -- letting the
+--- bound ladder decide is exactly how a BoP set piece reaches "Vendor 3s 20c".
+local function EquipReason(entry, setName)
+    local reason = "In equipment set " .. tostring(setName)
+    if type(entry) == "table" and entry.bound then
+        reason = BindWord(entry) .. " - " .. reason
+    end
+    return reason
+end
+Judge.EquipReason = EquipReason
+
 --- The single verdict for one slot. QM-054 renamed this to VerdictOf: the
 --- public Judge:Verdict below wraps it with the "can't use" note.
 local function VerdictOf(self, entry)
+    -- QM-183: EQUIP is a FLOOR and it is asked FIRST -- above the player's own
+    -- override, the quest rule, the bound ladder and every price. A set item is
+    -- gear kept for another role; nothing may route it, and an override saved
+    -- before the item joined a set must not resurrect a handled row. The
+    -- category never carries a destination, so nothing can carry it away.
+    local setName = EquipSetName(entry.itemID)
+    if setName then
+        return "equip", EquipReason(entry, setName)
+    end
     -- The player's own call beats everything: right-click a row and set it.
     local ov = PlayerOverride(entry)
     if ov then
@@ -1566,7 +1610,7 @@ end
 --- classification must not be overruled by an automatic rule. Counted per pass
 --- (same table, zeroed each time) so /fac debug can say how many it kept its
 --- hands off; the kinds are kept apart for the next reader, not for display.
-local skipped = { total = 0, bound = 0, quest = 0, override = 0 }
+local skipped = { total = 0, bound = 0, quest = 0, override = 0, equip = 0 }
 Judge.skipped = skipped
 
 --- The rule that puts this row off limits to a cap or a floor, or nil.
@@ -1576,6 +1620,10 @@ Judge.skipped = skipped
 local function SkipReason(row, floored)
     local entry = type(row) == "table" and row.entry
     if type(entry) ~= "table" then return nil end
+    -- QM-183: a set item's units never become surplus, spare stock or a floor's
+    -- supply. Asked before the bound rule so the dump and the row hint name the
+    -- reason the player can act on ("it is in an equipment set").
+    if EquipSetName(entry.itemID) then return "equip" end
     if entry.bound == true then return "bound" end
     if row.questItem or entry.quest or entry.classID == QUEST then return "quest" end
     local ov = PlayerOverride(entry)
@@ -2073,6 +2121,12 @@ end
 function Judge:SetOverride(itemID, verdict, to)
     itemID = tonumber(itemID)
     if not itemID then return false, "no item" end
+    -- QM-183: EQUIP is a floor, not a suggestion. A manual vendor/keep/mail call
+    -- on a set item is refused with the gate that refuses it -- the player is
+    -- told WHICH set holds the item, never a generic "no". Per-item escapes are
+    -- their own card if he ever wants them.
+    local setName = EquipSetName(itemID)
+    if setName then return false, "it is in equipment set " .. setName end
     if verdict ~= "keep" and verdict ~= "mail" and verdict ~= "look"
         and verdict ~= "auction" and verdict ~= "vendor"
         and verdict ~= "disenchant" then

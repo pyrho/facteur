@@ -394,7 +394,9 @@ local function Scan(ctx)
         #ctx.rows, unclassified, unknown, age and ("  age=" .. Age(age)) or "") }
 end
 
-local VERDICT_ORDER = { "keep", "disenchant", "mail", "auction", "vendor", "look" }
+-- QM-183: `equip` leads the list because it leads the window's sections; a
+-- verdict missing here is reported as an "extra" the dump cannot place.
+local VERDICT_ORDER = { "equip", "keep", "disenchant", "mail", "auction", "vendor", "look" }
 
 --- QM-092: the disenchant numbers behind the last scan, one line per item: the
 --- estimate, the source that answered, the item's AH net and vendor price and
@@ -1276,8 +1278,31 @@ local function BuyLine()
         type(st.last) == "string" and T(st.last) or "-")
 end
 
+--- QM-183: what the equipment-set snapshot holds. The four numbers a field
+--- report needs: did the client answer at all (`api=`), how many sets it
+--- enumerated, how many of those it could read, and how many item ids are
+--- protected. READ-ONLY: it prints Equip.Info() and never re-enumerates, so
+--- looking at the dump cannot move the verdicts it prints.
+local function EquipLine()
+    local equip = ns.Equip
+    if type(equip) ~= "table" or type(equip.Info) ~= "function" then
+        return { "equip module not loaded (Logic/Equip.lua)" }
+    end
+    local ok, info = pcall(equip.Info)
+    if not ok or type(info) ~= "table" then
+        return { "unreadable (" .. T(info, 80) .. ")" }
+    end
+    local line = ("api=%s sets=%s read=%s ids=%s"):format(
+        T(info.api), T(info.sets), T(info.read), T(info.ids))
+    if type(info.why) == "string" and info.why ~= "" then
+        line = line .. ("  why=%s"):format(T(info.why, 60))
+    end
+    return { line }, line
+end
+
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
+    { "equip", EquipLine },
     { "keep", Keep }, { "minimums", Minimums }, { "stock", Stock }, { "scan", Scan }, { "verdicts", Verdicts }, { "de", DisenchantNumbers }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
     { "header", HeaderMark },
     { "orders", OrdersLine },

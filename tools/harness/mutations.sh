@@ -88,6 +88,10 @@ fi
 #   mutate-qm180.py  the Orders X: a failed funnel fire prints its gate, and a
 #                    decided group/floor leaves the page (Deficits/CancelGroup/Page)
 #   mutate-qm182.py  the BUY press books only a PROVEN spend (BuySettle/BuyRow/Purse)
+#   mutate-qm183.py  the EQUIP floor: verdict, DeliveryTo, both panels, the
+#                    override gate, the floor/cap skip, the drawn order and the
+#                    client's change event (VerdictOf/EquipReason/DeliveryTo/
+#                    SetOverride/SkipReason, Equip.Refresh, BuildSections)
 # Surviving: qm126/131/136 (own-auction log), qm170 (agg memo), qm172 (price
 # adapter), qm173 (Midas import), qm139/142/147/164/165 (panel width, rows, BUY, SELL).
 SCRIPTS=(
@@ -189,6 +193,7 @@ SCRIPTS=(
     mutate-qm175.py
     mutate-qm180.py
     mutate-qm182.py
+    mutate-qm183.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

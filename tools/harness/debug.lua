@@ -148,7 +148,8 @@ local function installBags(contents)
 end
 
 local SECTION_HEADERS = {
-    "client     :", "player     :", "zone       :", "roles      :", "keep       :",
+    -- QM-183: `equip` sits after roles, where Logic/Debug.lua registers it.
+    "client     :", "player     :", "zone       :", "roles      :", "equip      :", "keep       :",
     "minimums   :", "stock      :", "scan       :", "verdicts   :", "de         :", "wear       :", "upgrade    :", "sections   :", "header     :", "orders     :", "prices     :", "mail       :",
     "vendor     :", "ahpanel    :", "money      :", "gold       :", "market     :", "posts      :", "posting    :", "buy        :", "itemindex  :", "tooltip    :",
     "frames     :", "overrides  :", "errors     :",
