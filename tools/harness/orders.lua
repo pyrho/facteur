@@ -3178,7 +3178,7 @@ local function run(files)
             click(sendE2.send)
             e2.Orders = saved
             check("[23c] a missing module names itself and mails nothing",
-                saidCount("orders: Orders.Fill is missing - reload the interface") == 1
+                saidCount("orders: SEND on Sharp Arrow refused - Orders.Fill is missing - reload the interface") == 1
                     and #(e2.__mailed or {}) == before,
                 table.concat(chat, " || "))
         end
@@ -3252,16 +3252,15 @@ local function run(files)
                 return w.fsName and w.fsName.GetText and w.fsName:GetText() == name
             end)
         end
-        --- press the row's own X (the player's path) and report what it said.
-        --- `shown` is the name the frame carried BEFORE the press: a cancel
-        --- repaints the pool, so reading it afterwards names the row that moved
-        --- into the slot.
-        local function pressX(nsX, name)
-            local fr = rowFrame(nsX, name)
-            local shown = fr and fr.fsName:GetText() or nil
-            local before = #chat
-            local ok, err = click(fr and fr.cancel)
-            return fr, shown, ok, err, #chat - before, chat[#chat] or ""
+        --- the recipe band's pooled frame (a Chip "X" + a title, no row name).
+        --- Pooled frames are never destroyed: a hidden one is NOT on the page.
+        local function bandFrame(nsX)
+            local band
+            walk(nsX.OrdersUI.Frame(), function(w)
+                if not band and type(w.cancel) == "table" and w.fsTitle and not w.fsName
+                    and w:IsShown() then band = w end
+            end)
+            return band
         end
         local UNRES = { 1710, 279981, 6149 }
         --- three saved orders on Nocturne whose item names never resolve (no
@@ -3284,7 +3283,11 @@ local function run(files)
         do
             local ns = threeOrders()
             local drawn = #ns.OrdersUI.Info().shown
-            local fr, shown, ok, err, said, line = pressX(ns, "item 279981")
+            local fr = rowFrame(ns, "item 279981")
+            local shown = fr and fr.fsName:GetText() or nil
+            local before = #chat
+            local ok, err = click(fr and fr.cancel)
+            local said, line = #chat - before, chat[#chat] or ""
             -- (c) the name never resolved: the fallback string is what the row
             --     displays, and the cancel must still find its order.
             check("[24c] the row's display name is the unresolved fallback",
@@ -3334,7 +3337,7 @@ local function run(files)
                     #ns.Orders.Deficits(nil, { state = "open" })))
         end
 
-        -- (d) a missing module names ITSELF, in one line
+        -- (d) a missing module names ITSELF and the press that hit it, in one line
         do
             local ns = threeOrders()
             local fr = rowFrame(ns, "item 1710")
@@ -3345,15 +3348,16 @@ local function run(files)
             ns.Orders = saved
             check("[24d] a missing module names itself and cancels nothing",
                 #chat - before == 1
-                    and lineCount("orders: Orders.Cancel is missing - reload the interface") == 1
+                    and lineCount("orders: X on item 1710 refused - Orders.Cancel is missing - reload the interface") == 1
                     and saved.Row("Nocturne", 1710).cancelled == nil,
                 table.concat(chat, " || "))
         end
 
-        -- (e) the player's actual page: a KEEP floor drawn as a row. The X must
-        --     name what the row IS and leave the floor alone -- clearing a floor
-        --     is not this button's job. (That the page DRAWS floor rows at all is
-        --     reported to the PM, not changed here.)
+        -- (e) the player's own page: his save's KEEP floors. QM-180: a floor is a
+        --     minimum, not an order -- it is NOT drawn on this page any more (it
+        --     was the three `ready` / NEED 0 / BUY 0 rows no X could ever clear),
+        --     the page counts 0 open instead of 3, the floors stay untouched in
+        --     the save, and the empty line says what they are.
         do
             local stock, counts = {}, {}
             for id, hold in pairs({ [1710] = 5, [279981] = 20, [6149] = 5 }) do
@@ -3365,22 +3369,43 @@ local function run(files)
             ns.Main:Toggle()
             ns.Tabs.Select("orders")
             ns.OrdersUI.Draw()
-            local fr, shown, ok, err, said, line = pressX(ns, "item 1710")
-            check("[24e] a keep-floor row's X says what the row is",
-                said == 1
-                    and lineCount("orders: item 1710 is a keep floor (5), not an order - nothing to cancel here") == 1,
-                ("lines=%d last=%q"):format(said, tostring(line)))
-            check("[24e] ...and the floor is untouched",
-                ns.db.stock["*"]["1710"].hold == 5
-                    and ns.db.stock["*"]["1710"].cancelled == nil
-                    and ns.db.stock["*"]["1710"].order == nil,
-                ("hold=%s cancelled=%s order=%s"):format(
+            check("[24e] the player's three keep floors are not drawn as orders",
+                #ns.OrdersUI.Info().shown == 0 and rowFrame(ns, "item 1710") == nil,
+                ("drawn=%d"):format(#ns.OrdersUI.Info().shown))
+            check("[24e] ...the page counts 0 open, not `3 open / 0 units`",
+                has(ns.Orders.Line(), "orders: on, 0 open, 0 units"),
+                tostring(ns.Orders.Line()))
+            local all = ns.Orders.Deficits(nil, { state = "all" })
+            check("[24e] ...the floors stay in the save (state=all still lists 3)",
+                #all == 3 and ns.db.stock["*"]["1710"].hold == 5
+                    and ns.db.stock["*"]["1710"].cancelled == nil,
+                ("all=%d hold=%s cancelled=%s"):format(#all,
                     tostring(ns.db.stock["*"]["1710"].hold),
-                    tostring(ns.db.stock["*"]["1710"].cancelled),
-                    tostring(ns.db.stock["*"]["1710"].order)))
+                    tostring(ns.db.stock["*"]["1710"].cancelled)))
+            local emptyText
+            walk(ns.OrdersUI.Frame(), function(w)
+                local t = w.GetText and w:GetText()
+                if not emptyText and type(t) == "string" and has(t, "KEEP floors") then
+                    emptyText = t
+                end
+            end)
+            check("[24e] ...and the empty line names them instead of pretending",
+                emptyText ~= nil and has(emptyText, "not orders"),
+                tostring(emptyText))
+            -- the refusal is still there for any direct caller of the model
+            local before = #chat
+            local okC, whyC = ns.Orders.Cancel("*", 1710)
+            check("[24e] a keep floor's cancel still names its gate, once",
+                okC == false and whyC == "no order" and #chat - before == 1
+                    and lineCount("orders: item 1710 is a keep floor (5), not an order - nothing to cancel here") == 1,
+                ("ok=%s why=%s lines=%d %s"):format(tostring(okC), tostring(whyC),
+                    #chat - before, table.concat(chat, " || ")))
         end
 
-        -- (f) the recipe band's X answers too (the same silent shape, one lower)
+        -- (f) the recipe band's X cancels its rows, the BAND LEAVES with them, and
+        --     a press on the (now stale) band states its gate instead of doing
+        --     nothing. QM-180: the group used to stay drawn for ever -- an X over
+        --     an empty group is "the X clears nothing" the player reported.
         do
             local stock = { [tostring(ARROW)] = { order = 40, toon = "Nocturne",
                 at = 1000, source = "recipe:999999", crafts = 1 } }
@@ -3389,10 +3414,7 @@ local function run(files)
             ns.Main:Toggle()
             ns.Tabs.Select("orders")
             ns.OrdersUI.Draw()
-            local band
-            walk(ns.OrdersUI.Frame(), function(w)
-                if not band and type(w.cancel) == "table" and w.fsTitle and not w.fsName then band = w end
-            end)
+            local band = bandFrame(ns)
             local before = #chat
             click(band and band.cancel)
             check("[24f] the recipe band's X cancels its rows and says so",
@@ -3401,26 +3423,161 @@ local function run(files)
                     and ns.Orders.Row("Nocturne", ARROW).cancelled == true,
                 ("band=%s lines=%d %s"):format(tostring(band ~= nil), #chat - before,
                     table.concat(chat, " || ")))
-            -- the rows vanished between the draw and the press: the band says so
-            -- instead of doing nothing.
-            local ns2 = world(files, { flag = true, stock = { nocturne = {
-                [tostring(ARROW)] = { order = 40, toon = "Nocturne", at = 1000,
-                    source = "recipe:999999", crafts = 1 } } },
+            check("[24f] ...and the band leaves the page with its last row",
+                #ns.OrdersUI.Info().shown == 0 and #ns.OrdersUI.Info().headers == 0
+                    and bandFrame(ns) == nil,
+                ("rows=%d headers=%d bandFrame=%s"):format(#ns.OrdersUI.Info().shown,
+                    #ns.OrdersUI.Info().headers, tostring(bandFrame(ns) ~= nil)))
+            -- the saved row is a DECISION, not garbage (QM-147): still there
+            check("[24f] ...the cancelled row stays in the save",
+                #ns.Orders.Deficits(nil, { state = "all" }) == 1
+                    and ns.Orders.Row("Nocturne", ARROW).cancelled == true,
+                ("all=%d"):format(#ns.Orders.Deficits(nil, { state = "all" })))
+            check("[24f] ...and the group leaves the model (RecipeGroups)",
+                #ns.Orders.RecipeGroups() == 0,
+                ("groups=%d"):format(#ns.Orders.RecipeGroups()))
+            -- the pooled band frame is now stale; pressing it again answers
+            before = #chat
+            click(band and band.cancel)
+            check("[24f] a second press on that band names its gate (no silent return)",
+                band ~= nil and #chat - before == 1
+                    and lineCount("orders: X on recipe 999999 refused - no open order") == 1,
+                ("lines=%d %s"):format(#chat - before, table.concat(chat, " || ")))
+        end
+
+        -- (h) QM-180: the funnel itself fails -- the function is not registered
+        --     (`ns.Orders.CancelGroup` renamed/missing on the live build). QM-168's
+        --     `if not ok then return end` made that a SILENT no-op. Now the press
+        --     prints its gate, in one line, and the page survives: the window is
+        --     still there, its rows still drawn, nothing cancelled.
+        do
+            local stock = { [tostring(ARROW)] = { order = 40, toon = "Nocturne",
+                at = 1000, source = "recipe:999999", crafts = 1 } }
+            local ns = world(files, { flag = true, stock = { nocturne = stock },
+                counts = { coppegate = { [tostring(ARROW)] = { count = 0, at = 1000 } } } })
+            ns.Main:Toggle()
+            ns.Tabs.Select("orders")
+            ns.OrdersUI.Draw()
+            local band = bandFrame(ns)
+            local drawn = #ns.OrdersUI.Info().shown
+            local saved = ns.Orders.CancelGroup
+            ns.Orders.CancelGroup = nil          -- the registration is broken
+            local before = #chat
+            local ok, err = click(band and band.cancel)
+            ns.Orders.CancelGroup = saved
+            check("[24h] a broken CancelGroup registration PRINTS its gate",
+                band ~= nil and ok == true and #chat - before == 1
+                    and lineCount("orders: X on recipe 999999 refused - Orders.CancelGroup is missing - reload the interface") == 1,
+                ("ok=%s err=%s lines=%d %s"):format(tostring(ok), tostring(err),
+                    #chat - before, table.concat(chat, " || ")))
+            check("[24h] ...and the page survives (still drawn, nothing cancelled)",
+                ns.OrdersUI.Frame() ~= nil and #ns.OrdersUI.Info().shown == drawn
+                    and ns.Orders.Row("Nocturne", ARROW).cancelled == nil
+                    and bandFrame(ns) ~= nil,
+                ("rows=%d cancelled=%s"):format(#ns.OrdersUI.Info().shown,
+                    tostring(ns.Orders.Row("Nocturne", ARROW).cancelled)))
+            -- the same broken funnel through the ROW's X
+            ns.Orders.CancelGroup = saved
+            local rowStock = { [tostring(ARROW)] = { order = 40, toon = "Nocturne", at = 1000 } }
+            local ns2 = world(files, { flag = true, stock = { nocturne = rowStock },
                 counts = { coppegate = { [tostring(ARROW)] = { count = 0, at = 1000 } } } })
             ns2.Main:Toggle()
             ns2.Tabs.Select("orders")
             ns2.OrdersUI.Draw()
-            local band2
-            walk(ns2.OrdersUI.Frame(), function(w)
-                if not band2 and type(w.cancel) == "table" and w.fsTitle and not w.fsName then band2 = w end
-            end)
-            ns2.db.stock = {}
+            local fr = rowFrame(ns2, "Sharp Arrow")
+            local savedCancel = ns2.Orders.Cancel
+            ns2.Orders.Cancel = nil
             before = #chat
-            click(band2 and band2.cancel)
-            check("[24f] a stale recipe band's X prints its own line",
-                band2 ~= nil and #chat - before == 1
-                    and lineCount("orders: recipe 999999 has no rows to cancel - reopen the page") == 1,
+            click(fr and fr.cancel)
+            ns2.Orders.Cancel = savedCancel
+            check("[24h] the ROW X on a broken funnel prints its gate too",
+                fr ~= nil and #chat - before == 1
+                    and lineCount("orders: X on Sharp Arrow refused - Orders.Cancel is missing - reload the interface") == 1
+                    and #ns2.OrdersUI.Info().shown == 1,
                 ("lines=%d %s"):format(#chat - before, table.concat(chat, " || ")))
+        end
+
+        -- (i) the card's own shape: the bank alt, THREE open orders, 0 UNITS (every
+        --     reagent already held by the source), and a recipe band. The band X
+        --     cancels the group, the group AND its rows leave the page, and
+        --     /fac debug counts 3 open before / 0 after -- never 3 for ever.
+        do
+            local bank = "Amelia Bankerson"
+            local ids = { 1710, 279981, 6149 }
+            local stock, counts = {}, {}
+            for _, id in ipairs(ids) do
+                stock[tostring(id)] = { order = 40, toon = bank, at = 1000,
+                    source = "recipe:999999", crafts = 1 }
+                counts[tostring(id)] = { count = 40, at = 1000 }
+            end
+            local ns = world(files, { flag = true, bank = "Nocturne",
+                stock = { amelia = stock }, counts = { nocturne = counts } })
+            ns.Main:Toggle()
+            ns.Tabs.Select("orders")
+            -- the window's own scan records the PLAYER's bags (all zero in this
+            -- fixture) -- the SOURCE's reading is the bank alt's, planted after
+            -- it, so every reagent is already held and the group is 0 units.
+            for _, id in ipairs(ids) do
+                ns.db.counts.nocturne[tostring(id)] = { count = 40, at = 1000 }
+            end
+            ns.OrdersUI.Draw()
+            check("[24i] the player's shape draws 3 rows, 1 band, 0 units",
+                #ns.OrdersUI.Info().shown == 3 and #ns.OrdersUI.Info().headers == 1
+                    and has(ns.Orders.Line(), "3 open, 0 units"),
+                ("rows=%d headers=%d %s"):format(#ns.OrdersUI.Info().shown,
+                    #ns.OrdersUI.Info().headers, tostring(ns.Orders.Line())))
+            local band = bandFrame(ns)
+            local before = #chat
+            click(band and band.cancel)
+            check("[24i] the band X clears the whole empty-units group in one line",
+                band ~= nil and #chat - before == 1
+                    and lineCount("orders: cancelled 3 rows of recipe 999999") == 1,
+                ("lines=%d %s"):format(#chat - before, table.concat(chat, " || ")))
+            check("[24i] ...the group and its rows are GONE from the page",
+                #ns.OrdersUI.Info().shown == 0 and #ns.OrdersUI.Info().headers == 0
+                    and bandFrame(ns) == nil,
+                ("rows=%d headers=%d"):format(#ns.OrdersUI.Info().shown,
+                    #ns.OrdersUI.Info().headers))
+            check("[24i] ...and /fac debug counts 0 open (the player's report)",
+                has(ns.Orders.Line(), "0 open, 0 units"),
+                tostring(ns.Orders.Line()))
+            -- every one of the three rows is a decision in the save, not garbage
+            local kept = 0
+            for _, id in ipairs(ids) do
+                if ns.Orders.Row(bank, id) and ns.Orders.Row(bank, id).cancelled then kept = kept + 1 end
+            end
+            check("[24i] ...the three saved rows stay, cancelled",
+                kept == 3, ("cancelled=%d"):format(kept))
+        end
+        -- (j) a DELIVERED group: every reagent already in the destination's bags.
+        --     Its rows are `filled` (not open), so the page draws only the band
+        --     unless the band follows its rows -- the same stale X, one state
+        --     over. QM-180: no drawn row, no band.
+        do
+            local bank = "Amelia Bankerson"
+            local ids = { 1710, 279981, 6149 }
+            local stock, counts = {}, {}
+            for _, id in ipairs(ids) do
+                stock[tostring(id)] = { order = 40, toon = bank, at = 1000,
+                    source = "recipe:999999", crafts = 1 }
+                counts[tostring(id)] = { count = 40, at = 1000 }
+            end
+            local ns = world(files, { flag = true, bank = "Nocturne",
+                stock = { amelia = stock }, counts = { nocturne = counts } })
+            ns.Main:Toggle()
+            ns.Tabs.Select("orders")
+            for _, id in ipairs(ids) do
+                ns.db.counts.nocturne = ns.db.counts.nocturne or {}
+                ns.db.counts.amelia = ns.db.counts.amelia or {}
+                ns.db.counts.nocturne[tostring(id)] = { count = 40, at = 1000 }
+                ns.db.counts.amelia[tostring(id)] = { count = 40, at = 1000 }
+            end
+            ns.OrdersUI.Draw()
+            check("[24j] a group with no drawn row draws no band",
+                #ns.OrdersUI.Info().shown == 0 and #ns.OrdersUI.Info().headers == 0
+                    and ns.OrdersUI.Info().headers[1] == nil,
+                ("rows=%d headers=%d %s"):format(#ns.OrdersUI.Info().shown,
+                    #ns.OrdersUI.Info().headers, tostring(ns.Orders.Line())))
         end
     end
 

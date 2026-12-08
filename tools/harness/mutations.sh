@@ -85,6 +85,8 @@ fi
 #   mutate-qm166.py  the market view's stored-scan gate (MarketOn)
 #   mutate-qm167.py  the connected price line (BAR_ALPHA)
 #   mutate-qm171.py  the Catmull-Rom spline (CatmullRom/SplineRun)
+#   mutate-qm180.py  the Orders X: a failed funnel fire prints its gate, and a
+#                    decided group/floor leaves the page (Deficits/CancelGroup/Page)
 # Surviving: qm126/131/136 (own-auction log), qm170 (agg memo), qm172 (price
 # adapter), qm173 (Midas import), qm139/142/147/164/165 (panel width, rows, BUY, SELL).
 SCRIPTS=(
@@ -184,6 +186,7 @@ SCRIPTS=(
     mutate-qm179.py
     mutate-qm181.py
     mutate-qm175.py
+    mutate-qm180.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
