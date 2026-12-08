@@ -37,7 +37,6 @@ const files = [
   'UI/DebugMenu.lua',
   'UI/Tabs.lua',
   'UI/Main.lua',
-  'UI/GoldGraph.lua',
   'UI/Minimap.lua',
   'UI/Tooltip.lua',
 ].map((rel) => ({

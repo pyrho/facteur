@@ -4,8 +4,9 @@
 -- anchors: Logic/Debug.lua: Tabs
 -- anchors: UI/Tabs.lua: Tabs
 
-QM-032: one window, three tabs (UI/Tabs.lua). The settings page and the gold graph
-are pages of FacteurFrame. Each mutant copies src/Facteur into
+QM-032: one window, tabbed (UI/Tabs.lua). The settings page is a page of
+FacteurFrame; QM-176 retired the GOLD page, so the tab machinery and the
+entry points that survive are what these mutants pin. Each mutant copies src/Facteur into
 scratch/qm-mut/qm032-<n>, changes ONE thing, and runs tabs.lua (the suite that owns
 the promise) against that copy. A mutant counts as CAUGHT only when a real ``FAIL``
 line naming the expected check appears; ``0 PASS / 0 FAIL`` is SUITE-DID-NOT-RUN and
@@ -33,7 +34,6 @@ SUITE = "tabs.lua"
 
 TABS = os.path.join("UI", "Tabs.lua")
 SETTINGS = os.path.join("UI", "Settings.lua")
-GRAPH = os.path.join("UI", "GoldGraph.lua")
 DEBUG = os.path.join("Logic", "Debug.lua")
 
 # (name, file, original, replacement, expected FAIL text, what it breaks)
@@ -46,28 +46,13 @@ MUTANTS = [
     ("i two-pages-shown", TABS,
      "if p and k ~= key and p:IsShown() then p:Hide() end",
      "if false then p:Hide() end   -- MUTANT: the other pages never hide",
-     "[2] after every Select exactly ONE of the three pages is shown",
+     "[2] after every Select exactly ONE of the pages is shown",
      "a switch leaves the previous page up under the new one"),
     ("ii-a qms-lands-on-gold", SETTINGS,
      'if not tabs.Show("settings") then return false end',
      'if not tabs.Show("gold") then return false end   -- MUTANT',
      "[4] /fs lands on SETTINGS",
      "/fs, /fac s, the minimap right-click and /gold land on the wrong tab"),
-    ("ii-b graph-slash-lands-on-settings", GRAPH,
-     'return tabs.Toggle("gold")',
-     'return tabs.Toggle("settings")   -- MUTANT',
-     "[4] /fac gold graph lands on GOLD",
-     "/fac gold graph opens the wrong tab"),
-    ("ii-c graph-open-lands-on-settings", GRAPH,
-     'local ok = tabs.Show("gold")',
-     'local ok = tabs.Show("settings")   -- MUTANT',
-     "[4] GoldGraph.Open() (the module's own door) lands on GOLD",
-     "GoldGraph.Open opens the wrong tab"),
-    ("iii gold-does-not-redraw", TABS,
-     '    elseif key == "gold" then',
-     '    elseif key == "gold-off" then   -- MUTANT',
-     "[5] switching to GOLD redraws the graph",
-     "the GOLD page shows stale bars after a switch"),
     ("iv settings-does-not-repaint", TABS,
      '    if key == "settings" then',
      '    if key == "settings-off" then   -- MUTANT',
@@ -81,13 +66,8 @@ MUTANTS = [
     ("vi page-under-the-rows", TABS,
      "Tabs.PAGE_LEVEL = 60",
      "Tabs.PAGE_LEVEL = 1   -- MUTANT",
-     "[3] both pages sit above every other frame of the window",
+     "[3] the page sits above every other frame of the window",
      "list rows draw (and take clicks) through a page"),
-    ("vii graph-onupdate", GRAPH,
-     'f:SetScript("OnHide", function() GameTooltip:Hide() end)',
-     'f:SetScript("OnUpdate", function() end)   -- MUTANT\n    f:SetScript("OnHide", function() GameTooltip:Hide() end)',
-     "[7] the graph page and everything on it has no OnUpdate",
-     "a per-frame loop on the graph page"),
     ("viii settings-is-top-level", SETTINGS,
      'frame = CreateFrame("Frame", "FacteurSettings", parent)',
      'frame = CreateFrame("Frame", "FacteurSettings", UIParent)   -- MUTANT',

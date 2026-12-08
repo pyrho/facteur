@@ -43,9 +43,9 @@ local function FS(parent, template, role)
     end
     return fs
 end
--- The Gold column's three inputs (QM-014, QM-048). File scope so RefreshGold can
+-- The Gold column's two keep inputs (QM-014). File scope so RefreshGold can
 -- refill them when money changes, not only when the window is built.
-local accountBox, toonBox, goldTargetBox, goldTitle = nil, nil, nil, nil
+local accountBox, toonBox, goldTitle = nil, nil, nil
 
 -- QM-032: the page fills the area under the title band and the tab bar of the
 -- 620x560 window (Tabs.PAGE_W x Tabs.PAGE_H = 618x497); every offset below is
@@ -339,12 +339,6 @@ end
 
 -- ------------------------------------------------------------- the gold column
 
--- QM-108: the chart's AXIS switch (does the x-domain grow to the projected
--- date?). Declared HERE, defined with the switch vocabulary below (it needs
--- OutlineSquare, which is a later local), so BuildGold can call it.
-local BuildExtendSwitch
-local extendSwitch
-
 --- A one-pixel rule, so the two columns read apart without a second backdrop.
 local function Hairline(parent, x, topY, bottomY)
     local t = parent:CreateTexture(nil, "BORDER")
@@ -358,9 +352,8 @@ local function Hairline(parent, x, topY, bottomY)
 end
 
 --- Redraw the two keep boxes from saved state. Called on show, after a keep edit
---- and on PLAYER_MONEY, so the page never shows a stale amount.
---- QM-038: this is all that is left on the page that reads gold -- the ledger,
---- the account total and the surplus sentence are the GOLD tab's now.
+--- and on PLAYER_MONEY, so the page never shows a stale amount. QM-176: the gold
+--- history retired; these boxes are the mail-money rule and stay.
 local function RefreshGold()
     if not frame or not ns.Gold then return end
     local account = ns.Gold.AccountKeep()
@@ -370,11 +363,6 @@ local function RefreshGold()
     local toon = ns.Gold.ToonKeep()
     if toonBox then
         toonBox:SetText(toon and ns.Gold.BoxMoney(toon) or "")
-    end
-    -- QM-048: the chart target, shown exactly the way it is retyped (BoxMoney).
-    local target = ns.Gold.Target and ns.Gold.Target() or 0
-    if goldTargetBox then
-        goldTargetBox:SetText(target > 0 and ns.Gold.BoxMoney(target) or "")
     end
 end
 Settings.RefreshGold = RefreshGold
@@ -388,23 +376,6 @@ local function BuildGold()
     ns.PaintText(goldTitle, ns.Ink("text"))
     -- QM-013: the same accent underline as WHO IS WHO.
     if ns.Skin then ns.Skin.TitleRule(frame, goldTitle) end
-
-    -- QM-026 / QM-032: the gold-over-time graph is the GOLD tab now; this button
-    -- is the same switch the tab bar carries. UI/Tabs.lua loads before this page is
-    -- built but is read at CLICK time, like every cross-module call here.
-    local graphBtn = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    graphBtn:SetSize(56, 20)
-    graphBtn:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -20, -46)
-    graphBtn:SetText("Graph")
-    graphBtn:SetScript("OnClick", function()
-        local tabs = ns.Tabs
-        if type(tabs) == "table" and type(tabs.Select) == "function" then
-            tabs.Select("gold")
-        else
-            ns.Print("tabs module not loaded (UI/Tabs.lua)")
-        end
-    end)
-    ns.Eui.Button(graphBtn)
 
     -- QM-038: the two keep rows are the whole column now. The per-character
     -- ledger, the account total and the surplus sentence left for the GOLD tab,
@@ -477,72 +448,22 @@ local function BuildGold()
     toonHint:SetText("blank = the account amount")
     ns.PaintText(toonHint, ns.Ink("textMuted"))
 
-    -- QM-048: the chart's gold target -- a reference line, not a rule: nothing
-    -- here keeps, mails or moves money. A third row in the same column, one
-    -- GOLD_ROW_STEP below the toon row (y 180), so the page geometry is the same
-    -- rhythm and still clears the footer band (top at 433 of 497).
+    -- QM-176: the chart's target, its dotted line and QM-108/111's axis+ETA
+    -- switch retired with the GOLD tab. The column keeps the same footprint (the
+    -- item-tooltip switch below is placed from this return) and points at the
+    -- addon that does this now.
     local targetY = toonY + GOLD_ROW_STEP
-    local targetLabel = FS(frame, "GameFontNormalSmall", "body")
-    targetLabel:SetPoint("TOPLEFT", COL_G, -targetY)
-    targetLabel:SetText("Gold target")
-    ns.PaintText(targetLabel, ns.Ink("text"))
-
-    goldTargetBox = CreateFrame("EditBox", "FacteurGoldTarget", frame, "InputBoxTemplate")
-    goldTargetBox:SetSize(100, 22)
-    goldTargetBox:SetPoint("TOPLEFT", COL_G, -(targetY + 16))
-    goldTargetBox:SetAutoFocus(false)
-    goldTargetBox:SetMaxLetters(12)
-    -- QM-048: one commit path for Enter AND focus loss (the page's own saving
-    -- pattern). A value that parses saves; junk is refused with the same chat
-    -- line. A focus loss writes nothing when the amount did not change, so
-    -- Enter's own ClearFocus cannot save twice or print twice.
-    local function CommitTarget(self, speak)
-        local copper = ns.Gold.ParseMoney(self:GetText())
-        local saved = ns.Gold.Target and ns.Gold.Target() or 0
-        if copper == nil then
-            if speak then
-                ns.Print("couldn't read that amount - type 20, 12g 50s, 150s20c or 1c")
-            end
-            RefreshGold()
-            return
-        end
-        if copper ~= saved then
-            ns.Gold.SetTarget(self:GetText())
-            if speak then
-                ns.Print(copper > 0
-                    and ("gold target %s on the chart"):format(ns.Gold.BoxMoney(copper))
-                    or "gold target cleared")
-            end
-        end
-        RefreshGold()
-    end
-    goldTargetBox:SetScript("OnEnterPressed", function(self)
-        CommitTarget(self, true)
-        self:ClearFocus()
-    end)
-    goldTargetBox:SetScript("OnEscapePressed", function(self)
-        self:ClearFocus()
-        RefreshGold()
-    end)
-    goldTargetBox:SetScript("OnEditFocusLost", function(self)
-        CommitTarget(self, false)
-    end)
-    ns.Eui.EditBox(goldTargetBox)
-
-    -- the hint sits UNDER the box: "drawn on the gold chart as a dotted line" is
-    -- too wide for the right of a 100px box at COL_G (it would clip at 618).
-    -- Grey .53 (textMuted): it explains a feature, it is not a .41 tag.
-    local targetHint = FS(frame, "GameFontNormalSmall", "meta")
-    targetHint:SetPoint("TOPLEFT", goldTargetBox, "BOTTOMLEFT", 0, -4)
-    targetHint:SetText("drawn on the gold chart as a dotted line")
-    ns.PaintText(targetHint, ns.Ink("textMuted"))
-
-    -- QM-108: the chart's axis switch, under the target block. The gold column
-    -- is clear between here (~242) and the Orders switch at the bottom band, so
-    -- this is one row + its hint, not a third column. QM-109: hands back the
-    -- next free gold-column row (the AXIS switch's top + 40) -- the item-tooltip
-    -- switch now stands there.
-    return BuildExtendSwitch(targetY + 62)
+    local retired = FS(frame, "GameFontNormalSmall", "meta")
+    retired:SetPoint("TOPLEFT", COL_G, -targetY)
+    retired:SetText("Gold history moved to Midas:")
+    ns.PaintText(retired, ns.Ink("textMuted"))
+    local retired2 = FS(frame, "GameFontNormalSmall", "meta")
+    retired2:SetPoint("TOPLEFT", COL_G, -(targetY + 16))
+    retired2:SetText("net worth + /midas trades")
+    ns.PaintText(retired2, ns.Ink("textDim"))
+    -- 282: the row the item-tooltip switch has always stood on (the retired
+    -- chart block's own height), so no other section moves.
+    return 282
 end
 
 -- ------------------------------------------------- QM-020c: Everyone needs
@@ -909,106 +830,7 @@ local function OutlineSquare(target, col)
     edge("right")
 end
 
--- --------------------------------------------------- QM-111: the ETA switch
--- The chart's trend/axis toggle, in the gold column: same square + accent fill
--- and the same whole-row click target as the item-tooltip switch above. It
--- writes the SAME per-character key the ETA chip on the GOLD page writes,
--- through GoldGraph.SetEta (which re-lays the graph in place), so the two
--- controls can never disagree. One switch for both behaviours: on draws the
--- trend and widens the axis to its crossing, off does neither.
 
---- ON paints the accent square, OFF leaves it hollow. Reads the live answer, so
---- a chip click on the GOLD page repaints this row on the next page reveal.
-local function PaintExtendSwitch()
-    if not extendSwitch or not extendSwitch.fill then return end
-    local graph = ns.GoldGraph
-    local on = type(graph) == "table" and type(graph.Eta) == "function"
-        and graph.Eta() or false
-    extendSwitch.on = on and true or false
-    extendSwitch.fill:SetShown(on and true or false)
-end
-Settings.PaintExtendSwitch = PaintExtendSwitch
-
-function BuildExtendSwitch(top)
-    local skinT = ns.Skin and ns.Skin.T
-    -- QM-115: the checkbox rung of the surface ladder (Skin.Ladder), not a literal
-    local ground = (ns.Skin and ns.Skin.Rung and ns.Skin.Rung("checkbox")) or { 1, 1, 1, 0.06 }
-    local accent = (skinT and skinT.accent) or { 0.310, 0.545, 0.741, 0.90 }
-    local border = (skinT and skinT.borderControl) or { 1.000, 1.000, 1.000, 0.30 }
-    local hover = (skinT and skinT.hover) or { 1.000, 1.000, 1.000, 0.07 }
-
-    local sw = CreateFrame("Button", "FacteurExtendAxisToggle", frame)
-    sw:SetSize(280, 20)
-    sw:SetPoint("TOPLEFT", COL_G, -top)
-
-    local box = CreateFrame("Frame", "FacteurExtendAxisToggleBox", sw)
-    box:SetSize(16, 16)
-    box:SetPoint("TOPLEFT", 0, -2)
-    local bg = box:CreateTexture(nil, "BACKGROUND", nil, -4)
-    bg:SetTexture(WHITE8X8)
-    bg:SetAllPoints(box)
-    ns.PaintTex(bg, ground, ground[4] or 1)
-    OutlineSquare(box, border)
-    local fill = box:CreateTexture(nil, "ARTWORK", nil, 1)
-    fill:SetTexture(WHITE8X8)
-    fill:SetPoint("TOPLEFT", 4, -4)
-    fill:SetPoint("BOTTOMRIGHT", -4, 4)
-    ns.PaintTex(fill, accent, accent[4] or 0.9)
-    sw.fill = fill
-
-    local label = FS(sw, "GameFontNormalSmall", "body")
-    label:SetText("Draw the trend and extend the chart to the projected date")
-    ns.PaintText(label, ns.Ink("text"))
-    sw.label = label
-    -- QM-111: QM-108's sentence was 37 glyphs; this one is 52, and at the
-    -- player's 0.7 scale it measures ~358 UI units of ink against the 254 the
-    -- gold column has. It WRAPS (two lines at most) instead of running off the
-    -- 618-wide page, and the row below moves by the height it really takes.
-    local room = FRAME_W - (COL_G + 24) - 10
-    local ink = tonumber(label:GetStringWidth()) or 0
-    local px = (ns.Skin and ns.Skin.PX and ns.Skin.PX.body) or 8
-    local lineH = (ns.Skin and type(ns.Skin.TextBox) == "function"
-        and ns.Skin.TextBox(label, px)) or 10
-    local lines = 1
-    if room > 0 and ink > room then lines = math.min(2, math.ceil(ink / room)) end
-    local rowH = math.max(20, lines * lineH + 4)
-    label:SetWidth(room)
-    label:SetWordWrap(true)
-    label:SetJustifyV("TOP")
-    label:SetPoint("TOPLEFT", box, "TOPRIGHT", 8, 2)
-    sw.rowH = rowH
-
-    local hl = sw:CreateTexture(nil, "HIGHLIGHT")
-    hl:SetTexture(WHITE8X8)
-    hl:SetAllPoints(sw)
-    ns.PaintTex(hl, hover, hover[4] or 0.07)
-
-    sw:SetScript("OnClick", function()
-        local graph = ns.GoldGraph
-        if type(graph) ~= "table" or type(graph.SetEta) ~= "function" then
-            ns.Print("gold graph module not loaded (UI/GoldGraph.lua)")
-            return
-        end
-        local on = not graph.Eta()
-        graph.SetEta(on)
-        PaintExtendSwitch()
-        ns.Print(on and "chart: drawing the trend to the projected date"
-            or "chart: keeping the range you picked")
-    end)
-
-    -- The hint is the .53 grey behind the switch, exactly like the tooltip row:
-    -- it explains the switch, it is not a tag. QM-111: under the WRAPPED label,
-    -- so a two-line row pushes it down instead of letting the ink collide.
-    local hint = FS(frame, "GameFontNormalSmall", "meta")
-    hint:SetPoint("TOPLEFT", COL_G, -(top + rowH))
-    hint:SetText("off: the chart keeps the range you picked")
-    ns.PaintText(hint, ns.Ink("textDim"))
-
-    extendSwitch = sw
-    PaintExtendSwitch()
-    -- QM-109: the next free gold-column row: this switch (rowH) + its hint (20).
-    return top + rowH + 20
-end
 
 --- ON paints the accent square, OFF leaves it hollow. Reads the live answer, so
 --- a value written anywhere else repaints from here.
@@ -1410,17 +1232,14 @@ function Settings:Open(where)
     return true
 end
 
---- Repaint everything on the page that reads saved state: the ledger and keep
---- boxes, the floors list, the toon chips. Tabs.Select calls it on every switch
---- to SETTINGS, so a purse or a floor changed while the tab was hidden is current.
+--- Repaint everything on the page that reads saved state: the keep boxes, the
+--- floors list, the toon chips. Tabs.Select calls it on every switch to SETTINGS,
+--- so a floor changed while the tab was hidden is current.
 function Settings.RefreshPage()
     if not frame then return false end
     RefreshGold()
     RefreshFloors()
     PaintTooltipSwitch()
-    -- QM-108: the axis switch follows the saved per-character key (the AXIS chip
-    -- on the GOLD page can flip it while this page is hidden).
-    if Settings.PaintExtendSwitch then Settings.PaintExtendSwitch() end
     -- QM-080: the Orders switch follows the saved flag (it can be flipped by
     -- /fac feature orders on from another window and must read the truth here).
     if Settings.PaintOrdersSwitch then Settings.PaintOrdersSwitch() end

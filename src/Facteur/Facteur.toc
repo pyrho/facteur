@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: Facteur
-## Notes: Tells you what to do with every item in your bags: keep it, vendor it, sell it on the auction house or mail it to the toon who needs it - and where each alt's purse stands.
+## Notes: Tells you what to do with every item in your bags: keep it, vendor it, sell it on the auction house or mail it to the toon who needs it.
 ## Author: pyrho
 ## Version: 0.29.26
 ## SavedVariables: FacteurDB
@@ -35,6 +35,5 @@ UI\Settings.lua
 UI\DebugMenu.lua
 UI\Tabs.lua
 UI\Main.lua
-UI\GoldGraph.lua
 UI\Minimap.lua
 UI\Tooltip.lua

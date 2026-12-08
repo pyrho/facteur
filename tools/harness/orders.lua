@@ -10,7 +10,7 @@
 --   [1]  the FLAG: off by default. No ORDERS tab, no page, no frames, no
 --        Credits read/write; the window's frame count is identical to a world
 --        where this module does not exist at all; /fac debug says "orders: off".
---   [2]  the flag ON: four tabs, ORDERS between ITEMS and SETTINGS, a real page
+--   [2]  the flag ON: three tabs, ORDERS between ITEMS and SETTINGS, a real page
 --        child of the window, the tab click (the player path) lands on it.
 --   [3]  MIGRATION: today's minimums become `hold` verbatim on the account row,
 --        `order` starts nil, Judge's table is untouched, the verdicts/mail
@@ -371,9 +371,10 @@ local function run(files)
         -- the window: three tabs, no page, and the module read is not reached
         ns.Main:Toggle()
         local keys = ns.Tabs.KEYS
-        check("[1] the window has three tabs", #keys == 3, #keys)
-        check("[1] ...ITEMS / SETTINGS / GOLD, in that order",
-            keys[1] == "items" and keys[2] == "settings" and keys[3] == "gold",
+        -- QM-176: the GOLD tab retired; the flag-off bar is ITEMS / SETTINGS.
+        check("[1] the window has two tabs", #keys == 2, #keys)
+        check("[1] ...ITEMS / SETTINGS, in that order",
+            keys[1] == "items" and keys[2] == "settings",
             table.concat(keys, ","))
         check("[1] selecting ORDERS answers false (no page exists)",
             ns.Tabs.Select("orders") == false)
@@ -386,8 +387,8 @@ local function run(files)
         nsB.Main:Toggle()
         check("[1] frame count with the flag off == frame count without the module",
             frameCount() == off, ("with=%d without=%d"):format(off, frameCount()))
-        check("[1] ...and the module-absent world has the same three tabs",
-            #nsB.Tabs.KEYS == 3)
+        check("[1] ...and the module-absent world has the same two tabs",
+            #nsB.Tabs.KEYS == 2)
 
         -- /fac debug: the one line that answers "where is the tab"
         local nsC = world(files, {})
@@ -401,10 +402,10 @@ local function run(files)
         local ns = world(files, { flag = true })
         ns.Main:Toggle()
         local keys = ns.Tabs.KEYS
-        check("[2] four tabs with the flag on", #keys == 4, #keys)
+        check("[2] three tabs with the flag on", #keys == 3, #keys)
         check("[2] ...ORDERS sits between ITEMS and SETTINGS",
-            keys[1] == "items" and keys[2] == "orders" and keys[3] == "settings"
-            and keys[4] == "gold", table.concat(keys, ","))
+            keys[1] == "items" and keys[2] == "orders" and keys[3] == "settings",
+            table.concat(keys, ","))
         local page = ns.OrdersUI.Frame()
         check("[2] the page is built", type(page) == "table", tostring(page))
         check("[2] ...as a page of the one window (not a window of its own)",

@@ -427,16 +427,13 @@ local function run(files)
             tostring(okS) .. "/" .. sTotal)
         check("[6] ...its text is in EUI's face too", sWrong == 0 and sSizes == 0,
             ("%d wrong face, %d wrong size of %d; %s"):format(sWrong, sSizes, sTotal, sSpread))
-        local okG = pcall(ns.Tabs.Select, "gold")
-        local graphStrings = under(_G.FacteurGoldGraph)
-        local gTotal, gWrong, gSizes, gSpread = audit(EUI, graphStrings)
-        check("[6] the GOLD page builds", okG == true and gTotal >= 5,
-            tostring(okG) .. "/" .. gTotal)
-        check("[6] ...its text is in EUI's face too", gWrong == 0 and gSizes == 0,
-            ("%d wrong face, %d wrong size of %d; %s"):format(gWrong, gSizes, gTotal, gSpread))
-        -- ...and the whole window still audits clean with both pages built.
+        -- QM-176: the GOLD page (and its own strings) retired; the surviving
+        -- page still audits clean, and so does the whole window.
+        local goldTook = ns.Tabs.Select("gold")
+        check("[6] the retired GOLD page does not build", goldTook == false and _G.FacteurGoldGraph == nil,
+            tostring(_G.FacteurGoldGraph))
         local wTotal, wWrong, wSizes = audit(EUI)
-        check("[6] the whole tree audits clean after both pages built", wWrong == 0 and wSizes == 0,
+        check("[6] the whole tree audits clean after the page built", wWrong == 0 and wSizes == 0,
             ("%d wrong face, %d wrong size of %d"):format(wWrong, wSizes, wTotal))
     end
 

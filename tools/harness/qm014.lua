@@ -133,16 +133,9 @@ local function run(files)
         type(hintElse) == "string" and hintElse:find("Mail the extra", 1, true) == nil,
         tostring(hintElse))
 
-    -- 5. QM-038: the settings page keeps the two keep inputs only. The purse
-    -- readout (per-character ledger, account total, surplus sentence) is the
-    -- GOLD tab's now, so this block proves the page is clean AND that the
-    -- display was moved, not deleted: the graph page still names the purses.
-    -- QM-067: the per-character amounts are Facteur's own purse ledger now, so
-    -- the fixture plants the readings a real login would have written.
-    ns.db.purses = {
-        amelia = { name = "Amelia", copper = 1787050, at = ((type(time) == "function") and time() or 0), src = "live" },
-        nocturne = { name = "Nocturne", copper = 2500000, at = ((type(time) == "function") and time() or 0), src = "live" },
-    }
+    -- 5. The settings page keeps the two keep inputs only. QM-176: the gold
+    -- history (and with it the purse readout) retired -- Midas tracks net worth
+    -- now -- so this block proves the page is clean and the GOLD tab is gone.
     ns.db.goldKeep, ns.db.goldKeepToon = 1000000, nil
     ns.Settings:Open("gold")
     local win = _G.FacteurSettings
@@ -183,14 +176,13 @@ local function run(files)
         _G.FacteurKeepGold and _G.FacteurKeepGold:GetText())
     check("qm014 [5]: the per-toon keep box exists",
         _G.FacteurKeepToon ~= nil)
-    -- The readout's new home: the GOLD tab's details section.
-    ns.Tabs.Select("gold")
-    local gpage = _G.FacteurGoldGraph
-    check("qm014 [5]: QM-038: the GOLD tab is where the purses are drawn",
-        gpage ~= nil and hasText(gpage, "Nocturne") ~= nil
-        and hasText(gpage, "178g 70s") ~= nil,
-        tostring(hasText(gpage, "Nocturne")) .. " / " .. tostring(hasText(gpage, "178g 70s")))
-    ns.Tabs.Select("settings")
+    -- QM-176: there is no GOLD tab to move the readout to any more.
+    check("qm014 [5]: the GOLD tab is gone (Select refuses it, no page frame)",
+        ns.Tabs.Select("gold") == false and _G.FacteurGoldGraph == nil,
+        tostring(_G.FacteurGoldGraph))
+    check("qm014 [5]: ...positive control: SETTINGS still selects and shows",
+        ns.Tabs.Select("settings") == true and _G.FacteurSettings:IsShown() == true)
+
 
     -- 6. No dead buttons anywhere: no "Mail the extra", no "Rescan".
     check("qm014 [6]: no Mail the extra button on the settings page",
@@ -231,8 +223,8 @@ local function run(files)
     end
     check("qm014 [6]: no Gold button on the main window",
         hasButton(mainWin, "Gold") == nil, tostring(hasButton(mainWin, "Gold")))
-    check("qm014 [6]: ...the button walker reaches the settings page (Graph is there)",
-        hasButton(mainWin, "Graph") ~= nil, tostring(hasButton(mainWin, "Graph")))
+    check("qm014 [6]: ...the button walker reaches the settings page (Copy debug is there)",
+        hasButton(mainWin, "Copy debug") ~= nil, tostring(hasButton(mainWin, "Copy debug")))
 
     -- 7. Opening the main window scans: no button needed.
     ns.Judge.Verdicts, ns.Judge.FirstDeliveryFrom = realVerdicts, realFirst

@@ -24,7 +24,7 @@
 -- makes each tier-2 word sit DIRECTLY under its tier-1 partner: the header and
 -- the row cells read ONE anchor table, so a label cannot drift off its column.
 --
--- Primitives are Vendor.lua's and GoldGraph.lua's: the skin palette
+-- Primitives are Vendor.lua's and Tabs.lua's: the skin palette
 -- (ns.Skin.T), PHYSICAL-pixel text (ns.Skin.TextPx over Skin.PX), pooled rows
 -- and the QM-078 padding rule -- the inset is applied to the POSITION, not only
 -- to the width, so both edges of every row land the same distance inside the
