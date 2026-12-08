@@ -168,7 +168,11 @@ local S = {
 local function Rows()
     local orders = ns.Orders
     if type(orders) ~= "table" then return {}, nil end
-    local ok, list = pcall(orders.Deficits, orders, nil, { state = "open" })
+    -- QM-180: `Deficits(now, filter)` has no self -- an `orders` first argument
+    -- becomes `now` and eats the filter (the old `pcall(orders.Deficits, orders,
+    -- nil, {...})` always asked for the default list and made the empty-state
+    -- branch below read the OPEN list to decide what "all" held).
+    local ok, list = pcall(orders.Deficits, nil, { state = "open" })
     if not ok or type(list) ~= "table" then return {}, nil end
     local okT, total = pcall(orders.Total, list)
     return list, (okT and total or nil)
@@ -186,25 +190,33 @@ local function RowOf(host)
     return r
 end
 
---- QM-150: call one Logic entry point. A missing module names ITSELF; a throw
---- says what it said. The functions print their own refusals (one sentence per
---- gate), so nothing is swallowed here and nothing is said twice.
---- QM-168: the call's own returns come back to the caller (`true, ...`), so a
---- handler that hands the VERDICT on (CancelGroup's `false, why`) can say it
---- instead of dropping it on the floor.
+--- QM-150: call one Logic entry point. QM-168: the call's own returns come
+--- back to the caller (`true, ...`), so a handler that hands the VERDICT on
+--- (CancelGroup's `(false, why)`) can say it instead of dropping it.
+--- QM-180: a call that CANNOT be made -- the module or the function is not
+--- there, or the call throws -- comes back `false, why` and prints NOTHING
+--- here. The caller states its press and the refusal in ONE line (`Refused`),
+--- so a failed funnel fire can never be the bare `return` that kept the
+--- player's X silent: QM-168 fixed that one row lower and left it here.
 local function Fire(module, name, ...)
     local mod = rawget(ns, module)
     local fn = type(mod) == "table" and rawget(mod, name) or nil
     if type(fn) ~= "function" then
-        ns.Print(("orders: %s.%s is missing - reload the interface"):format(module, name))
-        return false
+        return false, ("%s.%s is missing - reload the interface"):format(module, name)
     end
     local ok, a, b = pcall(fn, ...)
     if not ok then
-        ns.Print(("orders: %s.%s failed - %s"):format(module, name, tostring(a)))
-        return false
+        return false, ("%s.%s failed - %s"):format(module, name, tostring(a))
     end
     return true, a, b
+end
+
+--- QM-180: the ONE line a refused press prints -- what was pressed, and why
+--- the funnel refused it (`Fire`'s reason, or a Logic function's own `false,
+--- why`). QM-150's rule (a press always answers) and QM-168's (exactly one
+--- line) live in this one place, so no button can go back to a silent return.
+local function Refused(what, why)
+    ns.Print(("orders: %s refused - %s"):format(tostring(what), tostring(why)))
 end
 
 --- One pooled row: five text fields on two lines plus three action buttons.
@@ -276,18 +288,28 @@ local function MakeRow(page, i)
     row.buy = Action("BUY", -2 * (ACT_W + ACT_GAP), function(host)
         local r = RowOf(host)
         if not r then return end
-        if Fire("Orders", "Buy", r) then UI.Draw() end
+        -- QM-180: a failed funnel fire states its gate (what was pressed, what
+        -- refused, why) -- never a silent return.
+        local ok, why = Fire("Orders", "Buy", r)
+        if not ok then Refused("BUY on " .. tostring(r.name), why) return end
+        UI.Draw()
     end)
     row.send = Action("SEND", -(ACT_W + ACT_GAP), function(host)
         local r = RowOf(host)
         if not r then return end
         -- QM-150: the row's OWN order, never the page's whole queue.
-        if Fire("Orders", "Fill", nil, r) then UI.Draw() end
+        local ok, why = Fire("Orders", "Fill", nil, r)
+        if not ok then Refused("SEND on " .. tostring(r.name), why) return end
+        UI.Draw()
     end)
     row.cancel = Action("X", 0, function(host)
         local r = RowOf(host)
         if not r then return end
-        if Fire("Orders", "Cancel", r.toon, r.itemID) then UI.Draw() end
+        -- QM-180: the row X names its press on a failed fire, so a dead button
+        -- can never be silent (QM-150 one level up).
+        local ok, why = Fire("Orders", "Cancel", r.toon, r.itemID)
+        if not ok then Refused("X on " .. tostring(r.name), why) return end
+        UI.Draw()
     end)
     return row
 end
@@ -436,27 +458,38 @@ local function MakeGroupHeader(page, i)
         UI.SubmitCrafts(host.__recipeID, host.crafts:GetText(), host.__toon)
     end)
     host.again = Chip(host, "RE-APPLY", 60, -36, function()
-        local orders = ns.Orders
-        if type(orders.Reapply) == "function" then
-            local ok, why = orders.Reapply(host.__toon, host.__recipeID)
-            if not ok then ns.Print("order: " .. tostring(why)) end
-            UI.Draw()
+        -- QM-180: through the funnel like every other press, so a missing
+        -- module or a throw states its gate instead of a bare return.
+        local ok, done, why = Fire("Orders", "Reapply", host.__toon, host.__recipeID)
+        if not ok then
+            Refused(("RE-APPLY on recipe %s"):format(tostring(host.__recipeID)), done)
+            return
         end
+        if not done then
+            Refused(("RE-APPLY on recipe %s"):format(tostring(host.__recipeID)), why)
+        end
+        UI.Draw()
     end)
     host.cancel = Chip(host, "X", 20, -8, function()
-        -- QM-168: the band's X goes through the same funnel as the row X. It
-        -- used to call CancelGroup behind a `type(...) == "function"` guard and
-        -- drop the verdict: a refusal was a silent no-op, the same defect class
-        -- this card fixes one row lower.
-        local ok, done, n = Fire("Orders", "CancelGroup", host.__toon, host.__recipeID)
-        if not ok then return end
-        local rows = math.floor(tonumber(n) or 0)
-        if done then
-            ns.Print(("orders: cancelled %d row%s of recipe %s"):format(rows,
-                rows == 1 and "" or "s", tostring(host.__recipeID)))
+        -- QM-168: the band's X goes through the same funnel as the row X.
+        -- QM-180: a failed fire PRINTS its gate -- what was pressed, what
+        -- refused, why -- never the bare `return` that made this button a
+        -- silent no-op (QM-168 fixed that one row lower and left it here).
+        -- And the group it cancels leaves the page with its rows: O.Page draws
+        -- no band for a group that has no live order left (see Logic/Orders).
+        local recipe = host.__recipeID
+        local ok, cancelled, n = Fire("Orders", "CancelGroup", host.__toon, recipe)
+        if not ok then
+            Refused(("X on recipe %s"):format(tostring(recipe)), cancelled)
+            return
+        end
+        if cancelled then
+            local rows = math.floor(tonumber(n) or 0)
+            ns.Print((("orders: cancelled %d row%s of recipe %s"):format(rows,
+                rows == 1 and "" or "s", tostring(recipe))))
         else
-            ns.Print(("orders: recipe %s has no rows to cancel - reopen the page")
-                :format(tostring(host.__recipeID)))
+            -- CancelGroup's own `false, why` ("no open order", ...)
+            Refused(("X on recipe %s"):format(tostring(recipe)), n)
         end
         UI.Draw()
     end)
@@ -812,13 +845,30 @@ function UI.Draw()
 
     if S.empty then
         if #S.rows == 0 then
-            local noReading = false
+            local noReading, onlyFloors = false, false
             local orders = ns.Orders
             if type(orders) == "table" and type(orders.Deficits) == "function" then
-                local ok, all = pcall(orders.Deficits, orders, nil, { state = "all" })
+                -- QM-180: same argument bug as Rows() -- `Deficits(now, filter)`
+                -- takes NO self, so `orders` swallowed the filter and this
+                -- branch measured the OPEN list: the "No open orders" sentence
+                -- could never fire (it needs all > 0 and open == 0).
+                local ok, all = pcall(orders.Deficits, nil, { state = "all" })
                 noReading = ok and type(all) == "table" and #all > 0
+                -- QM-180: the player's page drew his save's KEEP floors as
+                -- `ready` orders with NEED 0 / BUY 0, so the page could never be
+                -- cleared and the X looked dead. A floor is a minimum, not an
+                -- order: those rows are not listed any more, and the empty line
+                -- says what they are instead of pretending they were cancelled.
+                onlyFloors = noReading
+                if ok and type(all) == "table" then
+                    for _, r in ipairs(all) do
+                        if (tonumber(r.requested) or 0) > 0 then onlyFloors = false break end
+                    end
+                end
             end
-            if noReading then
+            if onlyFloors then
+                S.empty:SetText("No open orders. Those rows are KEEP floors, not orders - nothing to cancel here.")
+            elseif noReading then
                 S.empty:SetText("No open orders. Cancelled and filled ones stay on the list.")
             else
                 S.empty:SetText("No orders. + ORDER adds one (item link or id).")

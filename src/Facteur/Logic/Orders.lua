@@ -583,7 +583,15 @@ function O.Deficits(now, filter)
         elseif filter.toon and row.toonKey ~= O.Key(filter.toon) then keep = false
         elseif want == "all" then keep = true
         elseif want == "open" then
-            keep = row.state ~= "filled" and row.state ~= "cancelled"
+            -- QM-180: an ORDERS list lists rows that ARE orders. A keep floor
+            -- (`hold` with no `order`) is a MINIMUM, not an order: QM-168 found
+            -- the player's page drawing three migrated floors as `ready` orders
+            -- with NEED 0 / BUY 0 -- "orders: on, 3 open, 0 units" -- that no X
+            -- could ever clear, because there was nothing to cancel. The floor
+            -- stays in the save (and in `state = "all"`); it is not an open
+            -- order and it is not drawn by this page.
+            keep = (tonumber(row.requested) or 0) > 0
+                and row.state ~= "filled" and row.state ~= "cancelled"
         else
             keep = row.state == want
         end
@@ -1236,15 +1244,26 @@ end
 
 --- Cancel the whole group (the spec's "the entire group can be cancelled
 --- together"). The rows stay: a decision is not garbage.
+---
+--- QM-180: a press on a group that is ALREADY decided cancels nothing and says
+--- so (`false, "no open order"`) instead of re-stamping the same rows and
+--- printing a fake "cancelled 3" every time. The band it was pressed on leaves
+--- the page with the rows (O.Page draws no band for a group with no live row).
 function O.CancelGroup(toon, recipeID)
+    if not O.On() then return false, "orders off" end
     local rows = RecipeRows(toon, recipeID)
     if #rows == 0 then return false, "no order" end
     local at = Epoch()
+    local n = 0
     for _, r in ipairs(rows) do
-        r.row.cancelled = true
-        r.row.cancelledAt = at
+        if not r.row.cancelled then
+            r.row.cancelled = true
+            r.row.cancelledAt = at
+            n = n + 1
+        end
     end
-    return true, #rows
+    if n == 0 then return false, "no open order" end
+    return true, n
 end
 
 --- One group, fully computed. Reads the schematic (cached) but never writes.
@@ -1343,7 +1362,11 @@ function O.RecipeGroups(filter)
     local groups, order = {}, {}
     for _, r in ipairs(O.Rows()) do
         local id = type(r.row.source) == "string" and tonumber(r.row.source:match("^recipe:(%d+)$"))
-        if id and (not wantToon or r.toonKey == wantToon) then
+        -- QM-180: a CANCELLED row is a decision, not a member of a live group
+        -- (QM-147): a group whose rows are all cancelled stops existing here, so
+        -- its band stops being drawn and its tracked recipe offers + ORDER again
+        -- (O.TrackedRecipes' hasGroup). The saved rows stay untouched.
+        if id and not r.row.cancelled and (not wantToon or r.toonKey == wantToon) then
             local gk = r.toonKey .. "|" .. tostring(math.floor(id))
             local g = groups[gk]
             if not g then
@@ -1410,9 +1433,17 @@ function O.Page(now, filter)
     local index, used = {}, {}
     for i, r in ipairs(rows) do index[r] = i end
     for _, g in ipairs(O.RecipeGroups(filter)) do
-        page.entries[#page.entries + 1] = { kind = "group", group = g, index = 0 }
+        -- QM-180: a band is drawn only over rows the page actually draws. A
+        -- group with no live row left is a DECIDED order: drawing its header
+        -- would leave an X with nothing under it -- "the X clears nothing" the
+        -- player reported, pressed again and again.
+        local mine = {}
         for _, r in ipairs(rows) do
-            if r.toonKey == g.toonKey and r.recipe == g.source then
+            if r.toonKey == g.toonKey and r.recipe == g.source then mine[#mine + 1] = r end
+        end
+        if #mine > 0 then
+            page.entries[#page.entries + 1] = { kind = "group", group = g, index = 0 }
+            for _, r in ipairs(mine) do
                 page.entries[#page.entries + 1] = { kind = "row", row = r, index = index[r] }
                 used[r] = true
             end
