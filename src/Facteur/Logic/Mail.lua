@@ -401,16 +401,7 @@ function Mail:CanFill(to)
     return true
 end
 
---- QM-026: a finished Fill is one of the moments the gold history samples (the
---- module lives in UI/GoldGraph.lua and loads later, so it is read at call time;
---- the sample itself is rate-limited and never runs in combat).
-local function SampleGold()
-    local graph = ns.GoldGraph
-    if type(graph) == "table" and type(graph.Take) == "function" then
-        pcall(graph.Take)
-    end
-end
-
+-- QM-176: the gold history (and its post-Fill sample) retired with the GOLD tab.
 --- Fill the Send Mail page for one delivery: { to, items = { {link,...} } }.
 --- Every attempt leaves a record in Mail.lastFill (the slots it tried, what
 --- each click left on the cursor, how it ended) for /fac debug mail.
@@ -554,7 +545,6 @@ function Mail:Fill(delivery)
         ApplyMoney(false)
         if attempt.money then
             attempt.result = "gold-only mail (0 items)"
-            SampleGold()
             ns.Print((ns.Prices.Money(attempt.money))
                 .. " rides alone - no items, one Send covers the gold.")
         else
@@ -621,7 +611,6 @@ function Mail:Fill(delivery)
             end
         end
         ApplyMoney(#items > 0)
-        if attached > 0 then SampleGold() end
     end
 
     local function Aborted()
@@ -1005,7 +994,7 @@ end
 --   ns.db.sent[itemID] = { to = "Brinwen", from = "Amelia", at = <epoch>, count = 7 }
 --
 -- WHEN it is written: on MAIL_SEND_SUCCESS (Credits.Capture, the addon's one
--- witness -- UI/GoldGraph.lua registers the event, this file registers nothing),
+-- witness -- Logic/Credits.lua registers the event, this file registers nothing),
 -- never on Fill and never on Send-click: a refused send must leave no record.
 --
 -- WHAT it can read: nothing, by then. Blizzard's own MailFrame listens first (it

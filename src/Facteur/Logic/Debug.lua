@@ -967,99 +967,15 @@ local function AuctionPanel()
     return { line }, chat
 end
 
---- The gold history (QM-026), read from the saved rows and the sampler's own
---- counters. READ-ONLY: it never samples, redraws or opens the window.
-local function GoldGraphLine()
-    local hist = Db().goldHistory
-    hist = type(hist) == "table" and hist or {}
-    local n = #hist
-    local epoch = (type(time) == "function") and time() or 0
-    local function ago(row)
-        local t = type(row) == "table" and tonumber(row.t) or nil
-        if not t or epoch <= 0 then return "?" end
-        return Age(epoch - t)
-    end
-    local info = type(ns.Gold) == "table" and ns.Gold.sampleInfo or {}
-    local win = { built = false, shown = false, range = "-", draws = 0, bars = 0 }
-    local graph = ns.GoldGraph
-    if type(graph) == "table" and type(graph.Info) == "function" then
-        local ok, got = Quiet(graph.Info)
-        if ok and type(got) == "table" then win = got end
-    end
-    local cap = type(ns.Gold) == "table" and ns.Gold.HISTORY_MAX or 0
-    local newest = hist[n]
-    -- QM-046: how many characters the source knows right now (the newest
-    -- sample's `total` above IS the sum of its `per`, by construction).
-    local toons = 0
-    if type(ns.Gold) == "table" and type(ns.Gold.Snapshot) == "function" then
-        local okS, snap = Quiet(ns.Gold.Snapshot)
-        if okS and type(snap) == "table" then toons = Floor(snap.chars) end
-    end
-    local perText = "-"
-    if n > 0 and type(newest) == "table" and type(newest.per) == "table" then
-        local parts = {}
-        for name, copper in pairs(newest.per) do
-            parts[#parts + 1] = { name = tostring(name), copper = tonumber(copper) or 0 }
-        end
-        table.sort(parts, function(a, b)
-            if a.copper == b.copper then return a.name < b.name end
-            return a.copper > b.copper
-        end)
-        local out = {}
-        for i = 1, math.min(#parts, 5) do
-            out[#out + 1] = ("%s=%s"):format(T(parts[i].name, 24), T(Floor(parts[i].copper), 20))
-        end
-        if #parts > 5 then out[#out + 1] = ("+%d"):format(#parts - 5) end
-        if #out > 0 then perText = table.concat(out, ",") end
-    end
-    local line = ("samples=%d/%d oldest=%s ago newest=%s ago total=%s | taken=%d rolled=%d rate=%d combat=%d empty=%d last=%s | window built=%s shown=%s range=%s bars=%d carried=%d of %d draws=%d | total=sum(per) toons=%d per=%s")
-        :format(n, Floor(cap), n > 0 and ago(hist[1]) or "-", n > 0 and ago(newest) or "-",
-            n > 0 and T(type(newest) == "table" and newest.total) or "-",
-            Floor(info.taken), Floor(info.rolled), Floor(info.limited), Floor(info.combat),
-            Floor(info.empty), T(info.last), B(win.built), B(win.shown), T(win.range),
-            Floor(win.bars), Floor(win.carried), Floor(win.points), Floor(win.draws),
-            Floor(toons), perText)
-    -- QM-072: "where is my projection" answered from the dump -- the state the
-    -- fit reached, how many readings it used, and how many drawn hours were
-    -- carried inference (the graph's own line, not the page's formatter).
-    -- QM-111: `eta=on|off` is the ONE trend/axis switch, so a trendless or
-    -- trend-drawing chart is one read away without a screenshot.
-    line = line .. (" | proj=%s/%d/(+%d) eta=%s"):format(T(win.projectionState or "-"),
-        Floor(win.projectionSamples), Floor(win.projectionCarried),
-        win.eta and "on" or "off")
-    if win.error then line = line .. " error=" .. T(win.error, 80) end
-    return { line }, ("samples=%d oldest=%s ago"):format(n, n > 0 and ago(hist[1]) or "-")
-end
-
---- QM-067: where the gold amounts come from -- Facteur's own purse ledger -- and
---- how many characters it holds copper for. `known` is the purses alone, so the
---- credit on the next line is never mistaken for a purse.
---- QM-050: characters are the whole account.
---- READ-ONLY: Gold.Snapshot only reads the ledger and this character's purse.
-local function GoldSource()
-    local snap = {}
-    if type(ns.Gold) == "table" and type(ns.Gold.Snapshot) == "function" then
-        local okS, got = Quiet(ns.Gold.Snapshot)
-        if okS and type(got) == "table" then snap = got end
-    end
-    local source = T(snap.source or "off")
-    local known = tonumber(snap.known) or 0
-    local knownText = tostring(known)
-    if type(ns.Gold) == "table" and type(ns.Gold.Coin) == "function" then
-        local okK, text = Quiet(ns.Gold.Coin, known)
-        if okK and type(text) == "string" then knownText = text end
-    end
-    local line = ("source=%s toons=%d known=%s"):format(source, Floor(snap.chars), knownText)
-    -- QM-066: the optimistic credit on its own line -- money the account mailed
-    -- to one of its own toons and has not read back yet. It is part of the
-    -- account total, so the line must say how much of that number is optimism
-    -- instead of leaving it to be discovered.
-    local credits = "credit: module missing"
-    if type(ns.Credits) == "table" and type(ns.Credits.Line) == "function" then
-        local okC, text = Quiet(ns.Credits.Line)
-        credits = okC and T(text, 120) or "credit: <line failed>"
-    end
-    return { line, credits }, line
+--- QM-176: the GOLD tab is retired -- Midas tracks net worth across every
+--- character and keeps the profit-and-loss ledger. The old `gold:` (purse
+--- ledger) and `goldgraph:` (samples, projection, chart) sections are one line
+--- now, so a dump still answers "where did the gold go" without pretending this
+--- addon measures it.
+--- READ-ONLY: it reads nothing at all.
+local function GoldRetired()
+    local line = "retired - see Midas (net worth + /midas trades)"
+    return { line }, line
 end
 
 --- QM-069: a device-pixel count for the dump -- "16" when it is whole, "16.5"
@@ -1445,7 +1361,7 @@ local SECTIONS = {
     { "header", HeaderMark },
     { "orders", OrdersLine },
     { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "ahpanel", AuctionPanel }, { "money", Money },
-    { "gold", GoldSource }, { "goldgraph", GoldGraphLine },
+    { "gold", GoldRetired },
     { "market", MarketLine },
     { "posts", PostsLine },
     { "posting", PostingLine },
@@ -1603,7 +1519,7 @@ end
 
 --- The dump as one multi-line string. Never throws; section order is fixed:
 --- client, player, zone, roles, keep, minimums, stock, scan, verdicts, sections,
---- header, prices, mail, vendor, ahpanel, money, gold, goldgraph, frames,
+--- header, prices, mail, vendor, ahpanel, money, gold, frames,
 --- overrides, errors.
 function Debug.Build(arg)
     local ok, text = pcall(function() return Join(Collect(arg)) end)

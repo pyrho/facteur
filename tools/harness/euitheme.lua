@@ -644,66 +644,13 @@ local function run(files)
         check("[2] a mute chip starts off (control)", chip ~= nil and before == false, tostring(before))
         check("[2] pressed, its on-state box is the accent", onOK, #edges)
 
-        -- QM-058: the gold bars wear the ACCENT RAMP, so the page has to be
-        -- built BEFORE the audit below -- otherwise the audit walks a window
-        -- with no segment in it and the new owner branch is never exercised.
-        -- A planted source + two samples is the whole fixture the GOLD page
-        -- needs to draw (no Syndicator = the honest "no source" message).
-        local NOW = 1796000000
-        override("time", function() return NOW end)
-        override("GetMoney", function() return 400000 end)
-        -- QM-067: the amounts are Facteur's own purse ledger now. Nocturne is the
-        -- character being played (read live here), the other two are readings.
-        ns.db.purses = {
-            bram = { name = "Bram", copper = 900000, at = NOW - 3600, src = "live" },
-            cora = { name = "Cora", copper = 120000, at = NOW - 3600, src = "live" },
-        }
-        ns.Gold.PurseRead(NOW)
-        local rampPer = { Bram = 900000, Nocturne = 400000, Cora = 120000 }
-        ns.db.goldHistory = {
-            { t = NOW - 3600, total = 1420000, chars = 3, per = rampPer },
-            { t = NOW, total = 1420000, chars = 3, per = rampPer },
-        }
-        local goldOK, goldErr = pcall(ns.Tabs.Show, "gold")
-        local goldBar = _G.FacteurGoldBar1
-        local bands = {}
-        if goldBar then
-            for _, k in ipairs(kids(goldBar)) do
-                if rawget(k, "__kind") == "Texture" and rawget(k, "__vc") ~= nil then
-                    bands[#bands + 1] = k
-                end
-            end
-        end
-        check("[2] the GOLD page drew its stacked bar (control: a named FacteurGoldBar frame)",
-            goldOK == true and goldBar ~= nil and #bands >= 2,
-            tostring(goldErr) .. " bands " .. #bands)
-        -- the baseline band (created first, on the bottom) IS the fake accent
-        check("[2] the gold stack's BASELINE band is the accent (an on-chart job, not a stray)",
-            #bands >= 1 and sameRGB(rawget(bands[1], "__vc"), { 1, 0, 0 }),
-            bands[1] and fmt(rawget(bands[1], "__vc")))
-        -- ...and every band above it is a TINT: same hue, never the accent
-        local tintsOff = 0
-        for i = 2, #bands do
-            if not sameRGB(rawget(bands[i], "__vc"), { 1, 0, 0 }) then tintsOff = tintsOff + 1 end
-        end
-        check("[2] ...and the bands above it are tints of the accent, NOT the accent itself",
-            tintsOff >= 1 and tintsOff == #bands - 1,
-            ("%d of %d"):format(tintsOff, #bands - 1))
-        -- the details section lists the same ranking: only its FIRST row swatch
-        -- may be the accent (the rest are tints, the divider is a hairline).
-        local detFrame = _G.FacteurGoldDetail
-        local accSwatches, detTex = 0, 0
-        if detFrame then
-            for _, k in ipairs(kids(detFrame)) do
-                if rawget(k, "__kind") == "Texture" and rawget(k, "__vc") ~= nil then
-                    detTex = detTex + 1
-                    if sameRGB(rawget(k, "__vc"), { 1, 0, 0 }) then accSwatches = accSwatches + 1 end
-                end
-            end
-        end
-        check("[2] ...and exactly ONE detail-row swatch wears the accent (row 1, the biggest purse)",
-            accSwatches == 1 and detTex >= 3, ("%d of %d"):format(accSwatches, detTex))
-        pcall(ns.Tabs.Select, ns.Tabs, "items")   -- back to the page [2] browses
+        -- QM-176: the GOLD page (and its accent ramp: bars, detail swatches,
+        -- projection dots) retired with the gold history. The accent jobs the
+        -- audit below still names are the ones the surviving window draws.
+        local goldOK = ns.Tabs.Select("gold")
+        check("[2] the retired GOLD page does not build (no ramp to audit)",
+            goldOK == false and _G.FacteurGoldBar1 == nil and _G.FacteurGoldDetail == nil,
+            tostring(_G.FacteurGoldBar1))
 
         -- audit: every accent-coloured texture belongs to one of the three jobs
         local stray, allowed = {}, 0
@@ -732,39 +679,17 @@ local function run(files)
                     -- rather than called stray.
                     elseif rawget(f, "__name") == "FacteurOrdersToggleBox" then
                         owner = "orders switch on-state"
-                    -- QM-108: the GOLD page's AXIS switch is the same job (an
-                    -- on-state control painted in the accent), on the settings
-                    -- page -- named here so the audit reads the job, not a stray.
-                    elseif rawget(f, "__name") == "FacteurExtendAxisToggleBox" then
-                        owner = "axis switch on-state"
                     -- QM-132: the posting group's two switches are the same job
                     -- on the same page (the master switch and the vendor floor).
                     elseif rawget(f, "__name") == "FacteurPostToggleBox" then
                         owner = "posting switch on-state"
                     elseif rawget(f, "__name") == "FacteurPostVendorBox" then
                         owner = "posting vendor floor on-state"
-                    -- QM-058: the gold stack's BASELINE band is the live accent
-                    -- (the tints above it are white mixes, so they never enter
-                    -- this audit). The bar's container is the named frame.
-                    elseif type(rawget(f, "__name")) == "string"
-                        and rawget(f, "__name"):match("^FacteurGoldBar") then
-                        owner = "gold ramp baseline"
-                    -- ...and the details section's FIRST row swatch is the same
-                    -- accent, because row 1 is the same "biggest purse" band.
-                    elseif rawget(f, "__name") == "FacteurGoldDetail" then
-                        owner = "gold ramp swatch"
                     -- QM-119: the header mark is a DRAWN logo now -- a plate
                     -- painted from the live accent with an italic F on it, which
                     -- is the point of the card, not a stray.
                     elseif rawget(k, "__name") == "FacteurHeaderMark" then
-                        owner = "header mark plate"
-                    -- QM-072: the projection line's accent dots and arrowhead are a
-                    -- FORECAST, not a selection. The pool is named at creation, so
-                    -- the audit can name the job instead of calling every 1px mark
-                    -- on the plot a stray.
-                    elseif type(rawget(k, "__name")) == "string"
-                        and rawget(k, "__name"):match("^FacteurGoldProj") then
-                        owner = "gold projection line" end
+                        owner = "header mark plate" end
                     if owner == "?" then
                         stray[#stray + 1] = (rawget(f, "__name") or rawget(f, "__kind") or "?") .. "@"
                             .. fmt(vc)
@@ -1240,7 +1165,7 @@ local function run(files)
         end
 
         -- (f) no literals left: the old cold panel bytes, and white stripe/selection
-        local OWNED = { "UI/Skin.lua", "UI/GoldGraph.lua", "UI/Settings.lua", "UI/Vendor.lua",
+        local OWNED = { "UI/Skin.lua", "UI/Settings.lua", "UI/Vendor.lua",
             "UI/Auction.lua", "UI/Orders.lua" }
         local COLD = {   -- the cold-blue and neutral-grey grounds QM-115 retired
             "0%.131,%s*0%.137", "0%.150,%s*0%.156", "0%.113,%s*0%.118", "0%.182,%s*0%.190",

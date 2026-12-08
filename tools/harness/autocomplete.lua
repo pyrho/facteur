@@ -264,26 +264,12 @@ local function run(files)
         ns.Gold.ParseMoney("150s"))
     check("junk money rejected", ns.Gold.ParseMoney("lots") == nil)
 
-    -- QM-067: gold amounts are Facteur's OWN purse ledger now (one live read for
-    -- the character you are on, refreshed on every snapshot). A toon that has
-    -- never been read is absent -- not 0, not an error.
-    check("the purse ledger is the only amount (no QM-046-era names back)",
-        ns.Gold.Record == nil and ns.Gold.Ledger == nil and type(ns.Gold.Purse) == "function",
-        tostring(ns.Gold.Record) .. "/" .. tostring(ns.Gold.Ledger))
-    ns.Gold.PurseRead()
-    local snap = ns.Gold.Snapshot()
-    check("the live purse is the reading: one character, 250g, source ledger",
-        snap.ok == true and snap.source == "ledger" and snap.total == 2500000
-        and snap.per["Nocturne"] == 2500000 and snap.chars == 1,
-        tostring(snap.source) .. "/" .. tostring(snap.total))
-    _G.GetMoney = nil
-    ns.db.purses = {}
-    local noRead = ns.Gold.Snapshot()
-    check("no readings and no purse: Snapshot says so instead of guessing",
-        noRead.ok == false and noRead.source == "off" and noRead.total == 0
-        and next(noRead.per) == nil, tostring(noRead.source) .. "/" .. tostring(noRead.total))
-    _G.GetMoney = function() return 2500000 end          -- 250g
-    ns.Gold.PurseRead()                                   -- the ledger holds it again
+    -- QM-176: the purse ledger retired with the GOLD tab -- Midas tracks net
+    -- worth across characters now -- so no ledger accessor is left to read a
+    -- made-up amount from. The keep rule below is the surviving half.
+    check("the retired purse ledger is gone (no Snapshot / PurseRead / Purse / Target)",
+        ns.Gold.Snapshot == nil and ns.Gold.PurseRead == nil and ns.Gold.Purse == nil
+        and ns.Gold.Target == nil, tostring(ns.Gold.Snapshot))
 
     check("keep amount saved", ns.Gold.SetKeep("100") == 1000000, tostring(ns.db.goldKeep))
     local excess, carried, keep = ns.Gold.Excess()
@@ -441,22 +427,10 @@ local function run(files)
     ns.db.goldKeep = 0
     ns.db.goldKeepToon = nil
 
-    -- QM-048: the gold target box, saved the same way (drive Enter, read the
-    -- SAVE, not the text the handler just typed).
-    local targetBox = _G.FacteurGoldTarget
-    check("ui: settings gold target box exists", targetBox ~= nil)
-    if targetBox then
-        targetBox:SetText("12g 50s")
-        targetBox.__scripts.OnEnterPressed(targetBox)
-        check("ui: the target box saves 12g 50s as 125000 copper", ns.db.goldTarget == 125000,
-            tostring(ns.db.goldTarget))
-        check("ui: ...and the reader answers it", ns.Gold.Target() == 125000,
-            tostring(ns.Gold.Target()))
-        targetBox:SetText("")
-        targetBox.__scripts.OnEnterPressed(targetBox)
-        check("ui: an empty target box turns the line off",
-            ns.Gold.Target() == 0 and ns.db.goldTarget == 0, tostring(ns.db.goldTarget))
-    end
+    -- QM-176: the chart target retired with the GOLD tab -- the box is gone and
+    -- the saved key (ns.db.goldTarget) is left in place, never read again.
+    check("ui: the retired gold target box is gone", _G.FacteurGoldTarget == nil
+        and ns.Gold.Target == nil, tostring(_G.FacteurGoldTarget))
 
     -- --------------------------------------------------------------- debug
     local report = ns.Settings:DebugReport()
@@ -516,34 +490,13 @@ local function run(files)
         end
         return out
     end
-    -- QM-046: the amounts live in Syndicator. Plant its read-only API so the
-    -- GOLD tab has a source to draw (with none it says "gold needs Syndicator").
-    _G.SYNDICATOR_DATA = {
-        Characters = { ["Nocturne-Forever"] = { money = 2500000 } },
-    }
-    _G.Syndicator = { API = {
-        GetAllCharacters = function() return { "Nocturne-Forever" } end,
-        GetByCharacterFullName = function(n) return _G.SYNDICATOR_DATA.Characters[n] end,
-    } }
-    ns.Tabs.Select("gold")
-    local graphWin = _G.FacteurGoldGraph
-    local foundPurse
-    if graphWin then
-        for _, t in ipairs(textsUnder(graphWin)) do
-            if t:find("Nocturne", 1, true) then foundPurse = t end
-        end
-    end
-    check("QM-038: the GOLD tab draws this character's amount (from Syndicator)", foundPurse ~= nil,
-        tostring(foundPurse))
-    check("QM-038: ...and the purse itself, read live",
-        graphWin ~= nil and ns.Gold.Coin(2500000) ~= nil and (function()
-            for _, t in ipairs(textsUnder(graphWin)) do
-                if t == ns.Gold.Coin(2500000) then return true end
-            end
-            return false
-        end)(), tostring(ns.Gold.Coin(2500000)))
-    _G.Syndicator, _G.SYNDICATOR_DATA = nil, nil
-    ns.Tabs.Select("settings")
+    -- QM-176: the GOLD tab (and its Syndicator-fed purse drawing) retired. The
+    -- tab is refused, no page is built, and nothing reads Syndicator for gold.
+    check("QM-176: the GOLD tab is gone (Select refuses it, no page frame)",
+        ns.Tabs.Select("gold") == false and _G.FacteurGoldGraph == nil,
+        tostring(_G.FacteurGoldGraph))
+    check("QM-176: ...positive control: SETTINGS still selects",
+        ns.Tabs.Select("settings") == true and _G.FacteurSettings:IsShown() == true)
     goldWin:Hide()
 
     -- ------------------------------------------- keep cap splits a stack (QM-004)

@@ -1,10 +1,10 @@
--- tabs.lua -- QM-032 evidence: one window, three tabs (UI/Tabs.lua).
+-- tabs.lua -- QM-032 evidence: one window, tabbed (UI/Tabs.lua).
 -- Run AFTER harness.lua (it uses that strict widget/API stub); it replaces RUN,
 -- so it runs on its own:
 --
 --   node run.js <addonDir> harness.lua tabs.lua
 --
---   [1]  the bar: three tabs (ITEMS / SETTINGS / GOLD) under the title band, real
+--   [1]  the bar: two tabs (ITEMS / SETTINGS) under the title band, real
 --        buttons, one click each (the player path, not Tabs.Select directly).
 --   [2]  Select shows EXACTLY one page: IsShown() on all three, for every key and
 --        for a click sequence; an unknown key changes nothing.
@@ -12,10 +12,10 @@
 --        the graph, both are children of FacteurFrame, raised above everything
 --        the list draws and mouse-enabled (frame occlusion: a page that is not on top
 --        would let clicks fall through to the rows under it).
---   [4]  every entry point lands on its tab: /fac, /fs, /fac s, /gold, /fac gold graph,
+--   [4]  every entry point lands on its tab: /fac, /fs, /fac s, /gold,
 --        the minimap's left and right click, the footer Settings button; and the
 --        data commands (/fac rescan, /fac clear, /fac who, /fac mail) leave the tab alone.
---   [5]  switching repaints: SETTINGS re-reads the ledger, GOLD redraws -- from state
+--   [5]  switching repaints: SETTINGS re-reads its saved state -- from state
 --        that changed while the page was hidden.
 --   [6]  Escape / the window's close hide the whole window from any tab, only
 --        FacteurFrame is in UISpecialFrames, and the next open lands on ITEMS.
@@ -140,14 +140,9 @@ local function world(files, mid)
     chat = {}
     instrument()
     override("C_ChatInfo", { Print = function(t) chat[#chat + 1] = t end })
-    -- QM-067: the gold page reads its amounts from Facteur's own purse ledger
-    -- (one live read for the character you are on), so the world carries the
-    -- saved readings a real account would already hold.
     local ns = loadFresh(files)
-    ns.db.purses = {
-        nocturne = { name = "Nocturne", copper = 12345600, at = 1796000000, src = "live" },
-        brigid = { name = "Brigid", copper = 5000000, at = 1796000000, src = "live" },
-    }
+    -- QM-176: the GOLD tab (and its purse ledger) retired; the surviving tabs
+    -- are driven from saved settings, roles and the keep rule.
     ns.db.roles = { bank = "Coppergate" }
     ns.db.known = { Brigid = true, Mara = true }
     if mid then mid(ns) end
@@ -164,16 +159,15 @@ end
 
 local function win() return _G.FacteurFrame end
 local function settings() return _G.FacteurSettings end
-local function graph() return _G.FacteurGoldGraph end
 
---- The three pages' IsShown() as one string: "items=true settings=false gold=false".
+--- The pages' IsShown() as one string: "items=true settings=false".
 local function shownLine(ns)
     local info = ns.Tabs.Info()
-    return ("items=%s settings=%s gold=%s"):format(
-        tostring(info.shown.items), tostring(info.shown.settings), tostring(info.shown.gold))
+    return ("items=%s settings=%s"):format(
+        tostring(info.shown.items), tostring(info.shown.settings))
 end
 
---- How many of the three pages are shown right now.
+--- How many of the pages are shown right now.
 local function shownCount(ns)
     local n = 0
     for _, key in ipairs(ns.Tabs.KEYS) do
@@ -182,13 +176,13 @@ local function shownCount(ns)
     return n
 end
 
---- The tab buttons: Buttons whose own FontString reads one of the three labels.
+--- The tab buttons: Buttons whose own FontString reads one of the tab labels.
 local function tabButtons()
     local found = {}
     for _, f in ipairs(frames) do
         if rawget(f, "__kind") == "Button" and f.label and type(f.label.GetText) == "function" then
             local t = f.label:GetText()
-            if (t == "ITEMS" or t == "SETTINGS" or t == "GOLD") and rawget(f, "__key") then
+            if (t == "ITEMS" or t == "SETTINGS") and rawget(f, "__key") then
                 found[rawget(f, "__key")] = f
             end
         end
@@ -255,11 +249,13 @@ local function run(files)
         local ns = world(files)
         ns.Main:Toggle()
         local btns = tabButtons()
-        check("[1] three tabs exist: ITEMS, SETTINGS, GOLD (real buttons)",
-            btns.items and btns.settings and btns.gold and true or false)
-        check("[1] ...and the module names exactly those three keys, in that order",
-            #ns.Tabs.KEYS == 3 and ns.Tabs.KEYS[1] == "items" and ns.Tabs.KEYS[2] == "settings"
-            and ns.Tabs.KEYS[3] == "gold")
+        check("[1] two tabs exist: ITEMS, SETTINGS (real buttons)",
+            btns.items and btns.settings and true or false)
+        check("[1] ...and the module names exactly those two keys, in that order",
+            #ns.Tabs.KEYS == 2 and ns.Tabs.KEYS[1] == "items" and ns.Tabs.KEYS[2] == "settings")
+        -- QM-176: the GOLD tab is gone, by name and by frame.
+        check("[1] ...and no GOLD tab is built any more", btns.gold == nil,
+            btns.gold and "still there")
         check("[1] the window opens on ITEMS", ns.Tabs.Current() == "items" and win():IsShown() == true,
             ns.Tabs.Current())
 
@@ -273,9 +269,7 @@ local function run(files)
             p1 ~= nil and p1[1] == "TOPLEFT" and p1[5] == -38, p1 and tostring(p1[5]))
 
         -- the player path: a click on each tab
-        local ok, err = click(btns.gold)
-        check("[1] clicking GOLD selects it", ok and ns.Tabs.Current() == "gold", err)
-        ok, err = click(btns.settings)
+        local ok, err = click(btns.settings)
         check("[1] clicking SETTINGS selects it", ok and ns.Tabs.Current() == "settings", err)
         ok, err = click(btns.items)
         check("[1] clicking ITEMS goes back", ok and ns.Tabs.Current() == "items", err)
@@ -288,7 +282,7 @@ local function run(files)
         local btns = tabButtons()
         local allOne = true
         local detail = {}
-        for _, key in ipairs({ "settings", "gold", "items", "gold", "items", "settings", "settings" }) do
+        for _, key in ipairs({ "settings", "items", "items", "settings", "settings" }) do
             ns.Tabs.Select(key)
             local info = ns.Tabs.Info()
             local line = key .. ": " .. shownLine(ns)
@@ -297,17 +291,14 @@ local function run(files)
                 detail[#detail + 1] = line
             end
         end
-        check("[2] after every Select exactly ONE of the three pages is shown, and it is the one asked for",
+        check("[2] after every Select exactly ONE of the pages is shown, and it is the one asked for",
             allOne, table.concat(detail, " | "))
 
         ns.Tabs.Select("settings")
-        check("[2] SETTINGS up: settings page shown, items and gold hidden",
-            settings():IsShown() == true and graph():IsShown() == false
-            and ns.Tabs.Info().shown.items == false, shownLine(ns))
-        ns.Tabs.Select("gold")
-        check("[2] GOLD up: graph page shown, the settings page hidden",
-            graph():IsShown() == true and settings():IsShown() == false
-            and ns.Tabs.Info().shown.items == false, shownLine(ns))
+        check("[2] SETTINGS up: settings page shown, items hidden",
+            settings():IsShown() == true and ns.Tabs.Info().shown.items == false, shownLine(ns))
+        check("[2] ...and the retired GOLD page does not exist to select",
+            ns.Tabs.Select("gold") == false and ns.Tabs.Current() == "settings", ns.Tabs.Current())
 
         local before = ns.Tabs.Current()
         local r = ns.Tabs.Select("nonsense")
@@ -344,44 +335,40 @@ local function run(files)
         end
         local before = topLevel()
         ns.Settings:Open()
-        ns.GoldGraph.Open()
         ns.Tabs.Select("settings")
-        ns.Tabs.Select("gold")
+        ns.Tabs.Select("items")
         local after = topLevel()
         local added = {}
         for name in pairs(after) do if not before[name] then added[#added + 1] = name end end
         table.sort(added)
-        check("[3] opening settings and the graph creates exactly one top-level frame: the window",
+        check("[3] opening settings creates exactly one top-level frame: the window",
             #added == 1 and added[1] == "FacteurFrame", table.concat(added, ","))
         check("[3] FacteurSettings is a child of FacteurFrame, not of UIParent",
             settings() ~= nil and rawget(settings(), "__parent") == win())
-        check("[3] FacteurGoldGraph is a child of FacteurFrame, not of UIParent",
-            graph() ~= nil and rawget(graph(), "__parent") == win())
 
         -- frame occlusion: a page must sit above everything the list draws, and
         -- eat the mouse, or clicks fall through to rows under it
         local maxOther = 0
         walk(win(), function(w)
-            if w ~= win() and w ~= settings() and w ~= graph() then
-                -- skip the pages' own descendants
+            if w ~= win() and w ~= settings() then
+                -- skip the page's own descendants
                 local p, inPage = rawget(w, "__parent"), false
                 while p do
-                    if p == settings() or p == graph() then inPage = true break end
+                    if p == settings() then inPage = true break end
                     p = rawget(p, "__parent")
                 end
                 if not inPage and level(w) > maxOther then maxOther = level(w) end
             end
         end)
-        check("[3] both pages sit above every other frame of the window (frame level)",
-            level(settings()) > maxOther and level(graph()) > maxOther,
-            ("settings=%d graph=%d highest other=%d"):format(level(settings()), level(graph()), maxOther))
-        check("[3] ...and both are mouse-enabled, so a click on a page never reaches a row under it",
-            rawget(settings(), "__mouse") == true and rawget(graph(), "__mouse") == true)
+        check("[3] the page sits above every other frame of the window (frame level)",
+            level(settings()) > maxOther,
+            ("settings=%d highest other=%d"):format(level(settings()), maxOther))
+        check("[3] ...and it is mouse-enabled, so a click on a page never reaches a row under it",
+            rawget(settings(), "__mouse") == true)
         local ps = rawget(settings(), "__pts") or {}
-        local pg = rawget(graph(), "__pts") or {}
-        check("[3] both pages are anchored under the tab bar (TOPLEFT y = -(38 + 24)) and fill the window",
-            ps[1] and ps[1][5] == -62 and pg[1] and pg[1][5] == -62
-            and ps[2] and ps[2][1] == "BOTTOMRIGHT" and pg[2] and pg[2][1] == "BOTTOMRIGHT",
+        check("[3] the page is anchored under the tab bar (TOPLEFT y = -(38 + 24)) and fills the window",
+            ps[1] and ps[1][5] == -62
+            and ps[2] and ps[2][1] == "BOTTOMRIGHT",
             ps[1] and tostring(ps[1][5]))
     end
 
@@ -409,14 +396,13 @@ local function run(files)
             ns.Tabs.Current())
         win():Hide()
 
+        local goldLine = {}
+        override("C_ChatInfo", { Print = function(t) goldLine[#goldLine + 1] = tostring(t) end })
         slash("gold graph")
-        check("[4] /fac gold graph lands on GOLD", win():IsShown() == true and ns.Tabs.Current() == "gold"
-            and graph():IsShown() == true, ns.Tabs.Current())
-        win():Hide()
-
-        ns.GoldGraph.Open()
-        check("[4] GoldGraph.Open() (the module's own door) lands on GOLD",
-            win():IsShown() == true and ns.Tabs.Current() == "gold", ns.Tabs.Current())
+        local said = table.concat(goldLine, " ")
+        check("[4] /fac gold graph answers with the retirement pointer and opens nothing",
+            win():IsShown() == false and ns.Tabs.Current() == "items"
+            and said:find("see Midas", 1, true) ~= nil, ns.Tabs.Current() .. " " .. said)
         win():Hide()
 
         gold()
@@ -454,22 +440,18 @@ local function run(files)
             okTab and ns.Tabs.Current() == "settings", errTab or ns.Tabs.Current())
 
         -- an entry point while the window is already up on ANOTHER tab switches it
-        ns.Tabs.Select("gold")
+        ns.Tabs.Select("items")
         qms()
-        check("[4] /fs while the window is up on GOLD switches to SETTINGS (no toggle-off)",
+        check("[4] /fs while the window is up on ITEMS switches to SETTINGS (no toggle-off)",
             win():IsShown() == true and ns.Tabs.Current() == "settings")
-        slash("gold graph")
-        check("[4] /fac gold graph while up on SETTINGS switches to GOLD", ns.Tabs.Current() == "gold"
-            and win():IsShown() == true)
 
         -- data commands act on the data and leave the tab where it is
-        ns.Tabs.Select("gold")
+        ns.Tabs.Select("settings")
         for _, line in ipairs({ "rescan", "clear", "who Bob", "who", "mail", "gold" }) do
             say(slash, line)
-            check(("[4] /fac %s leaves the tab on GOLD"):format(line),
-                ns.Tabs.Current() == "gold" and win():IsShown() == true, ns.Tabs.Current())
+            check(("[4] /fac %s leaves the tab on SETTINGS"):format(line),
+                ns.Tabs.Current() == "settings" and win():IsShown() == true, ns.Tabs.Current())
         end
-        ns.Tabs.Select("settings")
         say(slash, "rescan")
         check("[4] /fac rescan while SETTINGS is up does not switch tabs", ns.Tabs.Current() == "settings")
     end
@@ -478,12 +460,12 @@ local function run(files)
     do
         local ns = world(files)
         ns.Settings:Open()
-        -- QM-038: the purse readout left this page for the GOLD tab, so what a
-        -- tab switch has to repaint here is the keep amount, not a ledger.
+        -- QM-176: the gold history retired, so what a tab switch has to repaint
+        -- here is the keep amount, not a ledger.
         check("[5] (SETTINGS up, the keep box is empty: nothing saved yet)",
             _G.FacteurKeepGold ~= nil and _G.FacteurKeepGold:GetText() == "",
             _G.FacteurKeepGold and _G.FacteurKeepGold:GetText())
-        check("[5] ...and no recorded purse is on this page any more (QM-038)",
+        check("[5] ...and no recorded purse is on this page any more",
             findText(settings(), "(you)") == nil, tostring(findText(settings(), "(you)") or "-"))
 
         ns.Tabs.Select("items")
@@ -496,32 +478,13 @@ local function run(files)
         check("[5] ...and the refresh counter moved by one", ns.Tabs.Info().settingsRefreshes == r0 + 1,
             ns.Tabs.Info().settingsRefreshes)
 
-        -- the graph: redrawn when it becomes visible, from data that changed while hidden
-        local T0 = 1796000000
-        ns.db.goldHistory = {
-            { t = T0, total = 1000000, chars = 2 }, { t = T0 + 3600, total = 2000000, chars = 2 },
-            { t = T0 + 7200, total = 3000000, chars = 2 },
-        }
-        override("time", function() return T0 + 7200 end)
-        ns.Tabs.Select("items")
-        local d0 = ns.GoldGraph.Info().draws
-        ns.Tabs.Select("gold")
-        check("[5] switching to GOLD redraws the graph (draw counter +1)", ns.GoldGraph.Info().draws == d0 + 1,
-            ("%s -> %s"):format(tostring(d0), tostring(ns.GoldGraph.Info().draws)))
-        check("[5] ...from the data as it is NOW: three samples in the footer",
-            findText(graph(), "3 samples") ~= nil, tostring(findText(graph(), "sample")))
-        ns.db.goldHistory[#ns.db.goldHistory + 1] = { t = T0 + 10800, total = 4000000, chars = 2 }
-        override("time", function() return T0 + 10800 end)
-        ns.Tabs.Select("items")
-        ns.Tabs.Select("gold")
-        check("[5] ...and again after the data moved while the page was hidden (four samples)",
-            findText(graph(), "4 samples") ~= nil, tostring(findText(graph(), "sample")))
+        -- QM-176: the GOLD page is gone; switching back to ITEMS draws nothing
+        -- extra and moves no counter (the items view keeps its last render).
         check("[5] Select(items) draws nothing (items keep their last render)",
             (function()
-                local d = ns.GoldGraph.Info().draws
-                local s = ns.Tabs.Info().settingsRefreshes
+                local s0 = ns.Tabs.Info().settingsRefreshes
                 ns.Tabs.Select("items")
-                return ns.GoldGraph.Info().draws == d and ns.Tabs.Info().settingsRefreshes == s
+                return ns.Tabs.Info().settingsRefreshes == s0
             end)())
     end
 
@@ -535,7 +498,7 @@ local function run(files)
         check("[6] only FacteurFrame is in UISpecialFrames",
             #reg == 1 and reg[1] == "FacteurFrame", table.concat(reg, ","))
 
-        for _, key in ipairs({ "items", "settings", "gold" }) do
+        for _, key in ipairs({ "items", "settings" }) do
             ns.Tabs.Show(key)
             check(("[6] (the window is up on %s)"):format(key),
                 win():IsShown() == true and ns.Tabs.Current() == key)
@@ -543,7 +506,7 @@ local function run(files)
             check(("[6] Escape from %s hides the window alone"):format(key),
                 #hidden == 1 and hidden[1] == "FacteurFrame" and win():IsShown() == false,
                 table.concat(hidden, ","))
-            check(("[6] ...none of the three pages is left showing (from %s)"):format(key),
+            check(("[6] ...no page is left showing (from %s)"):format(key),
                 shownCount(ns) == 0 or (shownCount(ns) == 1 and ns.Tabs.Info().shown.items),
                 shownLine(ns))
             check(("[6] ...and the next /fac after Escape from %s lands on ITEMS"):format(key),
@@ -569,34 +532,22 @@ local function run(files)
         end)())
     end
 
-    -- ============================================== [7] the graph page
+    -- ============================================== [7] the retired GOLD page
     do
         local ns = world(files)
-        ns.GoldGraph.Open()
-        local onUpdate = 0
-        walk(graph(), function(w)
-            if type(rawget(w, "__scripts")) == "table" and rawget(w, "__scripts").OnUpdate then
-                onUpdate = onUpdate + 1
-            end
-        end)
-        check("[7] the graph page and everything on it has no OnUpdate script", onUpdate == 0, onUpdate)
-        local anyOnUpdate = 0
+        ns.Main:Toggle()
+        local named = {}
         for _, f in ipairs(frames) do
             local n = rawget(f, "__name")
-            if n and n:find("^FacteurGoldGraph") and f.__scripts.OnUpdate then
-                anyOnUpdate = anyOnUpdate + 1
-            end
+            if n and n:find("^FacteurGoldGraph") then named[#named + 1] = n end
         end
-        check("[7] ...by name either", anyOnUpdate == 0, anyOnUpdate)
-        check("[7] ...positive control: the page does carry scripts (OnHide) so the walk reached it",
-            type(graph().__scripts.OnHide) == "function")
-        check("[7] the graph has no close button and no drag handlers of its own",
-            graph().__scripts.OnDragStart == nil and graph().__scripts.OnDragStop == nil
-            and (function()
-                local closes = 0
-                walk(graph(), function(w) if rawget(w, "__qmClose") then closes = closes + 1 end end)
-                return closes == 0
-            end)())
+        check("[7] the GOLD page does not exist: no GoldGraph module and no frame by its name",
+            ns.GoldGraph == nil and #named == 0, tostring(ns.GoldGraph) .. " " .. table.concat(named, ","))
+        check("[7] ...by key either: Select('gold') is refused and nothing is left showing",
+            ns.Tabs.Select("gold") == false and shownCount(ns) == 1, ns.Tabs.Current())
+        -- positive control: the page that must keep working is there and paints
+        check("[7] ...positive control: SETTINGS still builds and shows",
+            ns.Tabs.Select("settings") == true and settings() ~= nil and settings():IsShown() == true)
     end
 
     -- ============================================== [8] the settings controls
@@ -674,12 +625,8 @@ local function run(files)
         check("[8] Copy debug, Diagnostics and Clear classifications are on the page",
             buttonByText(settings(), "Copy debug") ~= nil and buttonByText(settings(), "Diagnostics") ~= nil
             and buttonByText(settings(), "Clear classifications") ~= nil)
-        check("[8] the Graph button is a switch to the GOLD tab", (function()
-            local g = buttonByText(settings(), "Graph")
-            if not g then return false end
-            g.__scripts.OnClick(g)
-            return ns.Tabs.Current() == "gold"
-        end)(), ns.Tabs.Current())
+        check("[8] the Graph button retired with the GOLD tab (and Copy debug is its control)",
+            buttonByText(settings(), "Graph") == nil and buttonByText(settings(), "Copy debug") ~= nil)
     end
 
     -- ============================================== [9] debug + size
@@ -689,14 +636,14 @@ local function run(files)
         local text = ns.Debug.Build()
         check("[9] /fac debug names the tab on the frames line (tab=settings)",
             has(text, "tab=settings"), tostring(text:match("frames[^\n]*")))
-        ns.Tabs.Select("gold")
-        check("[9] ...and follows the tab (tab=gold)", has(ns.Debug.Build(), "tab=gold"))
+        ns.Tabs.Select("items")
+        check("[9] ...and follows the tab (tab=items)", has(ns.Debug.Build(), "tab=items"))
         local sz = rawget(win(), "__size")
         check("[9] the window is still 620x560", sz and sz[1] == 620 and sz[2] == 560,
             sz and (tostring(sz[1]) .. "x" .. tostring(sz[2])))
         local info = ns.Tabs.Info()
         check("[9] Tabs.Info() reports built, the tab and no page errors",
-            info.built == true and info.current == "gold" and next(info.errors) == nil)
+            info.built == true and info.current == "items" and next(info.errors) == nil)
     end
 
     -- ============================================== [10] no skin layer
@@ -708,26 +655,28 @@ local function run(files)
         check("[10] ...the bank box and the keep boxes are all there (no quest switch)",
             _G.FacteurRole_bank ~= nil and buttonByText(settings(), "Quest items:") == nil
             and _G.FacteurKeepGold ~= nil and _G.FacteurKeepToon ~= nil)
-        ns.Tabs.Select("gold")
-        check("[10] ...and the graph tab still switches", graph():IsShown() == true and shownCount(ns) == 1,
+        ns.Tabs.Select("settings")
+        check("[10] ...and the surviving tab switch still works", settings():IsShown() == true and shownCount(ns) == 1,
             shownLine(ns))
     end
 
     -- ============================================== [11] one page failing
     do
         local ns = world(files, function(n)
-            n.GoldGraph.BuildPage = function() error("boom") end
+            if type(n.Settings) == "table" then
+                n.Settings.BuildPage = function() error("boom") end
+            end
         end)
         local ok = pcall(ns.Main.Toggle, ns.Main)
         check("[11] a page that fails to build does not stop the window from opening",
             ok and win() ~= nil and win():IsShown() == true)
-        check("[11] ...the failure is recorded for /fac debug (errors.gold)",
-            ns.Tabs.Info().errors.gold ~= nil and has(ns.Tabs.Info().errors.gold, "boom"),
-            tostring(ns.Tabs.Info().errors.gold))
-        check("[11] ...its tab answers false and changes nothing", ns.Tabs.Select("gold") == false
+        check("[11] ...the failure is recorded for /fac debug (errors.settings)",
+            ns.Tabs.Info().errors.settings ~= nil and has(ns.Tabs.Info().errors.settings, "boom"),
+            tostring(ns.Tabs.Info().errors.settings))
+        check("[11] ...its tab answers false and changes nothing", ns.Tabs.Select("settings") == false
             and ns.Tabs.Current() == "items")
-        check("[11] ...while the SETTINGS page still works", ns.Tabs.Select("settings") == true
-            and settings():IsShown() == true and shownCount(ns) == 1, shownLine(ns))
+        check("[11] ...while the ITEMS view still works", ns.Tabs.Select("items") == true
+            and shownCount(ns) == 1, shownLine(ns))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

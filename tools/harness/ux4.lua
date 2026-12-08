@@ -1054,8 +1054,9 @@ local function run(files)
         -- Escape own navigation), so there is nothing on them to double.
         check("[12] the settings page has no close button of its own (QM-032: the window's X closes it)",
             closeOf(_G.FacteurSettings) == nil)
-        check("[12] the gold graph page has no close button of its own",
-            closeOf(_G.FacteurGoldGraph) == nil)
+        -- QM-176: the GOLD page retired with the gold history.
+        check("[12] the retired GOLD page does not exist (no close button to double)",
+            _G.FacteurGoldGraph == nil and ns.Tabs.Select("gold") == false)
         check("[12] ...positive control: the helper still finds a close button where one exists (the diagnostics menu)",
             (function()
                 ns.DebugMenu.Popup(nil)
@@ -1070,7 +1071,8 @@ local function run(files)
                     and ns.Tabs.Current() == "items"
             end)())
 
-        check("[12] the gold graph opens", ns.GoldGraph.Open() == true)
+        check("[12] ...positive control: the window still opens on its own door",
+            ns.Main.Toggle and (function() ns.Main:Toggle(); return _G.FacteurFrame:IsShown() == true end)())
         ns.DebugMenu.Popup(nil)
         check("[12] the diagnostics menu opens", _G.FacteurDebugMenu ~= nil
             and _G.FacteurDebugMenu:IsShown() == true)

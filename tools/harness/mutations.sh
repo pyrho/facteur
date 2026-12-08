@@ -73,17 +73,8 @@ fi
 # The sweep. Every mutation script that guards shipped behaviour goes here; the
 # UNREGISTERED check below fails a canonical-summary script that is missing.
 SCRIPTS=(
-    mutate-goldaxis.py
-    mutate-goldfoot.py
-    mutate-goldcarry.py
-    mutate-goldcredit.py
-    mutate-goldgraphgeom.py
-    mutate-goldledger.py
-    mutate-goldprojection.py
     mutate-pricesgate.py
     mutate-qm062.py
-    mutate-qm063.py
-    mutate-qm064.py
     mutate-qm069.py
     mutate-qm070.py
     mutate-qm071.py
@@ -100,7 +91,6 @@ SCRIPTS=(
     # INVALID concept, so the sweep could only count them. Each one below was
     # re-read, its dead mutants retired with the retiring card written in the
     # file, converted to the canonical summary and registered here.
-    mutate-goldgraph.py
     mutate-qm020f.py
     mutate-qm021.py
     mutate-qm022.py
@@ -115,17 +105,9 @@ SCRIPTS=(
     mutate-qm035.py
     mutate-qm036.py
     mutate-qm037.py
-    mutate-qm038.py
-    mutate-qm039.py
-    mutate-qm040.py
     mutate-qm041.py
-    mutate-qm043.py
-    mutate-qm044.py
-    mutate-qm046.py
     mutate-qm047.py
-    mutate-qm048.py
     mutate-qm049.py
-    mutate-qm050.py
     mutate-qm056.py
     mutate-qm059.py
     mutate-qm061.py
@@ -144,10 +126,7 @@ SCRIPTS=(
     mutate-qm103.py
     mutate-qm106.py
     mutate-qm107.py
-    mutate-qm108.py
     mutate-qm109.py
-    mutate-qm110.py
-    mutate-qm111.py
     mutate-qm116.py
     mutate-qm119.py
     mutate-qm120.py
@@ -199,6 +178,7 @@ SCRIPTS=(
     mutate-qm171.py
     mutate-qm172.py
     mutate-qm173.py
+    mutate-qm176.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

@@ -8,7 +8,7 @@
 --        FACTEURS, /gold on FACTEURSGOLD -- and NO old key or SLASH_QUARTERMASTER*
 --        global left behind (the player ruled an alias out).
 --   [2]  the player paths: /fac opens the window, /fs opens the settings page,
---        /gold lands on the GOLD tab.
+--        /gold opens SETTINGS (the GOLD tab itself retired with QM-176).
 --   [3]  the identity globals: _G.Facteur is the namespace, _G.FacteurDB is the
 --        save, ns.DisplayName is "Facteur", and a full build creates no global
 --        whose name starts with the old prefix.
@@ -177,11 +177,16 @@ local function run(files)
         check("[2] /gold opens the settings page (the gold column callout)",
             _G.FacteurSettings ~= nil and _G.FacteurSettings:IsShown() == true
             and ns.Tabs.Current() == "settings", ns.Tabs.Current())
-        check("[2] /fac gold graph lands on the GOLD tab",
+        -- QM-176: the GOLD tab retired; the old door answers with the pointer.
+        local said = {}
+        local realPrint = rawget(_G, "print")
+        override("C_ChatInfo", { Print = function(t) said[#said + 1] = tostring(t) end })
+        check("[2] /fac gold graph no longer lands on a GOLD tab (it points at Midas)",
             (function()
                 pcall(SlashCmdList.FACTEUR, "gold graph")
-                return ns.Tabs.Current() == "gold"
-            end)(), ns.Tabs.Current())
+                return ns.Tabs.Current() ~= "gold"
+                    and table.concat(said, " "):find("see Midas", 1, true) ~= nil
+            end)(), ns.Tabs.Current() .. " " .. table.concat(said, " "))
     end
 
     -- ============================================ [3] the identity globals

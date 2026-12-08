@@ -42,8 +42,10 @@
 -- comes from SendMailNameEditBox, which survives the mailbox closing, so the
 -- send page's own state is the witness.
 --
--- The events are registered on GoldGraph's existing boot frame (UI/GoldGraph.lua)
--- -- no second frame in the addon, and no hunk in UI/Main.lua.
+-- QM-176: the events used to ride UI/GoldGraph.lua's boot frame; that file
+-- retired with the GOLD tab, so THIS module owns its boot frame now. The
+-- sent-item ledger (Mail:RecordSent) is part of the items/orders flow and must
+-- keep its witness; only the money half of a credit retired.
 
 local _, ns = ...
 
@@ -594,6 +596,13 @@ function C.Capture(now)
     if type(mail) == "table" and type(mail.RecordSent) == "function" then
         pcall(mail.RecordSent, mail, to, from, now)
     end
+    -- QM-176: the optimistic MONEY credit retired with the GOLD tab (it was the
+    -- GOLD total's other half); the sent-ITEM ledger above is untouched. Without
+    -- a purse ledger there is nothing to settle a credit against, so none is
+    -- opened.
+    if type(ns.Gold) ~= "table" or type(ns.Gold.Snapshot) ~= "function" then
+        return nil, "gold retired"
+    end
     if not to then
         info.unknown = info.unknown + 1
         info.lastSkip = "no recipient in the name box"
@@ -656,3 +665,28 @@ function C.Line(now)
 end
 
 ns.Credits = C
+
+--------------------------------------------------------------------------------
+-- QM-176: the mailbox witnesses. These rode UI/GoldGraph.lua's boot frame until
+-- the GOLD tab retired; the sent-item ledger and the FilL path still need them,
+-- so the module that owns them owns the frame now. Registering at file load is
+-- safe: the handlers only pcall this module's own functions.
+local boot = CreateFrame("Frame")
+C.boot = boot
+pcall(boot.RegisterEvent, boot, "MAIL_SEND_SUCCESS")
+pcall(boot.RegisterEvent, boot, "MAIL_SEND_INFO_UPDATE")
+pcall(boot.RegisterEvent, boot, "MAIL_SHOW")
+pcall(boot.RegisterEvent, boot, "MAIL_CLOSED")
+boot:SetScript("OnEvent", function(_, event)
+    if event == "MAIL_SEND_SUCCESS" then
+        pcall(C.Capture)
+        return
+    end
+    if event == "MAIL_SHOW" then
+        pcall(C.Arm)
+    end
+    -- MAIL_SEND_INFO_UPDATE / MAIL_CLOSED / MAIL_SHOW: stash the amount before
+    -- the client resets the send page (QM-066's one witness for a hand-typed
+    -- amount).
+    pcall(C.Stash)
+end)

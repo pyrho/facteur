@@ -4039,34 +4039,16 @@ SlashCmdList.FACTEUR = function(msg)
         ns.Print(("rescanned: %d stack(s) in the bags"):format(data and data.total or 0))
         return
     end
-    -- /fac gold       -- the ledger of every character's purse
-    -- /fac gold send  -- fill the mail with this toon's excess for the bank alt
+    -- /fac gold       -- retired with the GOLD tab (QM-176): Midas owns net
+    -- /fac gold send  -- worth and the ledger; only the mail-money fill stays,
+    --                    because that is the Send Mail rule, not a gold view.
     if msg:match("^gold") then
         if msg:match("send") then
             local ok, why = ns.Gold:MailExcess()
             if not ok then ns.Print(why or "couldn't fill the mail") end
             return
         end
-        -- QM-067: the amounts come from Facteur's own purse ledger; an empty
-        -- ledger is a state, not a missing addon, so say what to do about it.
-        local snap = ns.Gold.Snapshot()
-        if not snap.ok then
-            ns.Print("gold across toons: no readings yet - log in on a character and Facteur reads its purse")
-            return
-        end
-        ns.Print((("gold across %d toon(s): %s total (your own readings)"):format(
-            snap.chars, ns.Prices.Money(snap.total))))
-        for _, r in ipairs(snap.rows) do
-            ns.Print((("  %-22s %s%s"):format(r.name, ns.Prices.Money(r.copper),
-                r.live and "  (live)" or ("  (" .. ns.Gold.AgeText(r.at) .. ")"))))
-        end
-        local keep = ns.Gold:Keep()
-        if keep > 0 then
-            local excess, carried = ns.Gold:Excess()
-            local which = ns.Gold:KeepSource() == "toon" and "this toon's own amount" or "the account amount"
-            ns.Print(("keep %s on this toon (%s); you carry %s, %s is over"):format(
-                ns.Prices.Money(keep), which, ns.Prices.Money(carried), ns.Prices.Money(excess)))
-        end
+        ns.Print("gold: retired - see Midas (net worth + /midas trades)")
         return
     end
     -- /fac feature orders on|off -- the console escape hatch for the ORDERS

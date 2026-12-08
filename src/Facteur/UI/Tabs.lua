@@ -1,27 +1,28 @@
 -- UI/Tabs.lua
--- QM-032: ONE window, three tabs -- ITEMS (the bag-verdicts view the /fac window
--- always was), SETTINGS and GOLD (the graph). The settings page and the graph used
--- to be two more top-level windows with their own close buttons; they are page
--- frames inside FacteurFrame now and the window's own X / Escape owns
--- navigation.
+-- QM-032: ONE window, tabbed -- ITEMS (the bag-verdicts view the /fac window
+-- always was), SETTINGS and (flag on) ORDERS. The settings page used to be a
+-- top-level window with its own close button; it is a page frame inside
+-- FacteurFrame now and the window's own X / Escape owns navigation.
+-- QM-176 retired the GOLD tab: the gold history lives in Midas (net worth +
+-- /midas trades), so the tab bar no longer creates that page.
 --
 --   Tabs.Install(frame, headH)  once, at the end of Main:Build(): the tab bar under
 --                               the title band + the three pages
---   Tabs.Select(key)            "items" | "settings" | "gold": exactly one page shown,
+--   Tabs.Select(key)            "items" | "settings" | "orders": exactly one page shown,
 --                               the page it reveals is repainted
 --   Tabs.Show(key)              build + show the WINDOW, then Select(key): what every
---                               entry point (/fs, the minimap right-click,
---                               /fac gold graph, the Settings button) calls
+--                               entry point (/fs, the minimap right-click, the
+--                               Settings button) calls
 --   Tabs.Current()              the key on screen ("items" when nothing is installed)
 --
 -- How the pages stack. The ITEMS view is the window's own content (rows, headers,
--- bulk bar, footer): this card is navigation, it does not move it. The SETTINGS and
--- GOLD pages are opaque, mouse-enabled frames raised well above everything the
+-- bulk bar, footer): this card is navigation, it does not move it. SETTINGS and
+-- ORDERS are opaque, mouse-enabled frames raised well above everything the
 -- items view draws (frame level +60; the highest item popup is +40) and sized to
 -- the area under the tab bar, so a page both hides the list under it and eats every
 -- click aimed at it. `pages.items` is the matching marker frame: it carries no
 -- children, it is only shown while ITEMS is up, so "exactly one page is shown" is
--- one rule over all three.
+-- one rule over every page.
 --
 -- A fresh open always lands on ITEMS: the window's OnHide resets the selection (no
 -- last-tab memory in ns.db). Entry points call Show(key), i.e. Show the window and
@@ -41,15 +42,15 @@ ns.Tabs = Tabs
 
 local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
 
-Tabs.KEYS = { "items", "settings", "gold" }
-Tabs.LABELS = { items = "ITEMS", settings = "SETTINGS", gold = "GOLD", orders = "ORDERS" }
+Tabs.KEYS = { "items", "settings" }
+Tabs.LABELS = { items = "ITEMS", settings = "SETTINGS", orders = "ORDERS" }
 
 --- QM-080: the tab list for THIS install. The ORDERS tab only exists when the
 --- feature flag is on, and it is not created-then-hidden: with the flag off the
 --- window has exactly the three tabs it had before (frame count identical to a
 --- client without the module). Called at Install; a flag flip needs a /reload.
 local function TabKeys()
-    local keys = { "items", "settings", "gold" }
+    local keys = { "items", "settings" }
     local orders = ns.Orders
     if type(orders) == "table" and type(orders.On) == "function" then
         local ok, on = pcall(orders.On)
@@ -86,7 +87,7 @@ end
 -- every function in this file (Lua 5.1 allows 60 per function).
 local S = {
     frame = nil, bar = nil, pages = {}, buttons = {}, errors = {},
-    current = "items", selects = 0, refreshes = { settings = 0, gold = 0 },
+    current = "items", selects = 0, refreshes = { settings = 0 },
 }
 
 --- A flat WHITE8X8 rectangle. The 4th CreateTexture argument is a draw sublevel,
@@ -139,13 +140,6 @@ local function Reveal(key)
             S.refreshes.settings = S.refreshes.settings + 1
             local ok, err = pcall(s.RefreshPage)
             if not ok then S.errors.settings = tostring(err) end
-        end
-    elseif key == "gold" then
-        local g = ns.GoldGraph
-        if type(g) == "table" and type(g.Draw) == "function" then
-            S.refreshes.gold = S.refreshes.gold + 1
-            local ok, err = pcall(g.Draw)
-            if not ok then S.errors.gold = tostring(err) end
         end
     elseif key == "orders" then
         -- QM-080: the page repaints from the model, never re-scans.
@@ -212,7 +206,7 @@ function Tabs.Info()
     return {
         built = S.frame ~= nil, current = S.current, shown = shown,
         selects = S.selects, settingsRefreshes = S.refreshes.settings,
-        goldRefreshes = S.refreshes.gold, errors = S.errors,
+        errors = S.errors,
     }
 end
 
@@ -242,7 +236,7 @@ local function MakeTab(bar, key, index)
     return b
 end
 
---- Build the bar and the three pages inside `frame` (Main's window). Called once
+--- Build the bar and the pages inside `frame` (Main's window). Called once
 --- at the end of Main:Build(); a second call is a no-op. A page that fails to build
 --- is recorded in `Info().errors` and its tab answers false -- one broken page never
 --- takes the window with it.
@@ -251,7 +245,7 @@ function Tabs.Install(frame, headH)
     S.frame = frame
     headH = tonumber(headH) or Tabs.HEAD_H
     local level = (frame:GetFrameLevel() or 1)
-    -- QM-080: the tab set for this install, decided once (flag off = three tabs)
+    -- QM-080: the tab set for this install, decided once (flag off = two tabs)
     Tabs.KEYS = TabKeys()
 
     -- the bar: under the title band, one panel-coloured strip with a hairline under it
@@ -277,10 +271,9 @@ function Tabs.Install(frame, headH)
     items:SetFrameLevel(level + 1)
     S.pages.items = items
 
-    -- SETTINGS / GOLD: built by their own modules into a page frame of this window
+    -- SETTINGS / ORDERS: built by their own modules into a page frame of this window
     local builders = {
         settings = function() return ns.Settings and ns.Settings.BuildPage end,
-        gold = function() return ns.GoldGraph and ns.GoldGraph.BuildPage end,
         -- QM-080: only asked for when the tab exists; a nil builder is not an
         -- error here (the flag decides, not a missing module)
         orders = function()
