@@ -243,59 +243,11 @@ local function ActRecorder()
     local label, isOn = RecorderLabel()
     if state.recorder then state.recorder:SetText(label) end
     Report(isOn
-        and "market recorder ON - it will record the next full Auctionator scan"
-        or "market recorder OFF - nothing is read or stored")
-end
-
---- QM-125: one line about auction 0 of the current replicate list. This is how
---- the player answers "is owner filled in on this client" without typing.
-local function ActProbe()
-    local market = ns.Market
-    if type(market) ~= "table" or type(market.Probe) ~= "function" then
-        return Report("the market module is not loaded (Logic/Market.lua)")
-    end
-    local ok, line = Quiet(market.Probe)
-    if not ok then return Report("the scan probe failed: " .. tostring(line)) end
-    Render({ tostring(line or "scan probe: nothing to read") }, "probe")
-    Report("scan probe - the line is in the box")
+        and "recorder ON - the own-auction log is recording (scans are Midas's now)"
+        or "recorder OFF - the own-auction log is not recording")
 end
 
 -- -------------------------------------------------------------------- frame
-
---- QM-128: the market debug block's switch. Same pattern as the recorder's --
---- the label IS the state -- and the chat line names the other gate, because
---- two flags must both be on before a line appears.
-local function MarketTipLabel()
-    local db = ns.db
-    local flags = type(db) == "table" and db.flags
-    local on = type(flags) == "table" and flags.markettip == true
-    -- The label says the SWITCH and nothing else: "Market tip: ON (recorder off)"
-    -- measures ~184 px of ink in a 118 px button (the emulator's own numbers at
-    -- 0.65) and clips. The second gate is a chat line, not a label.
-    return on and "Market tip: ON" or "Market tip: OFF", on
-end
-
-local function ActMarketTip()
-    local tip = ns.Tooltip
-    if type(tip) ~= "table" or type(tip.SetMarket) ~= "function" then
-        return Report("the tooltip module is not loaded (UI/Tooltip.lua)")
-    end
-    local _, on = MarketTipLabel()
-    local ok, now = Quiet(tip.SetMarket, not on)
-    if not ok then return Report("the tooltip refused the flag: " .. tostring(now)) end
-    local label, isOn = MarketTipLabel()
-    if state.markettip then state.markettip:SetText(label) end
-    local db = ns.db
-    local flags = type(db) == "table" and db.flags
-    local rec = type(flags) == "table" and flags.recorder == true
-    if not isOn then
-        Report("market lines OFF - the tooltip is unchanged")
-    elseif rec then
-        Report("market lines ON - the next hover reads the recorder's numbers")
-    else
-        Report("market lines ON, but the recorder is OFF - turn Recorder: ON too")
-    end
-end
 
 --- QM-126: ONE line about the owned-auction list -- which `status` values it
 --- carries, whether timeLeftSeconds is filled, and what the two mail-subject
@@ -326,40 +278,6 @@ local function ActPostProbe()
     -- The status strip, NOT a second chat line: the probe's own line is the
     -- answer, and one click must read as one answer.
     if state.status then state.status:SetText("post probe - the line is in the box") end
-end
-
---- QM-134: the AH panel's market view switch. Same shape as the tooltip's: the
---- label IS the state, and a fresh save (no key) reads ON. The panel module owns
---- the write (Panel.SetPanelMarket) so the button only renders and reports.
-local function PanelMarketLabel()
-    local db = ns.db
-    local flags = type(db) == "table" and db.flags
-    local off = type(flags) == "table" and flags.panelmarket == false
-    return off and "Panel market: OFF" or "Panel market: ON", not off
-end
-
-local function ActPanelMarket()
-    local panel = ns.AuctionPanel
-    if type(panel) ~= "table" or type(panel.SetPanelMarket) ~= "function" then
-        return Report("the AH panel module is not loaded (UI/Auction.lua)")
-    end
-    local _, on = PanelMarketLabel()
-    local ok, now = Quiet(panel.SetPanelMarket, not on)
-    if not ok then return Report("the panel refused the flag: " .. tostring(now)) end
-    local label, isOn = PanelMarketLabel()
-    if state.panelmarket then state.panelmarket:SetText(label) end
-    local db = ns.db
-    local flags = type(db) == "table" and db.flags
-    local rec = type(flags) == "table" and flags.recorder == true
-    if not isOn then
-        Report("AH panel market view OFF - the rows are the plain list again")
-    elseif rec then
-        Report("AH panel market view ON - a row with a recorded scan shows its strip")
-    else
-        -- QM-166: the view reads the STORED scans, so recording OFF is not a
-        -- blocker any more -- it only means the history stops growing.
-        Report("AH panel market view ON - stored scans; recording OFF only stops new ones")
-    end
 end
 
 local function MakeButton(parent, label, width, x, onClick, y)
@@ -427,18 +345,10 @@ local function Build()
     -- QM-125: the market recorder, on its own row under the three actions.
     local label = RecorderLabel()
     state.recorder = MakeButton(f, label, 118, PAD, ActRecorder, -(HEAD_H + 6) - ROW_STEP)
-    MakeButton(f, "Scan probe", 96, PAD + 124, ActProbe, -(HEAD_H + 6) - ROW_STEP)
     -- QM-126: the own-auction log's probe, on a third row (LIST_TOP follows ROWS).
     MakeButton(f, "Posts probe", 96, PAD, ActPostsProbe, -(HEAD_H + 6) - 2 * ROW_STEP)
-    -- QM-128: the tooltip block's switch, right of the posts probe (96 + 6 gap).
-    state.markettip = MakeButton(f, MarketTipLabel(), 118, PAD + 102, ActMarketTip,
-        -(HEAD_H + 6) - 2 * ROW_STEP)
     -- QM-132: the posting probe, on its own fourth row (LIST_TOP follows ROWS).
     MakeButton(f, "Post probe", 96, PAD, ActPostProbe, -(HEAD_H + 6) - 3 * ROW_STEP)
-    -- QM-134: the AH panel's market view, right of the post probe (96 + 6 gap),
-    -- so the popup keeps its four rows.
-    state.panelmarket = MakeButton(f, PanelMarketLabel(), 118, PAD + 102, ActPanelMarket,
-        -(HEAD_H + 6) - 3 * ROW_STEP)
 
     -- The list: a multi-line, read-only EditBox inside a scroll frame -- the
     -- same pair Logic/Debug.lua's copy window uses, proven on this client.

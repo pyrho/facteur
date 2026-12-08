@@ -949,13 +949,12 @@ local function AuctionPanel()
     if not ok or type(info) ~= "table" then
         return { "panel state unreadable" }, "unreadable"
     end
-    local line = ("shown=%s side=%s rows=%d picked=%d recat=%d blocked=%s ahOpen=%s market=%s bars=%d lines=%d w=%d need=%d cap=%d clipped=%d scanning=%s phase=%s buyrows=%d bought=%d icons pending=%d asked=%d"):format(
+    local line = ("shown=%s side=%s rows=%d picked=%d recat=%d blocked=%s ahOpen=%s w=%d need=%d cap=%d clipped=%d buyrows=%d bought=%d icons pending=%d asked=%d"):format(
         B(info.shown), T(info.side or "none"), Floor(info.rows), Floor(info.picked),
         Floor(info.recat), T(info.lastBlock or "-", 60), B(info.ahOpen),
-        info.market and "on" or "off", Floor(info.bars), Floor(info.lines),
         Floor(info.w), Floor(info.need), Floor(info.cap), Floor(info.clipped),
-        -- QM-141: the scan spinner, as the panel would draw it right now.
-        info.scanning and "yes" or "no", T(info.scanphase or "none"),
+        -- QM-174: the market view (market/bars/lines) and the scan spinner
+        -- (scanning/phase) are gone from the panel -- Midas owns the data.
         -- QM-147: the shortfall block -- the rows the bank alt can buy and the
         -- units this session has paid for (a purchase arrives by mail).
         Floor(info.buyRows), Floor(info.bought),
@@ -1046,72 +1045,25 @@ local function OrdersLine()
 end
 
 -- ------------------------------------------------------------------ QM-125: market
---- The scan recorder: is it on, is the post-hook in, what the last session saw,
---- and what is stored. READ-ONLY and idempotent: Market.Status() reads module
---- state and ns.db.market only -- it asks the client nothing, so two dumps of
---- the same second are byte-identical and no counter moves.
+--- QM-174: the scan recorder is retired -- Midas owns market data -- so this
+--- section is the IMPORT state (QM-173's line) plus the two facts that remain
+--- of the old module: the recorder switch (it gates the own-auction log now)
+--- and how many legacy scans are still stored on disk. The session / seen /
+--- pending / storage / read-cost numbers died with the recorder. READ-ONLY and
+--- idempotent: Market.Status() asks the client nothing, so two dumps of the
+--- same second are byte-identical.
 local function MarketLine()
     local market = ns.Market
     if type(market) ~= "table" or type(market.Status) ~= "function" then
-        return { "recorder module not loaded (Logic/Market.lua)" }
+        return { "market module not loaded (Logic/Market.lua)" }
     end
     local ok, st = pcall(market.Status)
     if not ok or type(st) ~= "table" then
         return { "unreadable (" .. T(st, 80) .. ")" }
     end
-    -- QM-135: how much of the live list the stored scan actually saw. `live` is
-    -- written by the recorder's own check, so a record that has not been
-    -- verified yet reads `n/a` -- the honest answer, never a made-up 100%.
-    local function Captured(rec)
-        local got = type(rec) == "table" and tonumber(rec.auctions)
-        local live = type(rec) == "table" and tonumber(rec.live)
-        if not got or not live or live <= 0 then return "n/a" end
-        local pct = math.floor(got * 100 / live + 0.5)
-        return ("%d/%d (%d%%)"):format(math.floor(got), math.floor(live), pct)
-    end
     local lines = {}
-    lines[1] = ("recorder=%s  house=%s  hook=%s"):format(
-        st.on and "ON" or "OFF",
-        st.house and T(st.house) or "unknown (the client did not name a house)",
-        st.hook and "installed" or "off")
-    lines[2] = ("session=%s  seen=%s  pending=%s%s"):format(
-        T(st.session), T(st.seen), T(st.pending),
-        st.err and ("  last: " .. T(st.err)) or "")
-    local last = st.last
-    if type(last) == "table" then
-        lines[3] = ("last scan=%s ago  auctions=%s  items=%s  watchlist=%s  ms=%s  worst=%sms  secret=%s  skipped=%s  passes=%s  captured=%s  grew=%s"):format(
-            st.age and Age(st.age) or "?", T(last.auctions), T(last.items), T(last.watch),
-            T(last.ms), T(last.wf), T(last.secret), T(last.skipped),
-            T(last.passes), Captured(last), T(last.grew))
-    else
-        lines[3] = "last scan=none recorded"
-    end
-    lines[4] = ("stored=%s scans  %s/%s bytes  watch=%s"):format(
-        T(st.scans), T(st.bytes), T(st.cap), T(st.watch))
-    lines[5] = "last scan mode=" .. (st.mode == "replicate" and "replicate"
-        or "none seen (Auctionator summary mode?)")
-    -- QM-135: what the 10-minute rule DID, so a dropped scan is a number the
-    -- player can read instead of a guess. `inside-window` counts every scan that
-    -- arrived inside the gap; it splits into `smaller-than-stored` (dropped) and
-    -- `replaced` (big enough to take the slot).
-    lines[6] = ("refused  inside-window=%s  smaller-than-stored=%s  replaced=%s  largest-seen=%s  last-grew=%s"):format(
-        T(st.inwin), T(st.small), T(st.replaced), T(st.largest), T(st.grew))
-    -- QM-162: what the last read COST, measured with debugprofilestop around the
-    -- slicing. Numbers only, no judgement: the player pastes this line and the
-    -- cost is a fact instead of a guess. `per1k` is the same time scaled to
-    -- 1,000 rows (realms differ by an order of magnitude in list size), and
-    -- `wait` names the signal that ended the wait -- "complete" is Auctionator's
-    -- own scan-end event, "quiet" the 4 s window, "backstop" the 90 s net.
-    local cost = type(st.cost) == "table" and st.cost or nil
-    if cost then
-        local ms, rows = tonumber(cost.ms) or 0, tonumber(cost.rows) or 0
-        local per1k = rows > 0 and (ms * 1000 / rows) or 0
-        lines[7] = ("read cost  ms=%.1f  rows=%d  per1k=%.1f  slices=%d  wall=%ds  wait=%s"):format(
-            ms, math.floor(rows), per1k, math.floor(tonumber(cost.slices) or 0),
-            math.floor(tonumber(cost.wall) or 0), T(cost.wait))
-    else
-        lines[7] = "read cost  none yet (no read this session)"
-    end
+    lines[1] = ("recorder=%s (own-auction log only)  stored scans=%s (legacy, offered to Midas)"):format(
+        st.on and "ON" or "OFF", T(st.scans))
     -- QM-173: the one-way Midas import. registered/fp/keys/rows are what Facteur
     -- OFFERED; `ack=` appears only when Midas's IMPORT_COMPLETE callback fired.
     -- READ-ONLY: it reads the saved scans and module state, never Midas's store.
@@ -1122,8 +1074,7 @@ local function MarketLine()
     else
         lines[#lines + 1] = "midas import: module line missing"
     end
-    return lines, ("recorder=%s house=%s scans=%s bytes=%s/%s session=%s"):format(
-        st.on and "ON" or "OFF", T(st.house), T(st.scans), T(st.bytes), T(st.cap), T(st.session))
+    return lines, ("recorder=%s scans=%s"):format(st.on and "ON" or "OFF", T(st.scans))
 end
 
 -- --------------------------------------------------------------- QM-126: posts

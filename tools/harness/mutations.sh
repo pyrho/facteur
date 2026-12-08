@@ -72,6 +72,21 @@ fi
 
 # The sweep. Every mutation script that guards shipped behaviour goes here; the
 # UNREGISTERED check below fails a canonical-summary script that is missing.
+# QM-174 RETIRED (script deleted, entry removed -- Midas owns market data, so the
+# surfaces these guarded no longer exist; none guarded a surviving behaviour):
+#   mutate-qm125.py  the scan recorder (Install/Update/Ladder/Aggregate/OnEvent)
+#   mutate-qm128.py  the tooltip's market block (MarketGate/BuildMarket/MarketLines)
+#   mutate-qm134.py  the AH panel's market view (strip, MarketLine/Of/On, panelmarket)
+#   mutate-qm135.py  the commit rules + verify pass (Commit/Check/ArmVerify)
+#   mutate-qm141.py  the scan observer + spinner (SyncScan/ScanLabel/ScanActive)
+#   mutate-qm152.py  the scan-age marker (ScanMark/PriceLine/Scanning)
+#   mutate-qm154.py  the volume bars and price line (VolH/PriceH)
+#   mutate-qm162.py  the measured read cost, slicing and scan-end listener
+#   mutate-qm166.py  the market view's stored-scan gate (MarketOn)
+#   mutate-qm167.py  the connected price line (BAR_ALPHA)
+#   mutate-qm171.py  the Catmull-Rom spline (CatmullRom/SplineRun)
+# Surviving: qm126/131/136 (own-auction log), qm170 (agg memo), qm172 (price
+# adapter), qm173 (Midas import), qm139/142/147/164/165 (panel width, rows, BUY, SELL).
 SCRIPTS=(
     mutate-pricesgate.py
     mutate-qm062.py
@@ -136,22 +151,17 @@ SCRIPTS=(
     mutate-qm121.py
     mutate-qm127.py
     mutate-qm124.py
-    mutate-qm125.py
     mutate-qm126.py
-    mutate-qm128.py
     mutate-qm129.py
     mutate-qm131.py
-    mutate-qm135.py
     mutate-qm132.py
     mutate-qm137.py
-    mutate-qm134.py
     mutate-qm136.py
     mutate-qm138.py
     mutate-qm139.py
     mutate-qm140.py
     mutate-qm142.py
     mutate-qm143.py
-    mutate-qm141.py
     mutate-qm122.py
     mutate-qm123.py
     mutate-qm144.py
@@ -164,18 +174,12 @@ SCRIPTS=(
     mutate-qm153.py
     mutate-qm156.py
     mutate-qm157.py
-    mutate-qm152.py
-    mutate-qm154.py
-    mutate-qm167.py
     mutate-qm159.py
     mutate-qm161.py
-    mutate-qm162.py
     mutate-qm165.py
     mutate-qm164.py
     mutate-qm168.py
-    mutate-qm166.py
     mutate-qm170.py
-    mutate-qm171.py
     mutate-qm172.py
     mutate-qm173.py
     mutate-qm176.py

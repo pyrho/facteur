@@ -24,7 +24,7 @@ INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
            EXACTLY ONCE. An unappliable mutant is a RED (invalid > 0), never a skip.
 
 -- anchors: UI/Auction.lua: Panel.Draw
--- anchors: UI/Auction.lua: FitText
+-- anchors: UI/Auction.lua: FitText, FitName
 -- anchors: UI/Auction.lua: Decide
 -- anchors: UI/Auction.lua: RowNeed
 -- anchors: UI/Auction.lua: Lay
@@ -46,18 +46,18 @@ SUITE = "ahpanel.lua"
 
 # The literals. Each must occur exactly once in its file.
 WIDTH = "    panelW = dec and dec.width or wanted\n"
-NEED = ("        local rn = RowNeed(row, mk)\n"
+NEED = ("        local rn = RowNeed(row)\n"
         "        if rn > need then need = rn end\n")
-NEED_MUT = ("        local rn = RowNeed(row, mk)\n"
+NEED_MUT = ("        local rn = RowNeed(row)\n"
             "        if i <= math.floor(LIST_MAX / ROW_H) and rn > need then need = rn end"
             "   -- MUTANT MB: the rows inside the viewport only\n")
 CLAMP = "    if wanted < PANEL_MIN then wanted = PANEL_MIN elseif wanted > capW then wanted = capW end\n"
-ELLIPSIS = "    local out = text:sub(1, lo) .. ELLIPSIS\n"
+ELLIPSIS = "    fs:SetText(name:sub(1, best) .. ELLIPSIS .. count)\n"
 SIDES = ("    if right >= wantW then return { side = \"RIGHT\", width = wantW, spot = \"ah\", ah = ah } end\n"
          "    if left >= wantW then return { side = \"LEFT\", width = wantW, spot = \"ah\", ah = ah } end\n")
 HOVER = "                GameTooltip:AddLine(tostring(cut[i]), ns.Shade(C.textDim), true)\n"
 
-G_WIDE = "[11] (b) a longer market line widens the panel to exactly its need"
+G_WIDE = "[11] (b) a longer name widens the panel to exactly its need"
 G_LAST = "[11] (h) a long line on the LAST row still widens the panel"
 G_CAP = "[11] (c) text past the cap holds the width at PANEL_MAX"
 G_DOTS = "[11] (c) ...the drawn line ends in three dots"
@@ -80,7 +80,7 @@ MUTANTS = [
     ], G_CAP),
     ("MD", "the ellipsis is dropped: an over-long line is drawn in full", [
         (AUCTION, ELLIPSIS,
-         "    local out = text   -- MUTANT MD: no three dots, the text overdraws\n"),
+         "    fs:SetText(name .. count)   -- MUTANT MD: no three dots, the text overdraws\n"),
     ], G_DOTS),
     ("ME", "the placement still treats PANEL_MIN as the wanted width", [
         (AUCTION, SIDES,
@@ -89,7 +89,7 @@ MUTANTS = [
     ], G_SHRINK),
     ("MF", "the row's hover shows the CLIPPED text, not the full sentence", [
         (AUCTION, HOVER,
-         "                GameTooltip:AddLine(tostring(self.market and self.market:GetText() or \"\"),"
+         "                GameTooltip:AddLine(tostring(self.label and self.label:GetText() or \"\"),"
          " ns.Shade(C.textDim), true)   -- MUTANT MF\n"),
     ], G_FULL),
     ("MG", "the floor is dropped (a short panel shrinks below PANEL_MIN)", [
