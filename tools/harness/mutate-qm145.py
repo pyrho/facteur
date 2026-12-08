@@ -60,7 +60,7 @@ SRC, HARNESS = native(SRC), native(HARNESS)
 
 # The shipped fix: the parenthetical is the gate's own sentence, the plain net
 # only when RefusalText has no answer for the code it was handed.
-FIXED = ("            local refused = ahWhy and Judge.RefusalText(ahWhy, ahNet, ahVendor)\n"
+FIXED = ("            local refused = ahWhy and Judge.RefusalText(ahWhy, ahNet, ahVendor, ahQuote)\n"
          "            local tail = \"\"\n"
          "            if refused then\n"
          "                tail = (\" (%s)\"):format(refused)\n"
@@ -72,7 +72,7 @@ FIXED = ("            local refused = ahWhy and Judge.RefusalText(ahWhy, ahNet, 
 PLAIN_NET = ("            return \"vendor\", (\"Vendor %s%s\"):format(ns.Prices.Money(vendor),\n"
              "                ahNet and (\" (AH %s)\"):format(ns.Prices.Money(ahNet)) or \"\"), nil, hint")
 # MB: a sentence invented for a code RefusalText refuses to answer (no_quote).
-GUARD = "            local refused = ahWhy and Judge.RefusalText(ahWhy, ahNet, ahVendor)\n"
+GUARD = "            local refused = ahWhy and Judge.RefusalText(ahWhy, ahNet, ahVendor, ahQuote)\n"
 GUARD_BROKEN = ("            local refused = ahWhy and Judge.RefusalText(ahWhy, ahNet, ahVendor)"
                 " or \"no quote yet\"\n")
 

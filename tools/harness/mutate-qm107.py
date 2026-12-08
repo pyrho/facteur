@@ -39,7 +39,7 @@ NODE_PATH = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-too
 
 PRICES = "Data/Prices.lua"
 
-COMPARE_LINK = "    local quote = Prices.Quote(entry.itemID, entry.link)"
+COMPARE_LINK = "    local quote = Prices.Quote(entry.itemID, entry.link, \"fair\")"
 ID_BLOCK = ("    -- 2. the bare id, through the public v1 API (GetAuctionPrice.lua:1) when the")
 LINK_ANSWER = '            price, via, answered = value, "link", true'
 
