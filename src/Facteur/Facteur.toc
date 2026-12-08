@@ -2,7 +2,7 @@
 ## Title: Facteur
 ## Notes: Tells you what to do with every item in your bags: keep it, vendor it, sell it on the auction house or mail it to the toon who needs it.
 ## Author: pyrho
-## Version: 0.29.30
+## Version: 0.29.31
 ## SavedVariables: FacteurDB
 ## OptionalDeps: EllesmereUI, Syndicator, Pawn, Midas
 ## IconTexture: Interface\AddOns\Facteur\Media\FacteurIcon32

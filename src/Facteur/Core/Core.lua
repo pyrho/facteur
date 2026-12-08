@@ -4,7 +4,7 @@
 
 local _, ns = ...
 
-ns.version = "0.29.30"
+ns.version = "0.29.31"
 
 --- QM-049: what the addon calls itself where the toc ## Title is not read --
 --- the item tooltip's block header. ONE constant: the rename card changes this
