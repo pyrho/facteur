@@ -25,7 +25,8 @@ CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
 SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
            EXACTLY ONCE. An unappliable mutant is a RED, never a skip.
--- anchors: Logic/Buy.lua: B.Unqueried, B.AskUnqueried · UI/Auction.lua: Panel:BuyRow
+-- anchors: Logic/Buy.lua: B.Unqueried, B.AskUnqueried
+-- anchors: UI/Auction.lua: Panel:BuyRow
 """
 import os
 import shutil
