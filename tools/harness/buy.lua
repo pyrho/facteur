@@ -723,6 +723,58 @@ local function run(files)
             #ns.Buy.List() == 0, #ns.Buy.List())
     end
 
+    -- ================================================================== 9
+    -- QM-172: the SHORTFALL BUY's price is what buying costs NOW. With no
+    -- recorder line of its own, B.MarketLine (and so the price ceiling and the
+    -- `line` on the row) asks the price source's CURRENT price -- Midas's
+    -- GetCurrentPrice first, Auctionator as the fallback.
+    do
+        -- (a) Midas answers: the line is Midas's current price, no age invented.
+        local ns = world({ bank = 20, scan = false, open = true,
+            commodity = { [2589] = { { 71, 10, 400 } } } })
+        local m = InstallMidas({ current = { ["2589"] = 400 } })
+        local line, why = ns.Buy.MarketLine(2589)
+        check("[9] (a) no recorder line -> Midas's CURRENT price answers",
+            type(line) == "table" and line.unit == 400 and line.kind == "midas current"
+                and line.age == nil,
+            ("unit=%s kind=%s age=%s"):format(tostring(line and line.unit),
+                tostring(line and line.kind), tostring(line and line.age)))
+        check("[9] (a) ...GetCurrentPrice was the getter asked, not the fair price",
+            m.calls.current >= 1 and m.calls.fair == 0,
+            ("current=%s fair=%s"):format(tostring(m.calls.current), tostring(m.calls.fair)))
+        check("[9] (a) ...(the refusal sentence is not the one that fired)", why == nil, tostring(why))
+
+        -- (b) the ceiling a press uses is that line x the market multiple: 400 x 3
+        -- = 1g 20s >= 71c, so the press passes; at 20c it refuses and NAMES the
+        -- line, which is the proof the cap read Midas and not something else.
+        local okPass, whyPass = ns.Buy.PreFlight(2589, 7)
+        check("[9] (b) the press passes on a Midas-priced ceiling", okPass == true, tostring(whyPass))
+        ns = world({ bank = 20, scan = false, open = true,
+            commodity = { [2589] = { { 71, 10, 400 } } } })
+        InstallMidas({ current = { ["2589"] = 20 } })
+        local okStop, whyStop = ns.Buy.PreFlight(2589, 7)
+        check("[9] (b) a 20c current price caps the press at 60c and says which line",
+            okStop == false and has(whyStop, "market line 20c"), tostring(whyStop))
+
+        -- (c) no Midas: Auctionator's one number is the fallback, source named.
+        ns = world({ bank = 20, scan = false, open = true,
+            commodity = { [2589] = { { 71, 10, 400 } } } })
+        override("Auctionator", InstallAuctionator({ prices = { ["2589"] = 55 } }))
+        local fallback = ns.Buy.MarketLine(2589)
+        check("[9] (c) without Midas the CURRENT price is Auctionator's, and the line says so",
+            type(fallback) == "table" and fallback.unit == 55
+                and fallback.kind == "auctionator current" and fallback.source == "Auctionator",
+            ("unit=%s kind=%s"):format(tostring(fallback and fallback.unit),
+                tostring(fallback and fallback.kind)))
+
+        -- (d) neither source can price it: the pre-QM-172 sentence, unchanged.
+        ns = world({ bank = 20, scan = false })
+        local none, noneWhy = ns.Buy.MarketLine(2589)
+        check("[9] (d) both silent -> the existing 'recorder has not scanned it' sentence",
+            none == nil and noneWhy == "no market line for it: the recorder has not scanned it",
+            tostring(noneWhy))
+    end
+
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
     if failures > 0 then error("buy: " .. failures .. " failure(s)", 0) end
 end

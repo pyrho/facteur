@@ -164,26 +164,45 @@ local function NewestSeries(market, id)
     return best
 end
 
+--- QM-172: the price source's CURRENT answer as a market line -- Midas's
+--- `GetCurrentPrice`, Auctionator as the fallback: what a buy costs RIGHT NOW,
+--- for when the recorder has no line of its own. nil plus the caller's sentence
+--- when neither source has a number (the sentences did not change).
+local function SourceLine(id, why)
+    local prices = ns.Prices
+    if type(prices) ~= "table" or type(prices.Quote) ~= "function" then return nil, why end
+    local ok, quote = pcall(prices.Quote, id, nil, "current")
+    if not ok or type(quote) ~= "table" then return nil, why end
+    local unit = Num(quote.unit)
+    if not unit or unit <= 0 then return nil, why end
+    local age = Num(quote.ageDays) and (quote.ageDays * 86400) or nil
+    local kind = quote.source == "Midas" and "midas current" or "auctionator current"
+    return { unit = unit, kind = kind, t = nil, age = age, source = quote.source }
+end
+
 --- The recorder's market line for one item: the newest scan that saw it, priced
 --- at its 5th unit (what a FEW units cost -- exactly this card's case) with the
 --- cheapest lot as the fallback. nil + a sentence when there is no usable line.
+--- QM-172: when the recorder has no line (or no usable price in it) the PRICE
+--- SOURCE answers with its current price -- a shortfall BUY's ceiling is "what
+--- buying costs now", and that number exists even before the recorder scanned.
 --- READ-ONLY: Market.Series reads the saved table and asks the client nothing.
 function B.MarketLine(itemID)
     local id = tonumber(itemID)
     if not id then return nil, "no item" end
     local market = ns.Market
     if type(market) ~= "table" or type(market.Series) ~= "function" then
-        return nil, "the market recorder is not loaded"
+        return SourceLine(id, "the market recorder is not loaded")
     end
     local series = NewestSeries(market, id)
     if type(series) ~= "table" or #series == 0 then
-        return nil, "no market line for it: the recorder has not scanned it"
+        return SourceLine(id, "no market line for it: the recorder has not scanned it")
     end
     local last = series[#series]
     local d5, min = Num(last.d5), Num(last.min)
     local unit, kind = d5, "5th unit"
     if not unit or unit <= 0 then unit, kind = min, "min" end
-    if not unit or unit <= 0 then return nil, "the newest scan has no usable price" end
+    if not unit or unit <= 0 then return SourceLine(id, "the newest scan has no usable price") end
     local t = Num(last.t) or 0
     local now = Epoch()
     local age = (now > 0 and t > 0) and (now - t) or nil

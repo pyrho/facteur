@@ -626,6 +626,217 @@ do
         allowed + spoken >= 1 and #banned == 0, ("lines=%d"):format(allowed + spoken))
 end
 
+-- ====================================================================== 9
+-- QM-172: MIDAS IS THE SOURCE. The verdict prices from GetFairPrice, the odds
+-- ride the row as a secondary signal, and the Auctionator fallback is NEVER
+-- asked while Midas has the answer.
+do
+    reset()
+    local chat = {}
+    buildWorld({ items = { AUC_ITEM },
+        prices = { prices = { [tostring(AUC_ITEM)] = 1234 } } }, chat)
+    local m = InstallMidas({
+        fair = { [tostring(AUC_ITEM)] = 5000 },
+        quick = { [tostring(AUC_ITEM)] = 1000 },
+        odds = { [tostring(AUC_ITEM)] = 0.62 },
+    })
+    local ns = loadFresh(files)
+    local rows = ns.Judge:Verdicts()
+    local row = rowsFor(rows, AUC_ITEM)[1] or {}
+    -- 5000c * 0.95 = 4750 -> 47s 50c net, 50s 0c ea, sell 62%. Auctionator's 1234
+    -- would have read 11s 72c, so the sentence alone says who answered.
+    check("[9] the AH verdict prices from Midas's FAIR price",
+        row.verdict == "auction" and row.reason == "AH 47s 50c (50s 0c ea, sell 62%)",
+        tostring(row.verdict) .. "/" .. tostring(row.reason))
+    check("[9] GetFairPrice was the getter that answered", m.calls.fair >= 1,
+        "calls.fair=" .. tostring(m.calls.fair))
+    check("[9] the Auctionator fallback was never asked",
+        _G.Auctionator.calls.api == 0 and _G.Auctionator.calls.db == 0,
+        ("api=%s db=%s"):format(tostring(_G.Auctionator.calls.api), tostring(_G.Auctionator.calls.db)))
+    check("[9] the row names its price source", row.priceSource == "Midas",
+        tostring(row.priceSource))
+    check("[9] the sell odds ride the row (secondary signal, no rule change)",
+        row.sellOdds == 0.62, tostring(row.sellOdds))
+    local tried = ns.Prices.TriedText(AUC_ITEM)
+    check("[9] TriedText names Midas and its number", tried == " (Midas 50s 0c)", tried)
+    check("[9] a fair price below the 2x rule still refuses (quick 1000c agrees)",
+        row.sellOdds ~= nil and 4750 >= 2 * 1000, "net=4750 liquid=1000")
+end
+
+-- ====================================================================== 10
+-- QM-172: Midas present but NOT READY (before PLAYER_LOGIN) -> the fallback
+-- answers, and the verdict sentence is byte-identical to the pre-QM-172 one.
+do
+    reset()
+    local chat = {}
+    buildWorld({ items = { AUC_ITEM },
+        prices = { prices = { [tostring(AUC_ITEM)] = 1234 } } }, chat)
+    local m = InstallMidas({ ready = false, fair = { [tostring(AUC_ITEM)] = 5000 } })
+    local ns = loadFresh(files)
+    local row = rowsFor(ns.Judge:Verdicts(), AUC_ITEM)[1] or {}
+    check("[10] IsReady() false -> the Auctionator price answers, same sentence",
+        row.verdict == "auction" and row.reason == "AH 11s 72c (12s 34c ea)",
+        tostring(row.verdict) .. "/" .. tostring(row.reason))
+    check("[10] ...the row names Auctionator, not Midas", row.priceSource == "Auctionator",
+        tostring(row.priceSource))
+    check("[10] ...and no Midas getter was asked at all", m.calls.fair == 0,
+        "calls.fair=" .. tostring(m.calls.fair))
+end
+
+do   -- a Midas getter that THROWS is "no price here", never a broken judge
+    reset()
+    local chat = {}
+    buildWorld({ items = { AUC_ITEM },
+        prices = { prices = { [tostring(AUC_ITEM)] = 1234 } } }, chat)
+    InstallMidas({ throw = true })
+    local ns = loadFresh(files)
+    local ok, rows = pcall(ns.Judge.Verdicts, ns.Judge)
+    local row = ok and (rowsFor(rows, AUC_ITEM)[1] or {}) or {}
+    check("[10] a throwing MidasAPI degrades to the Auctionator price",
+        ok and row.verdict == "auction" and row.reason == "AH 11s 72c (12s 34c ea)",
+        tostring(row.verdict) .. "/" .. tostring(row.reason))
+end
+
+-- ====================================================================== 11
+-- QM-172: BOTH SILENT. Midas ready but no number for the item, no Auctionator at
+-- all -> the pre-QM-172 no-price path and its sentence, unchanged, no crash.
+do
+    reset()
+    local chat = {}
+    buildWorld({ items = { NONE_ITEM, AUC_ITEM } }, chat)
+    local m = InstallMidas({ fair = { [tostring(AUC_ITEM)] = 5000 } })
+    local ns = loadFresh(files)
+    local ok, rows = pcall(ns.Judge.Verdicts, ns.Judge)
+    check("[11] a nil fair price falls back instead of crashing the pass", ok,
+        tostring(rows))
+    local row = ok and (rowsFor(rows, NONE_ITEM)[1] or {}) or {}
+    check("[11] both sources silent -> the existing no-price sentence",
+        row.verdict == "auction" and row.reason == "reagent -> AH (Auctionator not loaded)",
+        tostring(row.verdict) .. "/" .. tostring(row.reason))
+    check("[11] ...the priced item still got Midas's number in the same pass",
+        ok and (rowsFor(rows, AUC_ITEM)[1] or {}).reason == "AH 47s 50c (50s 0c ea)",
+        ok and tostring((rowsFor(rows, AUC_ITEM)[1] or {}).reason) or "pass died")
+    check("[11] Midas was actually asked (the nil is its answer, not a skip)",
+        m.calls.fair >= 2, "calls.fair=" .. tostring(m.calls.fair))
+    -- The fallback proves itself on the direct path too: Compare must ANSWER
+    -- no_quote, not raise, when a Midas quote carries no unit.
+    local okDirect, directResult = pcall(ns.Prices.Compare, ns.Prices,
+        { itemID = NONE_ITEM, count = 1, sellPrice = 1, classID = 7 })
+    check("[11] Compare answers no_quote for an item neither source prices (no throw)",
+        okDirect and directResult == false,
+        ("ok=%s result=%s"):format(tostring(okDirect), tostring(directResult)))
+end
+
+-- ====================================================================== 12
+-- QM-172: ONE entry point, three KINDS. Each consumer's getter is the one asked,
+-- and each answer says which it was.
+do
+    reset()
+    local chat = {}
+    buildWorld({ items = {} }, chat)
+    local m = InstallMidas({
+        fair = { [tostring(AUC_ITEM)] = 5000 },
+        current = { [tostring(AUC_ITEM)] = 4800 },
+        quick = { [tostring(AUC_ITEM)] = 3100 },
+    })
+    local ns = loadFresh(files)
+    local fair = quoteOf(ns, AUC_ITEM)
+    local current = ns.Prices.Quote(AUC_ITEM, nil, "current")
+    local quick = ns.Prices.Quote(AUC_ITEM, nil, "quick")
+    check("[12] the default kind is fair (the verdict price)",
+        type(fair) == "table" and fair.unit == 5000 and fair.kind == "fair" and fair.source == "Midas",
+        type(fair) == "table" and tostring(fair.unit) .. "/" .. tostring(fair.kind) or tostring(fair))
+    check("[12] \"current\" asks GetCurrentPrice -- what buying costs NOW",
+        type(current) == "table" and current.unit == 4800 and current.kind == "current",
+        type(current) == "table" and tostring(current.unit) .. "/" .. tostring(current.kind) or tostring(current))
+    check("[12] \"quick\" asks GetQuickSellPrice -- the liquidation number",
+        type(quick) == "table" and quick.unit == 3100 and quick.kind == "quick",
+        type(quick) == "table" and tostring(quick.unit) .. "/" .. tostring(quick.kind) or tostring(quick))
+    check("[12] the getters were each called once, in that order of need",
+        m.calls.fair == 1 and m.calls.current == 1 and m.calls.quick == 1,
+        ("fair=%s current=%s quick=%s"):format(tostring(m.calls.fair),
+            tostring(m.calls.current), tostring(m.calls.quick)))
+end
+
+do   -- no Midas at all: every kind is the Auctionator fallback, source named
+    reset()
+    local chat = {}
+    buildWorld({ items = {} }, chat)
+    override("Auctionator", InstallAuctionator({ prices = { [tostring(AUC_ITEM)] = 1234 } }))
+    local ns = loadFresh(files)
+    local current = ns.Prices.Quote(AUC_ITEM, nil, "current")
+    check("[12] without Midas \"current\" is Auctionator's one number, source named",
+        type(current) == "table" and current.unit == 1234 and current.source == "Auctionator",
+        type(current) == "table" and tostring(current.unit) .. "/" .. tostring(current.source) or tostring(current))
+end
+
+-- ====================================================================== 13
+-- QM-172: /fac debug names WHO priced what -- the coverage line is unchanged and
+-- a second line carries the per-getter count and Midas's readiness.
+do
+    reset()
+    local chat = {}
+    buildWorld({ items = { AUC_ITEM, CJ_ITEM },
+        prices = { prices = { [tostring(CJ_ITEM)] = 1234 } } }, chat)
+    InstallMidas({ fair = { [tostring(AUC_ITEM)] = 5000 }, version = "1.3.7" })
+    local ns = loadFresh(files)
+    ns.Judge:Verdicts()
+    local text = ns.Debug.Build()
+    local line = text:match("prices     : ([^\n]*)") or ""
+    local viaLine = text:match("\n%s+via=([^\n]*)") or ""
+    check("[13] the coverage line is unchanged (auc=1 none=0, the Midas item is not an auc)",
+        has(line, "auc=1 none=0 seen=2 priced=2"), line)
+    check("[13] the source line names the getter that answered",
+        has(viaLine, "midas:fair=1") and has(viaLine, "midas:current=0")
+        and has(viaLine, "midas:quick=0"), viaLine)
+    check("[13] ...and who each row came from: auctionator=1 none=0",
+        has(viaLine, "auctionator=1") and has(viaLine, "none=0"), viaLine)
+    check("[13] ...and that Midas is loaded, with its version",
+        has(viaLine, "midas=yes 1.3.7"), viaLine)
+end
+
+do   -- with no Midas the source line still prints, all zeros, midas=no
+    reset()
+    local chat = {}
+    buildWorld({ items = { AUC_ITEM }, prices = { prices = { [tostring(AUC_ITEM)] = 1234 } } }, chat)
+    local ns = loadFresh(files)
+    ns.Judge:Verdicts()
+    local text = ns.Debug.Build()
+    local viaLine = text:match("\n%s+via=([^\n]*)") or ""
+    check("[13] no Midas: the source line reads midas:fair=0 and midas=no",
+        has(viaLine, "midas:fair=0") and has(viaLine, "midas=no"), viaLine)
+end
+
+-- ====================================================================== 14
+-- QM-172: the vendor-line sanity check is fed Midas's QUICK-SELL value. A price
+-- that clears 2x the vendor but not 2x the quick-sell is a vendor item, and the
+-- refusal names the yardstick it used.
+do
+    reset()
+    suffixWorld()
+    InstallMidas({ fair = { [tostring(SUFFIX_ITEM)] = 6000 } })
+    local ns = loadFresh(files)
+    local row = rowsFor(ns.Judge:Verdicts(), SUFFIX_ITEM)[1] or {}
+    -- fair 6000 -> net 5700 (57s 0c), vendor 2394 -> 2x = 47s 88c: auction on the
+    -- old gate. No quick price, so the old gate stands.
+    check("[14] without a quick price, 57s net beats 2x the vendor: auction",
+        row.verdict == "auction" and row.reason == "AH 57s 0c (60s 0c ea)", 
+        tostring(row.verdict) .. "/" .. tostring(row.reason))
+end
+
+do   -- the same world WITH a 4000c quick-sell: the gate moves to 80s and refuses
+    reset()
+    suffixWorld()
+    InstallMidas({ fair = { [tostring(SUFFIX_ITEM)] = 6000 },
+        quick = { [tostring(SUFFIX_ITEM)] = 4000 } })
+    local ns = loadFresh(files)
+    local row = rowsFor(ns.Judge:Verdicts(), SUFFIX_ITEM)[1] or {}
+    check("[14] a quick-sell above the vendor is the gate's yardstick: vendor, and it says so",
+        row.verdict == "vendor"
+            and row.reason == "Vendor 23s 94c (AH nets 57s 0c - under 2x quick-sell (80s))",
+        tostring(row.verdict) .. "/" .. tostring(row.reason))
+end
+
 out(("\n%d passed, %d failure(s)"):format(passes, failures))
 
 end

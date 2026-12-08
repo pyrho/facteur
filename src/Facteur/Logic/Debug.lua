@@ -607,18 +607,30 @@ local function Prices()
         status = result
     end
     if type(status) ~= "table" then return { "auc=? none=? seen=? priced=? auctionator=?" } end
-    -- QM-124: ONE source. auc/none count the distinct items of the LAST judged
-    -- pass by whether Auctionator priced them; seen/priced are that same pass's
-    -- coverage (items asked, items answered) so the player can compare one
-    -- build's reach with the next; via=link/id says which Auctionator KEY
-    -- answered (QM-107, a suffix row priced off the plain item's id key used to
-    -- be invisible here); auctionator= says whether the addon is readable at all
-    -- (its database only exists in game).
-    return { ("auc=%d none=%d seen=%d priced=%d via=link:%d id:%d auctionator=%s"):format(
-        tonumber(status.auc) or 0, tonumber(status.none) or 0,
-        tonumber(status.seen) or 0, tonumber(status.priced) or 0,
-        tonumber(status.viaLink) or 0, tonumber(status.viaID) or 0,
-        status.auctionator and "yes" or "no") }
+    -- QM-124: auc/none count the distinct items of the LAST judged pass by
+    -- source; seen/priced are that same pass's coverage (items asked, items
+    -- answered) so the player can compare one build's reach with the next;
+    -- via=link/id says which Auctionator KEY answered (QM-107, a suffix row
+    -- priced off the plain item's id key used to be invisible here);
+    -- auctionator= says whether the addon is readable at all (its database only
+    -- exists in game).
+    -- QM-172: a SECOND line names WHO priced what -- Midas answers first, so
+    -- `via=midas:fair=N midas:current=N midas:quick=N` is the count per getter,
+    -- `auctionator=N` the fallback's cover, `none=N` the unanswerable rows, and
+    -- `midas=yes <version>` whether the addon is loaded and ready.
+    local midas = status.midas and "yes" or "no"
+    if status.midas and status.midasVersion then midas = midas .. " " .. T(status.midasVersion) end
+    return {
+        ("auc=%d none=%d seen=%d priced=%d via=link:%d id:%d auctionator=%s"):format(
+            tonumber(status.auc) or 0, tonumber(status.none) or 0,
+            tonumber(status.seen) or 0, tonumber(status.priced) or 0,
+            tonumber(status.viaLink) or 0, tonumber(status.viaID) or 0,
+            status.auctionator and "yes" or "no"),
+        ("via=midas:fair=%d midas:current=%d midas:quick=%d auctionator=%d none=%d midas=%s"):format(
+            tonumber(status.midasFair) or 0, tonumber(status.midasCurrent) or 0,
+            tonumber(status.midasQuick) or 0, tonumber(status.auc) or 0,
+            tonumber(status.none) or 0, midas),
+    }
 end
 
 --- The first mail target of the last scan's verdicts, or nil.
@@ -1283,8 +1295,9 @@ local function PostingLine()
         and ns.Prices.Money or function(c) return T(c) .. "c" end
     if plan then
         local gates = type(plan.gates) == "table" and table.concat(plan.gates, " | ") or ""
-        lines[5] = ("plan: item=%s x%s at %s per unit  source=%s%s  deposit=%s  at %sh%s  gates: %s"):format(
+        lines[5] = ("plan: item=%s x%s at %s per unit  source=%s price=%s%s  deposit=%s  at %sh%s  gates: %s"):format(
             T(plan.itemID), T(plan.units), T(cash(plan.unitPrice)), T(plan.source),
+            T(plan.priceSource or plan.source),
             plan.staleH and ("  stale " .. T(plan.staleH) .. " h") or "",
             T(cash(plan.deposit)), T(plan.hours),
             plan.override and "  (shift override: a money floor was overridden)" or "",

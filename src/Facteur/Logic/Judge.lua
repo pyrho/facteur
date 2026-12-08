@@ -744,7 +744,11 @@ end
 --- QM-077: the weapon gates answer through this same entry point (one rule for
 --- every refusal). For a wear code the `net` slot carries WearCheck's detail
 --- table instead of copper.
-function Judge.RefusalText(why, net, vendor)
+--- QM-053: the yardstick a thin-margin refusal used. With `quote` (QM-172) the
+--- sentence names the QUICK-SELL value when that is what the gate compared
+--- against -- "under 2x quick-sell (80s)" -- instead of printing the vendor's
+--- 2x and contradicting the number it just refused.
+function Judge.RefusalText(why, net, vendor, quote)
     if why == "requires_level" or why == "client_class" or why == "class" then
         return Judge.WearRefusalText(why, type(net) == "table" and net or nil)
     end
@@ -757,9 +761,14 @@ function Judge.RefusalText(why, net, vendor)
     end
     if why == "thin_margin" then
         vendor = tonumber(vendor)
-        if not net or not vendor then return nil end
-        return ("AH nets %s - under %dx vendor (%s)"):format(Money(net), ratio,
-            ShortMoney(vendor * ratio))
+        local base, word = vendor, "vendor"
+        local liquid = type(quote) == "table" and tonumber(quote.liquid) or nil
+        if liquid and quote.liquidKind == "quick" and (not vendor or liquid > vendor) then
+            base, word = liquid, "quick-sell"
+        end
+        if not net or not base then return nil end
+        return ("AH nets %s - under %dx %s (%s)"):format(Money(net), ratio, word,
+            ShortMoney(base * ratio))
     end
     return nil
 end
@@ -989,17 +998,20 @@ local function VerdictOf(self, entry)
     -- parked in a bank. Only unbound, non-quest items can be sold.
     local hint
     local ahNet, ahVendor, ahWhy        -- QM-053: the price the gate saw, and the gate that refused
+    local ahQuote                       -- QM-172: the whole price record (odds, the gate's yardstick)
     if entry.classID ~= QUEST and not entry.bound and ns.Prices then
-        -- QM-124: `source` is always "Auctionator" -- one price source -- and it
-        -- rides to the row so the tooltip-free window can say where its AH
-        -- number came from.
+        -- QM-124: `source` rides to the row so the tooltip-free window can say
+        -- where its AH number came from -- "Midas" now, "Auctionator" as the
+        -- fallback (QM-172). Display only.
         -- QM-053: `why` names the gate ("no_quote" | "under_floor" | "thin_margin").
-        local ok, worth, net, vendor, unit, source, priceAge, why =
+        -- QM-172: the 8th value is the whole price record -- Midas's odds ride it.
+        local ok, worth, net, vendor, unit, source, priceAge, why, quote =
             pcall(ns.Prices.Compare, ns.Prices, entry)
         ahNet = ok and tonumber(net) or nil
         vendor = tonumber(ok and vendor) or 0
         ahVendor = vendor
         ahWhy = ok and type(why) == "string" and why or nil
+        ahQuote = ok and type(quote) == "table" and quote or nil
         -- 3b. Disenchanting beats both the vendor and the auction house: the
         -- number rides the row as a hint (QM-016). QM-092: with an enchanter
         -- set, the SAME comparison becomes the route -- the row is mailed to
@@ -1035,8 +1047,11 @@ local function VerdictOf(self, entry)
             -- week, so a stale number cannot read as live.
             -- QM-029: on any toon but the bank alt this row is mailed there; on
             -- the bank alt, and with no bank alt set, it stays right here.
+            -- QM-172: the tail may also carry Midas's sell odds ("sell 62%") --
+            -- a SECONDARY signal beside the price, never a verdict change.
+            local odds = ok and type(quote) == "table" and quote.odds or nil
             return AuctionVerdict((("AH %s%s"):format(ns.Prices.Money(net),
-                ns.Prices.Detail(unit, priceAge))), hint)
+                ns.Prices.Detail(unit, priceAge, odds))), hint)
         end
         -- A trade good never takes the vendor branch: its value is on the AH,
         -- and the coppers a vendor pays for a stack are not what the player
@@ -1049,7 +1064,7 @@ local function VerdictOf(self, entry)
             -- 10s floor. RefusalText answers nil for no_quote and for an
             -- unrecognised code, so the bare net stays the fallback and a row
             -- with no quote at all keeps exactly "Vendor <money>".
-            local refused = ahWhy and Judge.RefusalText(ahWhy, ahNet, ahVendor)
+            local refused = ahWhy and Judge.RefusalText(ahWhy, ahNet, ahVendor, ahQuote)
             local tail = ""
             if refused then
                 tail = (" (%s)"):format(refused)
@@ -1072,7 +1087,7 @@ local function VerdictOf(self, entry)
     -- silently. A floor ("Everyone needs 20") is applied later by
     -- Judge:ApplyKeepCounts and still WINS over this route.
     if tradeGood then
-        local refused = ahWhy and Judge.RefusalText(ahWhy, ahNet, ahVendor)
+        local refused = ahWhy and Judge.RefusalText(ahWhy, ahNet, ahVendor, ahQuote)
         if refused then
             return AuctionVerdict(refused .. "; reagent, posting anyway", hint)
         end
@@ -1167,10 +1182,16 @@ function Judge:Verdicts()
             -- flag travels with the row so one toggle decides every view.
             questItem = (verdict == "keep" and reason == "Quest item") or nil }
         -- QM-124: which price source produced this row's AH number --
-        -- "Auctionator", the only source there is. Display only.
+        -- "Midas" or "Auctionator" (QM-172: Midas answers first). Display only.
+        -- QM-172: the sell odds ride the row as a SECONDARY signal; no rule
+        -- reads them (a rules change is its own card).
         if verdict == "auction" and ns.Prices and ns.Prices.Provenance then
             local okSource, source = pcall(ns.Prices.Provenance, entry.itemID, entry.link)
             if okSource then row.priceSource = source end
+        end
+        if verdict == "auction" and ns.Prices and ns.Prices.Odds then
+            local okOdds, odds = pcall(ns.Prices.Odds, entry.itemID, entry.link)
+            if okOdds and tonumber(odds) then row.sellOdds = odds end
         end
         -- QM-029: an auction row the bank-alt rule routed carries its whole
         -- stack the way a mail row does, so Fill, MailTargets and the /fac debug
