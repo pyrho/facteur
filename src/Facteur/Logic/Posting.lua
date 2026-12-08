@@ -642,6 +642,111 @@ local function FairLine(id)
     return quote
 end
 
+--- QM-181: THE price ONE auction would be posted at -- and the only place it is
+--- computed. P.PostPlan takes its `unitPrice` from this answer, and the AH
+--- panel's row prints the same answer, so the number the player reads on the row
+--- and the number the press posts cannot disagree (QM-181's rule 1: one source of
+--- truth, never a second calculation).
+---
+---   row      the drawn row, either shape (RowFields reads both)
+---   opts     { settings = P.Settings()'s shape (nil = read this toon's),
+---              shift = true  the player's own override of a money floor,
+---              source = "median" (default) | "quote" (the undercut path),
+---              dur = P.Duration()'s answer for this row (nil = ask it) }
+---
+--- Returns a table:
+---   ok         true when a price exists; false when the chain refused (then
+---              `why` is the gate sentence, exactly the one PostPlan refuses with)
+---   unit       copper PER UNIT, the number a post would use
+---   priceSource "midas:fair" | "median" | "quote" -- which source answered
+---   stale      age in seconds past the 24 h rule, or nil
+---   staleH     that age in whole hours, or nil (what the plan calls "stale N h")
+---   deposit, floor, floorWhy, override -- the quote's own money facts
+---   gates      one sentence per price gate, in PostPlan's order
+--- PURE: it reads the recorder / Midas / the client's deposit call and writes
+--- NOTHING (`state.plan` belongs to PostPlan).
+function P.Price(row, opts)
+    opts = type(opts) == "table" and opts or {}
+    local s = type(opts.settings) == "table" and opts.settings or P.Settings()
+    local shift = opts.shift == true
+    local source = opts.source == "quote" and "quote" or "median"
+    local id, units, _, _, _, loc, missing, name, vendor = RowFields(row)
+    local out = { ok = false, unit = nil, priceSource = nil, stale = nil, staleH = nil,
+        deposit = 0, cut = 0, floor = 0, floorWhy = nil, override = false, gates = {} }
+    if id == nil then
+        out.why = "post price: no item id (" .. tostring(missing or "no row") .. ")"
+        return out
+    end
+    units = units or 0
+    if units < 1 then
+        out.why = "post price: the row carries no units"
+        return out
+    end
+    local label = name or ("item " .. tostring(id))
+    local dur = type(opts.dur) == "table" and opts.dur
+        or P.Duration({ itemID = id, qty = units, location = loc })
+    local gates = out.gates
+
+    -- The price. "quote" is the caller ASKING for the undercut path -- the
+    -- default is the market's fair price (Midas) with the recorder's median as
+    -- the fallback, which is what the player asked for (QM-172).
+    local unit
+    if source == "quote" then
+        local q = P.Quote(row, s, shift)
+        if not q.ok then out.why = q.reason; return out end
+        unit = q.unit
+        out.priceSource = "quote"
+        out.deposit, out.floor, out.floorWhy = q.deposit, q.floor, q.floorWhy
+        out.override = q.override == true
+        gates[#gates + 1] = ("quote %s per unit (row %s, undercut %s)"):format(
+            Money(unit), Money(Num(row.ahPrice or row.ahUnit or row.price) or 0), tostring(s.undercut))
+    else
+        local fair = FairLine(id)
+        local word, age, tail
+        if fair then
+            unit, out.priceSource, word = fair.unit, "midas:fair", "fair"
+            age = Num(fair.ageDays) and (fair.ageDays * 86400) or nil
+            tail = " (midas:fair)"
+        else
+            out.priceSource, word = "median", "median"
+            local t, why
+            unit, t, why = MedianLine(id, label)
+            if not unit then out.why = why; return out end
+            local now = Epoch()
+            age = (now > 0 and t and t > 0) and (now - t) or nil
+            tail = ""
+        end
+        if age and age > STALE_SECS then
+            out.stale, out.staleH = age, math.floor(age / 3600)
+            gates[#gates + 1] = ("%s %s per unit%s - stale %d h")
+                :format(word, Money(unit), tail, out.staleH)
+        else
+            gates[#gates + 1] = ("%s %s per unit%s"):format(word, Money(unit), tail)
+        end
+        out.deposit = P.Deposit(row, dur.index) or 0
+        local minVendor = s.minVendor
+        if minVendor == nil then minVendor = true end
+        local floor = FloorCheck(unit, units, out.deposit, vendor, minVendor, shift)
+        out.cut, out.floor, out.floorWhy = floor.cut, floor.floor, floor.floorWhy
+        if not floor.ok then out.why = floor.reason; return out end
+        if floor.reason then
+            -- Shift let a money floor through: say which one, and say it was
+            -- the player's call.
+            out.override = true
+            gates[#gates + 1] = "shift override: " .. floor.reason
+        else
+            if floor.vendor > 0 then
+                gates[#gates + 1] = ("vendor %s <= price %s"):format(
+                    Money(floor.vendor), Money(unit))
+            end
+            gates[#gates + 1] = ("deposit %s + cut %s <= price %s"):format(
+                Money(out.deposit), Money(out.cut), Money(floor.revenue))
+        end
+    end
+    out.ok, out.unit = true, unit
+    return out
+end
+
 --- THE plan for ONE auction: what a click would post, and every gate that has
 --- to pass first -- and NOT one call that posts anything. QM-153.
 ---
@@ -667,7 +772,7 @@ function P.PostPlan(row, opts)
     local s = type(opts.settings) == "table" and opts.settings or P.Settings()
     local shift = opts.shift == true
     local source = opts.source == "quote" and "quote" or "median"
-    local id, units, _, _, _, loc, missing, name, vendor = RowFields(row)
+    local id, units, _, _, _, loc, missing, name = RowFields(row)
     local function refuse(why)
         state.plan, state.planWhy = nil, why
         return nil, why
@@ -677,7 +782,6 @@ function P.PostPlan(row, opts)
     end
     units = units or 0
     if units < 1 then return refuse("post plan: the row carries no units") end
-    local label = name or ("item " .. tostring(id))
     local gates = {}
     local plan = { itemID = id, name = name, units = units, source = source,
         duration = nil, hours = nil, deposit = 0, cut = 0, floor = 0,
@@ -690,65 +794,17 @@ function P.PostPlan(row, opts)
     local dur = P.Duration({ itemID = id, qty = units, location = loc })
     plan.duration, plan.hours = dur.index, dur.hours
 
-    -- The price. "quote" is the caller ASKING for the undercut path -- the
-    -- default is the recorder's median, which is what the player asked for.
-    local unit
-    if source == "quote" then
-        local q = P.Quote(row, s, shift)
-        if not q.ok then return refuse(q.reason) end
-        unit = q.unit
-        plan.deposit, plan.floor, plan.floorWhy = q.deposit, q.floor, q.floorWhy
-        plan.override = q.override == true
-        gates[#gates + 1] = ("quote %s per unit (row %s, undercut %s)"):format(
-            Money(unit), Money(Num(row.ahPrice or row.ahUnit or row.price) or 0), tostring(s.undercut))
-    else
-        -- QM-172: the DEFAULT post price is the market's fair price when Midas
-        -- has one (post AT the market, not a copper under it); the recorder's
-        -- median -- QM-153's default -- is the fallback, with its own staleness
-        -- rule. The undercut path is still the `source = "quote"` switch above,
-        -- untouched.
-        local fair = FairLine(id)
-        local word, age, tail
-        if fair then
-            unit, plan.priceSource, word = fair.unit, "midas:fair", "fair"
-            age = Num(fair.ageDays) and (fair.ageDays * 86400) or nil
-            tail = " (midas:fair)"
-        else
-            plan.priceSource, word = "median", "median"
-            local t, why
-            unit, t, why = MedianLine(id, label)
-            if not unit then return refuse(why) end
-            local now = Epoch()
-            age = (now > 0 and t and t > 0) and (now - t) or nil
-            tail = ""
-        end
-        if age and age > STALE_SECS then
-            plan.stale, plan.staleH = age, math.floor(age / 3600)
-            gates[#gates + 1] = ("%s %s per unit%s - stale %d h")
-                :format(word, Money(unit), tail, plan.staleH)
-        else
-            gates[#gates + 1] = ("%s %s per unit%s"):format(word, Money(unit), tail)
-        end
-        plan.deposit = P.Deposit(row, dur.index) or 0
-        local minVendor = s.minVendor
-        if minVendor == nil then minVendor = true end
-        local floor = FloorCheck(unit, units, plan.deposit, vendor, minVendor, shift)
-        plan.cut, plan.floor, plan.floorWhy = floor.cut, floor.floor, floor.floorWhy
-        if not floor.ok then return refuse(floor.reason) end
-        if floor.reason then
-            -- Shift let a money floor through: say which one, and say it was
-            -- the player's call.
-            plan.override = true
-            gates[#gates + 1] = "shift override: " .. floor.reason
-        else
-            if floor.vendor > 0 then
-                gates[#gates + 1] = ("vendor %s <= price %s"):format(
-                    Money(floor.vendor), Money(unit))
-            end
-            gates[#gates + 1] = ("deposit %s + cut %s <= price %s"):format(
-                Money(plan.deposit), Money(plan.cut), Money(floor.revenue))
-        end
-    end
+    -- QM-181: the price comes from P.Price -- the SAME answer the panel's row
+    -- prints. Nothing is computed twice, so a disagreement is impossible.
+    local price = P.Price(row, { settings = s, shift = shift, source = source, dur = dur })
+    if not price.ok then return refuse(price.why) end
+    for i = 1, #price.gates do gates[#gates + 1] = price.gates[i] end
+    plan.deposit, plan.cut = price.deposit, price.cut
+    plan.floor, plan.floorWhy = price.floor, price.floorWhy
+    plan.override = price.override
+    plan.stale, plan.staleH = price.stale, price.staleH
+    plan.priceSource = price.priceSource
+    local unit = price.unit
 
     -- The eight gates this addon already ships, in their own order. The plan
     -- never re-words them: a refusal is exactly the sentence the panel and the

@@ -185,6 +185,81 @@ local function Money(copper)
     end
     return ("%dc"):format(math.floor(tonumber(copper) or 0))
 end
+
+-- ------------------------------------------- QM-181: the row's money column
+-- The number a row prints is the number a press posts: Logic/Posting.lua's
+-- P.Price answers ONE quote object, the post plan takes its unitPrice from it,
+-- and this file prints the same answer. NOTHING below computes a price -- it
+-- only words one, so the row and the press cannot disagree by a copper.
+
+--- QM-181: the width a row must reserve for its money column, gap included. 0
+--- when the column is empty, so a row without a price is measured exactly as it
+--- was before this feature.
+local PRICE_GAP = 6
+local function PriceRoom(row)
+    local w = Ink(type(row) == "table" and row.price or nil)
+    if w <= 0 then return 0 end
+    return w + PRICE_GAP
+end
+
+--- QM-181: does this sentence carry a money number? Presentation only: it says
+--- whether the row still shows an ESTIMATE when the press has no quote. Money's
+--- own shapes are "%dg %ds" / "%ds %dc" / "%dc".
+local function HasMoney(text)
+    return type(text) == "string" and text:find("%d+[gsc]") ~= nil
+end
+
+--- QM-181: the ONE sentence the money column prints. PURE -- the price answer in,
+--- one string out -- so the suite pins every branch without a client.
+---   "15s 0c ea"               a price exists: the press posts here
+---   "15s 0c ea · stale 26h"   ...and the record behind it is past 24 h
+---   "est. only"               no quote: the press would refuse, and the row's
+---                             own sentence still carries today's ESTIMATE --
+---                             labelled here, never dressed up as a price
+---   "no quote"                no quote and no estimate anywhere on the row
+--- A stale quote keeps its number AND names its age, because the age is what
+--- stops an old median reading as today's market (QM-152's rule, QM-153's 24 h).
+function Panel.PriceText(price, estimate)
+    if type(price) ~= "table" or price.ok ~= true or type(price.unit) ~= "number" then
+        return estimate and "est. only" or "no quote"
+    end
+    local out = Money(price.unit) .. " ea"
+    local h = tonumber(price.staleH)
+    if h and h > 0 then out = out .. " " .. DOT .. " stale " .. h .. "h" end
+    return out
+end
+
+--- QM-181: the ONE read of the post switch this panel makes. The price column is
+--- what a press would DO, so it is drawn only when posting is ON for this toon;
+--- a switch that is off has no price to show, and the row stays as it was.
+local function PostingOn()
+    local P = ns.Posting
+    if type(P) ~= "table" or type(P.On) ~= "function" then return false end
+    local ok, on = pcall(P.On)
+    return ok and on == true
+end
+
+--- QM-181: the price answer for ONE drawn group, through the SAME entry point the
+--- press uses. The group IS the plan's row (Panel.Collect's shape), so the press
+--- (PlanRow) and this call hand Posting the same four fields. nil when the module
+--- is absent or refuses to answer -- the row then draws no column at all.
+local function PriceOf(P, d)
+    if type(P) ~= "table" or type(P.Price) ~= "function" then return nil end
+    local ok, price = pcall(P.Price, {
+        itemID = d.itemID, entry = d.entry, bag = d.bag, slot = d.slot, name = d.name })
+    if not ok or type(price) ~= "table" then return nil end
+    return price
+end
+
+--- QM-181: what the hover says the press would do. `word` names the source so a
+--- Midas fair price and the recorder's median are never one anonymous number.
+local function PriceSourceWord(price)
+    local src = type(price) == "table" and price.priceSource or nil
+    if src == "midas:fair" then return "Midas fair" end
+    if src == "median" then return "the recorder's median" end
+    if src == "quote" then return "the row's undercut quote" end
+    return "the plan's price"
+end
 --- QM-139: fit `text` into `avail` UI units on `fs`'s own face, cutting at a
 --- byte boundary and ending in ELLIPSIS. Returns the text now drawn and whether
 --- it was cut. A string that already fits is left alone.
@@ -233,7 +308,9 @@ end
 --- line's need -- that is the share the removal freed.
 local function RowNeed(row)
     local label = 33 + Ink(row.label) + ROW_INSET
-    local hint = 33 + Ink(row.hint) + 6 + Ink(row.value) + ROW_INSET
+    -- QM-181: the money column is part of the hint line's need (PriceRoom is 0
+    -- when the column is empty, so a row without a price measures as before).
+    local hint = 33 + Ink(row.hint) + 6 + Ink(row.value) + PriceRoom(row) + ROW_INSET
     local need = label
     if hint > need then need = hint end
     return need + 2 * EDGE + 2 * PAD
@@ -285,13 +362,18 @@ end
 local function LayoutRow(row)
     local rowH, labelBox, lineGap, hintBox, topPad = RowGeometry(row)
     row.label:SetPoint("RIGHT", row, "RIGHT", -ROW_INSET, 0)
+    local hintY = rowH / 2 - (topPad + labelBox + lineGap + hintBox / 2)
+    -- QM-181: the money column owns the row's right edge; "-> toon" moves one
+    -- column in, so the two can never overlap and the price stays a COLUMN (the
+    -- same x on every row, however long the destination is).
+    row.price:ClearAllPoints()
+    row.price:SetPoint("RIGHT", row, "RIGHT", -2, hintY)
     row.value:ClearAllPoints()
     -- The value's RIGHT point is its vertical MIDDLE: put it on the hint
     -- line's centre. Measured from the row's TOP that centre is
     -- topPad + labelBox + lineGap + hintBox/2 down; the RIGHT anchor point is
     -- the row's MIDDLE (rowH/2 down), so the offset is the difference.
-    row.value:SetPoint("RIGHT", row, "RIGHT", -2,
-        rowH / 2 - (topPad + labelBox + lineGap + hintBox / 2))
+    row.value:SetPoint("RIGHT", row.price, "LEFT", -PRICE_GAP, 0)
     row.hint:ClearAllPoints()
     row.hint:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -lineGap)
     row.hint:SetPoint("RIGHT", row.value, "LEFT", -6, 0)
@@ -876,6 +958,15 @@ local function RowAt(i)
     row.value:SetNonSpaceWrap(false)
     ns.PaintText(row.value, C.textDim)
 
+    -- QM-181: the row's MONEY column -- the price one press would post this
+    -- stack at, right-aligned against the row's edge. It is the SAME number the
+    -- press hands the post plan (Posting.Price), never a second calculation.
+    row.price = FS(row, "GameFontNormalSmall", "meta")
+    row.price:SetJustifyH("RIGHT")                  -- anchored by LayoutRow
+    row.price:SetWordWrap(false)
+    row.price:SetNonSpaceWrap(false)
+    ns.PaintText(row.price, C.text)
+
     row.hint = FS(row, "GameFontNormalSmall", "meta")
     row.hint:SetJustifyH("LEFT")                    -- anchored by LayoutRow (QM-120)
     row.hint:SetWordWrap(false)
@@ -900,8 +991,24 @@ local function RowAt(i)
             ns.Shade(C.textDim))
         -- QM-164: what the left release now does, and that one press is ONE
         -- stack (the panel posts the stack it would have dragged).
-        GameTooltip:AddLine("Left-click: post this stack at the recorder's median - one press, one auction",
-            ns.Shade(C.textDim), true)
+        -- QM-181: and the PRICE that press would post at -- the row's money
+        -- column, said in full, or the reason there is no number at all.
+        local price = rawget(self, "__price")
+        if type(price) == "table" and price.ok == true then
+            GameTooltip:AddLine(("Left-click: post this stack at %s ea (%s) - one press, one auction")
+                :format(Money(price.unit), PriceSourceWord(price)), ns.Shade(C.textDim), true)
+            local h = tonumber(price.staleH)
+            if h and h > 0 then
+                GameTooltip:AddLine(("That price is stale: its record is %dh old."):format(h),
+                    ns.Shade(C.textMuted), true)
+            end
+        elseif type(price) == "table" then
+            GameTooltip:AddLine("Left-click: no quote - the press would refuse: "
+                .. tostring(price.why), ns.Shade(C.textMuted), true)
+        else
+            GameTooltip:AddLine("Left-click: post this stack at the plan's price - one press, one auction",
+                ns.Shade(C.textDim), true)
+        end
         GameTooltip:AddLine("Right-click: not for the AH (keep it)", ns.Shade(C.textDim))
         if InCombat() then
             GameTooltip:AddLine("Disabled in combat", ns.Shade(C.textMuted))
@@ -1312,15 +1419,17 @@ local function Lay(list, n, Wr, y0)
         if FitName(row.label, rawget(row, "__name") or "", rawget(row, "__count") or "", labelAvail) then
             cut[#cut + 1] = (rawget(row, "__name") or "") .. (rawget(row, "__count") or "")
         end
+        local priceW = PriceRoom(row)          -- QM-181: 0 when there is no price
         local valueW = Ink(row.value)
-        if Wr - 41 - valueW < VALUE_MIN then
-            local _, cv = FitText(row.value, rawget(row, "__valuetext") or "", math.max(VALUE_MIN, Wr * 0.5))
+        if Wr - 41 - priceW - valueW < VALUE_MIN then
+            local _, cv = FitText(row.value, rawget(row, "__valuetext") or "",
+                math.max(VALUE_MIN, (Wr - 41 - priceW) * 0.5))
             if cv then
                 cut[#cut + 1] = rawget(row, "__valuetext")
                 valueW = Ink(row.value)
             end
         end
-        local _, ch = FitText(row.hint, rawget(row, "__hinttext") or "", Wr - 41 - valueW)
+        local _, ch = FitText(row.hint, rawget(row, "__hinttext") or "", Wr - 41 - priceW - valueW)
         if ch then
             cut[#cut + 1] = rawget(row, "__hinttext")
         end
@@ -1335,6 +1444,7 @@ local function Lay(list, n, Wr, y0)
         row.iconBorder:Show()
         row.label:Show()
         row.value:Show()
+        row.price:Show()
         row.hint:Show()
         row:ClearAllPoints()
         row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -y)
@@ -1387,6 +1497,12 @@ function Panel.Draw()
         if sn > need then need = sn end
         PumpAsk(unquoted or {})
     end
+    -- QM-181: ONE read for the whole draw. The money column shows what a press
+    -- would post, so it exists only when posting is ON for this toon; with the
+    -- switch off the panel draws exactly the rows it drew before this card.
+    local P = ns.Posting
+    local priceOn = PostingOn()
+    local priced = 0
     for i = 1, n do
         local d = list[i]
         local row = RowAt(i)
@@ -1400,6 +1516,13 @@ function Panel.Draw()
         if type(pend) == "table" and pend.itemID == d.itemID then
             rawset(row, "__hinttext", "posting...")
         end
+        -- QM-181: the price this press would post at, from the SAME answer the
+        -- press's plan takes its unitPrice from (Posting.Price). The row renders
+        -- it; it never computes one.
+        local price = priceOn and PriceOf(P, d) or nil
+        rawset(row, "__price", price)
+        row.price:SetText(price and Panel.PriceText(price, HasMoney(d.reason)) or "")
+        if price and price.ok == true then priced = priced + 1 end
         local count = (d.total > 1) and (" " .. COUNT_HEX .. "x" .. d.total .. "|r") or ""
         rawset(row, "__count", count)
         row.label:SetText(d.name .. count)
@@ -1445,6 +1568,8 @@ function Panel.Draw()
     if dec then ApplyPlace(dec, panelH) end
     if state.anchored == "screen" and not state.moved then ArmRetry() end
     state.width, state.need, state.cap, state.clipped = panelW, needW, capW, clipped
+    -- QM-181: how many rows of this draw carry a real post price (/fac debug).
+    state.priced = priced
 
     titleFS:SetText("AUCTION HOUSE")
     -- QM-147: the header count is the PILE's (what this panel has always
@@ -2003,6 +2128,8 @@ function Panel.Info()
         need = needW,
         cap = capW,
         clipped = state.clipped or 0,
+        -- QM-181: the rows whose money column carries a real post price.
+        priced = state.priced or 0,
         -- QM-147: the shortfall block. Read from what the last draw drew and what
         -- this session did, so a press that bought nothing is visible without a
         -- screenshot. Every reader here is a read.
