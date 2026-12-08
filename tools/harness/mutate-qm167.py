@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
-"""mutate-qm167.py -- prove the AH panel's trend strip draws the median line as a
-connected POLYLINE, at whole physical px, with every vertex on a scan's median.
+"""mutate-qm167.py -- the two QM-167 guards that still pin code the card left in
+place: the volume bar's WHITE ink and the lone scan's DOT.
 
-QM-167, UI/Auction.lua: the line between two scans is a run of SEG_COLS one-pixel
-columns (one per physical column it crosses), each as tall as the line's rise
-inside it; the first column starts on the older scan's median row and the last one
-ends on the newer's, so nothing is averaged between two records. A scan with no
-sample BREAKS the line (the QM-043 hole rule, unchanged). The guards are
-tools/harness/ahpanel.lua's block [10] checks.
+QM-171 replaced QM-167's polyline rasteriser with a Catmull-Rom spline, so the
+four mutants that aimed at the polyline's columns/segments (a skipped vertex, a
+segment across a hole, the single-pair draw, the flat rule) no longer match any
+line: the behaviour they pinned is gone, and QM-171's own script
+(mutate-qm171.py: MA the curve misses a vertex, MB the curve crosses a hole, plus
+MC/MD/ME on the walk) guards the behaviour that replaced it. What is left here is
+the ink and the dot, which this card did not touch.
 
-  MA  the line skips a vertex: every column of a segment ends on the OLDER scan's
-      row, so the segment floats free of the newer median
-  MB  a segment crosses a HOLE (drawn when either end has a sample)
-  MC  only the FIRST pair draws a segment (the line stops after one gap)
-  MD  the columns do not follow the rise (a flat rule dropped at the older row)
   ME  the volume bars wear the line's accent instead of the white ramp step
   MF  a lone scan's dot is hidden (one scan draws the bar but no point)
 
@@ -22,7 +18,7 @@ CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
 SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
            EXACTLY ONCE. An unappliable mutant is a RED, never a skip.
--- anchors: UI/Auction.lua: LayoutRow, SEG_COLS, VERTEX_X
+-- anchors: UI/Auction.lua: LayoutRow, BAR_ALPHA
 """
 import os
 import shutil
@@ -39,16 +35,6 @@ NODE_PATH = os.environ.get("QM_NODE_MODULES", os.path.expanduser("~/.local/facte
 PANEL = "UI/Auction.lua"
 SUITE = "ahpanel.lua"
 
-# The newer vertex's row: the interpolation's far end (its near end at `(c - 1)`).
-B_ROW = "                        local b = math.floor(r0 + (r1 - r0) * c / SEG_COLS + 0.5)"
-# The hole guard: BOTH ends must have a sample, or the line breaks.
-HOLE = ("                if y and y2 then\n"
-        "                    local r0, r1 = y - LINE_H, y2 - LINE_H")
-# One segment per adjacent pair.
-PAIRS = ("        for i = 1, BAR_BARS - 1 do\n"
-         "            local seg = row.segs[i]")
-# The near vertex's row: the interpolation's start, `(c - 1)`.
-A_ROW = "                        local a = math.floor(r0 + (r1 - r0) * (c - 1) / SEG_COLS + 0.5)"
 # The VOLUME bar's ink: the white ramp step, never the accent.
 BAR_INK = "                    ns.PaintTex(bar, C.text, BAR_ALPHA)"
 # The lone scan's point.
@@ -57,22 +43,6 @@ DOT = ("                    ns.PaintTex(dot, C.accent, 1)\n"
 
 # (tag, what, old, new, the check the suite must FAIL on)
 MUTANTS = [
-    ("MA", "the line skips a vertex (every column ends on the older scan's row)",
-     B_ROW, B_ROW.replace("(r1 - r0) * c", "(r0 - r0) * c"),
-     "[10] (a) ...and each segment ends exactly on the scans' median rows"),
-    ("MB", "a segment crosses a hole (drawn when either end has a sample)",
-     HOLE,
-     ("                if y or y2 then\n"
-      "                    local r0, r1 = (y or 1) - LINE_H, (y2 or 1) - LINE_H"),
-     "[10] (c) a hole breaks the line and it RESUMES past it"),
-    ("MC", "only the first pair draws a segment (the line stops after one gap)",
-     PAIRS,
-     ("        for i = 1, 1 do\n"
-      "            local seg = row.segs[i]"),
-     "[10] (a) a 3-scan window draws TWO segments"),
-    ("MD", "the columns do not follow the rise (a flat rule at the older row)",
-     A_ROW, "                        local a = math.floor(r0 + 0.5)",
-     "[10] (c) a steep step degenerates to the stair"),
     ("ME", "the volume bars wear the line's accent, not the white ramp step",
      BAR_INK, "                    ns.PaintTex(bar, C.accent, BAR_ALPHA)",
      "[10] (b) ...the bars are white at .55 and the line is the accent token"),
