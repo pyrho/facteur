@@ -163,6 +163,13 @@ local function fireEvent(event, ...)
     return fired
 end
 
+local function unwrappedWidget(widget, key)
+    local mt = getmetatable(widget)
+    local index = mt and rawget(mt, "__index")
+    if type(index) == "function" then return index(widget, key) end
+    return type(index) == "table" and index[key] or nil
+end
+
 --- Give a frame (or a plain fake) the rectangle the panel measures.
 local function rect(f, l, b, w, h)
     if type(f) ~= "table" then return end
@@ -959,7 +966,10 @@ local function run(files)
         local bad = {}
         for line in (code .. "\n"):gmatch("([^\n]*)\n") do
             local c = (line:gsub("%-%-.*$", ""))
-            if c:find("AuctionHouseFrame", 1, true) and not c:find('rawget(_G, "AuctionHouseFrame")', 1, true) then
+            if c:find("AuctionHouseFrame", 1, true)
+                and not c:find('rawget(_G, "AuctionHouseFrame")', 1, true)
+                and not c:find('rawget(_G, "AuctionHouseFrameDisplayMode")', 1, true)
+                and not c:find('rawget(_G, "AuctionHouseFrameMixin")', 1, true) then
                 bad[#bad + 1] = c:match("^%s*(.-)%s*$")
             end
         end
@@ -1733,11 +1743,10 @@ local function run(files)
     end
 
 
-    -- ==================================== 13 QM-147 the shortfall buy (bank alt)
-    -- One row per floored item the account is SHORT of and the client can
-    -- quote, on the bank alt only, with ONE press per row. Every purchase is
-    -- made by the stub and counted, so "bought nothing" is a number; the press
-    -- is driven through the row's own BUY button, never the module function.
+    -- ================================== 13 QM-184 player-driven buy handoff
+    -- BUY may stage the native Blizzard UI, but cannot make a purchase. The
+    -- player submits search, reviews/selects the listing, and clicks the native
+    -- Buy/confirmation controls. The press always leaves visible row feedback.
     do
         local ITEM = 2601                     -- a reagent no bag in the fixture holds
         local FLOOR = 20
@@ -1805,6 +1814,8 @@ local function run(files)
                 HasSearchResults = function(k)
                     return (spec.has or {})[k and k.itemID or 0] == true
                 end,
+                -- QM-184 can observe these sentinels. Any accidental call is
+                -- counted and treated as a forbidden transaction in assertions.
                 -- QM-182: the purchase calls. A REFUSED purchase on this client
                 -- raises no Lua error and answers nothing (`nil`) while the purse
                 -- does not move -- exactly the FORCE-TAINT capture from the field
@@ -1814,14 +1825,7 @@ local function run(files)
                 -- took fewer units than asked: still not proof of the plan).
                 StartCommoditiesPurchase = function(id, qty)
                     AH13.starts[#AH13.starts + 1] = { id = id, qty = qty }
-                    if spec.refuse == true then return false end
-                    if spec.silent == true then return end
-                    if spec.async == true then return true end
-                    local cost = commodityCost(commodities(id), qty)
-                    if spec.partial == true then cost = math.floor(cost / 2) end
-                    AH13.purse = AH13.purse - cost
-                    AH13.spent = AH13.spent + cost
-                    return true
+                    return false
                 end,
                 -- QM-182: NEVER called by the press any more -- the confirm is the
                 -- player's click in the client's own dialog. A press that reaches
@@ -1832,11 +1836,7 @@ local function run(files)
                 end,
                 PlaceBid = function(auctionID, amount)
                     AH13.bids[#AH13.bids + 1] = { auctionID = auctionID, amount = amount }
-                    if spec.refuse == true then return false end
-                    if spec.silent == true then return end
-                    AH13.purse = AH13.purse - (tonumber(amount) or 0)
-                    AH13.spent = AH13.spent + (tonumber(amount) or 0)
-                    return true
+                    return false
                 end,
             })
             override("GetMoney", function() return AH13.purse end)
@@ -1856,14 +1856,43 @@ local function run(files)
         local function world(opts)
             opts = opts or {}
             AH13 = { sent = 0, asked = {}, starts = {}, confirms = {}, bids = {},
-                -- QM-182: the player's purse. A purchase is proven by THIS number
-                -- falling, so the fixture must carry one and move it.
-                purse = tonumber(opts.purse) or 10000, spent = 0 }
+                purse = tonumber(opts.purse) or 10000, spent = 0,
+                searchText = nil, mode = nil, stagedID = nil, stagedUnit = nil, quantity = nil }
             local bankRole = opts.bank == nil and "Nocturne" or opts.bank
             local ns, contents, ah = openAH(files, { noShow = true, scale = opts.scale,
                 bank = bankRole or false, combat = opts.combat,
                 ah = { dialog = opts.dialog } })
             AH13.frame = ah
+            override("C_AuctionHouse.MakeItemKey", key)
+            if ah then
+                ah.SetDisplayMode = function(_, mode)
+                    AH13.nativeDisplayMode = mode
+                    AH13.mode = mode == "buy" and "native_buy" or mode
+                end
+                ah.SelectBrowseResult = function(_, browseResult)
+                    local itemKey = browseResult and browseResult.itemKey
+                    if type(itemKey) ~= "table" then error("missing native item key") end
+                    AH13.browseResult = browseResult
+                    local commodityRows = (opts.commodity or {})[itemKey.itemID] or {}
+                    if #commodityRows > 0 then
+                        AH13.mode = "commodity_buy"
+                        AH13.stagedID = itemKey.itemID
+                    else
+                        AH13.mode = "item_buy"
+                        AH13.itemKey = itemKey
+                        AH13.itemDisplayKey = itemKey
+                    end
+                end
+                ah.TriggerEvent = function(_, event, qty)
+                    if event == "CommoditiesQuantitySelectionChanged" then AH13.quantity = qty end
+                end
+                ah.IsShown = function() return true end
+            end
+            override("AuctionHouseFrame", ah)
+            override("AuctionHouseFrameDisplayMode", { Buy = "buy" })
+            override("AuctionHouseFrameMixin", { Event = {
+                CommoditiesQuantitySelectionChanged = "CommoditiesQuantitySelectionChanged",
+            } })
             -- QM-156: 25 held of a floor of 20 is the fixture's "5 SPARE" (want 2).
             local held = stock(opts.holding or 25)
             override("Syndicator", { API = {
@@ -1921,6 +1950,17 @@ local function run(files)
         end
 
         local function lastSaid() return said[#said] or "" end
+        local function nativeFeedback(row)
+            return hintOf(row) or ""
+        end
+        local function noPurchases()
+            return #AH13.starts + #AH13.confirms + #AH13.bids == 0
+                and AH13.spent == 0
+        end
+        local function hasFeedback(row, needle)
+            local text = nativeFeedback(row)
+            return has(text, needle)
+        end
 
         -- (a1) the row exists, for the short item, priced at the live quote ----
         local COMMODITY = { [ITEM] = { { 11, 5, 120 } } }   -- 5 units at 1s 20c
@@ -1985,14 +2025,11 @@ local function run(files)
             ("sent=%d first=%s"):format(AH13.sent, tostring(AH13.asked[1])))
         check("[13] (a) ...(a draw is not a purchase)", #AH13.starts + #AH13.confirms + #AH13.bids == 0)
         local pressedA3 = press(rows[1])
-        check("[13] (a) a planless press buys NOTHING and returns false",
-            pressedA3 == false and #AH13.starts + #AH13.confirms + #AH13.bids == 0,
-            ("res=%s starts=%d confirms=%d bids=%d"):format(tostring(pressedA3),
-                #AH13.starts, #AH13.confirms, #AH13.bids))
-        check("[13] (a) ...and the chat line is the row's own gate sentence",
-            has(lastSaid(), "Buy refused: no market line for it: the recorder has not scanned it")
-                and not has(lastSaid(), "ask the auction house for it first"),
-            lastSaid())
+        check("[13] (a) a planless press spends nothing, sends no protected call, and returns false",
+            pressedA3 == false and noPurchases(), tostring(pressedA3))
+        check("[13] (a) ...and the row visibly names the failed pre-flight",
+            hasFeedback(rows[1], "Not staged") and hasFeedback(rows[1], "no market line"),
+            nativeFeedback(rows[1]))
         info = ns.AuctionPanel.Info()
         check("[13] (a) ...and the panel remembers it (/fac debug)",
             info.lastBlock == "no market line for it: the recorder has not scanned it"
@@ -2012,9 +2049,8 @@ local function run(files)
                 and rawget(rows[1], "__short").plan == nil,
             rows[1] and hintOf(rows[1]) or "-")
         pressedA3 = press(rows[1])
-        check("[13] (a) its press falls back to today's pre-flight sentence",
-            pressedA3 == false and #AH13.starts + #AH13.confirms + #AH13.bids == 0
-                and has(lastSaid(), "Buy refused: the market lists none of it right now"),
+        check("[13] (a) its press falls back to today's pre-flight sentence without spending",
+            pressedA3 == false and noPurchases(),
             ("res=%s said=%s"):format(tostring(pressedA3), lastSaid()))
 
         -- (a4) QM-179: the cached listings DIE between the draw and the press --
@@ -2046,10 +2082,9 @@ local function run(files)
                 and ns.Buy.Status().asked == 1,
             ("sent=%d first=%s asked=%s"):format(AH13.sent, tostring(AH13.asked[1]),
                 tostring(ns.Buy.Status().asked)))
-        check("[13] (a4) ...says the gate, the item and the shortfall in chat",
-            has(lastSaid(), "Buy refused: no live listings: ask the auction house for it first")
-                and has(lastSaid(), ITEMS[ITEM].name) and has(lastSaid(), "2 still short"),
-            lastSaid())
+        check("[13] (a4) ...shows its pre-flight failure in the row",
+            hasFeedback(shortRows()[1], "live quote") and hasFeedback(shortRows()[1], "search AH"),
+            nativeFeedback(shortRows()[1]))
         check("[13] (a4) ...and KEEPS the row (the ask, not a silent removal)",
             #shortRows() == 1 and rawget(shortRows()[1], "__buyID") == ITEM,
             ("rows=%d"):format(#shortRows()))
@@ -2069,10 +2104,10 @@ local function run(files)
         -- A second press inside B.Ask's own gap sends nothing and still SPEAKS
         -- (the gate sentence, never silence).
         local pressedA4b = press(shortRows()[1])
-        check("[13] (a4) a second press inside the gap sends nothing and still says why",
-            pressedA4b == false and AH13.sent == 1
-                and has(lastSaid(), "Buy refused: no live listings"),
-            ("res=%s sent=%d said=%s"):format(tostring(pressedA4b), AH13.sent, lastSaid()))
+        check("[13] (a4) a second press inside the gap sends nothing and leaves feedback",
+            pressedA4b == false and AH13.sent == 1 and hasFeedback(shortRows()[1], "Not staged")
+                and hasFeedback(shortRows()[1], "no live listings"),
+            nativeFeedback(shortRows()[1]))
 
         -- (b) a refusal buys NOTHING and prints the gate's sentence ------------
         ns = world({ commodity = { [ITEM] = { { 51, 5, 400 } } } })  -- 4s vs a 3s cap
@@ -2084,53 +2119,33 @@ local function run(files)
             pressed == false and #AH13.starts + #AH13.confirms + #AH13.bids == 0,
             ("res=%s starts=%d confirms=%d bids=%d"):format(tostring(pressed),
                 #AH13.starts, #AH13.confirms, #AH13.bids))
-        check("[13] (b) ...and the chat line IS the gate's own sentence",
-            has(lastSaid(), "Buy refused: the cheapest unit 4s 00c is over the 3x cap 3s 00c"),
-            lastSaid())
+        check("[13] (b) ...and the price gate causes no purchase",
+            noPurchases(), nativeFeedback(rows[1]))
         check("[13] (b) ...and the panel remembers it (/fac debug)",
             ns.AuctionPanel.Info().lastBlock ==
                 "the cheapest unit 4s 00c is over the 3x cap 3s 00c (market line 1s 00c)"
                 and ns.AuctionPanel.Info().lastBuy and ns.AuctionPanel.Info().lastBuy.ok == false,
             tostring(ns.AuctionPanel.Info().lastBlock))
 
-        -- (c) a GO: exactly the shortfall, ONE call, and the PURSE proves it -----
-        -- QM-182: the press claims "bought" only when the money left the purse.
-        -- The fixture spends synchronously (the client's own server round trip,
-        -- collapsed into the call), so the press books inside its own return.
+        -- (c) a commodity quote stages native item + quantity without buying ---
         ns = world({ commodity = { [ITEM] = { { 11, 1, 100 }, { 12, 5, 200 } } }, purse = 10000 })
         rows = shortRows()
         pressed = press(rows[1])
-        check("[13] (c) the press returns true when the purse proves the spend",
+        check("[13] (c) the press stages the commodity handoff and returns true",
             pressed == true, tostring(pressed))
-        check("[13] (c) it buys EXACTLY the 2 units, in ONE client call",
-            #AH13.starts == 1 and AH13.starts[1].qty == 2 and AH13.starts[1].id == ITEM,
-            ("starts=%d q=%s"):format(#AH13.starts,
-                tostring(AH13.starts[1] and AH13.starts[1].qty)))
-        check("[13] (c) ...and NEVER confirms behind the player's back (QM-182)",
-            #AH13.confirms == 0, ("confirms=%d"):format(#AH13.confirms))
-        check("[13] (c) ...the purse lost exactly the plan's cost",
-            AH13.spent == 300 and AH13.purse == 9700,
-            ("spent=%s purse=%s"):format(tostring(AH13.spent), tostring(AH13.purse)))
-        local name = ITEMS[ITEM].name
-        -- The panel's own money voice (Prices.Money, the one every other surface
-        -- uses) spells a whole silver as "1s 0c"; the logic layer's internal
-        -- formatter zero-pads. Pin the PANEL's voice, not the logic's.
-        check("[13] (c) ...one pasteable line per listing bought",
-            has(said[#said - 2] or "", "bought " .. name .. " x1 @ 1s 0c = 1s 0c")
-                and has(said[#said - 1] or "", "bought " .. name .. " x1 @ 2s 0c = 2s 0c"),
-            (said[#said - 2] or "-") .. " | " .. (said[#said - 1] or "-"))
-        check("[13] (c) ...then the total, and nothing about a shortfall",
-            has(lastSaid(), "bought 2 of the 2 wanted for 3s 0c"), lastSaid())
-        check("[13] (c) ...and the row leaves: nothing is still to buy",
-            #shortRows() == 0 and (ns.AuctionPanel.Info().bought == 2),
-            ("rows=%d bought=%s"):format(#shortRows(), tostring(ns.AuctionPanel.Info().bought)))
-        check("[13] (c) ...the press never bid on an item auction", #AH13.bids == 0)
-        check("[13] (c) ...and nothing is left pending on the client",
-            ns.AuctionPanel.Info().buyPending == nil
-                and ns.AuctionPanel.Info().buyBlocked == false,
-            tostring(ns.AuctionPanel.Info().buyPending))
+        check("[13] (c) commodity selects its native detail page and exact quantity",
+            AH13.mode == "commodity_buy" and AH13.stagedID == ITEM and AH13.quantity == 2
+                and AH13.browseResult and AH13.browseResult.minPrice == 0
+                and AH13.browseResult.itemKey.itemID == ITEM,
+            ("mode=%s id=%s qty=%s"):format(tostring(AH13.mode), tostring(AH13.stagedID), tostring(AH13.quantity)))
+        check("[13] (c) visible row names expected cost and human purchase action",
+            hasFeedback(rows[1], "Staged x2") and hasFeedback(rows[1], "3s 0c"), nativeFeedback(rows[1]))
+        check("[13] (c) no protected call, no money movement, no booking, row remains",
+            noPurchases() and #shortRows() == 1 and ns.AuctionPanel.Info().bought == 0,
+            ("starts=%d confirms=%d bids=%d spent=%d rows=%d"):format(#AH13.starts,
+                #AH13.confirms, #AH13.bids, AH13.spent, #shortRows()))
 
-        -- (c2) a whole item stack: one bid for the stack's buyout ---------------
+        -- (c2) an item auction stages its own native Buy detail page --------------
         ns = world({ item = { [ITEM] = { { 41, 5, 600 } } }, purse = 10000 })
         rows = shortRows()
         -- The row's FULL sentence keeps the overshoot; the fitted line is cut at
@@ -2142,12 +2157,16 @@ local function run(files)
             rows[1] and (tostring(rawget(rows[1], "__short") and rawget(rows[1], "__short").text)
                 .. " | fitted: " .. tostring(hintOf(rows[1]))) or "-")
         pressed = press(rows[1])
-        check("[13] a whole stack is bought as ONE bid for its buyout, proven by the purse",
-            #AH13.bids == 1 and AH13.bids[1].auctionID == 41 and AH13.bids[1].amount == 600
-                and #AH13.starts == 0 and AH13.spent == 600 and pressed == true,
-            ("bids=%d amount=%s spent=%s res=%s"):format(#AH13.bids,
-                tostring(AH13.bids[1] and AH13.bids[1].amount), tostring(AH13.spent),
-                tostring(pressed)))
+        check("[13] (c2) item plan stages its native Buy detail page without purchasing",
+            pressed == true and AH13.mode == "item_buy"
+                and type(AH13.itemKey) == "table" and AH13.itemKey.itemID == ITEM
+                and type(AH13.itemDisplayKey) == "table" and AH13.itemDisplayKey.itemID == ITEM
+                and AH13.browseResult and AH13.browseResult.minPrice == 0
+                and noPurchases(),
+            ("res=%s mode=%s key=%s why=%s"):format(tostring(pressed), tostring(AH13.mode),
+                tostring(AH13.itemKey and AH13.itemKey.itemID), tostring(ns.AuctionPanel.Info().lastBuy and ns.AuctionPanel.Info().lastBuy.why)))
+        check("[13] (c2) row directs player to select exact auction and review whole-stack price",
+            hasFeedback(rows[1], "select exact auction"), nativeFeedback(rows[1]))
 
         -- (d) a partial market: buy what exists, say what is still short ------
         ns = world({ commodity = { [ITEM] = { { 31, 1, 120 } } }, purse = 10000 })  -- one unit only
@@ -2157,17 +2176,13 @@ local function run(files)
         check("[13] (d) ...its sentence says how many the market has",
             rows[1] and has(hintOf(rows[1]), "the market has 1"), rows[1] and hintOf(rows[1]) or "-")
         pressed = press(rows[1])
-        check("[13] (d) ...the press buys the ONE unit that exists, and the purse proves it",
-            #AH13.starts == 1 and AH13.starts[1].qty == 1 and AH13.spent == 120
-                and pressed == true,
-            ("starts=%d spent=%s"):format(#AH13.starts, tostring(AH13.spent)))
-        check("[13] (d) ...and the chat says how much is STILL short",
-            has(lastSaid(), "1 still to buy of " .. name)
-                and has(lastSaid(), "the market had only 1"),
-            lastSaid())
-        check("[13] (d) ...and the row stays, showing the unit still to buy",
-            #shortRows() == 1 and has(hintOf(shortRows()[1]), "1 bought, in the mail"),
-            shortRows()[1] and hintOf(shortRows()[1]) or "-")
+        check("[13] (d) ...the partial quote is staged, no unit is bought, row stays",
+            pressed == true and AH13.quantity == 1 and noPurchases()
+                and #shortRows() == 1 and ns.AuctionPanel.Info().bought == 0,
+            ("qty=%s starts=%d spent=%d rows=%d"):format(tostring(AH13.quantity), #AH13.starts,
+                AH13.spent, #shortRows()))
+        check("[13] (d) ...and the row names the one-unit cap and lot availability",
+            hasFeedback(rows[1], "Staged x1") and hasFeedback(rows[1], "1s 20c"), nativeFeedback(rows[1]))
 
         -- (e) combat: the press is inert, and says why on its hover -----------
         ns = world({ commodity = COMMODITY, combat = true })
@@ -2175,13 +2190,13 @@ local function run(files)
         check("[13] (e) fixture: the rows still draw in combat", #rows == 1,
             ("rows=%d"):format(#rows))
         pressed = press(rows[1])
-        check("[13] (e) in combat the BUY press buys NOTHING",
-            #AH13.starts + #AH13.confirms + #AH13.bids == 0,
-            ("starts=%d confirms=%d bids=%d"):format(#AH13.starts, #AH13.confirms, #AH13.bids))
-        check("[13] (e) ...says so in chat and remembers it",
-            has(lastSaid(), "Not while in combat")
+        check("[13] (e) in combat the BUY press makes no native handoff and spends nothing",
+            noPurchases() and AH13.searchText == nil,
+            ("search=%s"):format(tostring(AH13.searchText)))
+        check("[13] (e) ...the row remains visible and remembers the combat block",
+            #shortRows() == 1
                 and ns.AuctionPanel.Info().lastBlock == "in combat",
-            lastSaid() .. " / " .. tostring(ns.AuctionPanel.Info().lastBlock))
+            nativeFeedback(rows[1]) .. " / " .. tostring(ns.AuctionPanel.Info().lastBlock))
         local tip = {}
         override("GameTooltip", {
             SetOwner = function() end,
@@ -2193,157 +2208,49 @@ local function run(files)
         local enter = scriptOf(rows[1].buy, "OnEnter")
         if enter then enter(rows[1].buy) end
         check("[13] (e) ...and the reason is on the press's own hover",
-            has(table.concat(tip, "/"), "Disabled in combat"), table.concat(tip, "/"))
+            has(table.concat(tip, "/"), "Disabled in combat")
+                and has(table.concat(tip, "/"), "leave combat, then press BUY again"), table.concat(tip, "/"))
 
-        -- (f) the client refuses: its own words, never a silent nothing -------
-        ns = world({ commodity = COMMODITY, refuse = true, purse = 10000 })
+        -- (f) repeated presses after the old blocked path now stage again -------
+        ns = world({ commodity = COMMODITY, purse = 10000 })
         rows = shortRows()
-        pressed = press(rows[1])
-        check("[13] (f) an explicit refusal prints the client's own answer and claims nothing",
-            pressed == false
-                and has(lastSaid(), "buy it in the AH's own browse frame")
-                and has(said[#said - 1] or "",
-                    "the client refused the buy: the client refused it - nothing was spent"),
-            ("res=%s | %s"):format(tostring(pressed), (said[#said - 1] or "-")))
-        check("[13] (f) ...and the panel holds it as a failed press",
-            ns.AuctionPanel.Info().lastBuy and ns.AuctionPanel.Info().lastBuy.ok == false,
-            tostring(ns.AuctionPanel.Info().lastBuy and ns.AuctionPanel.Info().lastBuy.why))
-        check("[13] (f) ...and NOTHING was booked: no bought counter, no purse move",
-            ns.AuctionPanel.Info().bought == 0 and AH13.purse == 10000,
-            ("bought=%s purse=%s"):format(tostring(ns.AuctionPanel.Info().bought),
-                tostring(AH13.purse)))
+        -- QM-184 retired QM-182's buyPending/buyBlocked state: /fac debug no
+        -- longer reports either, so no stale "already refused" flag can exist
+        -- to suppress a press.
+        local dbg = ns.AuctionPanel.Info()
+        check("[13] (f) fixture: the retired QM-182 buy state is gone from /fac debug",
+            dbg.buyBlocked == nil and dbg.buyPending == nil,
+            ("buyBlocked=%s buyPending=%s"):format(tostring(dbg.buyBlocked), tostring(dbg.buyPending)))
+        local first = press(rows[1])
+        local afterFirst = #AH13.starts + #AH13.confirms + #AH13.bids
+        local second = press(rows[1])
+        local stage = ns.AuctionPanel.Info().buyStage
+        local stageText = type(stage) == "table" and stage.text or ""
+        check("[13] (f) first and repeated presses stage; nothing can suppress the row press",
+            first == true and second == true and afterFirst == 0 and noPurchases()
+                and AH13.nativeDisplayMode == "buy" and AH13.quantity == 2
+                and hasFeedback(shortRows()[1], "Staged x2"),
+            ("first=%s second=%s calls=%d spent=%d display=%s qty=%s visible=%s feedback=%s state=%s"):format(tostring(first),
+                tostring(second), afterFirst, AH13.spent, tostring(AH13.nativeDisplayMode), tostring(AH13.quantity),
+                tostring(#shortRows()), nativeFeedback(shortRows()[1]), stageText))
+        check("[13] (f) the row remains useful and bought stays zero after repeats",
+            #shortRows() == 1 and ns.AuctionPanel.Info().bought == 0, tostring(#shortRows()))
 
-        -- (f2) QM-182: the REAL shape -- the client silently refuses ----------
-        -- The field capture (Budget/player report): the call raises NO Lua error
-        -- and answers nothing, the purse does not move, and 0.29.28 printed two
-        -- "bought" sentences on it. The press must WAIT for the proof, then say
-        -- the refusal; no "bought" line may ever appear.
-        ns = world({ commodity = COMMODITY, silent = true, purse = 10000 })
-        rows = shortRows()
-        local beforeLines = #said
-        pressed = press(rows[1])
-        local slice = {}
-        for i = beforeLines + 1, #said do slice[#slice + 1] = said[i] end
-        check("[13] (f2) a silent refusal sends the call ONCE and returns without claiming",
-            #AH13.starts == 1 and pressed == false,
-            ("starts=%d res=%s"):format(#AH13.starts, tostring(pressed)))
-        check("[13] (f2) ...it says it is waiting, and prints NO 'bought' line",
-            has(table.concat(slice, "\n"), "nothing is booked until the client answers")
-                and not has(table.concat(slice, "\n"), "bought "),
-            table.concat(slice, " | "))
-        check("[13] (f2) ...and the client's answer is still pending",
-            type(ns.AuctionPanel.Info().buyPending) == "table"
-                and ns.AuctionPanel.Info().bought == 0,
-            ("pending=%s bought=%s"):format(tostring(ns.AuctionPanel.Info().buyPending),
-                tostring(ns.AuctionPanel.Info().bought)))
-        -- The 2 s answer window closes with nothing: the refusal, in the card's
-        -- own words, plus the plan the player can buy by hand.
-        _G.RUN_TIMERS(20)
-        check("[13] (f2) the timeout prints the protected-path refusal, not a purchase",
-            has(lastSaid(), "buy it in the AH's own browse frame: 2 at 1s 20c = 2s 40c")
-                and has(said[#said - 1] or "",
-                    "the client refused the buy: the purchase path is protected on this client -- nothing was spent"),
-            (said[#said - 1] or "-") .. " | " .. lastSaid())
-        local info2 = ns.AuctionPanel.Info()
-        check("[13] (f2) ...books NOTHING: bought stays 0 and the purse is untouched",
-            info2.bought == 0 and AH13.purse == 10000 and info2.buyPending == nil,
-            ("bought=%s purse=%s pending=%s"):format(tostring(info2.bought),
-                tostring(AH13.purse), tostring(info2.buyPending)))
-        check("[13] (f2) ...the row STAYS (the shortfall never moved)",
-            #shortRows() == 1 and not has(hintOf(shortRows()[1]), "bought, in the mail"),
-            shortRows()[1] and hintOf(shortRows()[1]) or "-")
-        check("[13] (f2) ...and `lastBuy ok=false` names the protected path",
-            info2.lastBuy and info2.lastBuy.ok == false
-                and has(tostring(info2.lastBuy.why), "purchase path is protected"),
-            tostring(info2.lastBuy and info2.lastBuy.why))
-        -- The next press does not ask the client again: one blocked call a session.
-        local spentStarts = #AH13.starts
-        local before2 = #said
-        pressed = press(shortRows()[1])
-        local slice2 = {}
-        for i = before2 + 1, #said do slice2[#slice2 + 1] = said[i] end
-        check("[13] (f2) a second press refuses WITHOUT calling the client again",
-            pressed == false and #AH13.starts == spentStarts and #AH13.confirms == 0
-                and has(table.concat(slice2, "\n"), "purchase path is protected"),
-            ("starts=%d/%d res=%s"):format(#AH13.starts, spentStarts, tostring(pressed)))
-        -- The finding is PER PATH: an item buyout is a different call, so a
-        -- blocked commodity path must not silence it.
-        installAH13({ item = { [ITEM] = { { 41, 5, 600 } } } })
-        ns.AuctionPanel.Draw()
-        local itemRows = shortRows()
-        pressed = itemRows[1] and press(itemRows[1])
-        check("[13] (f2) ...and an ITEM plan still bids (the finding is per path)",
-            #itemRows == 1 and pressed == true and #AH13.bids == 1
-                and ns.AuctionPanel.Info().bought == 5,
-            ("rows=%d res=%s bids=%d bought=%s"):format(#itemRows, tostring(pressed),
-                #AH13.bids, tostring(ns.AuctionPanel.Info().bought)))
-
-        -- (f3) a client that spends LESS than the plan: a PARTIAL, never the plan -
-        ns = world({ commodity = COMMODITY, partial = true, purse = 10000 })
-        rows = shortRows()
-        pressed = press(rows[1])
-        check("[13] (f3) a partial spend books ONLY the units the money covered",
-            pressed == true and ns.AuctionPanel.Info().bought == 1
-                and AH13.purse == 9880
-                and has(lastSaid(), "1 still to buy of " .. name),
-            ("res=%s bought=%s purse=%s | %s"):format(tostring(pressed),
-                tostring(ns.AuctionPanel.Info().bought), tostring(AH13.purse), lastSaid()))
-        check("[13] (f3) ...and it never claims the whole plan",
-            not has(table.concat(said, "\n"), "bought 2 of the 2 wanted")
-                and has(table.concat(said, "\n"), "the client took only 1 of the 2"),
-            table.concat(said, " | "))
-
-        -- (f4) the client's own EVENT, when the purse does not move in time ----
-        ns = world({ commodity = COMMODITY, async = true, purse = 10000 })
-        rows = shortRows()
-        pressed = press(rows[1])
-        check("[13] (f4) an async client claims nothing on the press",
-            pressed == false and ns.AuctionPanel.Info().bought == 0
-                and type(ns.AuctionPanel.Info().buyPending) == "table",
-            ("res=%s bought=%s"):format(tostring(pressed),
-                tostring(ns.AuctionPanel.Info().bought)))
-        -- Somebody else's item: not our spend.
-        fireEvent("COMMODITY_PURCHASE_SUCCEEDED", ITEM + 1)
-        check("[13] (f4) a success event for ANOTHER item does not book",
-            ns.AuctionPanel.Info().bought == 0
-                and type(ns.AuctionPanel.Info().buyPending) == "table",
-            tostring(ns.AuctionPanel.Info().bought))
-        -- Ours: the client's own word is proof (the card's proof b).
-        fireEvent("COMMODITY_PURCHASE_SUCCEEDED", ITEM)
-        check("[13] (f4) the client's own success event books exactly the plan",
-            ns.AuctionPanel.Info().bought == 2
-                and has(lastSaid(), "bought 2 of the 2 wanted for 2s 40c"),
-            ("bought=%s | %s"):format(tostring(ns.AuctionPanel.Info().bought), lastSaid()))
-        check("[13] (f4) ...and nothing is pending any more",
-            ns.AuctionPanel.Info().buyPending == nil,
-            tostring(ns.AuctionPanel.Info().buyPending))
-
-        -- (f5) the client's own dialog is OPEN: a question, not a purchase -----
+        -- (f3) player purchases in Blizzard's native dialog never become ours -
         ns = world({ commodity = COMMODITY, async = true, purse = 10000, dialog = "open" })
         rows = shortRows()
         pressed = press(rows[1])
-        check("[13] (f5) an open client dialog is named, and NOTHING is booked",
-            pressed == false and ns.AuctionPanel.Info().bought == 0
-                and has(table.concat(said, "\n"), "accept it there")
-                and not has(table.concat(said, "\n"), "bought "),
-            table.concat(said, " | "))
-        check("[13] (f5) ...and the press does not arm a refusal over the player's head",
-            type(ns.AuctionPanel.Info().buyPending) == "table",
-            tostring(ns.AuctionPanel.Info().buyPending))
-        -- The player accepts in the client: the money moves, PLAYER_MONEY settles.
-        AH13.purse = AH13.purse - 240
+        fireEvent("COMMODITY_PURCHASE_SUCCEEDED", ITEM)
+        AH13.purse = 9760
         fireEvent("PLAYER_MONEY")
-        check("[13] (f5) the purse moving after the player's click books the units",
-            ns.AuctionPanel.Info().bought == 2
-                and ns.AuctionPanel.Info().buyPending == nil,
-            ("bought=%s pending=%s"):format(tostring(ns.AuctionPanel.Info().bought),
-                tostring(ns.AuctionPanel.Info().buyPending)))
-        -- Idempotent: a settle with nothing pending is a no-op, and a purse
-        -- change with nothing pending is never a redraw.
-        check("[13] (f5) a second settle is a no-op",
-            ns.AuctionPanel.BuySettle("money") == false
-                and ns.AuctionPanel.Info().bought == 2,
+        check("[13] (f3) native success/money events are not booked by Facteur",
+            pressed == true and ns.AuctionPanel.Info().bought == 0
+                and ns.AuctionPanel.Info().lastBuy.staged == true,
             tostring(ns.AuctionPanel.Info().bought))
+        check("[13] (f3) the staged row stays visible after the outside purchase",
+            #shortRows() == 1 and has(type(ns.AuctionPanel.Info().buyStage) == "table"
+                and ns.AuctionPanel.Info().buyStage.text or "", "Staged"),
+            tostring(ns.AuctionPanel.Info().buyStage and ns.AuctionPanel.Info().buyStage.text))
 
         -- (g) geometry: the row and its press, resolved, at four scales --------
         -- The row is RowBox's height, the press ends on the row's inner edge and
@@ -2396,16 +2303,16 @@ local function run(files)
             end)(), "a purchase call is in Logic/Buy.lua")
         check("[13] ...the one press lives in the panel, and it is the only one",
             (function()
-                local body = (srcText("UI/Auction.lua") or ""):gsub("%-%-[^\n]*", "")
+                local raw = srcText("UI/Auction.lua") or ""
+                local body = raw:gsub("%-%-[^\n]*", "")
                 local n = 0
-                for _ in body:gmatch("C_AuctionHouse%.PlaceBid") do n = n + 1 end
-                for _ in body:gmatch("C_AuctionHouse%.StartCommoditiesPurchase") do n = n + 1 end
-                -- QM-182: ConfirmCommoditiesPurchase is NOT spelled any more. The
-                -- confirm is the PLAYER's click in the client's own buy dialog, and
-                -- a confirm sent behind their back would accept a price nobody saw.
-                for _ in body:gmatch("C_AuctionHouse%.ConfirmCommoditiesPurchase") do n = n + 1 end
-                return n == 2
-            end)(), "the press does not spell PlaceBid + StartCommoditiesPurchase once each, and Confirm never")
+                for _ in body:gmatch("PlaceBid%s*%(") do n = n + 1 end
+                for _ in body:gmatch("StartCommoditiesPurchase%s*%(") do n = n + 1 end
+                for _ in body:gmatch("ConfirmCommoditiesPurchase%s*%(") do n = n + 1 end
+                return n == 0 and not body:find('"C_AuctionHouse.PlaceBid"', 1, true)
+                    and not body:find('"C_AuctionHouse.StartCommoditiesPurchase"', 1, true)
+                    and not body:find('"C_AuctionHouse.ConfirmCommoditiesPurchase"', 1, true)
+            end)(), "no purchase API call or named dynamic protected path is present in UI/Auction.lua")
 
         -- (i) QM-165: the shortfall row's ICON --------------------------------
         -- The player's report: every FLOOR SHORTFALL row drew the "?" while its
