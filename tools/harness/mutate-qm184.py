@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""QM-184: prove native AH staging, visible feedback, and no purchase calls."""
+import os, shutil, subprocess, tempfile
+
+REPO = os.environ.get("QM_REPO", os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+HARNESS = os.environ.get("QM_HARNESS", REPO + "/tools/harness")
+SRC = os.environ.get("QM_SRC", REPO + "/src/Facteur")
+NODE = os.environ.get("QM_NODE", "node")
+NODE_PATH = os.environ.get("QM_NODE_MODULES", os.path.expanduser("~/.local/facteur-tooling/node_modules"))
+
+MUTANTS = [
+    ("quantity", "local okQuantity = pcall(trigger, ahf, event, plan.units)",
+     "local okQuantity = pcall(trigger, ahf, event, 0)",
+     "[13] (c) commodity selects its native detail page and exact quantity"),
+    ("visible", 'rowText = ("Staged x%d; %s; review AH + price."):format(plan.units, Money(plan.cost))',
+     'rowText = ("Staged x%d; %s; review AH + price."):format(plan.units, Money(0))',
+     "[13] (c) visible row names expected cost and human purchase action"),
+    ("purchase", "local staged, kindOrObstacle = StageBuyResult(itemID, plan)",
+     "C_AuctionHouse.StartCommoditiesPurchase(itemID, plan.units)\n    local staged, kindOrObstacle = StageBuyResult(itemID, plan)",
+     "[13] ...the one press lives in the panel, and it is the only one"),
+]
+
+def run(src):
+    env = dict(os.environ, NODE_PATH=NODE_PATH)
+    p = subprocess.run([NODE, HARNESS + "/run.js", src, HARNESS + "/harness.lua", HARNESS + "/ahpanel.lua"],
+                       cwd=HARNESS, env=env, capture_output=True, text=True, timeout=300)
+    out = p.stdout + p.stderr
+    return [x for x in out.splitlines() if x.startswith("PASS")], [x for x in out.splitlines() if x.startswith("FAIL")], out
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="qm184-mut-")
+    try:
+        base = tmp + "/base"
+        shutil.copytree(SRC, base)
+        passes, fails, out = run(base)
+        print("baseline: %d PASS / %d FAIL" % (len(passes), len(fails)))
+        if not passes or fails or "RUN error" in out:
+            print("BASELINE RED; refusing to score mutants")
+            return 2
+        caught = invalid = 0
+        for name, old, new, needle in MUTANTS:
+            dst = tmp + "/" + name
+            shutil.copytree(SRC, dst)
+            path = dst + "/UI/Auction.lua"
+            text = open(path, encoding="utf-8").read()
+            if text.count(old) != 1:
+                print("INVALID %s: needle count=%d" % (name, text.count(old)))
+                invalid += 1
+                continue
+            open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
+            ps, fs, result = run(dst)
+            if any(needle in line for line in fs):
+                print("CAUGHT %s: %s" % (name, next(line for line in fs if needle in line)))
+                caught += 1
+            else:
+                print("SURVIVED %s: named failure missing (%d PASS / %d FAIL)" % (name, len(ps), len(fs)))
+                invalid += 1
+        print("caught=%d survived=%d invalid=%d of %d" % (caught, 3-caught-invalid, invalid, 3))
+        return 0 if caught == 3 and invalid == 0 else 1
+    finally:
+        shutil.rmtree(tmp)
+
+if __name__ == "__main__":
+    raise SystemExit(main())
