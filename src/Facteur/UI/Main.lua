@@ -3357,6 +3357,10 @@ function Main:Build()
         -- except LOOK) and, if a mailbox is up, this window is BOUND to that
         -- mailbox session whoever opened it -- MAIL_CLOSED (or walking out of
         -- range) takes it back down.
+        -- QM-191: an open is a full open again -- a collapse that is restored
+        -- stops being a collapse (OnHide reads this flag), and a minimize that
+        -- was queued in combat has nothing left to finish.
+        Main.minimized, Main.minimizePending = false, false
         foldsPending = true
         mailboxBound = MailboxOpen()
         ns.Eui.PaintShell(frame)
@@ -3374,7 +3378,14 @@ function Main:Build()
         CancelDrag()
         HideMenu()
         -- A closed window forgets what was selected: reopening starts clean.
-        if Main.ClearSelection then Main.ClearSelection() end
+        -- QM-191: a MINIMIZE is a COLLAPSE, not a close -- the header's "_" sets
+        -- Main.minimized before hiding, so the icon brings the window back to
+        -- the same working set (the selection is view state, like the tab and
+        -- the filter text). OnShow clears the flag.
+        if not Main.minimized then
+            if Main.ClearSelection then Main.ClearSelection() end
+        end
+        Main.minimizePending = false
         if keepPrompt then keepPrompt:Hide() end
         if Main.minPrompt then Main.minPrompt:Hide() end
         if filterBox then filterBox:ClearFocus() end
@@ -3472,34 +3483,72 @@ if type(ns.Skin) == "table" and type(ns.Skin.OnRefresh) == "function" then
     end)
 end
 
--- Part 2/6: close button, title, hint line and summary bar.
-function Main.BuildHeader()
-    -- Close button (top right, flat ghost button).
-    local close = CreateFrame("Button", nil, frame)
-    close:SetSize(24, 24)
-    close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -8, -7)
-    local closeHL = close:CreateTexture(nil, "HIGHLIGHT")
-    closeHL:SetTexture(WHITE8X8)
-    ns.PaintTex(closeHL, C.hover)
-    closeHL:SetAllPoints(close)
-    close.label = Main.Px(ns.FontString(close, nil, "OVERLAY", "GameFontNormal"), "header")
-    close.label:SetPoint("CENTER", close, "CENTER", 0, 0)
-    close.label:SetText("X")
-    ns.PaintText(close.label, C.textDim)
-    Shadow(close.label)
-    close:SetScript("OnEnter", function(self)
+-- QM-191: the header's ghost buttons -- CLOSE and MINIMIZE -- come from ONE
+-- builder. Two controls in the same band may differ in their GLYPH only, never
+-- in face, size, ink ramp or press shift (the "one text rule per band" rule):
+-- this row's whole report history is drift, a mark sized or flagged differently
+-- from its neighbour. `slot` 0 is the right-most button (the X, where it has
+-- always sat); each further slot steps one button-width + GAP to the left, so
+-- the two rects are disjoint by construction. The geometry (24x24, 8 in from
+-- the right edge, 7 down) is the close button's own, in one place, so the two
+-- cannot disagree about size, anchor or the 1 px press shift.
+function Main.HeaderButton(glyph, slot)
+    local BTN, RIGHT, TOP, GAP = 24, 8, 7, 4
+    local b = CreateFrame("Button", nil, frame)
+    b:SetSize(BTN, BTN)
+    b:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -(RIGHT + (slot or 0) * (BTN + GAP)), -TOP)
+    local hl = b:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE8X8)
+    ns.PaintTex(hl, C.hover)
+    hl:SetAllPoints(b)
+    b.label = Main.Px(ns.FontString(b, nil, "OVERLAY", "GameFontNormal"), "header")
+    b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
+    b.label:SetText(glyph)
+    b.__glyph = glyph
+    ns.PaintText(b.label, C.textDim)
+    Shadow(b.label)
+    b:SetScript("OnEnter", function(self)
         ns.PaintText(self.label, C.text)
     end)
-    close:SetScript("OnLeave", function(self)
+    b:SetScript("OnLeave", function(self)
         ns.PaintText(self.label, C.textDim)
     end)
-    close:SetScript("OnMouseDown", function(self)
+    b:SetScript("OnMouseDown", function(self)
         self.label:SetPoint("CENTER", self, "CENTER", 0, -1)
     end)
-    close:SetScript("OnMouseUp", function(self)
+    b:SetScript("OnMouseUp", function(self)
         self.label:SetPoint("CENTER", self, "CENTER", 0, 0)
     end)
+    return b
+end
+
+-- QM-191: MINIMIZE collapses the window to the round minimap icon that already
+-- ships (UI/Minimap.lua) -- its LEFT-click is ns.Main:Toggle(), so the restore
+-- point IS that control, never a second always-on button ("one switch per
+-- DECISION"). `Main.minimized` is session VIEW state, not a SavedVariable: it
+-- marks the next hide as a COLLAPSE (the selection survives) rather than a
+-- close, and OnShow clears it. In combat the hide is queued on the boot frame's
+-- PLAYER_REGEN_ENABLED -- a click that silently does nothing is
+-- indistinguishable from a broken button, so it also says what it did.
+function Main.Minimize()
+    if not frame or not frame:IsShown() then return end
+    if InCombat() then
+        Main.minimizePending = true
+        ns.Print("the window minimizes when combat ends")
+        return
+    end
+    Main.minimizePending = false
+    Main.minimized = true
+    frame:Hide()
+end
+
+-- Part 2/6: close + minimize buttons, title, hint line and summary bar.
+function Main.BuildHeader()
+    -- Close button (top right, flat ghost button); MINIMIZE sits one slot to its
+    -- left, built by the same helper so the band's text rule holds (QM-191).
+    local close = Main.HeaderButton("X", 0)
     close:SetScript("OnClick", function() frame:Hide() end)
+    Main.HeaderButton("_", 1):SetScript("OnClick", function() Main.Minimize() end)
 
     -- QM-059 + QM-064: the title band starts with the addon's BADGE, top left,
     -- sized in PHYSICAL pixels -- never a 16 UI-unit draw, which is 10 px of
@@ -4468,6 +4517,9 @@ boot:SetScript("OnEvent", function(_, event)
             end
         end
         SyncCombatState()
+        -- QM-191: a MINIMIZE asked for in combat finishes here (Main.Minimize
+        -- refuses while the lockdown is up and prints that it queued).
+        if Main.minimizePending then Main.Minimize() end
         return
     end
     if event == "MAIL_SHOW" then
