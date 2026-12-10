@@ -270,6 +270,7 @@ if [ -n "$FAST_REF" ]; then
     case "$SEL_N$SEL_M" in ''|*[!0-9]*) nogo "cannot parse the fast-tier selection: $SEL_LINE" ;; esac
     [ "$SEL_M" = "$INVENTORY" ] || nogo "the selection says $SEL_M scripts but the inventory is $INVENTORY -- the sweep disagrees with itself"
     SWEEP_SUFFIX=" -- sweep: fast tier, $SEL_N of $SEL_M scripts selected by $FAST_REF"
+    [ "$SEL_N" -gt 0 ] || nogo "--fast $FAST_REF selects 0 of $SEL_M scripts -- nothing would be proven; use the previous release tag"
     say "- $SEL_LINE"
     bash "$HARNESS/mutations.sh" --changed "$FAST_REF" > "$SW_LOG" 2>&1
 else

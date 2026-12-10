@@ -184,9 +184,16 @@ ok "[4a] sweep-red run exits 1" "[ $rc -eq 1 ]"
 ok "[4b] sweep-red report ends with VERDICT: NO-GO + the selection" \
    "tail -1 '$OUT/sweep-red.md' | grep -qF 'VERDICT: NO-GO' && tail -1 '$OUT/sweep-red.md' | grep -qF 'sweep: fast tier, $N of $M scripts selected by $REF'"
 
-# --- [5] the fast verdict must never read as a whole-inventory one --------------------------
-ok "[5a] fast report never claims a full-tier sweep" "! grep -qF 'sweep: full tier' '$OUT/fast.md'"
-ok "[5b] fast stdout verdict carries the counts on the VERDICT line" \
+# --- [5] a --fast ref that selects nothing is a NO-GO, never a vacuous GO -------------------
+bash "$GATE" --fast HEAD --fixture "$FIX" --src "$REPO/src/Facteur" --out "$OUT/zero" > "$OUT/zero.stdout" 2>&1
+rc=$?
+ok "[5a] zero-selection run exits 1 (a 0-of-M sweep proves nothing)" "[ $rc -eq 1 ]"
+ok "[5b] zero-selection report ends VERDICT: NO-GO and names 0 of $M" \
+   "tail -1 '$OUT/zero.md' | grep -qF 'VERDICT: NO-GO' && tail -1 '$OUT/zero.md' | grep -qF 'sweep: fast tier, 0 of $M scripts'"
+
+# --- [6] the fast verdict must never read as a whole-inventory one --------------------------
+ok "[6a] fast report never claims a full-tier sweep" "! grep -qF 'sweep: full tier' '$OUT/fast.md'"
+ok "[6b] fast stdout verdict carries the counts on the VERDICT line" \
    "grep -E '^VERDICT: GO \(FAST TIER — ' '$OUT/fast.stdout' | grep -qF 'sweep: fast tier, $N of $M scripts'"
 
 printf '\n%s passed, %s failed (ref=%s, %s of %s scripts)\n' "$pass" "$fail" "$REF" "$N" "$M"
