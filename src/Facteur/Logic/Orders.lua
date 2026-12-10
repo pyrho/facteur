@@ -7,8 +7,10 @@
 --   ns.db.stock[toonKey][itemKey] = { hold, order, maxUnit, note, at,
 --                                     name, cancelled, toon }
 --
---   hold    today's minimum, read EXACTLY as before (Judge still owns
---           ns.db.minPerToon; this file only mirrors it, see Migrate)
+--   hold    units the toon should HOLD (the per-character STOCK floor). QM-199
+--           retired Judge's account-wide "Everyone needs" floor
+--           (ns.db.minPerToon): this book is the only floor model now, and an
+--           old save's minPerToon keys are left in place, unread.
 --   order   units the toon asked for (nil = no order)
 --   maxUnit copper per unit the bank alt may pay (nil = no cap)
 --   note    free text
@@ -209,39 +211,32 @@ function O.Rows()
 end
 
 -- ----------------------------------------------------------- the migration
---- Existing minimums (`ns.db.minPerToon`, one number per item for EVERY toon --
---- QM-020a's "every character should hold at least X") become `hold` on the
---- account row "*", verbatim. Nothing is overwritten: a hold the player has
---- already edited stays theirs, and Judge keeps reading minPerToon so the
---- keep/mail counts cannot move (Logic/Judge.lua is not touched). Idempotent;
---- returns how many rows it seeded.
+--- QM-199: this used to copy Judge's account-wide floors
+--- (`ns.db.minPerToon`, QM-020a's "every character should hold at least X") onto
+--- the account row "*" as `hold`. That model is RETIRED: the seed would move a
+--- rule the player can no longer see or edit into the book the STOCK page draws,
+--- and every "*" hold it wrote would keep answering as a floor.
+---
+--- So it seeds NOTHING now. Existing "*" rows are left exactly as they are (a
+--- row the player edited stays theirs; deleting saved data is never a reset),
+--- and an old save's `minPerToon` keys are left in place, unread -- a rollback
+--- to the previous build still finds them. The version stamp stays so the
+--- on-disk shape is unchanged. Where a real backfill would go, if he ever asks
+--- for one: here, gated on `db.stockVersion < 2`, reading `db.minPerToon` into
+--- `stock["*"][ik].hold` -- deliberately NOT written by this card.
 function O.Migrate()
     local db = Db()
     if not db then return 0 end
-    local floors = type(db.minPerToon) == "table" and db.minPerToon or {}
-    local stock = Store(true)
-    if not stock then return 0 end
-    local star = stock["*"]
-    if type(star) ~= "table" then star = {}; stock["*"] = star end
-    local seeded = 0
-    for id, floor in pairs(floors) do
-        local ik, n = ItemKey(id), math.floor(tonumber(floor) or 0)
-        if ik and n > 0 then
-            local row = star[ik]
-            if type(row) ~= "table" then row = { at = Epoch() }; star[ik] = row end
-            if row.hold == nil then
-                row.hold = n
-                seeded = seeded + 1
-            end
-        end
-    end
+    if type(Store(true)) ~= "table" then return 0 end
     db.stockVersion = 1
-    S.migrates = seeded
-    return seeded
+    S.migrates = 0
+    return 0
 end
 
 --- The floor one toon must hold of an item: the toon's own row, then the
---- account row, then Judge's live answer. Read-only.
+--- account row. Read-only. QM-199: it used to fall back to Judge's account-wide
+--- floor (Judge:Minimum) -- that model is retired, so the book is the answer and
+--- a row nobody set answers nil.
 function O.Hold(toon, itemID)
     local ik = ItemKey(itemID)
     if not ik then return nil end
@@ -251,11 +246,6 @@ function O.Hold(toon, itemID)
     local star = ToonStore("*", false)
     local srow = star and star[ik]
     if type(srow) == "table" and tonumber(srow.hold) then return math.floor(tonumber(srow.hold)) end
-    local judge = ns.Judge
-    if type(judge) == "table" and type(judge.Minimum) == "function" then
-        local ok, n = pcall(judge.Minimum, judge, tonumber(itemID))
-        if ok and tonumber(n) then return math.floor(tonumber(n)) end
-    end
     return nil
 end
 
@@ -780,8 +770,8 @@ function O.Cancel(toon, itemID)
         -- QM-168: a KEEP floor row is DRAWN on this page (the QM-150/169 page
         -- draws every saved row with a hold), but it is not an order: X cannot
         -- clear it and must say so instead of sending the player to reopen a
-        -- page that will look identical. Where the number lives is the
-        -- minimums (Judge's per-toon floor), not this tab.
+        -- page that will look identical. Where the number lives is the STOCK
+        -- page's per-toon floor, not this tab.
         local floor = math.floor(tonumber(row.hold) or 0)
         if floor > 0 then
             ns.Print(("orders: %s is a keep floor (%d), not an order - nothing to cancel here")
@@ -801,8 +791,9 @@ end
 --- QM-177: write ONE toon's KEEP floor (`hold`) for one item -- the
 --- per-character rule the stock page edits. It is the same row `O.Hold` reads,
 --- so nothing new is modelled: `stock[toonKey][itemKey].hold`. `count` <= 0 (or
---- nil) CLEARS the per-toon rule, which puts the toon back on the everyone-floor
---- (`Judge.Minimum`, not the "*" mirror: see UI/Stock.lua's Floor() note).
+--- nil) CLEARS the per-toon rule, which puts the toon back on the account row
+--- ("*", read by O.Hold). QM-199: the account-wide "Everyone needs" floor this
+--- used to fall back to is retired, so the book is the whole answer.
 --- The row is kept when it still carries an order or a recipe link -- a floor is
 --- one field, not the row's owner. Refuses a non-toon or a non-item write.
 function O.SetHold(toon, itemID, count)
@@ -812,9 +803,9 @@ function O.SetHold(toon, itemID, count)
     if not id or not ik then return false, "no item" end
     local book, key = ToonStore(toon, true)
     if not book then return false, "no save" end
-    -- The account row is a MIGRATION SEED, never an edit target from here: a
+    -- The account row is the shared default, never an edit target from here: a
     -- per-toon write must not land on "*" and change every character's floor.
-    if key == "*" then return false, "the account floor is Judge's" end
+    if key == "*" then return false, "the account row is not a per-toon floor" end
     local n = math.floor(tonumber(count) or 0)
     local row = book[ik]
     if n <= 0 then

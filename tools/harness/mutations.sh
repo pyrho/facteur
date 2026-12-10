@@ -145,12 +145,15 @@ SCRIPTS=(
     mutate-qm094.py
     mutate-qm095.py
     mutate-qm096.py
-    mutate-qm098.py
+    # QM-199 (2026-12-10) RETIRED the account-wide "Everyone needs" floor; the
+    # scripts below aimed only at its surfaces and are now stubs carrying the
+    # reason (NOT run): mutate-qm098 (LOW STOCK notice), mutate-qm101 (blocked
+    # floor), mutate-qm106 (blocked-floor bind word), mutate-qm129 (routable
+    # shortfall), mutate-qm187 (LOW STOCK hover). mutate-qm199.py holds the
+    # retirement instead, and qm020a/qm020b/qm021/ux4 pin it.
     mutate-qm100.py
-    mutate-qm101.py
     mutate-qm102.py
     mutate-qm103.py
-    mutate-qm106.py
     mutate-qm107.py
     mutate-qm109.py
     mutate-qm116.py
@@ -162,7 +165,6 @@ SCRIPTS=(
     mutate-qm121.py
     mutate-qm127.py
     mutate-qm124.py
-    mutate-qm129.py
     mutate-qm132.py
     mutate-qm137.py
     mutate-qm138.py
@@ -200,7 +202,6 @@ SCRIPTS=(
     mutate-qm183.py
     mutate-qm189.py
     mutate-qm184.py
-    mutate-qm187.py
     mutate-qm188.py
     mutate-qm192.py
     mutate-stock.py
@@ -213,6 +214,7 @@ SCRIPTS=(
     mutate-sellall.py
     mutate-qm191.py
     mutate-qm198.py
+    mutate-qm199.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

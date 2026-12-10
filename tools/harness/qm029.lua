@@ -439,32 +439,29 @@ local function run(files)
         } }, chat)
         local ns = loadFresh(files)
         ns.Alts:Set("bank", BANK)
-        ns.Judge:SetMinimum(AH_ITEM, 2)
+        -- QM-199: an OLD save's account-wide floor is ignored -- the AH rows this
+        -- rule produced must come through untouched.
+        ns.db.minPerToon = { [AH_ITEM] = 2 }
 
         local okV, verdicts = pcall(ns.Judge.Verdicts, ns.Judge)
         check("[5] judging does not throw", okV == true, tostring(verdicts))
         local rows = okV and verdicts or {}
         local ah = rowsFor(rows, AH_ITEM)
-        -- Positive control: the floor really rewrote the item.
-        check("[5] the floor replaced the AH rows", #ah == 3, #ah)
-        check("[5] no row is an auction row any more",
-            #ah > 0 and ah[1].verdict ~= "auction", ah[1] and ah[1].verdict)
-        local kept, sent = 0, nil
+        check("[5] the AH rows survive an old floor (no row is rewritten)",
+            #ah == 2, #ah)
+        local auctioned, sent = 0, nil
         for _, r in ipairs(ah) do
-            if r.verdict == "keep" then kept = kept + 1 end
+            if r.verdict == "auction" then auctioned = auctioned + 1 end
             if r.verdict == "mail" then sent = r end
         end
-        check("[5] 2 units stay as two keep rows", kept == 2, kept)
-        check("[5] the floor's surplus is one mail row to the bank alt",
-            sent and sent.to == BANK and sent.sendCount == 1,
-            sent and (tostring(sent.to) .. "/" .. tostring(sent.sendCount)))
-        check("[5] ...with the floor's reason, not this rule's",
-            sent and has(sent.reason, "Everyone needs 2") and not has(sent.reason, "-> bank alt"),
-            sent and sent.reason)
+        check("[5] ...every one still an auction row", auctioned == #ah, auctioned)
+        check("[5] ...no floor mail row invented for the bank alt", sent == nil,
+            sent and tostring(sent.to))
         local to, items = ns.Judge:FirstDeliveryFrom(rows)
-        check("[5] the delivery is the floor's split, not the whole stack",
-            to == BANK and items and #items == 1 and items[1].count == 1
-            and items[1].split == true, tostring(to) .. "/" .. tostring(items and #items))
+        check("[5] the delivery is the whole auction stack, not a floor split",
+            to == BANK and items and #items == 2 and items[1].count ~= nil,
+            tostring(to) .. "/" .. tostring(items and #items))
+        ns.db.minPerToon = nil
     end
 
     -- ================================================================== 6

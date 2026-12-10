@@ -193,7 +193,9 @@ local function plantScan(ns, id, d5, min, t, house)
 end
 
 -- The player's roster: Amelia (you), Brinwen (bank alt), Cedric short 3,
--- Demetrius short 4. Everyone floored at 20.
+-- Demetrius short 4. QM-199: the floor is PER TOON now, so the bags are the
+-- only fixture knob -- Cedric and Demetrius are floored at 20 by `world()`'s
+-- `db.stock` seed (or by `opts.holds`), and their gaps are 20 - bags.
 local function spec(opts)
     local bank = opts.bank or 5
     return {
@@ -202,8 +204,8 @@ local function spec(opts)
             [2589] = {
                 { character = "Amelia", bags = 0, bank = 0, mail = 0 },
                 { character = "Brinwen", bags = bank, bank = 0, mail = 0 },
-                { character = "Cedric", bags = 17, bank = 0, mail = 0 },
-                { character = "Demetrius", bags = 16, bank = 0, mail = 0 },
+                { character = "Cedric", bags = opts.cedric or 17, bank = 0, mail = 0 },
+                { character = "Demetrius", bags = opts.demetrius or 16, bank = 0, mail = 0 },
             },
         },
     }
@@ -238,7 +240,18 @@ local function world(opts)
     override("GetTime", function() return 100 end)
     override("time", function() return CLOCK end)
     local db = opts.db or {}
-    if db.minPerToon == nil and opts.floor ~= false then db.minPerToon = { [2589] = 20 } end
+    -- QM-199: the floor model is the PER-TOON book (`db.stock[toonKey][itemKey]
+    -- .hold`, the STOCK page's own rows), not the retired account-wide
+    -- `db.minPerToon`. The suite's roster: Cedric and Demetrius each want 20 of
+    -- 2589 and hold 17 and 16 in their bags -- the player's own "3 + 4" example.
+    if opts.floor ~= false and db.stock == nil then
+        local hold = opts.hold or 20
+        db.stock = {
+            cedric = { ["2589"] = { hold = hold, toon = "Cedric" } },
+            demetrius = { ["2589"] = { hold = hold, toon = "Demetrius" } },
+        }
+    end
+    if opts.holds then db.stock = opts.holds end
     if db.roles == nil and opts.bankName ~= false then db.roles = { bank = "Brinwen" } end
     _G.FacteurDB = db
     local ns = loadFresh(FILES)
@@ -292,68 +305,80 @@ local function run(files)
     end
 
     -- ===================================================================== 2
-    -- The shortfall: Judge's own number, and nothing invented on top of it.
+    -- The shortfall: Judge.Demand's own gaps, and nothing invented on top of it.
     do
-        -- QM-156: the bank alt's floor is its RESERVE. Holding 5 of a floor of
-        -- 20 is not spare stock, so the floors are still 7 short (this is the
-        -- live bank-alt case that used to answer 0). The whole point: this number
-        -- is what the LOW STOCK notice prints.
-        local ns = world({ bank = 5 })
+        -- QM-199: the floor is the PER-TOON book now, so the fixture is the book
+        -- itself: Cedric wants 20 of 2589 and holds 17, Demetrius wants 20 and
+        -- holds 16 -- the player's own "3 + 4" example.
+        local ns = world({})
         local want, why = ns.Buy.Shortfall(2589)
-        check("[2] A short 3 + B short 4 with 5 in the bank under its floor: 7 to buy", want == 7,
+        check("[2] Cedric short 3 + Demetrius short 4: 7 to buy", want == 7,
             ("want=%s why=%s"):format(tostring(want), tostring(why)))
         local det = ns.Buy.Detail(2589)
-        check("[2] ...demand is the roster's 7 and Judge's routable stock is 0",
-            det and det.demand == 7 and det.routable == 0,
-            det and ("demand=%s routable=%s"):format(det.demand, det.routable))
-        check("[2] ...the bank's holding is carried, and only its SPARE above the floor would count",
-            det and det.bankHeld == 5 and det.bankShare == 0,
-            det and ("bankHeld=%s share=%s"):format(tostring(det.bankHeld), tostring(det.bankShare)))
-        check("[2] ...which is Judge's own `missing` (the two surfaces cannot disagree)",
-            det and det.judgeMissing == det.want and det.want == 7,
-            det and ("judgeMissing=%s want=%s"):format(det.judgeMissing, det.want))
+        check("[2] ...the demand is the two holds (40) and 33 of it is held",
+            det and det.demand == 40 and det.held == 33,
+            det and ("demand=%s held=%s"):format(det.demand, det.held))
+        check("[2] ...and the row is drawn against the biggest hold asked for",
+            det and det.floor == 20, det and tostring(det.floor))
+        check("[2] ...one entry per toon that ASKS, each with its own gap",
+            det and #det.toons == 2 and det.toons[1].gap + det.toons[2].gap == 7,
+            det and ("toons=%d"):format(#det.toons))
+        check("[2] ...which is the demand pass's own sum (the two surfaces cannot disagree)",
+            det and #det.toons == 2
+                and want == det.toons[1].gap + det.toons[2].gap,
+            det and ("want=%s gaps=%s+%s"):format(tostring(want),
+                tostring(det.toons[1] and det.toons[1].gap),
+                tostring(det.toons[2] and det.toons[2].gap)))
 
-        -- The player's example, phrased honestly: 25 held of a floor of 20 is 5
-        -- SPARE of the 7 wanted -> buy 2.
+        -- QM-199: the bank alt's SPARE no longer nets out of the buy. The
+        -- account-wide pass that subtracted it is retired; the bank alt's stock
+        -- above its own floor is DELIVERED by FILL MAIL (QM-196), and the units
+        -- to BUY are what each toon's own floor is short of.
         ns = world({ bank = 25 })
         local wantSpare, whySpare = ns.Buy.Shortfall(2589)
         local detSpare = ns.Buy.Detail(2589)
-        check("[2] 5 SPARE in the bank of the 7 wanted: buy 2", wantSpare == 2,
+        check("[2] the bank alt's spare does not net out of the buy: still 7", wantSpare == 7,
             ("want=%s why=%s"):format(tostring(wantSpare), tostring(whySpare)))
-        check("[2] ...and the detail says the spare is what reduced it (routable 5 of demand 7)",
-            detSpare and detSpare.routable == 5 and detSpare.want == 2
-                and detSpare.bankShare == 5,
-            detSpare and ("routable=%s share=%s want=%s"):format(
-                detSpare.routable, detSpare.bankShare, detSpare.want))
+        check("[2] ...and the detail carries no routable-share fiction",
+            detSpare and detSpare.routable == nil and detSpare.bankShare == nil
+                and detSpare.bankHeld == nil,
+            detSpare and ("routable=%s share=%s bankHeld=%s"):format(
+                tostring(detSpare.routable), tostring(detSpare.bankShare),
+                tostring(detSpare.bankHeld)))
 
-        ns = world({ bank = 27 })
-        local want9, why9 = ns.Buy.Shortfall(2589)
-        local det9 = ns.Buy.Detail(2589)
-        check("[2] the bank holding 7 spare covers the 7: buy 0", want9 == 0,
-            ("want=%s why=%s"):format(tostring(want9), tostring(why9)))
-        check("[2] ...and the detail says why (routable 7 of demand 7)",
-            det9 and det9.routable == 7 and det9.want == 0,
-            det9 and ("routable=%s want=%s"):format(det9.routable, det9.want))
+        -- Every floored toon at or above its hold: nothing to buy.
+        ns = world({ cedric = 20, demetrius = 20 })
+        local wantFull, whyFull = ns.Buy.Shortfall(2589)
+        local detFull = ns.Buy.Detail(2589)
+        check("[2] a toon holding its whole hold is not short: buy 0", wantFull == 0,
+            ("want=%s why=%s"):format(tostring(wantFull), tostring(whyFull)))
+        check("[2] ...and the demand still says who asked for how much",
+            detFull and detFull.demand == 40 and detFull.held == 40,
+            detFull and ("demand=%s held=%s"):format(detFull.demand, detFull.held))
 
-        ns = world({ bank = 0 })
-        local want0, why0 = ns.Buy.Shortfall(2589)
-        check("[2] an empty bank leaves the whole 7 to buy", want0 == 7,
-            ("want=%s why=%s"):format(tostring(want0), tostring(why0)))
+        -- Over-held toons answer 0, never nil: "covered" is a number.
+        ns = world({ cedric = 25, demetrius = 21 })
+        local over, whyOver = ns.Buy.Shortfall(2589)
+        check("[2] over-held toons answer 0, not `cannot say`", over == 0, tostring(whyOver))
 
-        ns = world({ bank = 5 })
+        ns = world({})
         local n, whyNo = ns.Buy.Shortfall(9999)
         check("[2] no floor set is `cannot say`, never 0",
             n == nil and has(whyNo, "no floor is set for it"), tostring(whyNo))
 
-        ns = world({ bank = 5, noSynd = true })
+        ns = world({ noSynd = true })
         local n2, whySynd = ns.Buy.Shortfall(2589)
         check("[2] Syndicator absent is `cannot say`, never 0",
-            n2 == nil and has(whySynd, "Syndicator cannot say who is short"), tostring(whySynd))
+            n2 == nil and whySynd ==
+                "Syndicator cannot say how much a toon holds (off or still warming up)",
+            tostring(whySynd))
 
-        ns = world({ bank = 5, syndThrowing = true })
+        ns = world({ syndThrowing = true })
         local n3, whyThrow = ns.Buy.Shortfall(2589)
         check("[2] ...and so is a THROWING Syndicator (fail closed, not 0)",
-            n3 == nil and has(whyThrow, "Syndicator cannot say who is short"), tostring(whyThrow))
+            n3 == nil and whyThrow ==
+                "Syndicator cannot say how much a toon holds (off or still warming up)",
+            tostring(whyThrow))
     end
 
     -- ===================================================================== 3
@@ -436,7 +461,9 @@ local function run(files)
 
         -- the SETTING moves the cap: 5x 1s = 5s, so the same 4s unit passes.
         ns = world({ open = true, commodity = commodity,
-            db = { minPerToon = { [2589] = 20 }, roles = { bank = "Brinwen" },
+            db = { stock = { cedric = { ["2589"] = { hold = 20, toon = "Cedric" } },
+                    demetrius = { ["2589"] = { hold = 20, toon = "Demetrius" } } },
+                roles = { bank = "Brinwen" },
                 buy = { mult = 5 } } })
         ok, why, plan = ns.Buy.PreFlight(2589, 2)
         check("[4] the multiple is a SETTING: 5x lets the same 4s unit through",
@@ -472,9 +499,11 @@ local function run(files)
         ns = world({ open = true, commodity = commodity, noSynd = true })
         ok, why = ns.Buy.PreFlight(2589, nil)
         check("[4] an unreadable floor answer is not `nothing to buy`",
-            ok == false and has(why, "Syndicator cannot say who is short"), tostring(why))
+            ok == false and why ==
+                "Syndicator cannot say how much a toon holds (off or still warming up)",
+            tostring(why))
 
-        ns = world({ open = true, commodity = commodity, bank = 27 })
+        ns = world({ open = true, commodity = commodity, cedric = 20, demetrius = 20 })
         ok, why = ns.Buy.PreFlight(2589, nil)
         check("[4] want omitted and everybody covered: nothing to buy",
             ok == false and why == "nothing to buy: no floor is short of it", tostring(why))
@@ -657,19 +686,20 @@ local function run(files)
             type(far) == "table" and far.unit == 88 and far.age == 60,
             far and ("unit=%s age=%s"):format(tostring(far.unit), tostring(far.age)))
 
-        -- (c) the bank alt holding its OWN floor's worth (the live shape: 20 of a
-        -- floor of 20) is reserved stock -- the row still lists, and its SPARE
-        -- only ever reduces the buy, so the QM-096 exclusion is not the buy rule.
+        -- (c) QM-199: the bank alt's holdings are no longer a routable share of
+        -- the buy. A bank alt holding its own floor's worth changes nothing: the
+        -- row lists the per-toon gaps (3 + 4), and it is FILL MAIL -- not the
+        -- BUY -- that moves the bank alt's stock to the toons that want it.
         ns = world({ bank = 20, open = true, commodity = { [2589] = { { 81, 12, 150 } } } })
         rows = ns.Buy.List()
         check("[8] (c) a bank alt holding enough for ITSELF does not eat the row",
-            #rows == 1 and rows[1].want == 7 and rows[1].bankHeld == 20,
+            #rows == 1 and rows[1].want == 7 and rows[1].held == 33,
             ("rows=%d want=%s held=%s"):format(#rows, rows[1] and rows[1].want or "-",
-                rows[1] and tostring(rows[1].bankHeld) or "-"))
+                rows[1] and tostring(rows[1].held) or "-"))
         ns = world({ bank = 25, open = true, commodity = { [2589] = { { 82, 12, 150 } } } })
         rows = ns.Buy.List()
-        check("[8] (c) ...while 5 SPARE of the 7 wanted is listed as 2 to buy",
-            #rows == 1 and rows[1].want == 2, ("rows=%d want=%s"):format(#rows,
+        check("[8] (c) ...and 5 SPARE in the bank still lists the same 7 (no netting)",
+            #rows == 1 and rows[1].want == 7, ("rows=%d want=%s"):format(#rows,
                 rows[1] and rows[1].want or "-"))
 
         -- (d) the dump's count IS the list's count IS Judge's (the LOW STOCK
@@ -694,25 +724,36 @@ local function run(files)
                 },
             },
         }
-        ns = world({ open = true, spec = two, floor = false })
-        ns.db.minPerToon = { [2589] = 20, [2593] = 10 }
+        ns = world({ open = true, spec = two, floor = false,
+            holds = {
+                cedric = { ["2589"] = { hold = 20, toon = "Cedric" },
+                    ["2593"] = { hold = 10, toon = "Cedric" } },
+                demetrius = { ["2589"] = { hold = 20, toon = "Demetrius" },
+                    ["2593"] = { hold = 10, toon = "Demetrius" } },
+            } })
         _G.__tocVersion = ns.version
         local st = ns.Buy.Status()
-        local pass = ns.Judge.StockPass()
+        local dem = ns.Judge.Demand()
+        local low = 0
+        for _, list in pairs(dem.byItem) do
+            for _, d in ipairs(list) do
+                if d.gap and d.gap > 0 then low = low + 1 break end
+            end
+        end
         local text = ns.Debug.Build()
         local n = tonumber(text:match("\nbuy        : short items=(%d+)") or "")
         check("[8] (d) the debug's `short items=` is the LIST's count",
             n ~= nil and n == #st.rows and n == 2,
             ("debug=%s rows=%d"):format(tostring(n), #st.rows))
-        check("[8] (d) ...and it is Judge's own low count (the LOW STOCK notice's number)",
-            pass.low == n, ("pass.low=%s debug=%s"):format(tostring(pass.low), tostring(n)))
+        check("[8] (d) ...and it is the demand pass's own low count",
+            low == n, ("demand low=%s debug=%s"):format(tostring(low), tostring(n)))
         check("[8] (d) ...with every short item named on the `short:` line",
             has(text:match("short: ([^\n]*)") or "", "2589 short 7 of 20")
                 and has(text:match("short: ([^\n]*)") or "", "2593 short 3 of 10"),
             text:match("short: ([^\n]*)") or "no short: line")
 
         -- (e) genuinely nothing short: the count stays 0 and no row draws.
-        ns = world({ open = true, bank = 27 })
+        ns = world({ open = true, cedric = 20, demetrius = 20 })
         _G.__tocVersion = ns.version
         st = ns.Buy.Status()
         text = ns.Debug.Build()

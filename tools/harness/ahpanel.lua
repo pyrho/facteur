@@ -1969,17 +1969,17 @@ local function run(files)
         local CLOCK = 1000 + 3 * 3600         -- plantPrices' clock (age 0)
 
         -- The roster: the toon playing IS the bank alt (harness UnitName =
-        -- Nocturne), it holds `bank` of the item, Cedric is short 3 and
-        -- Demetrius short 4 -> demand 7. QM-156: only what it holds ABOVE its own
-        -- floor is routable, so `bank` 25 is 5 spare -> want 2, and 20 (at the
-        -- floor) is a reserve -> want 7. The fixture's `holding` is therefore
-        -- written as held-at-or-above-the-floor, never as spare.
-        local function stock(bank)
+        -- Nocturne) and holds `bank` of the item; Cedric and Demetrius each want
+        -- FLOOR and hold 19 (QM-199: the floor is PER TOON now) -> 1 + 1 = 2
+        -- wanted. `holding` is the bank alt's own stock: it is what FILL MAIL
+        -- moves, never a share subtracted from the buy.
+        local function stock(bank, opts)
+            opts = opts or {}
             return {
                 [ITEM] = {
                     { character = "Nocturne", bags = bank, bank = 0, mail = 0 },
-                    { character = "Cedric", bags = 17, bank = 0, mail = 0 },
-                    { character = "Demetrius", bags = 16, bank = 0, mail = 0 },
+                    { character = "Cedric", bags = opts.cedric or 19, bank = 0, mail = 0 },
+                    { character = "Demetrius", bags = opts.demetrius or 19, bank = 0, mail = 0 },
                 },
             }
         end
@@ -2114,8 +2114,11 @@ local function run(files)
             override("AuctionHouseFrameMixin", { Event = {
                 CommoditiesQuantitySelectionChanged = "CommoditiesQuantitySelectionChanged",
             } })
-            -- QM-156: 25 held of a floor of 20 is the fixture's "5 SPARE" (want 2).
-            local held = stock(opts.holding or 25)
+            -- QM-199: the floor is the PER-TOON book (`db.stock[toon][item].hold`),
+            -- not the retired account-wide `SetMinimum`. Cedric and Demetrius each
+            -- want FLOOR and hold 19 -> 2 wanted; the bank alt asks for nothing
+            -- (its stock is FILL MAIL's business, not the BUY's).
+            local held = stock(opts.holding or 25, opts)
             override("Syndicator", { API = {
                 GetInventoryInfoByItemID = function(id)
                     return { characters = held[id] or {} }
@@ -2124,7 +2127,11 @@ local function run(files)
                 IsReady = function() return true end,
             } })
             ns.Synd.Invalidate()               -- the stub is planted: re-probe
-            ns.Judge:SetMinimum(ITEM, opts.floor or FLOOR)
+            local floorHold = opts.floor or FLOOR
+            ns.db.stock = {
+                cedric = { [tostring(ITEM)] = { hold = floorHold, toon = "Cedric" } },
+                demetrius = { [tostring(ITEM)] = { hold = floorHold, toon = "Demetrius" } },
+            }
             -- QM-157: `noline` = the house has never scanned it (no recorder
             -- line at all), the "no live quote yet" shape.
             if not opts.noline then market(ns, opts.d5 or 100) end
@@ -2220,12 +2227,12 @@ local function run(files)
             #shortRows() == 0 and captionText() == nil and AH13.sent == 0
                 and #ahRows() == pileBank,
             ("rows=%d asked=%d pile=%d/bank=%d"):format(#shortRows(), AH13.sent, #ahRows(), pileBank))
-        ns = world({ holding = 27, commodity = COMMODITY })
-        check("[13] (a) a covered floor (the bank holds 7 SPARE of the 7 wanted) draws no row",
+        ns = world({ cedric = 20, demetrius = 20, commodity = COMMODITY })
+        check("[13] (a) every floored toon covered: no row, no caption",
             #shortRows() == 0 and captionText() == nil, ("rows=%d"):format(#shortRows()))
         ns = world({ holding = 20, commodity = COMMODITY })
-        check("[13] (a) a bank alt holding exactly its OWN floor is short for the others (QM-156)",
-            #shortRows() == 1 and tonumber(rawget(shortRows()[1], "__short").want) == 7,
+        check("[13] (a) the bank alt's own 20 do not net the others' gaps (QM-199: still 2)",
+            #shortRows() == 1 and tonumber(rawget(shortRows()[1], "__short").want) == 2,
             shortRows()[1] and ("want=%s"):format(tostring(rawget(shortRows()[1], "__short").want)) or "-")
 
         -- (a3) QM-157: no live quote is no reason to drop the row -------------

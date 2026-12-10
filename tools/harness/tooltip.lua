@@ -343,7 +343,8 @@ local function run(files)
     ns.Alts:Set("bank", "Coppergate")
     ns.Judge:SetOverride(2318, "keep")
     ns.Judge:SetOverride(4444, "auction")
-    ns.Judge:SetMinimum(2589, 20)
+    -- QM-199: an OLD save's account-wide floor must draw no tooltip line.
+    ns.db.minPerToon = { [2589] = 20 }
     ns.Judge:Verdicts()
 
     local function hover(itemID, name)
@@ -372,18 +373,14 @@ local function run(files)
         sameColour(cols[2], tr, tg, tb), join({ cols[2] and cols[2][1] }))
 
     tip = hover(2589)
-    check("[3] the floored item: 4 lines and no more (decision, destination, floor)",
-        #tipTexts(tip) == 4, #tipTexts(tip))
+    -- QM-199: the item that used to wear a floor draws NO floor line now: the
+    -- account-wide "Everyone needs" model is retired and the tooltip's own guard
+    -- (`Judge.Minimum` absent) drops the line instead of inventing one.
     texts = tipTexts(tip)
-    -- QM-097: 6 to give against 14 + 5 needed -- the decision line says the
-    -- floor stays 13 short (it read "(send 6)" alone while the first-come loop
-    -- looked like a met floor).
-    check("[3] ...the decision names the send amount and the shortfall",
-        texts[2] == "MAIL - Everyone needs 20 (13 short of what's needed, send 6)", texts[2])
-    check("[3] ...the destination carries the share (-> Nocturne +6)",
-        texts[3] == "-> Nocturne +6", texts[3])
-    check("[3] ...the floor line names the floor and the shortfall roster",
-        texts[4] == "Floor 20 / toon - short: Nocturne +14, Brinwen +5", texts[4])
+    check("[3] an old floor draws no floor line", #texts < 4
+        and not has(join(texts), "Floor "), #texts .. "/" .. join(texts))
+    check("[3] ...and no line says \"Everyone needs\"",
+        not has(join(texts), "Everyone needs"), join(texts))
 
     tip = hover(1234)
     texts = tipTexts(tip)
@@ -405,9 +402,12 @@ local function run(files)
     hook.fn(tip3)
     hook.fn(tip3)
     local t3 = tipTexts(tip3)
-    check("[3] three fires leave one block (the header once, 4 lines)",
-        #t3 == 4 and countText(join(t3), ns.DisplayName) == 1, join(t3))
-    check("[3] ...and each line once", countText(join(t3), "Floor 20 / toon") == 1)
+    check("[3] three fires leave one block (the header + the decision, 2 lines)",
+        #t3 == 2 and countText(join(t3), ns.DisplayName) == 1, join(t3))
+    -- QM-199: the 4th line was the floor's; it is retired, so the count is one
+    -- lower and no floor line may appear at all.
+    check("[3] ...no floor line anywhere in it", countText(join(t3), "Floor ") == 0,
+        join(t3))
 
     -- a client rebuild wipes the lines and the same callback appends once
     tip3.lines = {}
@@ -415,7 +415,7 @@ local function run(files)
     hook.fn(tip3)
     local t4 = tipTexts(tip3)
     check("[3] after a rebuild the block is appended once, not stacked",
-        #t4 == 4 and countText(join(t4), ns.DisplayName) == 1, join(t4))
+        #t4 == 2 and countText(join(t4), ns.DisplayName) == 1, join(t4))
 
     -- cached-row path: no per-hover verdict
     local verdicts = 0
@@ -454,14 +454,16 @@ local function run(files)
     })
     ns.Synd.Invalidate()
     ns.Alts:Set("bank", "Amelia Bankerson")
-    ns.Judge:SetMinimum(2589, 20)
+    -- QM-199: the retired floor used to name the short rosters here. The line is
+    -- gone, so the pin is the ABSENCE -- and the positive control is that the
+    -- tooltip still draws its own decision line for the item.
+    ns.db.minPerToon = { [2589] = 20 }
     ns.Judge:Verdicts()
     local q = hover(2589)
     local qt = tipTexts(q)
-    check("[3] QM-096: the floor line names the short toon, not the bank alt",
-        qt[#qt] == "Floor 20 / toon - short: Brinwen +5", join(qt))
-    check("[3] QM-096: ...the short list carries no bank-alt name",
-        not has(qt[#qt] or "", "Amelia"), tostring(qt[#qt]))
+    check("[3] an old floor names no short roster on the tooltip",
+        not has(join(qt), "Floor ") and not has(join(qt), "short: "), join(qt))
+    check("[3] ...and the tooltip still speaks for the item", #qt >= 2, #qt)
 
     -- ================================================================== [4]
     reset()
