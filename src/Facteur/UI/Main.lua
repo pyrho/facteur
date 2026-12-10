@@ -1499,9 +1499,10 @@ OpenMenu = function(row)
         -- QM-200: where he set it, the consequence is visible. A `keep` call is a
         -- route veto, not a quantity, so the toon's own floor still mails the
         -- surplus above it -- and the entry that clears the call says what is
-        -- left for the floor to do ("floor 20, mail 12 above it"). No floor ->
-        -- the plain label it always had.
-        local note = type(Judge.FloorNote) == "function" and Judge.FloorNote(entry.itemID) or nil
+        -- left for the floor to do ("floor 20, mail 12 above it"). Only where the
+        -- cap pass would really mail it: a route call, no bank alt, the bank alt
+        -- itself and a soulbound row all keep the plain label it always had.
+        local note = type(Judge.FloorNote) == "function" and Judge.FloorNote(entry.itemID, entry) or nil
         add("Automatic again" .. (note and (" (" .. note .. ")") or ""), function()
             if InCombat() then return end
             Judge:ClearOverride(entry.itemID)
