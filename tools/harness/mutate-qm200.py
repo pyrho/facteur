@@ -19,13 +19,23 @@ Two defects would put the old answer back (both in tools/harness/mailmoney.lua):
                -> "[54] ...the cap pass still leaves that row alone (it is a
                   skipped row)"
 
+Round 1's review found a third defect, in the HALF the mailmoney suite cannot
+see: the right-click entry that clears the call (`Judge.FloorNote`) promised a
+mail in states where the cap pass does not mail (a route override, no bank alt,
+the bank alt itself, a soulbound row). The ux2 suite pins those labels:
+
+  floornote    FloorNote's gates are dropped, so the label is built from
+               (floor, held) alone again
+               -> "[9] a vendor call with a floor keeps the plain label
+                  (nothing mails)"
+
 Run:  python3 tools/harness/mutate-qm200.py
 CAUGHT   = a real `FAIL  <check name>` line naming the check above.
 SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = a pattern is not in the file EXACTLY ONCE, or the suite did not run.
            An unappliable mutant is a RED, never a skip.
--- anchors: Logic/Judge.lua: SkipReason, PlayerOverride, ApplyKeepCounts, CapSentence
--- suite:   mailmoney.lua (plus ux2.lua for the menu label, pinned separately)
+-- anchors: Logic/Judge.lua: SkipReason, PlayerOverride, ApplyKeepCounts, CapSentence, FloorNote
+-- suite:   mailmoney.lua (the rule) + ux2.lua (the menu label)
 """
 import os, shutil, subprocess, tempfile
 
@@ -43,18 +53,33 @@ EXEMPT_NEW = "        if true then"
 
 NOFLOORGATE_NEW = "        if ov.verdict ~= \"keep\" then"
 
+# The four gates FloorNote asks before it promises a mail the cap pass will do.
+FLOORNOTE_OLD = """    local ov = PlayerOverride(type(entry) == "table" and entry or { itemID = id })
+    if not ov or ov.verdict ~= "keep" then return nil end
+    local alts = ns.Alts
+    local bank = type(alts) == "table" and alts.Bank and alts:Bank() or nil
+    if type(bank) ~= "string" or bank == "" then return nil end
+    if ns.SameToon(bank, MyName()) then return nil end
+    if type(entry) == "table" and entry.bound == true then return nil end
+"""
+
+FLOORNOTE_NEW = "    -- mutant: the label is built from (floor, held) alone again\n"
+
+# (name, old, new, suite, the FAIL line that must name the behaviour)
 MUTANTS = [
-    ("exempt", EXEMPT_OLD, EXEMPT_NEW,
+    ("exempt", EXEMPT_OLD, EXEMPT_NEW, "mailmoney.lua",
      "[55] floor 20 + 32 held: the straddling stack mails 12 and keeps 20"),
-    ("nofloorgate", EXEMPT_OLD, NOFLOORGATE_NEW,
+    ("nofloorgate", EXEMPT_OLD, NOFLOORGATE_NEW, "mailmoney.lua",
      "[54] ...the cap pass still leaves that row alone (it is a skipped row)"),
+    ("floornote", FLOORNOTE_OLD, FLOORNOTE_NEW, "ux2.lua",
+     "[9] a vendor call with a floor keeps the plain label"),
 ]
 
 
-def run(src):
+def run(src, suite):
     env = dict(os.environ, NODE_PATH=NODE_PATH)
     p = subprocess.run([NODE, HARNESS + "/run.js", src, HARNESS + "/harness.lua",
-                        HARNESS + "/mailmoney.lua"],
+                        HARNESS + "/" + suite],
                        cwd=HARNESS, env=env, capture_output=True, text=True, timeout=300)
     out = p.stdout + p.stderr
     return ([x for x in out.splitlines() if x.startswith("PASS")],
@@ -66,13 +91,14 @@ def main():
     try:
         base = tmp + "/base"
         shutil.copytree(SRC, base)
-        passes, fails, out = run(base)
-        print("baseline: %d PASS / %d FAIL" % (len(passes), len(fails)))
-        if not passes or fails or "RUN error" in out:
-            print("BASELINE IS NOT GREEN -- refusing to score mutants")
-            return 2
+        for suite in sorted({m[3] for m in MUTANTS}):
+            passes, fails, out = run(base, suite)
+            print("baseline %s: %d PASS / %d FAIL" % (suite, len(passes), len(fails)))
+            if not passes or fails or "RUN error" in out:
+                print("BASELINE IS NOT GREEN -- refusing to score mutants")
+                return 2
         caught = survived = invalid = 0
-        for name, old, new, needle in MUTANTS:
+        for name, old, new, suite, needle in MUTANTS:
             dst = tmp + "/" + name
             shutil.copytree(SRC, dst)
             path = dst + JUDGE
@@ -82,7 +108,7 @@ def main():
                 invalid += 1
                 continue
             open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
-            ps, fs, result = run(dst)
+            ps, fs, result = run(dst, suite)
             hit = next((line for line in fs if needle in line), None)
             if hit:
                 print("CAUGHT %s: %s" % (name, hit))

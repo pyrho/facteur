@@ -105,6 +105,11 @@ local ITEMS = {
     -- the menu's floor note has the player's own numbers to print (32 held, 20
     -- floor, 12 above it).
     [8544] = { name = "Mageweave Bandage", classID = 0, sub = 0, ilvl = 1, q = 1, sell = 1, stack = 32 },
+    -- QM-200: the mailbox is a gate the cap pass honours. Same numbers as the
+    -- field report's stack, soulbound, so the menu label has a reachable case
+    -- where the floor would mail 12 and the rule cannot.
+    [8545] = { name = "Soulbound Bandage", classID = 0, sub = 0, ilvl = 1, q = 1, sell = 1,
+        stack = 32, bind = 1 },
     [7001] = { name = "Tattered Rag", classID = 15, sub = 0, ilvl = 1, q = 0, sell = 40 },
 }
 -- A bank alt's bag: 60 ores, every one a different item.
@@ -1486,6 +1491,63 @@ local function run(files)
             table.concat(labels, " | "))
         check("[9] ...and the plain label is gone (one entry, never two)",
             hasLabel(labels, "Automatic again") == false, table.concat(labels, " | "))
+    end
+    -- (c)-(f) the label says what the CAP will do, not what the floor could do.
+    -- ApplyKeepCounts mails only where the call is `keep`, a bank alt exists,
+    -- the playing toon is not that alt and the row can ride the mailbox. Those
+    -- three states are one click from the field report's own case, and each of
+    -- them must keep the plain label.
+    do
+        -- (c) a ROUTE override with the same floor: the row stays skipped (the
+        -- vendor run sells it), so nothing mails.
+        local ns = openWindow(files, { [0] = { 8544 } }, { bank = "Amelia" })
+        local meKey = ns.Orders.Key(ns.PlayerName())
+        ns.db.stock = { [meKey] = { ["8544"] = { hold = 20, toon = ns.PlayerName() } } }
+        check("[9] the player calls it vendor", ns.Judge:SetOverride(8544, "vendor") == true)
+        local labels = menuLabels(rowFor("Mageweave Bandage"))
+        check("[9] a vendor call with a floor keeps the plain label (nothing mails)",
+            hasLabel(labels, "Automatic again"), table.concat(labels, " | "))
+        check("[9] ...and never names a floor the cap pass will not act on",
+            hasLabel(labels, "Automatic again (floor 20, mail 12 above it)") == false,
+            table.concat(labels, " | "))
+    end
+    do
+        -- (d) keep + floor with NO bank alt: the pass returns before the loop.
+        local ns = openWindow(files, { [0] = { 8544 } }, {})
+        local meKey = ns.Orders.Key(ns.PlayerName())
+        ns.db.stock = { [meKey] = { ["8544"] = { hold = 20, toon = ns.PlayerName() } } }
+        check("[9] no bank alt: the floor is still there",
+            ns.Alts:Bank() == nil and ns.Orders.Row(ns.PlayerName(), 8544) ~= nil, tostring(ns.Alts:Bank()))
+        check("[9] the player calls it keep", ns.Judge:SetOverride(8544, "keep") == true)
+        local labels = menuLabels(rowFor("Mageweave Bandage"))
+        check("[9] keep + floor but no bank alt: plain label (no mail possible)",
+            hasLabel(labels, "Automatic again"), table.concat(labels, " | "))
+    end
+    do
+        -- (e) the playing toon IS the bank alt: the sink keeps the lot
+        -- (ApplyKeepCounts sets ownForCap=nil), so the note must not print.
+        local ns = openWindow(files, { [0] = { 8544 } }, { bank = "Amelia" })
+        local meKey = ns.Orders.Key(ns.PlayerName())
+        ns.db.stock = { [meKey] = { ["8544"] = { hold = 20, toon = ns.PlayerName() } } }
+        check("[9] the player calls it keep", ns.Judge:SetOverride(8544, "keep") == true)
+        ns.Alts:Set("bank", ns.PlayerName())
+        check("[9] the bank alt is the toon playing", ns.SameToon(ns.Alts:Bank(), ns.PlayerName()) == true,
+            tostring(ns.Alts:Bank()))
+        local labels = menuLabels(rowFor("Mageweave Bandage"))
+        check("[9] on the bank alt with a floor: plain label (the sink keeps the lot)",
+            hasLabel(labels, "Automatic again"), table.concat(labels, " | "))
+    end
+    do
+        -- (f) a soulbound row with the same floor and the same call: the
+        -- mailbox gate wins the row, so nothing mails and the label is plain.
+        local ns = openWindow(files, { [0] = { 8545 } }, { bank = "Amelia" })
+        local meKey = ns.Orders.Key(ns.PlayerName())
+        ns.db.stock = { [meKey] = { ["8545"] = { hold = 20, toon = ns.PlayerName() } } }
+        check("[9] the soulbound row is on screen", rowFor("Soulbound Bandage") ~= nil, sectionKeys(ns))
+        check("[9] the player calls the bound stack keep", ns.Judge:SetOverride(8545, "keep") == true)
+        local labels = menuLabels(rowFor("Soulbound Bandage"))
+        check("[9] a bound row with a floor: plain label (the mailbox refuses it)",
+            hasLabel(labels, "Automatic again"), table.concat(labels, " | "))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

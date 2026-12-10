@@ -1448,9 +1448,24 @@ end
 --- it names the consequence. Same two sources as the cap pass: the toon's own
 --- STOCK row (ns.Orders.Row(me, id).hold, soft) and the LOCAL scan's stacks --
 --- never ns.db.sent, which says who sent what, not what is in the bags.
-function Judge.FloorNote(itemID)
+---
+--- The note is only TRUE where `ApplyKeepCounts` actually mails, so it asks the
+--- same gates that pass asks before it touches a row -- the player's call is
+--- `keep` (a route override is skipped by the cap and sold), a bank alt is
+--- configured (no alt = nothing to deliver to), the playing toon is not that
+--- bank alt (the sink keeps the lot), and the row is not soulbound (the mailbox
+--- refuses it). Where any fails the entry keeps the plain label it always had:
+--- a label that promises a mail the rule does not perform is worse than none.
+function Judge.FloorNote(itemID, entry)
     local id = tonumber(itemID)
     if not id then return nil end
+    local ov = PlayerOverride(type(entry) == "table" and entry or { itemID = id })
+    if not ov or ov.verdict ~= "keep" then return nil end
+    local alts = ns.Alts
+    local bank = type(alts) == "table" and alts.Bank and alts:Bank() or nil
+    if type(bank) ~= "string" or bank == "" then return nil end
+    if ns.SameToon(bank, MyName()) then return nil end
+    if type(entry) == "table" and entry.bound == true then return nil end
     local orders = type(ns.Orders) == "table" and ns.Orders or nil
     local rowFor = type(orders) == "table" and orders.Row or nil
     if type(rowFor) ~= "function" then return nil end
