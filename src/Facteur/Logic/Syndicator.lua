@@ -73,11 +73,20 @@ end
 
 --- Units of ONE character inside one GetInventoryInfoByItemID answer: bags +
 --- bank + incoming mail, everything else (equipped/auctions/void) left out.
---- nil when the answer has no record for that name at all.
+---
+--- QM-195: TWO different facts used to wear one nil here, and the player's
+--- STOCK row for Brinwen / Clamlette Surprise read `have ?` / `short ?` because
+--- of it.
+---   * the API ANSWERED (`info.characters` is a table) and this name has no
+---     record in it -> the toon holds ZERO of the item. That is an answer, and
+---     a real 0 ("0 is never unknown").
+---   * the API could not answer at all (absent, threw, not ready, or an answer
+---     with no `characters` table) -> nil, because "unknown is never 0".
 local function HeldFrom(info, toon)
     if type(info) ~= "table" or type(toon) ~= "string" or toon == "" then return nil end
+    if type(info.characters) ~= "table" then return nil end
     local total
-    for _, held in ipairs(type(info.characters) == "table" and info.characters or {}) do
+    for _, held in ipairs(info.characters) do
         if type(held) == "table" and ns.SameToon(held.character, toon) then
             -- equipped/auctions/void are deliberately left out: this answers
             -- "does the toon already have spare copies of this", which is bags,
@@ -86,12 +95,14 @@ local function HeldFrom(info, toon)
                 + (tonumber(held.mail) or 0)
         end
     end
-    return total
+    return total or 0
 end
 
 --- What `toon` holds of itemID right now, in units: bags + bank + mail, summed
---- over that character's records in Syndicator's summaries. nil when Syndicator
---- cannot answer (absent, threw, or the item is a battle pet cage).
+--- over that character's records in Syndicator's summaries. 0 when the API
+--- answered and this toon has no record (a real "holds none" -- QM-195); nil
+--- when Syndicator cannot answer (absent, threw, not ready, or the item is a
+--- battle pet cage).
 function Synd.Held(toon, itemID)
     itemID = tonumber(itemID)
     if not Probe() or not itemID or type(toon) ~= "string" or toon == "" then return nil end
