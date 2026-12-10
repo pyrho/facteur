@@ -498,8 +498,11 @@ local function run(files)
             (dump:match("minimums   : ([^\n]*)") or "?"))
         check("[6] the `stock` line reads the per-toon demand", has(dump, "stock      : none short"),
             (dump:match("stock      : ([^\n]*)") or "?"))
-        check("[6] ...and the dump never mentions the retired floor",
-            not has(dump, "Everyone needs") and not has(dump, "minPerToon"))
+        check("[6] ...and the retired floor appears ONCE, as the save note only",
+            select(2, dump:gsub("Everyone needs", "")) == 1
+            and has(dump, "save: 1 old \"Everyone needs\" floor ignored")
+            and not has(dump, "minPerToon"),
+            (dump:match("save: ([^\n]*)") or "no save note"))
         ns.db.stock = { brinwen = { ["2589"] = { hold = 20, toon = "Brinwen" } } }
         dump = ns.Debug.Build()
         check("[6] a per-toon hold short by 20 reads `stock : 1 short (2589 -20)`",

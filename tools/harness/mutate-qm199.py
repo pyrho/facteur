@@ -26,6 +26,9 @@ says it is gone. A named FAIL, never a load error:
   oldsavethrows a reader indexes the OLD save's `minPerToon` as rows, so an old
                 install's dump reads "unreadable" instead of degrading
                 -> qm020a "[5] the stock line says none short"
+  savenote      the dump stops saying an old save's key is ignored (the
+                retirement goes silent)
+                -> qm020a "[5] an old save's floor is reported once, as one `save:` note"
 
 Run:  python3 tools/harness/mutate-qm199.py [tag ...]
 CAUGHT   = the run printed a real `FAIL  <check name>` line naming the check.
@@ -34,7 +37,7 @@ INVALID  = the pattern is not in the file EXACTLY ONCE, or the suite did not run
            An unappliable mutant is a RED, never a skip.
 -- anchors: Logic/Judge.lua: Judge:Verdict, Judge.Demand, Judge:ApplyKeepCounts
 -- anchors: Logic/Orders.lua: O.Migrate
--- anchors: Logic/Debug.lua: Stock
+-- anchors: Logic/Debug.lua: Stock, RetiredFloorLine
 -- anchors: UI/Main.lua: OpenMenu
 """
 import os
@@ -129,6 +132,13 @@ DEMAND_NEW = """function Judge.Demand(heldCache, skipName)
     local out = { list = {}, byItem = {}, order = {}, unknown = {} }
     if ns.db.minPerToon then local _probe = ns.db.minPerToon[1].hold end"""
 
+# 7. the /fac debug footnote about an old save's key is gone (the retirement
+#    becomes silent, so a player who wonders where 4 floors went gets nothing)
+SAVENOTE_OLD = """    local retired = RetiredFloorLine()
+    if retired then lines[#lines + 1] = retired end"""
+
+SAVENOTE_NEW = """    if false then lines[#lines + 1] = RetiredFloorLine() end"""
+
 # (tag, file, old, new, suite, expected FAIL label)
 MUTANTS = [
     ("floorfrommin", JUDGE, VERDICT_OLD, VERDICT_NEW, "qm020a.lua",
@@ -143,6 +153,8 @@ MUTANTS = [
      "[18] before: a cap mails the surplus to the bank alt"),
     ("oldsavethrows", JUDGE, DEMAND_OLD, DEMAND_NEW, "qm020a.lua",
      "[5] the stock line says none short"),
+    ("savenote", DEBUG, SAVENOTE_OLD, SAVENOTE_NEW, "qm020a.lua",
+     "[5] an old save's floor is reported once"),
 ]
 
 

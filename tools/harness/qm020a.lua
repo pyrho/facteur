@@ -325,6 +325,12 @@ local function run(files)
         local chat = {}
         buildWorld({}, chat)
         local ns = loadFresh(files)
+        -- the new normal: no key at all (and an empty table) draws NO note.
+        check("[5] no minPerToon key: the dump has no save note",
+            not has(ns.Debug.Build(), "Everyone needs"))
+        ns.db.minPerToon = {}
+        check("[5] an empty minPerToon table draws none either",
+            not has(ns.Debug.Build(), "Everyone needs"))
         ns.db.minPerToon = { [2589] = 8 }
         local dump = ns.Debug.Build()
         check("[5] the dump has no minimums line", not has(dump, "minimums   :"),
@@ -333,6 +339,15 @@ local function run(files)
             (dump:match("stock      : ([^\n]*)") or "?"))
         check("[5] ...and the home of the demand is still one `stock` row",
             select(2, dump:gsub("\nstock      :", "")) == 1)
+
+        -- QM-199: an old save's key is IGNORED, and the dump says so exactly
+        -- ONCE -- one footnote under `stock:`, naming the count, never per item.
+        check("[5] an old save's floor is reported once, as one `save:` note",
+            has(dump, "save: 1 old \"Everyone needs\" floor ignored"),
+            (dump:match("save: ([^\n]*)") or "no save note"))
+        check("[5] ...that is the only place the retired word appears",
+            select(2, dump:gsub("Everyone needs", "")) == 1,
+            select(2, dump:gsub("Everyone needs", "")))
 
         -- one per-toon hold, 5 of 20 -> the demand line names it and its gap
         ns.db.stock = { brinwen = { ["2589"] = { hold = 20, toon = "Brinwen" } } }
@@ -343,8 +358,10 @@ local function run(files)
         check("[5] a per-toon hold short by 15 reads `stock : 1 short (2589 -15)`",
             has(dump, "stock      : 1 short (2589 -15)"),
             (dump:match("stock      : ([^\n]*)") or "?"))
-        check("[5] nothing in the dump mentions the retired floor",
-            not has(dump, "Everyone needs") and not has(dump, "minPerToon"))
+        check("[5] ...and the save note names the ONE old floor, not the hold",
+            has(dump, "save: 1 old \"Everyone needs\" floor ignored")
+            and not has(dump, "minPerToon"),
+            (dump:match("save: ([^\n]*)") or "no save note"))
     end
 
     -- ================================================================== 6

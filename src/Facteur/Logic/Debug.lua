@@ -348,6 +348,22 @@ local function BankSendLine()
     return line
 end
 
+--- QM-199: an old install's save still carries the retired account-wide floor
+--- table (`ns.db.minPerToon`). Nothing reads it, and deleting a saved key to
+--- "reset" an addon is not allowed -- so the dump says ONCE, as a footnote under
+--- the `stock:` label, that the old floors are ignored. Silent on the new normal
+--- (no key, or an empty table), and never one line per item.
+---   save: 4 old "Everyone needs" floors ignored (retired in QM-199)
+local function RetiredFloorLine()
+    local old = Db().minPerToon
+    if type(old) ~= "table" then return nil end
+    local n = 0
+    for _ in pairs(old) do n = n + 1 end
+    if n == 0 then return nil end
+    return ("save: %d old \"Everyone needs\" floor%s ignored (retired in QM-199)")
+        :format(n, n == 1 and "" or "s")
+end
+
 --- QM-177: the STOCK page's per-toon line, APPENDED under the pass summary above
 --- (the `stock:` label is QM-098's; the page's line is a continuation, so the
 --- dump keeps exactly one `stock:` row). Shape, pinned by stockux:
@@ -369,6 +385,8 @@ local function Stock()
     if own then lines[#lines + 1] = own end
     local sends = BankSendLine()
     if sends then lines[#lines + 1] = sends end
+    local retired = RetiredFloorLine()
+    if retired then lines[#lines + 1] = retired end
     return lines, chat
 end
 
