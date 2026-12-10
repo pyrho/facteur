@@ -101,6 +101,10 @@ local ITEMS = {
     [2770] = { name = "Copper Ore", classID = 7, sub = 7, ilvl = 1, q = 1, sell = 1 },
     [2771] = { name = "Tin Ore", classID = 7, sub = 7, ilvl = 1, q = 3, sell = 1 },
     [2589] = { name = "Linen Cloth", classID = 7, sub = 5, ilvl = 1, q = 1, sell = 1, stack = 6 },
+    -- QM-200: one 32-stack of the field report's item (Mageweave Bandage), so
+    -- the menu's floor note has the player's own numbers to print (32 held, 20
+    -- floor, 12 above it).
+    [8544] = { name = "Mageweave Bandage", classID = 0, sub = 0, ilvl = 1, q = 1, sell = 1, stack = 32 },
     [7001] = { name = "Tattered Rag", classID = 15, sub = 0, ilvl = 1, q = 0, sell = 40 },
 }
 -- A bank alt's bag: 60 ores, every one a different item.
@@ -1435,6 +1439,53 @@ local function run(files)
         check("[8] PLAYER_REGEN_ENABLED finishes the queued hide", win:IsShown() == false)
         check("[8] ...and consumes the flag (nothing is left pending)",
             ns.Main.minimizePending ~= true)
+    end
+
+    -- ================================================== 9 QM-200: the way out
+    -- The player classified Mageweave Bandage `keep` because its automatic
+    -- verdict was vendor. Where he set it, the entry that clears the call names
+    -- what his toon's own STOCK floor is still doing -- "floor 20, mail 12 above
+    -- it" -- and with no floor the label stays the plain one it always had.
+    local function menuLabels(row)
+        row.__scripts.OnMouseUp(row, "RightButton")
+        local labels = {}
+        for _, kid in ipairs(kids(_G.FacteurMenu)) do
+            if rawget(kid, "__kind") == "Button" and rawget(kid, "__shown") and kid.label then
+                labels[#labels + 1] = kid.label:GetText()
+            end
+        end
+        return labels
+    end
+    local function hasLabel(labels, want)
+        for _, l in ipairs(labels) do if l == want then return true end end
+        return false
+    end
+    do
+        -- (a) no floor for the item: byte-identical to 0.29.33's entry.
+        local ns = openWindow(files, { [0] = { 8544 } }, { bank = "Amelia" })
+        check("[9] the bandage is on screen", rowFor("Mageweave Bandage") ~= nil,
+            sectionKeys(ns))
+        check("[9] the player calls it keep", ns.Judge:SetOverride(8544, "keep") == true)
+        check("[9] no floor: the entry to clear it reads plain 'Automatic again'",
+            hasLabel(menuLabels(rowFor("Mageweave Bandage")), "Automatic again"),
+            table.concat(menuLabels(rowFor("Mageweave Bandage")), " | "))
+    end
+    do
+        -- (b) his own STOCK floor on the item: the same entry names the numbers.
+        local ns = openWindow(files, { [0] = { 8544 } }, { bank = "Amelia" })
+        -- the key Orders uses for the toon playing (harness UnitName answers one
+        -- first name, so the book is that toon's own row)
+        local meKey = ns.Orders.Key(ns.PlayerName())
+        ns.db.stock = { [meKey] = { ["8544"] = { hold = 20, toon = ns.PlayerName() } } }
+        check("[9] the floor is the one the menu read", ns.Orders.Row(ns.PlayerName(), 8544) ~= nil
+            and tonumber(ns.Orders.Row(ns.PlayerName(), 8544).hold) == 20, meKey)
+        check("[9] the player calls it keep", ns.Judge:SetOverride(8544, "keep") == true)
+        local labels = menuLabels(rowFor("Mageweave Bandage"))
+        check("[9] a floor: the entry names the floor and the surplus above it",
+            hasLabel(labels, "Automatic again (floor 20, mail 12 above it)"),
+            table.concat(labels, " | "))
+        check("[9] ...and the plain label is gone (one entry, never two)",
+            hasLabel(labels, "Automatic again") == false, table.concat(labels, " | "))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

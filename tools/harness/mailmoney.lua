@@ -817,8 +817,9 @@ local function run(files)
     end
 
     -- [30b] a row the mailbox or the player owns keeps its verdict, exactly as
-    -- before the stock floor existed: bound, quest, equipment-set and override
-    -- rows are all off limits to the cap.
+    -- before the stock floor existed: bound, quest, equipment-set and ROUTE
+    -- override rows are all off limits to the cap. QM-200 split the last one out:
+    -- a `keep` call is not a route, so with a floor it IS capped (checked below).
     world()
     do
         local w = mailPage()
@@ -834,15 +835,26 @@ local function run(files)
         local setItem = { itemID = 13934, count = 10, link = "item:13934", name = "Set Soup",
             classID = 4, subclassID = 1, bag = 0, slot = 3 }
         local entries = { bound, quest, setItem, soup(10, 4) }
-        ns.Judge:SetOverride(13931, "keep")     -- the player owns the soup row
+        ns.Judge:SetOverride(13931, "vendor")   -- the player owns the soup row's ROUTE
         local before = snap(rowsFor(ns, entries))
         ns.db.stock = { brinwen = {
             ["13932"] = { hold = 5 }, ["13933"] = { hold = 5 },
             ["13934"] = { hold = 5 }, ["13931"] = { hold = 5 },
         } }
         local after = snap(rowsFor(ns, entries))
-        check("[34] bound / quest / equipment-set / override rows keep their verdict",
+        check("[34] bound / quest / equipment-set / route-override rows keep their verdict",
             before == after, before .. "  VS  " .. after)
+        ns.Judge:ClearOverride(13931)
+        -- QM-200: the ONE override the floor outranks -- a `keep` call with a floor
+        -- of its own is the quantity rule's business too.
+        ns.Judge:SetOverride(13931, "keep")
+        local capped = rowsFor(ns, entries)
+        local keepRow = capped[4]
+        check("[34] a `keep` override WITH a floor is capped: 10 held, floor 5, 5 mailed",
+            keepRow and keepRow.verdict == "mail" and keepRow.sendCount == 5
+            and keepRow.keepCount == 5 and keepRow.to == "Amelia"
+            and keepRow.reason == "Keep 5, mail 5 to Amelia (you set keep)",
+            snap(capped))
         ns.Judge:SetOverride(13931, nil)
     end
 
@@ -1811,6 +1823,152 @@ local function run(files)
         check("[53] stock short of the gap: 12 rides and the row says so",
             #mail == 1 and mailedTo(rows, "Brinwen") == 12
             and mail[1].reason == "Brinwen has 0, floor 20 - send 12", snap(rows))
+    end
+
+    -- ================================================================ 13d
+    -- QM-200: a `keep` override is a ROUTE veto ("never sell it, never route it
+    -- away"), not a QUANTITY. Brinwen holds 20 + 12 Mageweave Bandage (8544)
+    -- against her own STOCK floor of 20 and classified the item `keep` because
+    -- the automatic verdict was `vendor`. Both rules still apply: the floor keeps
+    -- 20 here, the 12 above it mail to the bank alt, and the row says so.
+    local function bandage(count, slot, extra)
+        local e = { itemID = 8544, count = count or 1, link = "item:8544",
+            name = "Mageweave Bandage", classID = 0, subclassID = 0, quality = 1,
+            sellPrice = 150, bag = 0, slot = slot or 1 }
+        for k, v in pairs(extra or {}) do e[k] = v end
+        return e
+    end
+    local function keptUnits(rows)
+        local n = 0
+        for _, r in ipairs(rows) do
+            local k = tonumber(r.keepCount)
+            if not k and r.verdict ~= "mail" then
+                k = tonumber(r.entry and r.entry.count) or 0
+            end
+            n = n + (k or 0)
+        end
+        return n
+    end
+
+    -- (1) the player's own case: 32 held, floor 20, keep override.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        local auto = rowsFor(ns, { bandage(32) })
+        check("[54] the automatic verdict for 8544 is vendor (why he set keep)",
+            auto[1] and auto[1].verdict == "vendor", snap(auto))
+        check("[54] the player calls it keep", ns.Judge:SetOverride(8544, "keep") == true)
+        -- (2) control: NO floor on this item -> keep the lot, exactly as 0.29.33
+        -- answered. A second row carries its own floor on purpose: that is what
+        -- makes the cap pass RUN, so "this row is still skipped" is a number a
+        -- mutant can move (a bag the pass skips returns before the loop).
+        ns.db.stock = { brinwen = { ["13931"] = { hold = 20, toon = "Brinwen" } } }
+        local plain = rowsFor(ns, { bandage(32, 1), soup(10, 2) })
+        local bRow = plain[1]
+        check("[54] keep override with NO floor: the lot stays, nothing mails",
+            bRow and bRow.verdict == "keep" and bRow.reason == "You set this"
+            and bRow.sendCount == nil and bRow.to == nil
+            and mailedTo(plain, "Amelia") == 0, snap(plain))
+        check("[54] ...the cap pass still leaves that row alone (it is a skipped row)",
+            ns.Judge.SkipCount() == 1, tostring(ns.Judge.SkipCount()))
+        local plainDump = ns.Debug.Build()
+        check("[54] .../fac debug adds no `own floors:` line and no mail row for it",
+            not has(plainDump, "own floors") and not has(plainDump, "mail 32x 8544"),
+            plainDump:match("own floors[^\n]*") or plainDump:match("mail [^\n]*") or "<no line>")
+        -- (1) ...and with his floor the surplus ships
+        ns.db.stock = { brinwen = { ["8544"] = { hold = 20, toon = "Brinwen" } } }
+        local rows = rowsFor(ns, { bandage(32) })
+        local row = rows[1]
+        check("[55] floor 20 + 32 held: the straddling stack mails 12 and keeps 20",
+            row and row.verdict == "mail" and row.sendCount == 12 and row.keepCount == 20
+            and row.to == "Amelia", snap(rows))
+        check("[55] ...and the row says both, in the player's own word",
+            row and row.reason == "Keep 20, mail 12 to Amelia (you set keep)",
+            row and tostring(row.reason))
+        local to, items = ns.Judge:FirstDeliveryFrom(rows)
+        check("[55] ...FirstDeliveryFrom stages exactly the 12 for Amelia",
+            to == "Amelia" and staged(items) == 12, tostring(to) .. "/" .. tostring(staged(items)))
+        local dump = ns.Debug.Build()
+        check("[55] .../fac debug prints the amended sentence on the row",
+            has(dump, "mail 32x 8544 Mageweave Bandage -> Amelia [Keep 20, mail 12 to Amelia (you set keep)]"),
+            dump:match("mail [^\n]*") or "<no row>")
+        check("[55] ...and the own-floors line names the same split",
+            has(dump, "own floors: 8544 Mageweave Bandage held 32, keep 20, mail 12 to Amelia"),
+            dump:match("own floors[^\n]*") or "<no line>")
+        check("[55] ...the row the player owns is no longer counted as skipped",
+            ns.Judge.SkipCount() == 0, tostring(ns.Judge.SkipCount()))
+        -- his real bags: 12 in one stack, 20 in another
+        rows = rowsFor(ns, { bandage(12, 1), bandage(20, 2) })
+        check("[56] his real bags (12 + 20): 12 mail to Amelia, 20 stay",
+            mailedTo(rows, "Amelia") == 12 and keptUnits(rows) == 20, snap(rows))
+        check("[56] ...the stack under the floor says why it stays",
+            rows[1] and rows[1].verdict == "keep"
+            and rows[1].reason == "Keep 20 here (you set keep)",
+            rows[1] and tostring(rows[1].reason))
+    end
+
+    -- (3) every other route override keeps the OLD answer: the floor does not
+    -- lift a mail/vendor/auction call (QM-199's removal stands).
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.db.stock = { brinwen = { ["8544"] = { hold = 20, toon = "Brinwen" } } }
+        check("[57] the player calls it vendor", ns.Judge:SetOverride(8544, "vendor") == true)
+        local rows = rowsFor(ns, { bandage(32) })
+        check("[57] a VENDOR override with a floor is still skipped: no mail row",
+            #rows == 1 and rows[1].verdict == "vendor" and rows[1].reason == "You set this"
+            and rows[1].sendCount == nil and rows[1].keepCount == nil
+            and ns.Judge:FirstDeliveryFrom(rows) == nil, snap(rows))
+        check("[57] ...and it still counts as skipped", ns.Judge.SkipCount() == 1,
+            tostring(ns.Judge.SkipCount()))
+    end
+
+    -- (4) the mailbox gate still outranks both: a bound stack never mails.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.db.stock = { brinwen = { ["8544"] = { hold = 20, toon = "Brinwen" } } }
+        local bound = bandage(32, 1, { bound = true, bindType = 1 })
+        check("[58] the player calls the bound stack keep",
+            ns.Judge:SetOverride(8544, "keep") == true)
+        local rows = rowsFor(ns, { bound })
+        check("[58] a bound row with a floor and a keep override is still skipped",
+            #rows == 1 and rows[1].verdict == "keep" and rows[1].reason == "You set this"
+            and rows[1].sendCount == nil and ns.Judge:FirstDeliveryFrom(rows) == nil, snap(rows))
+        check("[58] ...and /fac debug reports no floor acting on it",
+            not has(ns.Debug.Build(), "own floors: 8544"),
+            ns.Debug.Build():match("own floors[^\n]*") or "<no line>")
+    end
+
+    -- (5) the bank alt is the sink: its own floor never turns it into a mailer.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        ns.db.stock = { amelia = { ["8544"] = { hold = 20, toon = "Amelia" } } }
+        check("[59] the bank alt calls it keep", ns.Judge:SetOverride(8544, "keep") == true)
+        local rows = rowsFor(ns, { bandage(32) })
+        check("[59] on the bank alt a keep override + floor keeps the lot: no mail",
+            #rows == 1 and rows[1].verdict == "keep" and rows[1].reason == "You set this"
+            and rows[1].sendCount == nil and ns.Judge:FirstDeliveryFrom(rows) == nil, snap(rows))
+        check("[59] ...and no floor sentence is invented for the sink",
+            not has(ns.Debug.Build(), "own floors: 8544"),
+            ns.Debug.Build():match("own floors[^\n]*") or "<no line>")
     end
 
     _G.print = realPrint
