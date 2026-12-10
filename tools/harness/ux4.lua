@@ -466,6 +466,21 @@ local function hoverTip(row)
     return tips
 end
 
+--- QM-187: the lines the LOW STOCK notice draws on hover, captured at the same
+--- source (GameTooltip.AddLine), plus whether the tooltip was UP while they were
+--- drawn. OnLeave then runs, so the caller can assert it puts the tooltip away.
+local function stripTip(strip)
+    local tips = {}
+    local saved = rawget(_G.GameTooltip, "AddLine")
+    _G.GameTooltip.AddLine = function(_, line) tips[#tips + 1] = line end
+    strip.__scripts.OnEnter(strip)
+    local up = _G.GameTooltip:IsShown()
+    if strip.__scripts.OnLeave then strip.__scripts.OnLeave(strip) end
+    if saved then rawset(_G.GameTooltip, "AddLine", saved)
+    else rawset(_G.GameTooltip, "AddLine", nil) end
+    return tips, up
+end
+
 -- Where a widget's edges sit, in UI units measured UP from the window's bottom
 -- edge, read from the anchors the stub recorded (`__pts`) and the heights the
 -- addon set -- nothing is re-derived from the addon's constants.
@@ -1264,18 +1279,36 @@ local function run(files)
     end
 
     do
-        -- 6: the notice is a notice, not a control.
+        -- 6: the notice is a notice, but it ANSWERS A HOVER (QM-187): the per-item
+        -- detail behind its sentence, built from the SAME pass the sentence was.
         local ns = stockWorld(files, { [2318] = 26 }, { floors = { [2318] = 20 } })
         local strip, fs = ns.Main.lowStrip, ns.Main.lowText
-        local scripts = 0
-        for _ in pairs(strip.__scripts) do scripts = scripts + 1 end
-        for _ in pairs(fs.__scripts) do scripts = scripts + 1 end
-        check("[13] 6: the strip is shown and its mouse is OFF (EnableMouse(false))",
-            strip:IsShown() == true and rawget(strip, "__mouseOn") == false,
+        local stripScripts, fsScripts = 0, 0
+        for _ in pairs(strip.__scripts) do stripScripts = stripScripts + 1 end
+        for _ in pairs(fs.__scripts) do fsScripts = fsScripts + 1 end
+        check("[13] 6: the strip is shown and its mouse is ON (a hover target)",
+            strip:IsShown() == true and rawget(strip, "__mouseOn") == true,
             tostring(rawget(strip, "__mouseOn")))
-        check("[13] 6: ...no script of any kind on the strip or its text", scripts == 0, scripts)
+        check("[13] 6: ...exactly OnEnter/OnLeave on the strip, no OnClick, nothing on the text",
+            stripScripts == 2 and strip.__scripts.OnEnter ~= nil
+            and strip.__scripts.OnLeave ~= nil and strip.__scripts.OnClick == nil
+            and fsScripts == 0, ("strip=%d fs=%d"):format(stripScripts, fsScripts))
         check("[13] 6: ...and it is not a Button", rawget(strip, "__kind") == "Frame",
             tostring(rawget(strip, "__kind")))
+
+        -- the hover itself: head == the drawn sentence, one detail line per low
+        -- item, its roster as name +need pairs; OnLeave puts the tooltip away.
+        local tips, up = stripTip(strip)
+        check("[13] 6: the hover's head is the SAME sentence the strip draws",
+            tips[1] == ns.Main.lowText:GetText(), table.concat(tips, " / "))
+        check("[13] 6: ...then the item's floor, on hand, routable and missing",
+            tips[2] == "Light Leather " .. DOT .. " floor 20 " .. DOT .. " on hand 26 " .. DOT
+                .. " 6 routable " .. DOT .. " 54 missing", tostring(tips[2]))
+        check("[13] 6: ...and the short roster as name +need pairs",
+            tips[3] == "needs Amelia +20, Brinwen +20, Demetrius +20", tostring(tips[3]))
+        check("[13] 6: ...the tooltip is up on hover and OnLeave hides it",
+            up == true and _G.GameTooltip:IsShown() == false,
+            ("up=%s after=%s"):format(tostring(up), tostring(_G.GameTooltip:IsShown())))
 
         -- 7: clearing the floor (the Settings row's own Clear) removes the line.
         local row = floorRow(ns, "Light Leather")
@@ -1306,6 +1339,51 @@ local function run(files)
             and ns2.Ink("warn")[1] == 0.94, tostring(ns2.Main.LayoutInfo().lowStock))
         check("[13] 8: ...with a real height from its own box (no skin: ceil(7/scale) + 2 + the pads)",
             (rawget(ns2.Main.lowStrip, "__h") or 0) > 9, tostring(rawget(ns2.Main.lowStrip, "__h")))
+    end
+
+    do
+        -- 6b (QM-187): the cap, and the pass the SENTENCE used -- never a second
+        -- Judge pass, so a hover can never quote numbers the strip does not show.
+        local floors = {}
+        for _, id in ipairs({ 2318, 2770, 765, 2589, 4976, 3322, 1234, 3333, 4444 }) do
+            floors[id] = 20
+        end
+        local many = stockWorld(files, nil, { floors = floors })
+        local mstrip = many.Main.lowStrip
+        local mtips = stripTip(mstrip)
+        local details = 0
+        for _, line in ipairs(mtips) do if has(line, " missing") then details = details + 1 end end
+        check("[13] 6: nine low items -> eight detail lines and a +1 tail",
+            details == 8 and mtips[#mtips] == "+1 more low item",
+            ("details=%d tail=%s"):format(details, tostring(mtips[#mtips])))
+        -- a tenth floor, added WITHOUT a redraw: the memo is cleared but the
+        -- strip still draws nine, so the hover must still quote nine.
+        local drawn = many.Main.LayoutInfo().lowStock
+        many.Judge:SetMinimum(7001, 20)
+        local stuck = stripTip(mstrip)
+        check("[13] 6: the hover reads the pass the sentence used, never a second Judge pass",
+            stuck[1] == drawn and stuck[#stuck] == "+1 more low item",
+            ("head=%s drawn=%s"):format(tostring(stuck[1]), tostring(drawn)))
+    end
+
+    do
+        -- 6c (QM-187): what the hover says about a floor nobody could answer. One
+        -- item reads, one read throws, so the pass is BOTH low and unknown: the
+        -- detail line is there and the unknown line carries the dump's own why.
+        local function rows(id)
+            if id == 2770 then error("syndicator read failed") end
+            return { person("Brinwen", 0), person("Amelia", 0), person("Demetrius", 0),
+                person("Thessaly", 26) }
+        end
+        local mixed = openWindow(files, BAGS, { roles = { bank = "Thessaly" },
+            synd = { chars = STOCK_CHARS, rows = rows } })
+        mixed.Judge:SetMinimum(2318, 20)
+        mixed.Judge:SetMinimum(2770, 20)
+        mixed.Main.Refresh()
+        local mtips = stripTip(mixed.Main.lowStrip)
+        check("[13] 6: a floor Syndicator could not answer is named, never dropped",
+            mtips[#mtips] == "unknown " .. DOT .. " 1 floored item (syndicator off)",
+            table.concat(mtips, " / "))
     end
 
     -- ======================= 14 QM-098: the footer band fits its own line

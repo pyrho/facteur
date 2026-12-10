@@ -1763,6 +1763,80 @@ function Main.LowStockHeight(fs)
     return pad + box + pad
 end
 
+--- QM-187: a string that is safe to CONCATENATE into a tooltip line. 16001 can
+--- answer SECRET strings (type() says string, joining one throws), so the guard
+--- is asked before any line is composed; nil means "not printable, use the id".
+local function TipSafe(text)
+    if type(text) ~= "string" or text == "" then return nil end
+    local secret = rawget(_G, "issecretvalue")
+    if type(secret) == "function" then
+        local ok, yes = pcall(secret, text)
+        if ok and yes then return nil end
+    end
+    return text
+end
+
+--- QM-187: one floored item's name. The client's own cache is the source, read
+--- through ns.Call so an API this client does not have answers nil instead of
+--- throwing; a cold id -- or a secret name -- falls back to "item <id>", which
+--- the player can still search for. Never blocks: the next hover reads again.
+local function LowTipName(id)
+    local name = ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, id)
+    if type(name) ~= "string" or name == "" then
+        name = ns.Call({ "C_Item.GetItemNameByID" }, id)
+    end
+    return TipSafe(name) or ("item " .. tostring(math.floor(tonumber(id) or 0)))
+end
+
+--- QM-187: how many low items the notice's hover details in full before it
+--- says "+N more". Named so the tail and the suite read one number.
+Main.LOW_TIP_ITEMS = 8
+
+--- QM-187: the lines the LOW STOCK notice's hover draws, composed from the SAME
+--- pass its sentence was built from -- the strip's OnEnter hands in the pass
+--- `SyncLowStock` saved for that draw, so the head can never disagree with
+--- "N items, M short". No Judge call and no arithmetic: every number is a field
+--- of the pass. nil when there is no pass or nothing is low -- exactly the
+--- states in which the strip is hidden and cannot be hovered.
+function Main.LowStockLines(pass)
+    if type(pass) ~= "table" then return nil end
+    local head = Main.LowStockText(pass)
+    if not head then return nil end
+    local lines = { head }
+    local cap = tonumber(Main.LOW_TIP_ITEMS) or 8
+    local shown, more = 0, 0
+    for _, item in ipairs(type(pass.items) == "table" and pass.items or {}) do
+        if type(item) == "table" and item.low then
+            if shown >= cap then
+                more = more + 1
+            else
+                shown = shown + 1
+                lines[#lines + 1] = ("%s %s floor %d %s on hand %d %s %d routable %s %d missing")
+                    :format(LowTipName(item.id), DOT, tonumber(item.floor) or 0, DOT,
+                        tonumber(item.onHand) or 0, DOT, tonumber(item.routable) or 0,
+                        DOT, tonumber(item.missing) or 0)
+                local need = {}
+                for _, who in ipairs(type(item.roster) == "table" and item.roster or {}) do
+                    local n = tonumber(type(who) == "table" and who.need) or 0
+                    if n >= 1 then
+                        need[#need + 1] = (TipSafe(who.name) or "?") .. " +" .. tostring(math.floor(n))
+                    end
+                end
+                if #need > 0 then lines[#lines + 1] = "needs " .. table.concat(need, ", ") end
+            end
+        end
+    end
+    if more > 0 then
+        lines[#lines + 1] = ("+%d more low %s"):format(more, more == 1 and "item" or "items")
+    end
+    local unknown = tonumber(pass.unknown) or 0
+    if unknown > 0 then
+        lines[#lines + 1] = ("unknown %s %d floored %s (%s)"):format(DOT, unknown,
+            unknown == 1 and "item" or "items", tostring(pass.why or "no data"))
+    end
+    return lines
+end
+
 --- QM-098: draw (or hide) the LOW STOCK strip for the pass Judge answers NOW,
 --- and move everything above the footer by the strip's height. Returns the text
 --- shown (or nil) and the pass, so Render can put both on its layout record. The
@@ -1777,6 +1851,10 @@ function Main.SyncLowStock()
         if ok and type(got) == "table" then pass = got end
     end
     local text = Main.LowStockText(pass)
+    -- QM-187: the pass this draw's SENTENCE was built from, kept for the strip's
+    -- hover, so a tooltip can never quote numbers the visible line does not say.
+    -- nil while there is nothing to show: the strip is hidden, so nothing hovers.
+    Main.lowPass = text and pass or nil
     local h = 0
     if text then
         fs:SetText(text)
@@ -3897,13 +3975,28 @@ end
 --- band while the footer keeps its height and its children exactly where they
 --- were (a suite pins the note's two anchors and the buttons). Height is set by
 --- Main.SyncLowStock from the text it holds; hidden until there is something to
---- say. It is a notice, not a control: no mouse, no scripts.
+--- say. QM-187: it answers a HOVER with the per-item detail behind its sentence,
+--- so the mouse is on -- but it is still a notice, not a control: OnEnter and
+--- OnLeave only, no click, no drag, nothing protected.
 function Main.BuildLowStrip(footer, px)
     local strip = CreateFrame("Frame", nil, frame)
     strip:SetPoint("BOTTOMLEFT", footer, "TOPLEFT", 0, 0)
     strip:SetPoint("BOTTOMRIGHT", footer, "TOPRIGHT", 0, 0)
     strip:SetHeight(1)
-    if strip.EnableMouse then strip:EnableMouse(false) end
+    if strip.EnableMouse then strip:EnableMouse(true) end
+    strip:SetScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        local lines = Main.LowStockLines(Main.lowPass)
+        if not lines then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        for _, line in ipairs(lines) do
+            GameTooltip:AddLine(line, ns.Shade(C.textDim))
+        end
+        GameTooltip:Show()
+    end)
+    strip:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
 
     local bg = Solid(strip, "BACKGROUND", -5, C.footer)
     bg:SetAllPoints(strip)
