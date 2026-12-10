@@ -1474,6 +1474,43 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     end)
     ns.Eui.Button(clearBtn)
 
+    -- QM-190: the bank side panel's ONE switch. A BUTTON, never a slash command
+    -- (the house rule); /fac feature bank on|off is the console escape hatch.
+    -- It sits on the bottom button row, between "Clear classifications" and the
+    -- Diagnostics pair, where there is free width.
+    local function BankSwitchLabel()
+        local judge = ns.Judge
+        local on = type(judge) == "table" and type(judge.BankOn) == "function"
+            and judge.BankOn() or false
+        return on and "Bank panel: ON" or "Bank panel: off"
+    end
+    local bankBtn = CreateFrame("Button", "FacteurBankPanelToggle", frame, "UIPanelButtonTemplate")
+    bankBtn:SetSize(150, 22)
+    bankBtn:SetPoint("BOTTOMLEFT", 168, 30)
+    bankBtn:SetText(BankSwitchLabel())
+    bankBtn:SetScript("OnClick", function(self)
+        local judge = ns.Judge
+        if type(judge) ~= "table" or type(judge.SetBankFlag) ~= "function" then
+            ns.Print("bank: the judge module is not loaded (Logic/Judge.lua)")
+            return
+        end
+        local on = judge.SetBankFlag(not judge.BankOn())
+        self:SetText(BankSwitchLabel())
+        if on then
+            -- Main's filter row is built once (QM-189's CycleList gate): the
+            -- BANK chip appears on the next /reload. The panel itself needs no
+            -- reload -- it opens at the next banker.
+            ns.Print("bank: ON - the BANK chip appears after /reload; the panel opens at the next banker")
+        else
+            ns.Print("bank: off - the panel is hidden now; /reload drops the BANK chip")
+            local panel = ns.BankPanel
+            if type(panel) == "table" and type(panel.Close) == "function" then
+                pcall(panel.Close, panel)
+            end
+        end
+    end)
+    ns.Eui.Button(bankBtn)
+
     -- QM-034: the "Quest items: shown/hidden" switch is gone. Quest items are
     -- never drawn (UI/Main.lua ShownRows filters them unconditionally); the
     -- flag stays on the row and in /fac debug as state truth.

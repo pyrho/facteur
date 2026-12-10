@@ -33,6 +33,7 @@ const files = [
   'UI/Skin.lua',
   'UI/Vendor.lua',
   'UI/Auction.lua',
+  'UI/Bank.lua',
   'UI/Orders.lua',
   'UI/Stock.lua',
   'UI/Settings.lua',

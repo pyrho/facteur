@@ -267,6 +267,20 @@ local function ActPostProbe()
     if state.status then state.status:SetText("post probe - the line is in the box") end
 end
 
+--- QM-190: the bank probe -- ONE read-only line, the fact the gateway cannot
+--- see. Logic is UI/Bank.lua's (Bank.Probe), which never builds the panel and
+--- never scans: this button only asks it. The player pastes the line.
+local function ActBankProbe()
+    local panel = ns.BankPanel
+    if type(panel) ~= "table" or type(panel.Probe) ~= "function" then
+        return Report("the bank panel is not loaded (UI/Bank.lua)")
+    end
+    local ok, line = Quiet(panel.Probe)
+    if not ok then return Report("the bank probe failed: " .. tostring(line)) end
+    Render({ tostring(line or "bank probe: nothing to read") }, "bankprobe")
+    if state.status then state.status:SetText("bank probe - the line is in the box") end
+end
+
 local function MakeButton(parent, label, width, x, onClick, y)
     local btn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     btn:SetSize(width, ROW_H)
@@ -336,6 +350,10 @@ local function Build()
     -- QM-132: the posting probe (QM-175 removed the own-auction log's probe
     -- from the row between them; the slot stays empty).
     MakeButton(f, "Post probe", 96, PAD, ActPostProbe, -(HEAD_H + 6) - 3 * ROW_STEP)
+    -- QM-190: the bank probe, in the free row between them. One read-only line
+    -- that names the bank window on screen and the containers the client's own
+    -- enum answers -- the facts the gateway cannot see.
+    MakeButton(f, "Bank probe", 96, PAD, ActBankProbe, -(HEAD_H + 6) - 2 * ROW_STEP)
 
     -- The list: a multi-line, read-only EditBox inside a scroll frame -- the
     -- same pair Logic/Debug.lua's copy window uses, proven on this client.

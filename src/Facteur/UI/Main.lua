@@ -4262,8 +4262,28 @@ SlashCmdList.FACTEUR = function(msg)
     local feature, value = msg:match("^feature%s+(%S+)%s*(.-)%s*$")
     if feature then
         local orders = ns.Orders
+        -- QM-190: the BANK side panel's escape hatch. The Settings BUTTON is the
+        -- door; this line exists so a report can carry the state.
+        if feature == "bank" then
+            local judge = ns.Judge
+            if type(judge) ~= "table" or type(judge.SetBankFlag) ~= "function" then
+                ns.Print("bank: the judge module is not loaded (Logic/Judge.lua)")
+                return
+            end
+            local on = (value == "on" or value == "1" or value == "true")
+            judge.SetBankFlag(on)
+            if not on then
+                local panel = ns.BankPanel
+                if type(panel) == "table" and type(panel.Close) == "function" then
+                    pcall(panel.Close, panel)
+                end
+            end
+            ns.Print(("bank: %s (the BANK chip is built at load - /reload to apply)"):format(
+                on and "on" or "off"))
+            return
+        end
         if feature ~= "orders" or type(orders) ~= "table" then
-            ns.Print("feature: unknown feature (only: orders)")
+            ns.Print("feature: unknown feature (only: orders, bank)")
             return
         end
         local on = (value == "on" or value == "1" or value == "true")

@@ -1368,10 +1368,47 @@ local function BankLine()
     return { "on  (verdict=bank, no destination)" }, "on"
 end
 
+--- QM-190: the bank SIDE PANEL's one line -- a different fact from the `bank`
+--- category line above (that one is the verdict + switch; this one is the window
+--- beside the banker). Flag off = `off (not built)`. READ-ONLY: it asks the
+--- panel's Info(), which never builds, never scans and never moves a counter.
+local function BankPanelLine()
+    local panel = ns.BankPanel
+    if type(panel) ~= "table" or type(panel.Info) ~= "function" then
+        return { "not loaded (UI/Bank.lua)" }, "missing"
+    end
+    local ok, info = Quiet(panel.Info)
+    if not ok or type(info) ~= "table" then
+        return { "unreadable" }, "unreadable"
+    end
+    if not info.flag then return { "off (not built)" }, "off" end
+    local bags = {}
+    for _, bag in ipairs(type(info.bags) == "table" and info.bags or {}) do
+        bags[#bags + 1] = tostring(bag)
+    end
+    -- a bank window the panel cannot name is the one fact a paste must carry:
+    -- EllesmereUI reparents Blizzard's BankFrame, so "none-shown" is informative.
+    local win = info.frameName
+    if type(win) ~= "string" or win == "" then win = info.bankOpen and "?" or "none" end
+    local line = ("shown=%s side=%s frame=%s bankOpen=%s bags=%s store=%s bank=%s moved=%s kept=%s clicks=%s blocked=%s cache=%s/%s"):format(
+        B(info.shown), T(info.side or "none"), T(win), B(info.bankOpen),
+        #bags > 0 and table.concat(bags, ",") or "none",
+        T(info.store), T(info.retrieve), T(info.moved), T(info.kept), T(info.clicks),
+        T(info.lastBlock or "-", 60), T(info.cacheHits), T(info.cacheScans))
+    local last = type(info.lastMove) == "table" and info.lastMove or nil
+    if last then
+        line = line .. ("  lastMove: %s x%s -> %s left=%s"):format(
+            T(last.name, 32), T(last.count), T(last.side), T(last.left))
+    end
+    return { line }, ("shown=%s store=%s bank=%s"):format(
+        B(info.shown), T(info.store), T(info.retrieve))
+end
+
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
     { "equip", EquipLine },
     { "bank", BankLine },
+    { "bankpanel", BankPanelLine },
     { "keep", Keep }, { "minimums", Minimums }, { "stock", Stock }, { "scan", Scan }, { "verdicts", Verdicts }, { "de", DisenchantNumbers }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
     { "header", HeaderMark },
     { "orders", OrdersLine },

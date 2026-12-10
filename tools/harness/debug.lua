@@ -150,7 +150,9 @@ end
 local SECTION_HEADERS = {
     -- QM-183: `equip` sits after roles, where Logic/Debug.lua registers it.
     -- QM-189: `bank` sits right after it (the category's own switch + shape).
-    "client     :", "player     :", "zone       :", "roles      :", "equip      :", "bank       :", "keep       :",
+    -- QM-190: the bank SIDE PANEL's own line, right after the `bank` category.
+    "client     :", "player     :", "zone       :", "roles      :", "equip      :", "bank       :",
+    "bankpanel  :", "keep       :",
     "minimums   :", "stock      :", "scan       :", "verdicts   :", "de         :", "wear       :", "upgrade    :", "sections   :", "header     :", "orders     :", "prices     :", "mail       :",
     "vendor     :", "ahpanel    :", "money      :", "gold       :", "market     :", "posts      :", "posting    :", "buy        :", "itemindex  :", "tooltip    :",
     "frames     :", "overrides  :", "errors     :",
@@ -404,8 +406,9 @@ local function run(files)
         -- QM-174: "Scan probe", "Market tip: " and "Panel market: " left the
         -- popup with the recorder / tooltip block / panel market view.
         -- QM-175: "Posts probe" left with the own-auction log.
+        -- QM-190: "Bank probe" is the bank panel's one read-only line.
         local HAND = { "Dump", "Mail", "Self-test", "Recorder: ",
-            "Post probe", "Copy" }
+            "Post probe", "Bank probe", "Copy" }
         local popped = ns.DebugMenu.Popup()
         local buttons = {}
         for _, child in ipairs(rawget(popped, "__children") or {}) do
