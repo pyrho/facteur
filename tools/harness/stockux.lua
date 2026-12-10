@@ -26,10 +26,22 @@
 --   [9]  geometry: the popups are DIALOG and above the page, inside it, with no
 --        overlapping chips and no text box overrunning its column.
 --   [10] no skin: the page still builds and draws.
+--   [11] QM-188: a row hover at uiScale 0.64 AND 1.0 -- the item, the full
+--        timing sentence (label + both Midas numbers + the 0.8/1.2 rule) and one
+--        line per character (hold, his own floor, the pass's need, selected, the
+--        bank alt labelled), with the pre-QM-188 pool geometry unchanged.
+--   [12] QM-188: an unreadable holding is `?` on the row and `hold ?` in every
+--        character's line -- never 0.
 
 unpack = unpack or table.unpack
 
 local out = print
+local DOT = "\194\183"   -- the page's separator, once, so a pin reads like the drawn line
+-- The pool's first row top and pitch as they stand BEFORE QM-188 (HEAD_TOP 8 +
+-- 74 header, ROW_H 38 + ROW_GAP 2): a regression pin, so "the hover added
+-- words" cannot also have moved the rows.
+local ROWS_TOP = 82
+local ROW_PITCH = 40
 local failures, passes = 0, 0
 local function check(name, cond, detail)
     if cond then
@@ -175,6 +187,11 @@ local function world(files, opts)
         end,
         GetInventoryInfoByItemID = function(itemID)
             local id = tonumber(itemID)
+            -- QM-188: a fixture can make ONE item unreadable (README: "don't
+            -- know" is a real state, and `?` must not become 0).
+            if opts.throwOn and opts.throwOn[id] then
+                error("syndicator: no answer for " .. tostring(id))
+            end
             local rows = {}
             for _, n in ipairs(chars) do
                 local count = held[n] and held[n][id]
@@ -196,6 +213,14 @@ local function world(files, opts)
     end
     if opts.player then
         override("UnitName", function() return opts.player, nil end)
+    end
+    -- QM-188: the page is measured at a stated uiScale (Skin reads
+    -- C_CVar.GetCVar("uiScale") first), so a pin can say "the same lines at 0.64
+    -- and at 1.0" instead of assuming the player's preference.
+    if opts.scale then
+        override("C_CVar", { GetCVar = function(name)
+            if name == "uiScale" then return tostring(opts.scale) end
+        end })
     end
     local db = { minPerToon = opts.minPerToon, stock = opts.stock }
     if db.minPerToon == nil and opts.floors ~= false then db.minPerToon = { [2589] = 20 } end
@@ -259,6 +284,16 @@ local function byLabel(root, text)
         return t == text
     end)
 end
+--- QM-188: drive the row's REAL OnEnter and read the lines it hands the
+--- GameTooltip (the ux4 `hoverTip` pattern: replace AddLine with a capture).
+local function hoverTip(row)
+    local tips = {}
+    _G.GameTooltip.AddLine = function(_, line) tips[#tips + 1] = line end
+    local ok = fire(row, "OnEnter")
+    _G.GameTooltip.AddLine = nil
+    return tips, ok
+end
+
 local function rectOf(w)
     local size = rawget(w, "__size") or {}
     local pt = (rawget(w, "__pts") or {})[1]
@@ -514,6 +549,54 @@ local function run(files)
             findText(page(), "now 2s 45c") ~= nil
             and findText(page(), "fair 3s 10c") ~= nil,
             tostring(findText(page(), "now 2s 45c")))
+
+        -- ---- QM-188: the FULL timing sentence and the hover -----------------
+        local M = ns.Prices.Money
+        check("[5] the timing sentence names both numbers AND the 0.8 rule",
+            ns.StockUI.TimingSentence(310, 245) ==
+                ("stock up %s now %s %s fair %s %s rule: now < 0.8 x fair")
+                    :format(DOT, M(245), DOT, M(310), DOT),
+            tostring(ns.StockUI.TimingSentence(310, 245)))
+        check("[5] ...the `wait` state states the over-the-odds threshold",
+            ns.StockUI.TimingSentence(1000, 1300) ==
+                ("wait %s now %s %s fair %s %s rule: now > 1.2 x fair")
+                    :format(DOT, M(1300), DOT, M(1000), DOT),
+            tostring(ns.StockUI.TimingSentence(1000, 1300)))
+        check("[5] ...the `normal` state states the 0.8..1.2 band it fell inside",
+            ns.StockUI.TimingSentence(1000, 1000) ==
+                ("normal %s now %s %s fair %s %s rule: 0.8 <= now / fair <= 1.2")
+                    :format(DOT, M(1000), DOT, M(1000), DOT),
+            tostring(ns.StockUI.TimingSentence(1000, 1000)))
+        check("[5] ...`no data` with no pair at all says `no Midas price`",
+            ns.StockUI.TimingSentence(nil, nil) == "no data " .. DOT .. " no Midas price",
+            tostring(ns.StockUI.TimingSentence(nil, nil)))
+        check("[5] ...`no data` with half a pair names the half that is missing",
+            ns.StockUI.TimingSentence(310, nil) ==
+                ("no data %s fair %s %s now missing"):format(DOT, M(310), DOT)
+            and ns.StockUI.TimingSentence(nil, 245) ==
+                ("no data %s now %s %s fair missing"):format(DOT, M(245), DOT),
+            tostring(ns.StockUI.TimingSentence(310, nil)) .. " / "
+            .. tostring(ns.StockUI.TimingSentence(nil, 245)))
+        -- the PLAYER path: hover the Linen Cloth row (the page draws Brinwen)
+        local lrow = findButton(page(), function(w) return rawget(w, "__id") == 2589 end)
+        local tips, okHover = hoverTip(lrow)
+        check("[5] a row hover opens on the item and the full timing sentence",
+            lrow ~= nil and okHover == true and tips[1] == "Linen Cloth"
+            and tips[2] == ns.StockUI.TimingSentence(310, 245),
+            table.concat(tips, " / "))
+        check("[5] ...then one line per character: hold, his OWN floor, needs, selected",
+            #tips == 7 and tips[3] == ("characters %s hold %s own floor"):format(DOT, DOT)
+            and has(table.concat(tips, "\n"), "\nNocturne hold 20 " .. DOT .. " floor -")
+            and has(table.concat(tips, "\n"), "\nAmelia hold 25 " .. DOT .. " floor -")
+            and has(table.concat(tips, "\n"), "\nBrinwen hold 12 " .. DOT .. " floor 20 "
+                .. DOT .. " needs 8 " .. DOT .. " selected")
+            and has(table.concat(tips, "\n"), "\nCoppegate (bank) hold 40 " .. DOT .. " floor -"),
+            table.concat(tips, " / "))
+        check("[5] ...and the hover did not cost the row its OnClick editor path",
+            lrow ~= nil and type(lrow.__scripts.OnClick) == "function"
+            and type(lrow.__scripts.OnEnter) == "function"
+            and type(lrow.__scripts.OnLeave) == "function",
+            tostring(lrow and type(lrow.__scripts.OnClick)))
     end
 
     -- ================================================= [5b] Midas silent
@@ -535,6 +618,14 @@ local function run(files)
         check("[5] ...and one number alone is still `no data`",
             ns.Prices and ns.StockUI.Timing(310, nil).key == "nodata",
             tostring(ns.StockUI.Timing(310, nil).key))
+        -- QM-188: the hover states the ABSENCE of a Midas pair. Auctionator
+        -- knows this item; its number may never wear Midas's badge.
+        local lrow = findButton(page(), function(w) return rawget(w, "__id") == 2589 end)
+        local tips, okHover = hoverTip(lrow)
+        check("[5] the hover says `no Midas price`, never an Auctionator number",
+            okHover == true and tips[2] == "no data " .. DOT .. " no Midas price"
+            and not has(table.concat(tips, " | "), "5s"),
+            table.concat(tips, " / "))
     end
 
     -- ================================================= [6] (e) + ITEM search
@@ -707,6 +798,85 @@ local function run(files)
         check("[10] ...the tab still switches and the rows still compute",
             okSel == true and page():IsShown() == true
             and #ns.StockUI.Toons() == 3, tostring(okSel))
+    end
+
+    -- ================================================= [11] QM-188 both scales
+    do
+        for _, scale in ipairs({ 0.64, 1.0 }) do
+            local tag = ("%.2f"):format(scale)
+            local ns = world(files, { scale = scale, stock = { brinwen = {
+                ["2589"] = { hold = 20 }, ["2770"] = { hold = 20 },
+                ["765"] = { hold = 20 }, ["2318"] = { hold = 20 } } } })
+            ns.Main:Toggle()
+            ns.Tabs.Select("stock")
+            ns.StockUI.Select("Brinwen")
+            local row = findButton(page(), function(w) return rawget(w, "__id") == 2589 end)
+            local tips, okHover = hoverTip(row)
+            local join = table.concat(tips, "\n")
+            check("[11] at uiScale " .. tag .. " the hover is the same sentence and the same roster",
+                okHover == true and #tips == 7
+                and tips[2] == ("stock up %s now 2s 45c %s fair 3s 10c %s rule: now < 0.8 x fair")
+                    :format(DOT, DOT, DOT)
+                and has(join, "\nNocturne hold 20 " .. DOT .. " floor -")
+                and has(join, "\nAmelia hold 25 " .. DOT .. " floor -")
+                and has(join, "\nBrinwen hold 12 " .. DOT .. " floor 20 " .. DOT
+                    .. " needs 8 " .. DOT .. " selected")
+                and has(join, "\nCoppegate (bank) hold 40 " .. DOT .. " floor -"),
+                join)
+            -- the hover added words, not layout: the pool keeps 8 rows of
+            -- 594x38, every DRAWN row keeps its pre-QM-188 top, and the meta
+            -- line keeps ONE whole physical pixel size and still fits its box
+            local sz = row and rawget(row, "__size") or {}
+            local pool, drawn, placed = 0, 0, true
+            local last
+            for i = 1, 8 do
+                local hit = findButton(page(), function(w) return rawget(w, "__index") == i end)
+                local h = hit and (rawget(hit, "__size") or {})[2]
+                if h == 38 then pool = pool + 1 end
+            end
+            for _, rec in ipairs(ns.StockUI.Rows(ns.StockUI.Selected()) or {}) do
+                drawn = drawn + 1
+                local hit = findButton(page(), function(w) return rawget(w, "__id") == rec.id end)
+                local pt = hit and (rawget(hit, "__pts") or {})[1] or nil
+                if not pt or tonumber(pt[5]) ~= -(ROWS_TOP + (drawn - 1) * ROW_PITCH) then
+                    placed = false
+                end
+                last = tostring(pt and pt[5])
+            end
+            local px = row and rawget(row.fsNums, "__qmPx") or nil
+            local ink = row and (row.fsNums:GetStringWidth() or 0) or 0
+            local span = row and (row.fsNums:GetWidth() or 0) or 0
+            check("[11] ...and the row and its numbers line are unchanged at uiScale " .. tag,
+                sz[1] == 594 and sz[2] == 38 and pool == 8 and drawn == 4 and placed
+                and px == 7 and ink <= span,
+                ("%sx%s pool=%d drawn=%d placed=%s last=%s px=%s ink=%.1f span=%s"):format(
+                    tostring(sz[1]), tostring(sz[2]), pool, drawn, tostring(placed), tostring(last),
+                    tostring(px), ink, tostring(span)))
+        end
+    end
+
+    -- ================================================= [12] QM-188 unreadable
+    do
+        local ns = world(files, { throwOn = { [2770] = true } })
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        ns.StockUI.Select("Brinwen")
+        local map = drawn(ns)
+        check("[12] an unreadable holding is `?` on the row, never 0",
+            map[2770] ~= nil and map[2770].held == nil and map[2770].short == nil
+            and findText(page(), "have ?") ~= nil,
+            ("held=%s short=%s"):format(tostring(map[2770] and map[2770].held),
+                tostring(map[2770] and map[2770].short)))
+        local row = findButton(page(), function(w) return rawget(w, "__id") == 2770 end)
+        local tips = hoverTip(row)
+        local join = table.concat(tips, "\n")
+        check("[12] ...and every character's line says `hold ?`, never `hold 0`",
+            has(join, "\nNocturne hold ? " .. DOT .. " floor -")
+            and has(join, "\nAmelia hold ? " .. DOT .. " floor -")
+            and has(join, "\nBrinwen hold ? " .. DOT .. " floor 20 " .. DOT .. " selected")
+            and has(join, "\nCoppegate (bank) hold ? " .. DOT .. " floor -")
+            and not has(join, "hold 0"),
+            join)
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
