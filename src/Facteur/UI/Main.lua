@@ -1620,17 +1620,26 @@ OpenMenu = function(row)
     local menuH = #options * MENU_ROW_H + 8
     m:SetSize(210, menuH)
     m:ClearAllPoints()
-    -- Below the row normally; above it when there is not enough room, so the
-    -- menu can never hang off the bottom of the window.
-    local roomBelow
-    if row.GetTop and frame.GetBottom then
-        local rowTop, winBottom = row:GetTop(), frame:GetBottom()
-        if rowTop and winBottom then roomBelow = rowTop - winBottom end
+    -- Keep the menu out of the tooltip column. Choose the side with enough
+    -- measured space to contain the whole popup inside the window.
+    local gap = 4
+    local roomAbove, roomBelow
+    if row.GetTop and row.GetBottom and frame.GetTop and frame.GetBottom then
+        local rowTop, rowBottom = row:GetTop(), row:GetBottom()
+        local winTop, winBottom = frame:GetTop(), frame:GetBottom()
+        if rowTop and rowBottom and winTop and winBottom then
+            roomAbove = winTop - rowTop - gap
+            roomBelow = rowBottom - winBottom - gap
+        end
     end
-    if roomBelow and roomBelow < menuH + 10 then
-        m:SetPoint("BOTTOMLEFT", row, "TOPLEFT", 6, 0)
+    local fitsAbove = roomAbove and roomAbove >= menuH
+    local fitsBelow = roomBelow and roomBelow >= menuH
+    if fitsBelow then
+        m:SetPoint("TOPLEFT", row, "BOTTOMLEFT", 0, -gap)
     else
-        m:SetPoint("TOPLEFT", row, "TOPRIGHT", 6, 0)
+        -- A Facteur ITEMS window is taller than the complete action list plus a
+        -- row, so if below does not fit the measured upper side must fit.
+        m:SetPoint("BOTTOMLEFT", row, "TOPLEFT", 0, gap)
     end
     m:Show()
 end
