@@ -300,13 +300,10 @@ local function fakeAH(spec)
     return f
 end
 
---- A fresh addon + world. opts: { bags, ah = spec | false, bank = "toon",
---- combat = true, noShow = true, scan = { count = n } }.
---- QM-141: `scan` installs the client's own scan request (hooked exactly as on
---- 16001: the addon's hooksecurefunc wraps it and the original still runs) so
---- the spinner can be driven the way the player drives it. Returns the scan
---- stub too (its `requested` counter is the client's, never the addon's).
-local function openAH(files, opts)
+--- The world a fixture runs in: a clean global state plus the stubs the panel
+--- reads (bags, prices, the AH frame, the scale). Split out of openAH for QM-198:
+--- a /reload rebuilds the world but keeps the SAVED VARIABLES table.
+local function stage(opts)
     opts = opts or {}
     -- QM-182: a purchase timer left armed by the previous scenario belongs to
     -- that scenario's module: drain it against the OLD world before the reset,
@@ -352,12 +349,44 @@ local function openAH(files, opts)
     end)
     local ah
     if opts.ah ~= false then ah = fakeAH(opts.ah) end
+    return contents, ah, scanApi
+end
+
+--- Load the addon into a staged world and open the AH house. `saved` is the
+--- SAVED VARIABLES table the client restored: nil = a fresh install (no save).
+local function enter(files, opts, saved)
+    local contents, ah, scanApi = stage(opts)
+    if saved ~= nil then _G.FacteurDB = saved end
     local ns = loadFresh(files)
     if opts.bank then ns.Alts:Set("bank", opts.bank) end
     if opts.combat then override("InCombatLockdown", function() return true end) end
     if not opts.noShow then fireEvent("AUCTION_HOUSE_SHOW") end
     return ns, contents, ah, scanApi
 end
+
+--- A fresh addon + world. opts: { bags, ah = spec | false, bank = "toon",
+--- combat = true, noShow = true, scan = { count = n } }.
+--- QM-141: `scan` installs the client's own scan request (hooked exactly as on
+--- 16001: the addon's hooksecurefunc wraps it and the original still runs) so
+--- the spinner can be driven the way the player drives it. Returns the scan
+--- stub too (its `requested` counter is the client's, never the addon's).
+local function openAH(files, opts)
+    return enter(files, opts or {}, nil)
+end
+
+--- QM-198: a /reload exactly as the client performs it -- every chunk runs
+--- again (a NEW namespace, new frames, Core's file scope re-read), and the
+--- SAVED VARIABLES table is the one the client restored from disk. `opts.db`
+--- plants a specific table (a corrupt one, for the fallback test); without it
+--- the table the previous world left in _G.FacteurDB is carried over -- that is
+--- the same table the real client would hand back.
+local function reloadAH(files, opts)
+    opts = opts or {}
+    local saved = opts.db
+    if saved == nil then saved = _G.FacteurDB end
+    return enter(files, opts, saved)
+end
+
 
 -- ------------------------------------------------------------------- readers
 local function panel() return _G.FacteurAuctionPanel end
@@ -1101,6 +1130,187 @@ local function run(files)
         check("[6] a window that never gives a rect stays at the screen edge and the retry gives up",
             nsN.AuctionPanel.Info().anchored == "screen" and scriptOf(pN, "OnUpdate") == nil, tostring(ticks))
         check("[6] ...after a bounded number of ticks", ticks <= 62, ticks)
+    end
+
+    -- ====== 6c QM-198: a parked panel is remembered across /reload ===========
+    do
+        local function info(ns) return ns.AuctionPanel.Info() end
+        local function bookOf(db, id)
+            local book = type(db) == "table" and db.panelPos or nil
+            return type(book) == "table" and book[id] or nil
+        end
+        local function headerOf(p)
+            for _, ch in ipairs(rawget(p, "__children") or {}) do
+                local dr = rawget(ch, "__drags") or {}
+                if scriptOf(ch, "OnDragStop") and dr[1] == "LeftButton"
+                    and rawget(ch, "__itemID") == nil then
+                    return ch
+                end
+            end
+        end
+        local spec = { l = 100, b = 200, w = 800, h = 600 }
+
+        -- (a) the BODY drag saves exactly the anchor the park rule wrote.
+        local nsA = openAH(files, { ah = spec })
+        local pA = panel()
+        rawset(pA, "StopMovingOrSizing", function() end)     -- the strict stub has none
+        rect(pA, 1500, 300, 300, 240)                        -- where the player dropped it
+        local dragA, stopA = scriptOf(pA, "OnDragStart"), scriptOf(pA, "OnDragStop")
+        if dragA then pcall(dragA, pA) end
+        if stopA then pcall(stopA, pA) end
+        local savedA = bookOf(_G.FacteurDB, "ah")
+        check("[6c] a body drag saves ONE corner anchor under panelPos.ah",
+            type(savedA) == "table" and savedA.point == "BOTTOMRIGHT"
+                and savedA.x == -120 and savedA.y == 300,
+            savedA and ("%s,%s,%s"):format(tostring(savedA.point),
+                tostring(savedA.x), tostring(savedA.y)))
+        check("[6c] ...the anchor written and the anchor saved are the SAME one",
+            has(anchor(), "BOTTOMRIGHT,-120,300") and anchorFrame() == _G.UIParent, anchor())
+        check("[6c] ...and the live word says the drag owns the spot",
+            info(nsA).moved == true and info(nsA).anchored == "player"
+                and info(nsA).posFrom == "player",
+            tostring(info(nsA).anchored) .. "/" .. tostring(info(nsA).posFrom))
+
+        -- (b) the HEADER hit-area saves too (its own drag pair, same call).
+        local hdrA = headerOf(pA)
+        check("[6c] fixture: the panel has a header drag hit-area", hdrA ~= nil)
+        rect(pA, 40, 800, 300, 240)                          -- dropped at the top-left
+        if hdrA then
+            local d, s = scriptOf(hdrA, "OnDragStart"), scriptOf(hdrA, "OnDragStop")
+            if d then pcall(d, hdrA) end
+            if s then pcall(s, hdrA) end
+        end
+        local savedH = bookOf(_G.FacteurDB, "ah")
+        check("[6c] a HEADER drag rewrites the same entry (TOPLEFT, near corner)",
+            type(savedH) == "table" and savedH.point == "TOPLEFT"
+                and savedH.x == 40 and savedH.y == -40,
+            savedH and ("%s,%s,%s"):format(tostring(savedH.point),
+                tostring(savedH.x), tostring(savedH.y)))
+        check("[6c] ...and the panel follows it", has(anchor(), "TOPLEFT,40,-40"), anchor())
+
+        -- (c) /reload: the same saved table, a fresh chunk -- the panel opens on
+        -- the saved corner and the auto-placer never gets a say.
+        local savedDB = _G.FacteurDB
+        local nsB = reloadAH(files, { ah = spec })
+        check("[6c] a /reload opens the panel at the SAVED corner/offsets",
+            info(nsB).moved == true and info(nsB).anchored == "saved"
+                and info(nsB).posFrom == "saved" and info(nsB).posWhy == nil
+                and has(anchor(), "TOPLEFT,40,-40") and anchorFrame() == _G.UIParent,
+            tostring(info(nsB).anchored) .. " " .. anchor())
+        check("[6c] ...the auto-placer never ran (it anchors to the AH frame, not UIParent)",
+            anchorFrame() ~= _G.AuctionHouseFrame and info(nsB).side == "LEFT",
+            tostring(info(nsB).side) .. " / " .. tostring(anchorFrame()))
+        fireEvent("UI_SCALE_CHANGED")
+        check("[6c] a uiScale change re-derives from the SAVED spot, not from auto-placement",
+            has(anchor(), "TOPLEFT,40,-40") and anchorFrame() == _G.UIParent
+                and info(nsB).anchored == "saved", anchor())
+        local okDumpB, dumpB = pcall(nsB.Debug.Build, "ahpanel")
+        check("[6c] ...and the ahpanel: dump says where the spot came from (pos=saved)",
+            okDumpB and type(dumpB) == "string" and has(dumpB, "pos=saved"),
+            okDumpB and dumpB or tostring(dumpB))
+
+        -- (d) each panel owns its key: a vendor entry beside it neither disturbs
+        -- the AH restore nor gets overwritten by an AH drag.
+        local dbG = { panelPos = {
+            ah = { point = "TOPLEFT", x = 40, y = -40 },
+            vendor = { point = "TOPLEFT", x = 7, y = 9 } } }
+        local nsG = reloadAH(files, { ah = spec, db = dbG })
+        check("[6c] two panels keep their own entries (the AH panel restores only its own)",
+            has(anchor(), "TOPLEFT,40,-40") and info(nsG).anchored == "saved"
+                and dbG.panelPos.vendor.point == "TOPLEFT" and dbG.panelPos.vendor.x == 7
+                and dbG.panelPos.vendor.y == 9, anchor())
+        local pG = panel()
+        rawset(pG, "StopMovingOrSizing", function() end)
+        rect(pG, 1500, 300, 300, 240)
+        local stopG = scriptOf(pG, "OnDragStop")
+        if stopG then pcall(stopG, pG) end
+        local ahG = type(dbG.panelPos) == "table" and dbG.panelPos.ah or {}
+        local vG = type(dbG.panelPos) == "table" and dbG.panelPos.vendor or {}
+        check("[6c] ...and a later AH drag rewrites only its own key",
+            ahG.point == "BOTTOMRIGHT" and ahG.x == -120
+                and vG.point == "TOPLEFT" and vG.x == 7,
+            tostring(ahG.point) .. " / " .. tostring(vG.point))
+
+        -- (e) a fresh save (no panelPos key) behaves exactly as before this card:
+        -- auto-placement, the auto word, and the reason named in the dump.
+        local nsC = openAH(files, { ah = spec })
+        check("[6c] no saved key -> today's auto-placement, with the reason named",
+            info(nsC).moved == false and info(nsC).anchored == "ah"
+                and info(nsC).posFrom == nil and info(nsC).posWhy == "no saved key",
+            tostring(info(nsC).anchored) .. " " .. tostring(info(nsC).posWhy))
+        local okDbg, dump = pcall(nsC.Debug.Build, "ahpanel")
+        check("[6c] ...and the debug line names it (pos=auto why=no saved key)",
+            okDbg and type(dump) == "string" and has(dump, "pos=auto why=no saved key"),
+            okDbg and dump or tostring(dump))
+
+        -- (f) invalid saved shapes: a NO-OP with a named reason, never an error
+        -- and never an off-screen panel.
+        local function fallsBack(book, want, tag)
+            local ns = reloadAH(files, { ah = spec, db = { panelPos = { ah = book } } })
+            local i = info(ns)
+            check("[6c] " .. tag .. " fails closed to auto-placement with a named reason",
+                i.moved == false and i.anchored == "ah" and i.posFrom == nil
+                    and i.posWhy == want,
+                tostring(i.anchored) .. " / " .. tostring(i.posWhy))
+        end
+        fallsBack("not a table", "saved entry is not a table", "a string entry")
+        fallsBack({ point = "MIDDLE", x = 0, y = 0 }, "saved entry has no usable corner",
+            "an unknown corner")
+        fallsBack({ point = "TOPLEFT", x = "far", y = 0 }, "saved entry has no usable offsets",
+            "a non-numeric offset")
+        fallsBack({ point = "TOPLEFT", x = 0, y = nil }, "saved entry has no usable offsets",
+            "a missing offset")
+        fallsBack({ point = "TOPLEFT", x = 0 / 0, y = 0 }, "saved entry has no usable offsets",
+            "a NaN offset")
+        fallsBack({ point = "TOPLEFT", x = 1e9, y = 0 }, "saved entry has no usable offsets",
+            "an absurd offset")
+        local nsX = reloadAH(files, { ah = spec, db = { panelPos = "junk" } })
+        check("[6c] a non-table panelPos is not a table of saved spots",
+            info(nsX).anchored == "ah" and info(nsX).posWhy == "saved table is not a table",
+            tostring(info(nsX).posWhy))
+        local nsY = reloadAH(files, { ah = spec, db = "junk" })
+        check("[6c] a FacteurDB that is not a table fails closed by name",
+            info(nsY).anchored == "ah"
+                and (info(nsY).posWhy == "no saved database"
+                    or info(nsY).posWhy == "FacteurDB is not a table"),
+            tostring(info(nsY).posWhy))
+
+        -- (g) ONE clear: the saved table goes AND the live panels drop the
+        -- session flag, so the next draw auto-places instead of holding the spot.
+        local dbH = { panelPos = { ah = { point = "TOPLEFT", x = 40, y = -40 } } }
+        local nsH = reloadAH(files, { ah = spec, db = dbH })
+        local savedN, liveN = nsH.PanelPos.Clear()
+        check("[6c] clearing forgets the save and every live panel's session flag",
+            dbH.panelPos == nil and savedN == 1 and liveN == 2
+                and info(nsH).moved == false and info(nsH).anchored == nil,
+            ("saved=%s live=%s moved=%s"):format(tostring(savedN), tostring(liveN),
+                tostring(info(nsH).moved)))
+        check("[6c] ...and one sentence says what the click did",
+            has(nsH.PanelPos.Summary(savedN, liveN), "forgot 1 saved panel position"),
+            nsH.PanelPos.Summary(savedN, liveN))
+        check("[6c] ...a second clear says there was nothing left",
+            has(nsH.PanelPos.Summary(0, liveN), "no saved panel positions to clear"),
+            nsH.PanelPos.Summary(0, liveN))
+        nsH.AuctionPanel.Draw()
+        check("[6c] ...and the panel auto-places again on its next draw",
+            info(nsH).anchored == "ah" and anchorFrame() == _G.AuctionHouseFrame,
+            tostring(info(nsH).anchored))
+        -- (h) the reset button on the Diagnostics popup drives that same clear
+        -- (the label is pinned in tools/harness/debug.lua; here it must clear).
+        local pp = nsH.DebugMenu and nsH.DebugMenu.Popup and nsH.DebugMenu.Popup()
+        local resetBtn
+        for _, ch in ipairs(rawget(pp, "__children") or {}) do
+            if rawget(ch, "__kind") == "Button" and tostring(rawget(ch, "__text")) == "Reset panels" then
+                resetBtn = ch
+            end
+        end
+        check("[6c] the Diagnostics popup carries the Reset panels button", resetBtn ~= nil)
+        dbH.panelPos = { ah = { point = "TOPLEFT", x = 1, y = 2 } }
+        if resetBtn and resetBtn.__scripts and resetBtn.__scripts.OnClick then
+            pcall(resetBtn.__scripts.OnClick, resetBtn)
+        end
+        check("[6c] ...and pressing it clears the saved table",
+            dbH.panelPos == nil, tostring(dbH.panelPos))
     end
 
     -- ======================================================== 7 combat refuses both

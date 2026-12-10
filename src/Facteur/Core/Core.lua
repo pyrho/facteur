@@ -361,3 +361,187 @@ function ns.SameToon(a, b)
     local af, bf = a:match("^(%S+)"), b:match("^(%S+)")
     return af ~= nil and bf ~= nil and af == bf
 end
+
+-- ------------------------------------------------------------- panel positions
+--- QM-198: where the player parked a SIDE panel, remembered across /reload.
+--- ONE account-wide table, `ns.db.panelPos`, keyed by the panel's own id
+--- ("ah", "vendor", "bank" -- the bank panel wires the same two calls). An entry
+--- is exactly the ONE anchor the drag writes -- QM-139's nearest-corner rule,
+--- shared here so the side panels cannot drift apart:
+---
+---     panelPos = { ah = { point = "TOPRIGHT", x = -4, y = -140 } }
+---
+--- A panel anchored on a screen corner grows INWARD when a wider draw arrives
+--- and keeps its spot at any resolution; `SetClampedToScreen` pulls a spot saved
+--- on an old screen size back on screen. Nothing here touches the client beyond
+--- the frame it is handed: it reads the frame's own rectangle and the saved
+--- table, and never opens, builds or draws a panel.
+---
+--- Bound like every other key: `ns.db` is the client's restored table after
+--- `ns.BindDB()` (ADDON_LOADED), so a read at OPEN time -- long after that
+--- event -- sees what the client loaded from disk. A value that is not the
+--- shape below is a NO-OP with a named reason, never a Lua error and never an
+--- off-screen panel.
+local PanelPos = {}
+ns.PanelPos = PanelPos
+
+-- Every corner a saved entry may name. The park rule writes the four corners;
+-- the four edges and the centre are accepted so a hand-edited table still
+-- resolves to an anchor the client's SetPoint understands.
+local CORNERS = {
+    TOPLEFT = true, TOP = true, TOPRIGHT = true,
+    LEFT = true, CENTER = true, RIGHT = true,
+    BOTTOMLEFT = true, BOTTOM = true, BOTTOMRIGHT = true,
+}
+-- Past this an offset is a corrupt number (or inf), not a layout.
+local MAX_OFFSET = 20000
+-- id -> the panel's own "forget the session flags" function (Clear calls them).
+local forgetful = {}
+
+--- The bound save, or nil + why. `ns.db` is the table BindDB pointed at; when
+--- the client replaced the global with something that is not a table, the read
+--- fails closed instead of writing into an orphan.
+local function Saved()
+    local db = ns.db
+    if type(db) ~= "table" then return nil, "no saved database" end
+    local live = _G.FacteurDB
+    if live ~= db then
+        if type(live) ~= "table" then return nil, "FacteurDB is not a table" end
+        db = live          -- the client swapped the save: its table is the one saved
+    end
+    return db, nil
+end
+
+--- A frame's rectangle, or nil when it has not been laid out (0x0 is "no
+--- geometry yet", the same answer as nil).
+local function RectOf(f)
+    if type(f) ~= "table" then return nil end
+    local l = type(f.GetLeft) == "function" and f:GetLeft() or nil
+    local b = type(f.GetBottom) == "function" and f:GetBottom() or nil
+    local w = type(f.GetWidth) == "function" and f:GetWidth() or nil
+    local h = type(f.GetHeight) == "function" and f:GetHeight() or nil
+    if type(l) ~= "number" or type(b) ~= "number"
+        or type(w) ~= "number" or type(h) ~= "number" then return nil end
+    if w <= 0 or h <= 0 then return nil end
+    return { left = l, bottom = b, width = w, height = h, right = l + w, top = b + h }
+end
+
+--- A finite offset? NaN fails its own identity, inf fails the range.
+local function Offset(v)
+    v = tonumber(v)
+    if not v or v ~= v then return nil end
+    if v > MAX_OFFSET or v < -MAX_OFFSET then return nil end
+    return v
+end
+
+--- Read one panel's saved spot. Returns (record, nil) when it is usable or
+--- (nil, why) otherwise; `why` is the reason /fac debug prints. The record is a
+--- COPY, so a caller can never mutate the save through it.
+function PanelPos.Read(id)
+    if type(id) ~= "string" or id == "" then return nil, "no panel id" end
+    local db, why = Saved()
+    if not db then return nil, why end
+    local book = db.panelPos
+    if book == nil then return nil, "no saved key" end
+    if type(book) ~= "table" then return nil, "saved table is not a table" end
+    local rec = book[id]
+    if rec == nil then return nil, "no saved key" end
+    if type(rec) ~= "table" then return nil, "saved entry is not a table" end
+    local point = rec.point
+    if type(point) ~= "string" or not CORNERS[point] then
+        return nil, "saved entry has no usable corner"
+    end
+    local x, y = Offset(rec.x), Offset(rec.y)
+    if not x or not y then return nil, "saved entry has no usable offsets" end
+    return { point = point, x = x, y = y }, nil
+end
+
+--- Remember ONE panel's anchor. A save replaces only its own key, so two panels
+--- can never overwrite each other. Returns the record written, or nil + why.
+function PanelPos.Write(id, point, x, y)
+    if type(id) ~= "string" or id == "" then return nil, "no panel id" end
+    if type(point) ~= "string" or not CORNERS[point] then return nil, "not a corner" end
+    x, y = Offset(x), Offset(y)
+    if not x or not y then return nil, "offsets out of range" end
+    local db, why = Saved()
+    if not db then return nil, why end
+    local book = db.panelPos
+    if type(book) ~= "table" then
+        book = {}
+        db.panelPos = book
+    end
+    local rec = { point = point, x = x, y = y }
+    book[id] = rec
+    return rec, nil
+end
+
+--- Put `frame` where the player parked it, if the save says. TRUE plus the
+--- record on a restore, FALSE plus the reason otherwise -- a false is a normal
+--- answer (nothing was ever parked) and never an error.
+function PanelPos.Restore(id, frame)
+    local rec, why = PanelPos.Read(id)
+    if not rec then return false, why end
+    if type(frame) ~= "table" or type(frame.SetPoint) ~= "function" then
+        return false, "no frame to place"
+    end
+    if type(frame.ClearAllPoints) == "function" then frame:ClearAllPoints() end
+    frame:SetPoint(rec.point, _G.UIParent, rec.point, rec.x, rec.y)
+    if type(frame.SetClampedToScreen) == "function" then frame:SetClampedToScreen(true) end
+    return true, rec
+end
+
+--- QM-139's parking rule, one place for every side panel: anchor on the corner
+--- NEAREST the screen edge the drag ended against, so a wider draw grows INWARD
+--- instead of off screen, and remember that anchor. Returns the record written
+--- (nil + why when the frame has no rectangle yet).
+function PanelPos.Park(id, frame)
+    local r, s = RectOf(frame), RectOf(_G.UIParent)
+    if not r or not s then return nil, "no rectangle to park" end
+    local right = (s.right - r.right) < (r.left - s.left)
+    local top = (s.top - r.top) < (r.bottom - s.bottom)
+    local hx = right and (r.right - s.right) or (r.left - s.left)
+    local vy = top and (r.top - s.top) or (r.bottom - s.bottom)
+    local point = (top and "TOP" or "BOTTOM") .. (right and "RIGHT" or "LEFT")
+    if type(frame.ClearAllPoints) == "function" then frame:ClearAllPoints() end
+    frame:SetPoint(point, _G.UIParent, point, hx, vy)
+    if type(frame.SetClampedToScreen) == "function" then frame:SetClampedToScreen(true) end
+    return PanelPos.Write(id, point, hx, vy)
+end
+
+--- A panel registers how to drop its OWN session flags, so the Diagnostics
+--- button clears the save and the live state together (a panel that kept
+--- `moved` would ignore the clear until the next /reload).
+function PanelPos.Register(id, fn)
+    if type(id) == "string" and id ~= "" and type(fn) == "function" then
+        forgetful[id] = fn
+    end
+    return forgetful[id] ~= nil
+end
+
+--- Forget every parked spot -- the "Reset panel positions" button. Returns how
+--- many panels lost a saved spot and how many live panels were told to forget.
+function PanelPos.Clear()
+    local db, why = Saved()
+    if not db then return 0, 0, why end
+    local book = db.panelPos
+    local saved = 0
+    if type(book) == "table" then
+        for _ in pairs(book) do saved = saved + 1 end
+    end
+    db.panelPos = nil
+    local live = 0
+    for _, fn in pairs(forgetful) do
+        local ok = pcall(fn)
+        if ok then live = live + 1 end
+    end
+    return saved, live, nil
+end
+
+--- One line for a click's answer, so the button and /fac debug cannot read
+--- differently about what the clear did.
+function PanelPos.Summary(saved, live)
+    saved, live = tonumber(saved) or 0, tonumber(live) or 0
+    if saved == 0 then return "no saved panel positions to clear" end
+    return ("forgot %d saved panel position%s; the panels auto-place on their next open")
+        :format(saved, saved == 1 and "" or "s")
+end

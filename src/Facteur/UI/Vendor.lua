@@ -457,6 +457,43 @@ local function ShowConfirm()
     return true
 end
 
+--- QM-198: the same parking rule the AH panel got in QM-139 -- anchor on the
+--- corner NEAREST the screen edge the drag ended against, so a wider draw grows
+--- INWARD -- plus the save, both from ONE helper (ns.PanelPos, Core). The
+--- vendor had no corner rule before this; this is the equivalent single-anchor
+--- save the card asked for, keyed by this panel's own id.
+local function ParkCorner(f)
+    local pos = ns.PanelPos
+    if type(pos) == "table" and type(pos.Park) == "function" then
+        return pos.Park("vendor", f)
+    end
+    return nil
+end
+
+--- QM-198: open where the player parked this panel, if the save says. A missing
+--- or unusable entry is a normal answer -- auto-placement -- with the reason
+--- named in /fac debug.
+local function RestorePos()
+    if state.moved then return false end   -- this session's own park wins
+    local pos = ns.PanelPos
+    if type(pos) ~= "table" or type(pos.Restore) ~= "function" then
+        state.posWhy = "no position module"
+        return false
+    end
+    local ok, recOrWhy = pos.Restore("vendor", frame)
+    if not ok then
+        state.posWhy = tostring(recOrWhy or "unknown")
+        return false
+    end
+    state.moved = true
+    state.posFrom = "saved"
+    state.anchored = "saved"
+    state.posWhy = nil
+    state.side = (type(recOrWhy) == "table" and type(recOrWhy.point) == "string"
+        and recOrWhy.point:find("RIGHT")) and "RIGHT" or "LEFT"
+    return true
+end
+
 local function Build()
     if frame then return frame end
     frame = CreateFrame("Frame", "FacteurVendorPanel", UIParent)
@@ -472,10 +509,13 @@ local function Build()
     frame:RegisterForDrag("LeftButton")
     frame:SetScript("OnDragStart", function(this)
         state.moved = true
+        state.posFrom = "player"     -- QM-198: the drag owns the spot now
+        state.anchored = "player"    -- ...and the dump says so before the next draw
         this:StartMoving()
     end)
     frame:SetScript("OnDragStop", function(this)
         this:StopMovingOrSizing()
+        ParkCorner(this)          -- QM-198: nearest corner + remember it
     end)
     -- QM-186: hiding the panel puts the confirmation away with it, and an offer
     -- cannot survive its vendor (MERCHANT_CLOSED calls Close(), which hides the
@@ -498,10 +538,13 @@ local function Build()
     hdr:RegisterForDrag("LeftButton")
     hdr:SetScript("OnDragStart", function()
         state.moved = true
+        state.posFrom = "player"     -- QM-198: the drag owns the spot now
+        state.anchored = "player"    -- ...and the dump says so before the next draw
         frame:StartMoving()
     end)
     hdr:SetScript("OnDragStop", function()
         frame:StopMovingOrSizing()
+        ParkCorner(frame)         -- QM-198: same corner rule as the body drag
     end)
 
     if ns.Skin then
@@ -709,12 +752,16 @@ end
 local function PlaceNow()
     if not frame then return nil end
 
-    -- Once the player has dragged the panel somewhere, keep the parked spot:
-    -- "moved" wins over the automatic side choice for the whole session.
+    -- Once the player has dragged the panel somewhere (or a /reload restored
+    -- where he parked it), keep the parked spot: "moved" wins over the automatic
+    -- side choice for the whole session. QM-198: the word says which it was.
     if state.moved then
-        state.anchored = "player"
+        state.anchored = (state.posFrom == "saved") and "saved" or "player"
         return state.side
     end
+
+    -- QM-198: a remembered spot wins over auto-placement.
+    if RestorePos() then return state.side end
 
     frame:ClearAllPoints()
     local m = Rect(Merchant())
@@ -1200,6 +1247,9 @@ end
 function Vendor:Open()
     if InCombat() then return false end
     Build()
+    -- QM-198: a remembered park is applied before the first draw, so the panel
+    -- opens where the player left it on the previous session.
+    RestorePos()
     Vendor.Draw()
     frame:Show()
     state.shown = true
@@ -1242,6 +1292,11 @@ function Vendor.Info()
         kept = state.kept or 0,
         lastKeep = state.lastKeep,
         moved = state.moved and true or false,
+        -- QM-198: "saved" (the account-wide ns.db.panelPos entry), "player"
+        -- (this session's drag), or absent = auto-placement; `posWhy` names why
+        -- a saved entry was not used.
+        posFrom = state.posFrom,
+        posWhy = state.posWhy,
         clicks = state.clicks or 0,
         lastBlock = state.lastBlock,
         -- QM-186: the sell-all offer and what the last run actually did.
@@ -1293,3 +1348,17 @@ boot:SetScript("OnEvent", function(_, event, a, b)
     if event == "BAG_UPDATE" then Vendor.QueueRefresh() end
     if event == "ITEM_DATA_LOAD_RESULT" then Vendor.ItemLoaded(a, b) end
 end)
+
+--- QM-198: the Diagnostics "Reset panel positions" button asks each panel to drop
+--- its session flags too, so the clear bites now and not at the next /reload.
+function Vendor.ForgetPos()
+    state.moved = false
+    state.posFrom = nil
+    state.posWhy = nil
+    state.anchored = nil
+    return true
+end
+
+if type(ns.PanelPos) == "table" and type(ns.PanelPos.Register) == "function" then
+    ns.PanelPos.Register("vendor", Vendor.ForgetPos)
+end

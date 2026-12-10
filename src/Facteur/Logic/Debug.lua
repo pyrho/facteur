@@ -982,6 +982,19 @@ local function Sections()
     return lines, (#parts > 0 and table.concat(parts, ", ") or "none") .. drawn
 end
 
+--- QM-198: where a side panel's spot came from -- "saved" (the account-wide
+--- ns.db.panelPos entry), "player" (this session's drag) or "auto" (placement
+--- ran, no save used). A saved entry that was refused names its reason, so a
+--- corrupt value is visible in the paste instead of an unexplained position.
+local function PosWord(info)
+    local word = tostring(info.posFrom or "auto")
+    local why = info.posWhy
+    if type(why) == "string" and why ~= "" then
+        return word .. " why=" .. T(why, 40)
+    end
+    return word
+end
+
 --- The vendor side panel (QM-019), read from what it last drew and what the
 --- last sale did. READ-ONLY: it never opens, closes, redraws or sells.
 local function VendorPanel()
@@ -1002,12 +1015,12 @@ local function VendorPanel()
         return (tostring(tonumber(value) or 0) .. "c")
     end
     local lines = {
-        ("shown=%s side=%s anchored=%s retry=%s vendRows=%d value=%s sold=%d merchantOpen=%s clicks=%d kept=%d blocked=%s cache=%d/%d"):format(
+        ("shown=%s side=%s anchored=%s retry=%s vendRows=%d value=%s sold=%d merchantOpen=%s clicks=%d kept=%d blocked=%s cache=%d/%d pos=%s"):format(
             B(info.shown), T(info.side or "none"), T(info.anchored or "none"), T(info.retryTicks),
             Floor(info.rows), T(coin(info.value)),
             Floor(info.sold), B(info.merchantOpen), Floor(info.clicks), Floor(info.kept),
             T(info.lastBlock or "-", 60),
-            Floor(info.cacheHits), Floor(info.cacheScans)),
+            Floor(info.cacheHits), Floor(info.cacheScans), PosWord(info)),
     }
     local last = type(info.lastSale) == "table" and info.lastSale or nil
     if last then
@@ -1055,7 +1068,7 @@ local function AuctionPanel()
     if not ok or type(info) ~= "table" then
         return { "panel state unreadable" }, "unreadable"
     end
-    local line = ("shown=%s side=%s rows=%d picked=%d recat=%d blocked=%s ahOpen=%s w=%d need=%d cap=%d clipped=%d buyrows=%d bought=%d icons pending=%d asked=%d"):format(
+    local line = ("shown=%s side=%s rows=%d picked=%d recat=%d blocked=%s ahOpen=%s w=%d need=%d cap=%d clipped=%d buyrows=%d bought=%d icons pending=%d asked=%d pos=%s"):format(
         B(info.shown), T(info.side or "none"), Floor(info.rows), Floor(info.picked),
         Floor(info.recat), T(info.lastBlock or "-", 60), B(info.ahOpen),
         Floor(info.w), Floor(info.need), Floor(info.cap), Floor(info.clipped),
@@ -1066,7 +1079,7 @@ local function AuctionPanel()
         Floor(info.buyRows), Floor(info.bought),
         -- QM-165: the shortfall rows still waiting for their icon, and the load
         -- requests asked for (a row whose "?" is final stops counting here).
-        Floor(info.iconsPending), Floor(info.iconsAsked))
+        Floor(info.iconsPending), Floor(info.iconsAsked), PosWord(info))
     local chat = ("shown=%s rows=%d picked=%d recat=%d"):format(
         B(info.shown), Floor(info.rows), Floor(info.picked), Floor(info.recat))
     return { line }, chat

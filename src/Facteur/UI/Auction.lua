@@ -500,18 +500,44 @@ end
 --- it ended up against, so a wider draw grows INWARD instead of off screen. The
 --- client's StopMovingOrSizing leaves whichever point it likes; this makes the
 --- growth direction follow the player's placement. Reads the rect it holds now.
+--- QM-198: the rule AND the save live in ONE place (ns.PanelPos.Park, Core), so
+--- the anchor this writes is exactly the one the next /reload opens with.
 local function ParkCorner(f)
-    local r, s = Rect(f), ScreenRect()
-    if not r or not s then return end
-    local right = (s.right - r.right) < (r.left - s.left)
-    local top = (s.top - r.top) < (r.bottom - s.bottom)
-    local hx = right and (r.right - s.right) or (r.left - s.left)
-    local vy = top and (r.top - s.top) or (r.bottom - s.bottom)
-    local v = top and "TOP" or "BOTTOM"
-    local h = right and "RIGHT" or "LEFT"
-    f:ClearAllPoints()
-    f:SetPoint(v .. h, UIParent, v .. h, hx, vy)
+    local pos = ns.PanelPos
+    if type(pos) == "table" and type(pos.Park) == "function" then
+        return pos.Park("ah", f)
+    end
+    return nil
 end
+
+--- QM-198: open where the player parked this panel, if the save says. Runs
+--- BEFORE the first Draw (so its width decision never auto-places a parked
+--- panel) and again at the top of PlaceNow (the retry/timer paths). A missing or
+--- unusable save is a normal answer: auto-placement, with the reason named in
+--- /fac debug.
+local function RestorePos()
+    if state.moved then return false end   -- this session's own park wins
+    local pos = ns.PanelPos
+    if type(pos) ~= "table" or type(pos.Restore) ~= "function" then
+        state.posWhy = "no position module"
+        return false
+    end
+    local ok, recOrWhy = pos.Restore("ah", frame)
+    if not ok then
+        state.posWhy = tostring(recOrWhy or "unknown")
+        return false
+    end
+    state.moved = true
+    state.posFrom = "saved"
+    state.anchored = "saved"
+    state.posWhy = nil
+    -- The side letters follow the saved corner, so the debug line's side= and
+    -- the anchor agree (a corner saved on the LEFT reads LEFT).
+    state.side = (type(recOrWhy) == "table" and type(recOrWhy.point) == "string"
+        and recOrWhy.point:find("RIGHT")) and "RIGHT" or "LEFT"
+    return true
+end
+
 
 --- Is a muted verdict hiding its rows? Mute is display state in /fac and it wins
 --- everywhere; an older Main without the reader simply mutes nothing here.
@@ -845,12 +871,14 @@ local function Build()
     frame:RegisterForDrag("LeftButton")
     frame:SetScript("OnDragStart", function(this)
         state.moved = true
+        state.posFrom = "player"     -- QM-198: the drag owns the spot now
+        state.anchored = "player"    -- ...and the dump says so before the next draw
         this:StartMoving()
     end)
     frame:SetScript("OnDragStop", function(this)
         this:StopMovingOrSizing()
         ParkCorner(this)          -- QM-139: grow inward from the near edge
-    end)
+    end)                          -- QM-198: ...and remember that anchor
 
     -- A dedicated header hit-area: dragging by the title band moves the panel.
     local hdr = CreateFrame("Frame", nil, frame)
@@ -862,12 +890,14 @@ local function Build()
     hdr:RegisterForDrag("LeftButton")
     hdr:SetScript("OnDragStart", function()
         state.moved = true
+        state.posFrom = "player"     -- QM-198: the drag owns the spot now
+        state.anchored = "player"    -- ...and the dump says so before the next draw
         frame:StartMoving()
     end)
     hdr:SetScript("OnDragStop", function()
         frame:StopMovingOrSizing()
         ParkCorner(frame)         -- QM-139: same corner rule as the body drag
-    end)
+    end)                          -- QM-198: ...and the same save
 
     if ns.Skin then
         ns.Skin.Ground(frame, nil, C.bg)
@@ -1385,13 +1415,19 @@ end
 local function PlaceNow()
     if not frame then return nil end
 
-    -- Once the player has dragged the panel somewhere, keep the parked spot and
-    -- the corner StopMovingOrSizing/ParkCorner gave it: only the width moves.
+    -- Once the player has dragged the panel somewhere (or a /reload restored
+    -- where he parked it), keep that spot and the corner the drag wrote: only
+    -- the width moves. QM-198: the word says which of the two it was.
     if state.moved then
-        state.anchored = "player"
+        state.anchored = (state.posFrom == "saved") and "saved" or "player"
         frame:SetClampedToScreen(true)
         return state.side
     end
+
+    -- QM-198: a remembered spot wins over auto-placement, and it wins HERE too
+    -- (not only in Open) so the retry/timer paths can never auto-place the panel
+    -- the player parked.
+    if RestorePos() then return state.side end
 
     local dec = Decide(panelW, panelH)
     local narrowed = dec.width ~= panelW
@@ -2136,6 +2172,9 @@ end
 --- The panel is plain display + drag, so it opens in combat too.
 function Panel:Open()
     Build()
+    -- QM-198: a remembered park must be applied BEFORE the first Draw, whose
+    -- width decision is the only place the auto-placer runs.
+    RestorePos()
     -- QM-147: a new visit may face a market that moved while the window was
     -- shut, so each short item is asked about once more (B.Ask's own per-item
     -- gap and the client's rate limit still apply).
@@ -2190,6 +2229,11 @@ function Panel.Info()
         lastRecat = state.lastRecat,
         lastBlock = state.lastBlock,
         moved = state.moved and true or false,
+        -- QM-198: where the spot came from -- "saved" (the account-wide
+        -- ns.db.panelPos entry), "player" (this session's drag), or absent =
+        -- auto-placement. `posWhy` names why a saved entry was not used.
+        posFrom = state.posFrom,
+        posWhy = state.posWhy,
         clicks = state.clicks,
         retryTicks = retryTicks,
         ahOpen = AHOpen(),
@@ -2288,3 +2332,18 @@ boot:SetScript("OnEvent", function(_, event, itemID, success)
     end
     Panel.QueueRefresh()
 end)
+
+--- QM-198: the Diagnostics "Reset panel positions" button asks each panel to drop
+--- its session flags too. Without this the clear would only bite after the next
+--- /reload (state.moved would keep the parked spot for the rest of the session).
+function Panel.ForgetPos()
+    state.moved = false
+    state.posFrom = nil
+    state.posWhy = nil
+    state.anchored = nil
+    return true
+end
+
+if type(ns.PanelPos) == "table" and type(ns.PanelPos.Register) == "function" then
+    ns.PanelPos.Register("ah", Panel.ForgetPos)
+end
