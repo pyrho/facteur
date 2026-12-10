@@ -41,6 +41,12 @@
 --       the feature is off and every verdict is exactly today's.
 --   [9] the chip click on an EQUIP row refuses with the gate and writes nothing
 --       (per-item escapes are a separate card).
+--   QM-189 (the same category machinery, next verdict): BANK -- [10] the switch
+--   and the override round-trip (to = nil, no second ledger, DeliveryTo and Fill
+--   refuse it, bound/set refusals), [11] the chip: drawn/cyclable only while the
+--   switch is on, its tag/colour/word/section label/summary, [12] the floor pass
+--   and both panels leave a bank row alone, [13] /fac debug says off/on and
+--   places a judged bank row.
 
 unpack = unpack or table.unpack
 
@@ -58,6 +64,23 @@ end
 
 local function has(text, needle)
     return type(text) == "string" and text:find(needle, 1, true) ~= nil
+end
+
+-- QM-189: the drawn label / colour of a chip, read off the widget (never off a
+-- table the draw also reads), so a colour pin measures what the player sees.
+local function fsText(fs)
+    if type(fs) ~= "table" then return "" end
+    local ok, s = pcall(fs.GetText, fs)
+    return ok and type(s) == "string" and s or ""
+end
+
+local function labelHex(chip)
+    return fsText(type(chip) == "table" and chip.label or nil):match("|c(%x%x%x%x%x%x%x%x)")
+end
+
+local function rgbOf(hex)
+    local r, g, b = tostring(hex):match("^%x%x(%x%x)(%x%x)(%x%x)$")
+    return tonumber(r or "0", 16), tonumber(g or "0", 16), tonumber(b or "0", 16)
 end
 
 -- ----------------------------------------------------------------- the world
@@ -621,6 +644,215 @@ local function run(files)
         local moved = ns.db.overrides and ns.db.overrides[PLAIN_A]
         check("[9] CONTROL: a non-set row's chip still takes the click",
             type(moved) == "table", tostring(moved))
+    end
+
+    -- ================================================================== 10
+    -- QM-189: BANK is a real verdict behind ONE switch (ns.db.flags.bank,
+    -- absent = OFF). It writes the existing override shape with `to = nil`,
+    -- creates NO second ledger, and DeliveryTo refuses it in every state.
+    do
+        SETS = {}
+        local ns = boot(files, { [0] = { SET_A, SET_B, PLAIN_A, PLAIN_B, KEEP } })
+        local off, offWhy = ns.Judge:SetOverride(PLAIN_A, "bank")
+        check("[10] flag off: a bank override is refused", off == false, tostring(off))
+        check("[10] ...and the refusal names the switch", offWhy == "the bank category is off",
+            tostring(offWhy))
+        check("[10] ...writing nothing", ns.db.overrides == nil or ns.db.overrides[PLAIN_A] == nil,
+            ns.db.overrides and tostring(ns.db.overrides[PLAIN_A]))
+        check("[10] flag off: Judge.BankOn() is false", ns.Judge.BankOn() == false,
+            tostring(ns.Judge.BankOn()))
+
+        local on = ns.Judge.SetBankFlag(true)
+        check("[10] the switch writes ns.db.flags.bank = true",
+            on == true and ns.db.flags.bank == true, tostring(on) .. "/" .. tostring(ns.db.flags.bank))
+        check("[10] ...and BankOn reads it back", ns.Judge.BankOn() == true)
+
+        local okB, whyB = ns.Judge:SetOverride(PLAIN_A, "bank")
+        local ov = ns.db.overrides and ns.db.overrides[PLAIN_A]
+        check("[10] a bank call is accepted", okB == true, tostring(whyB))
+        check("[10] ...in the existing {verdict,to,at} shape with to = nil",
+            type(ov) == "table" and ov.verdict == "bank" and ov.to == nil and ov.at ~= nil,
+            type(ov) == "table" and (tostring(ov.verdict) .. "/" .. tostring(ov.to)) or tostring(ov))
+        check("[10] ...and creates NO second ledger (ns.db.bank stays nil)", ns.db.bank == nil,
+            tostring(ns.db.bank))
+
+        ns.Judge:Verdicts()
+        local row = rowsFor(ns.Judge.last.rows, PLAIN_A)[1]
+        check("[10] the judged row reads `bank` with the player's own word",
+            row and row.verdict == "bank" and row.reason == "You set this",
+            row and (tostring(row.verdict) .. "/" .. tostring(row.reason)))
+        check("[10] ...and carries no destination", row and row.to == nil, row and tostring(row.to))
+
+        -- DeliveryTo is asked by Fill, the AH pile and every panel: a bank row
+        -- -- even one a stale record gave a `to` -- is never a delivery.
+        local entry = entryOf(ns, PLAIN_A)
+        local named = ns.Judge.DeliveryTo({ verdict = "bank", to = BANK, entry = entry })
+        check("[10] DeliveryTo refuses a bank row that names a toon", named == nil, tostring(named))
+        check("[10] ...and one with no to at all",
+            ns.Judge.DeliveryTo({ verdict = "bank", entry = entry }) == nil)
+        local fillLine = ns.Judge:FillLine({ { verdict = "bank", to = BANK, entry = entry } })
+        check("[10] ...so Fill has nothing to carry", fillLine == nil, tostring(fillLine))
+
+        -- A soulbound item never becomes a bank row (spec §6); the gate names the
+        -- item's own word (KEEP is bindType 1 -> BoP, block [3]'s pin).
+        local okBound, boundWhy = ns.Judge:SetOverride(KEEP, "bank")
+        check("[10] a soulbound item is refused a bank call", okBound == false, tostring(okBound))
+        check("[10] ...with its gate sentence",
+            boundWhy == "BoP - a bank row stages stock for another toon", tostring(boundWhy))
+
+        -- ...and the equipment-set floor outranks the category, exactly as it
+        -- outranks every other override (block [4]'s rule).
+        SETS = { [101] = { name = "Bulwark", items = { PLAIN_A } } }
+        ns.Equip.Refresh()
+        local okSet, whySet = ns.Judge:SetOverride(PLAIN_A, "bank")
+        check("[10] an equipment-set item refuses the bank call and names the set",
+            okSet == false and whySet == "it is in equipment set Bulwark", tostring(whySet))
+
+        -- Switching the category off makes a saved call read as NO call. The set
+        -- is empty again first, or the EQUIP floor would answer above the saved
+        -- record and this check would pass whatever the switch did.
+        SETS = {}
+        ns.Equip.Refresh()
+        ns.Judge.SetBankFlag(false)
+        check("[10] flipping the switch off clears the saved key", ns.db.flags.bank == nil,
+            tostring(ns.db.flags.bank))
+        ns.Judge:Verdicts()
+        local stale = rowsFor(ns.Judge.last.rows, PLAIN_A)[1]
+        check("[10] ...so the saved bank row reads the automatic verdict (vendor), not bank",
+            stale and stale.verdict == "vendor", stale and tostring(stale.verdict))
+    end
+
+    -- ================================================================== 11
+    -- VISIBLE: while the switch is on the chip cycles to BANK, with its own
+    -- tag/colour/word/label; while it is off the chip is not drawn at all.
+    do
+        SETS = {}
+        -- OFF: today's six chips, and the cycle never stops on bank.
+        local nsOff = boot(files)
+        pcall(function() nsOff.Main:Toggle() end)
+        local offChip = nsOff.Main.filterChips and nsOff.Main.filterChips.bank
+        check("[11] flag off: the filter row draws NO bank chip", offChip == nil, tostring(offChip))
+        local vOff = nsOff.Main.NextVerdict({ itemID = PLAIN_A }, "keep", false)
+        check("[11] flag off: a chip click out of KEEP still lands on MAIL", vOff == "mail", tostring(vOff))
+        local backOff = nsOff.Main.NextVerdict({ itemID = PLAIN_A }, "keep", true)
+        check("[11] flag off: ...and backwards still lands on LOOK", backOff == "look", tostring(backOff))
+
+        -- ON: the chip is drawn, in its own colour and tag, and it is a stop.
+        -- The window is built AFTER the switch so the chip row reflects it (a
+        -- live flip rebuilds through QM-190's Settings button, not here).
+        local ns = boot(files, { [0] = { SET_A, PLAIN_A, PLAIN_B, KEEP } })
+        ns.Judge.SetBankFlag(true)
+        local builtOk, builtErr = pcall(function() ns.Main:Toggle() end)
+        check("[11] the window builds with the switch on", builtOk == true, tostring(builtErr))
+        local chip = ns.Main.filterChips and ns.Main.filterChips.bank
+        check("[11] the filter row draws a BANK chip", chip ~= nil, tostring(chip))
+        local label = fsText(chip and chip.label)
+        check("[11] ...in the category's own colour and tag", has(label, "|cffe05050BANK|r"), label)
+        -- the hue is a MEASUREMENT, not a taste: >= 120 RGB units from every
+        -- other chip's drawn colour (the tags must be told apart by eye).
+        local mineR, mineG, mineB = rgbOf("ffe05050")
+        local nearest, nearestName = 1e9, "none"
+        for _, v in ipairs({ "keep", "mail", "auction", "disenchant", "vendor", "look" }) do
+            local hex = labelHex(ns.Main.filterChips and ns.Main.filterChips[v])
+            if hex then
+                local r, g, b = rgbOf(hex)
+                local d = math.sqrt((mineR - r) ^ 2 + (mineG - g) ^ 2 + (mineB - b) ^ 2)
+                if d < nearest then nearest, nearestName = d, v end
+            end
+        end
+        check("[11] ...at least 120 RGB units from every other tag", nearest >= 120,
+            ("nearest=%s %.1f"):format(tostring(nearestName), nearest))
+        check("[11] the chip tag is BANK", ns.Main.VerdictTag("bank") == "BANK",
+            tostring(ns.Main.VerdictTag("bank")))
+        check("[11] the tooltip word is Bank", ns.Main.VerdictWord("bank") == "Bank",
+            tostring(ns.Main.VerdictWord("bank")))
+
+        local fwd = ns.Main.NextVerdict({ itemID = PLAIN_A }, "keep", false)
+        check("[11] a chip click out of KEEP lands on BANK", fwd == "bank", tostring(fwd))
+        local back = ns.Main.NextVerdict({ itemID = PLAIN_A }, "keep", true)
+        check("[11] shift-click out of KEEP wraps back to LOOK", back == "look", tostring(back))
+        local fromBank = ns.Main.NextVerdict({ itemID = PLAIN_A }, "bank", false)
+        check("[11] ...and BANK walks on to MAIL", fromBank == "mail", tostring(fromBank))
+
+        -- The drawn list: its own section, labelled, right after Keep, counted
+        -- in the summary (the fixtures hold a keep row so the order is real).
+        local okR, whyR = ns.Judge:SetOverride(PLAIN_A, "bank")
+        check("[11] the row's own click writes a bank call", okR == true, tostring(whyR))
+        ns.Main.Refresh()
+        local info = ns.Main.LayoutInfo()
+        local at
+        for i, s in ipairs(info and info.sections or {}) do
+            if s.key == "bank" then at = i end
+        end
+        check("[11] a bank row draws under its own section", at ~= nil, info and tostring(info.summary))
+        local sec = at and info.sections[at] or nil
+        check("[11] ...labelled Bank", sec and sec.label == "Bank", sec and tostring(sec.label))
+        local prev = at and at > 1 and info.sections[at - 1] or nil
+        check("[11] ...right after Keep", prev and prev.key == "keep", prev and tostring(prev.key))
+        check("[11] the summary counts it", has(info and info.summary, "bank 1"),
+            info and tostring(info.summary))
+    end
+
+    -- ================================================================== 12
+    -- NOT A LEDGER: a bank row is the player's own call, so the floor/cap pass
+    -- leaves it alone and no panel stages it.
+    do
+        SETS = {}
+        local ns = boot(files, { [0] = { SET_A, PLAIN_A, PLAIN_B } })
+        ns.Judge.SetBankFlag(true)
+        ns.Judge:SetOverride(PLAIN_A, "bank")
+        -- an everyone-floor on the banked item must not re-route it
+        ns.db.minPerToon = { [PLAIN_A] = 20 }
+        ns.Judge:Verdicts()
+        local row = rowsFor(ns.Judge.last.rows, PLAIN_A)[1]
+        check("[12] a floor never overwrites a bank call",
+            row and row.verdict == "bank" and row.to == nil,
+            row and (tostring(row.verdict) .. "/" .. tostring(row.to)))
+        check("[12] ...and the pass counts it as an override skip",
+            (ns.Judge.skipped.override or 0) >= 1, tostring(ns.Judge.skipped.override))
+        ns.db.minPerToon = nil
+
+        local entry = entryOf(ns, PLAIN_A)
+        local realVerdicts = ns.Judge.Verdicts
+        ns.Judge.Verdicts = function()
+            return { { verdict = "bank", to = BANK, reason = "You set this", entry = entry } }
+        end
+        local staged = ns.VendorPanel and ns.VendorPanel.Collect and ns.VendorPanel.Collect() or {}
+        local pile = ns.AuctionPanel and ns.AuctionPanel.Collect and ns.AuctionPanel.Collect() or {}
+        ns.Judge.Verdicts = realVerdicts
+        check("[12] the vendor panel stages no bank row", #staged == 0, #staged)
+        check("[12] the AH panel stages no bank row", #pile == 0, #pile)
+    end
+
+    -- ================================================================== 13
+    -- /fac debug: `bank: off` while the switch is off, the verdict + its shape
+    -- while on, and a judged bank row placed by the dump.
+    do
+        SETS = {}
+        local ns = boot(files, { [0] = { PLAIN_A } })
+        pcall(function() ns.Main:Toggle() end)
+        local okOff, textOff = pcall(ns.Debug.Build)
+        textOff = okOff and type(textOff) == "string" and textOff or ""
+        check("[13] the dump builds", okOff == true, #textOff)
+        check("[13] ...and prints `bank      : off` while the switch is off",
+            has(textOff, "bank       : off"), textOff:match("\nbank%s+:[^\n]*") or "no bank line")
+        local _, again = pcall(ns.Debug.Build)
+        check("[13] ...twice, byte for byte (read-only)", again == textOff, #tostring(again))
+
+        ns.Judge.SetBankFlag(true)
+        local okOn, textOn = pcall(ns.Debug.Build)
+        textOn = okOn and type(textOn) == "string" and textOn or ""
+        check("[13] with the switch on it says so, and what the verdict is",
+            has(textOn, "bank       : on  (verdict=bank, no destination)"),
+            textOn:match("\nbank%s+:[^\n]*") or "no bank line")
+
+        ns.Judge:SetOverride(PLAIN_A, "bank")
+        ns.Judge:Verdicts()
+        local okRow, textRow = pcall(ns.Debug.Build)
+        textRow = okRow and type(textRow) == "string" and textRow or ""
+        check("[13] ...and the verdict row is placed by the dump",
+            has(textRow, "bank 1x") and has(textRow, "You set this"),
+            textRow:match("\n[^\n]*bank 1x[^\n]*") or "no bank row line")
     end
 
     out(("qm183: %d PASS, %d FAIL"):format(passes, failures))

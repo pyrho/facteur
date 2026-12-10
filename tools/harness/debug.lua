@@ -149,7 +149,8 @@ end
 
 local SECTION_HEADERS = {
     -- QM-183: `equip` sits after roles, where Logic/Debug.lua registers it.
-    "client     :", "player     :", "zone       :", "roles      :", "equip      :", "keep       :",
+    -- QM-189: `bank` sits right after it (the category's own switch + shape).
+    "client     :", "player     :", "zone       :", "roles      :", "equip      :", "bank       :", "keep       :",
     "minimums   :", "stock      :", "scan       :", "verdicts   :", "de         :", "wear       :", "upgrade    :", "sections   :", "header     :", "orders     :", "prices     :", "mail       :",
     "vendor     :", "ahpanel    :", "money      :", "gold       :", "market     :", "posts      :", "posting    :", "buy        :", "itemindex  :", "tooltip    :",
     "frames     :", "overrides  :", "errors     :",

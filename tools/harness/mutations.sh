@@ -198,6 +198,7 @@ SCRIPTS=(
     mutate-qm181.py
     mutate-qm182.py
     mutate-qm183.py
+    mutate-qm189.py
     mutate-qm184.py
     mutate-qm187.py
     mutate-qm188.py

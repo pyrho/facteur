@@ -79,7 +79,7 @@ WALK = "                for _, value in pairs(items) do"
 # The client's change event.
 EVENTS = 'for _, event in ipairs({ "PLAYER_LOGIN", "EQUIPMENT_SETS_CHANGED" }) do'
 # The drawn order.
-ORDER = '    local seq = { "equip", "keep" }'
+ORDER = '    local seq = { "equip", "keep", "bank" }'
 # The summary token.
 TOKEN = """    if (d.counts.equip or 0) > 0 then
         out[#out + 1] = ("equip %d"):format(d.counts.equip)
@@ -109,7 +109,7 @@ MUTANTS = [
                                "    if false then"),
      "qm183.lua", "[3] ...and its sentence leads with the client's own word"),
     ("MF", "the drawn order puts EQUIP behind Keep",
-     MAIN, ORDER, '    local seq = { "keep", "equip" }',
+     MAIN, ORDER, '    local seq = { "keep", "equip", "bank" }',
      "qm183.lua", "[6] EQUIP is the FIRST section drawn"),
     ("MG", "the summary's equip token is gone",
      MAIN, TOKEN, TOKEN.replace("    if (d.counts.equip or 0) > 0 then", "    if false then"),

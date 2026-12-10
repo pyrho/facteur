@@ -42,7 +42,7 @@ ROUTED = ('            local routedTo = ((v == "auction" or v == "disenchant") '
 
 TAG_LINE = '    disenchant = "DE",\n'
 
-CYCLE_LINE = 'local CYCLE = { "keep", "mail", "auction", "disenchant", "vendor", "look" }\n'
+CYCLE_LINE = 'local CYCLE = { "keep", "bank", "mail", "auction", "disenchant", "vendor", "look" }\n'
 
 SAVE = '        Apply(role.key, self, label)\n'
 
@@ -79,7 +79,7 @@ MUTANTS = [
     ], [("disenchant.lua", G_SUM)]),
     ("ME-the-chip-cycle-drops-disenchant", [
         (MAIN, CYCLE_LINE,
-         'local CYCLE = { "keep", "mail", "auction", "vendor", "look" }   -- MUTANT ME\n'),
+         'local CYCLE = { "keep", "bank", "mail", "auction", "vendor", "look" }   -- MUTANT ME\n'),
     ], [("disenchant.lua", G_CYCLE)]),
     ("MF-the-tooltip-falls-back-to-the-tag", [
         (TOOLTIP, WORD,
