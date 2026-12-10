@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """mutate-qm201.py -- prove the rules suite is not vacuous.
 
--- anchors: Core/Rules.lua: Rules.Resolve, LOCAL_ONLY, VERB
+-- anchors: Core/Rules.lua: Rules.Resolve, LOCAL_ONLY, VERB, VerbWord
 
 QM-201's promise is a MODEL, and every mutant below is a real way the model can
 regress to the behaviour it replaced. Each one copies src/Facteur into
@@ -21,6 +21,13 @@ ends in ``RUN error`` is RUN-ERROR -- never "caught".
   M6  the QM-100 ledger outranks the floor  (a floor-capped toon bounces itself
       below its own floor)
   M7  bank + mail counts are summed into `have`  (the three-numbers rule)
+  M8  the ledger outranks a route the player named  (the round-1 review defect:
+      `sentBy` becomes a fifth owner of the route, and a vendor override on a
+      letter the bank sent is silently ignored)
+  M9  a held row prints the FLOOR with no floor in force  ("Keep 0 (no bank alt)"
+      on a row that keeps all 32)
+  M10 a gated local route loses the sentence's capital  ("vendor 32" beside the
+      ladder's pinned "Vendor 32")
 
     python3 tools/harness/mutate-qm201.py [--keep]
 """
@@ -70,8 +77,8 @@ MUTANTS = [
      "[5] quest + override.vendor -> keep, stays",
      "the one thing a quest item may not do is leave"),
     ("M6 the ledger outranks the floor",
-     "    if want == 0 and sentBy and dest and SameName(sentBy, dest) then\n",
-     "    if sentBy and dest and SameName(sentBy, dest) then   -- MUTANT M6\n",
+     "    if want == 0 and route == \"mail\" and sentBy and dest and SameName(sentBy, dest) then\n",
+     "    if route == \"mail\" and sentBy and dest and SameName(sentBy, dest) then   -- MUTANT M6\n",
      "[6] sentBy = bank + floor -> keeps want, mails only the surplus",
      "a floor-capped toon bounces itself below its own floor (QM-194 undone)"),
     ("M7 bank + mail are summed into have",
@@ -79,6 +86,21 @@ MUTANTS = [
      "    local have = Count(held.bags) + Count(held.bank) + Count(held.mail)   -- MUTANT M7\n",
      "[7] bank + mail are carried, never summed: have stays 5",
      "a decision is made on a total the player cannot see anywhere"),
+    ("M8 the ledger outranks a route the player named",
+     "    if want == 0 and route == \"mail\" and sentBy and dest and SameName(sentBy, dest) then\n",
+     "    if want == 0 and sentBy and dest and SameName(sentBy, dest) then   -- MUTANT M8\n",
+     "[6] sentBy = bank + override.vendor -> the named route wins",
+     "sentBy becomes a fifth owner of the route: a vendor override on a letter the bank sent is ignored"),
+    ("M9 a held row prints the floor with no floor in force",
+     "            result.why = (\"Keep %d (no bank alt)\"):format(want > 0 and want or have)\n",
+     "            result.why = (\"Keep %d (no bank alt)\"):format(want)   -- MUTANT M9\n",
+     "[3] ...a held stack is never reported as Keep 0",
+     "a row that keeps all 32 units reads \"Keep 0 (no bank alt)\""),
+    ("M10 a gated local route loses the sentence's capital",
+     "            result.why = (\"%s %d\"):format(VerbWord(route), have)\n",
+     "            result.why = (\"%s %d\"):format(VERB[route], have)   -- MUTANT M10\n",
+     "[5] ...and the sentence is capitalised like the ladder's: Vendor 32",
+     "one verb family, two spellings: a gated row reads \"vendor 32\", the ladder \"Vendor 32\""),
 ]
 
 

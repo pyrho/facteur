@@ -290,6 +290,18 @@ local function run(files)
         local sold = solve({ bags = 32, floor = 20, override = "auction" })
         check("[3] a local route names no mail destination (the poster is state.bank)",
             sold.to == nil and sold.direction == nil, show(sold))
+
+        -- nothing to mail to: the row holds, and the number it prints is what the
+        -- toon KEEPS -- the floor when one is in force, the whole stack when none
+        local stranded = solve({ bags = 32, floor = 20, override = "mail", noBank = true })
+        check("[3] override.mail with no bank alt -> keep, never a phantom send",
+            stranded.route == "keep" and stranded.qty == 0 and stranded.to == nil,
+            show(stranded))
+        check("[3] ...why: Keep 20 (no bank alt)",
+            stranded.why == "Keep 20 (no bank alt)", show(stranded))
+        local strandedAll = solve({ bags = 32, override = "mail", noBank = true })
+        check("[3] ...a held stack is never reported as Keep 0",
+            strandedAll.why == "Keep 32 (no bank alt)", show(strandedAll))
     end
 
     -- ================================================== [4] the bank alt
@@ -306,6 +318,13 @@ local function run(files)
             demand = { { toon = "Brinwen", floor = 20, held = 12 } } })
         check("[4] bank alt is never short: no demand row", shortSink.route ~= "demand",
             show(shortSink))
+        check("[4] ...and no demand echo at all, even when the caller supplies one",
+            shortSink.demand == nil, tostring(shortSink.demand))
+        local sinkDemand = solve({ toon = "Amelia Bankerson", bags = 32, floor = 20,
+            demand = { { toon = "Brinwen", floor = 20, held = 12 } } })
+        check("[4] ...a sink with a full stack echoes no demand either",
+            sinkDemand.demand == nil and sinkDemand.route == "keep",
+            tostring(sinkDemand.demand))
 
         -- the local name rule must agree with Core's ns.SameToon (it is a copy)
         local pairs_ = {
@@ -348,6 +367,17 @@ local function run(files)
         local boundKeep = solve({ bags = 32, floor = 20, bound = true, override = "keep" })
         check("[5] bound + override.keep + floor -> still no mail",
             boundKeep.route == "keep" and boundKeep.qty == 0, show(boundKeep))
+
+        -- one verb family, one spelling: a gated local route opens its sentence
+        -- with the same capitalised verb the ungated surplus ladder uses
+        local boundVend = solve({ bags = 32, floor = 20, bound = true, override = "vendor" })
+        check("[5] bound + override.vendor -> the whole stack sells",
+            boundVend.route == "vendor" and boundVend.qty == 32, show(boundVend))
+        check("[5] ...and the sentence is capitalised like the ladder's: Vendor 32",
+            boundVend.why == "Vendor 32", show(boundVend))
+        local conjVendCap = solve({ bags = 5, conjured = true, override = "vendor" })
+        check("[5] conjured + override.vendor reads Vendor 5",
+            conjVendCap.why == "Vendor 5", show(conjVendCap))
 
         -- QUEST: stays, whatever the route or the floor says
         local quest = solve({ bags = 3, floor = 20, quest = true, override = "vendor" })
@@ -403,6 +433,43 @@ local function run(files)
         local other = solve({ bags = 32, auto = "mail", sentBy = "Nocturne Shadowglide" })
         check("[6] sentBy = somebody else -> the automatic route stands",
             other.route == "mail" and other.qty == 32, show(other))
+
+        -- the ledger suppresses the MAIL route ONLY: a route the player named
+        -- still wins (Judge.lua asks the override first and reads the ledger after)
+        local vendHome = solve({ bags = 32, override = "vendor", sentBy = "Amelia Bankerson" })
+        check("[6] sentBy = bank + override.vendor -> the named route wins",
+            vendHome.route == "vendor" and vendHome.qty == 32, show(vendHome))
+        check("[6] ...and nothing is mailed home",
+            vendHome.to == nil and vendHome.direction == nil, show(vendHome))
+        check("[6] ...reads Vendor 32, the ladder's own sentence",
+            vendHome.why == "Vendor 32", show(vendHome))
+        local namedAgainst = 0
+        for _, name in ipairs({ "auction", "disenchant", "bank" }) do
+            local row = solve({ bags = 32, floor = 20, override = name, sentBy = "Amelia" })
+            if row.route == name and row.qty == 12 then namedAgainst = namedAgainst + 1 end
+        end
+        check("[6] ...auction / disenchant / bank keep their surplus against the ledger",
+            namedAgainst == 3, namedAgainst)
+
+        -- QM-100 x QM-194, acceptance-shaped: keep + floor + a letter from the bank
+        local keepBack = solve({ bags = 32, floor = 20, override = "keep",
+            sentBy = "Amelia Bankerson" })
+        check("[6] sentBy = bank + override.keep + floor -> the floor still mails 12",
+            keepBack.route == "mail" and keepBack.qty == 12
+            and keepBack.to == "Amelia Bankerson", show(keepBack))
+
+        -- ...and with no floor the ledger explains a HELD row, it does not reach
+        -- into a route the player named
+        local keepHere = solve({ bags = 32, override = "keep", sentBy = "Amelia Bankerson" })
+        check("[6] sentBy = bank + override.keep, no floor -> keep the lot",
+            keepHere.route == "keep" and keepHere.qty == 0, show(keepHere))
+        check("[6] ...reads Keep 32: the ledger never owns a held row",
+            keepHere.why == "Keep 32", show(keepHere))
+
+        -- the same held letter, asked for by the override instead of the caller
+        local overMail = solve({ bags = 32, override = "mail", sentBy = "Amelia" })
+        check("[6] ...override.mail + sentBy -> the same held letter",
+            overMail.route == "keep" and overMail.why == "Sent here by Amelia", show(overMail))
     end
 
     -- ================================================== [7] the invariants
