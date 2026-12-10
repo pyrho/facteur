@@ -706,6 +706,63 @@ local function run(files)
             ns.CallStats().errors == 0, ns.CallStats().errors)
     end
 
+    -- ================================================================== 12
+    -- QM-195: "the API answered and this toon holds none" and "the API could not
+    -- answer" are two facts, never one nil. The neighbour soft-dependency rule
+    -- gives four states, each with its own answer:
+    --   absent          -> nil  (no Syndicator at all)
+    --   throwing        -> nil  (it broke; a hint is never worth an error frame)
+    --   changed shape   -> nil  (the answer carries no `characters` table)
+    --   answered, no row-> 0    (a real zero: the list IS there)
+    -- The field report behind this: Brinwen's STOCK row for Clamlette Surprise
+    -- read `have ?` / `short ?` while Syndicator had answered the item with a
+    -- list that simply had no Brinwen record in it.
+    reset()
+    do
+        local ns = loadFresh(files)
+        check("[12] absent: nil, and Status says off",
+            ns.Synd.Available() == false and ns.Synd.Held("Coppegate", 2589) == nil
+            and ns.Synd.Status() == "off",
+            tostring(ns.Synd.Held("Coppegate", 2589)) .. "/" .. tostring(ns.Synd.Status()))
+    end
+    reset()
+    do
+        plantSyndicator(function() return holds("Coppegate", 3) end, { throws = true })
+        local ns = loadFresh(files)
+        check("[12] throwing: nil, never 0", ns.Synd.Held("Coppegate", 2589) == nil,
+            tostring(ns.Synd.Held("Coppegate", 2589)))
+    end
+    reset()
+    do
+        plantSyndicator(function() return { guilds = {} } end)
+        local ns = loadFresh(files)
+        check("[12] a changed shape (no `characters` table): nil, never 0",
+            ns.Synd.Held("Coppegate", 2589) == nil,
+            tostring(ns.Synd.Held("Coppegate", 2589)))
+    end
+    reset()
+    do
+        -- The answer IS a list (Vaultbank's 3 units are in it) and Coppegate has
+        -- no record in it: the player's exact fact, at the unit level.
+        plantSyndicator(function() return holds("Vaultbank", 3) end)
+        local ns = loadFresh(files)
+        check("[12] answered, no record for the toon: 0 (a real zero, not unknown)",
+            ns.Synd.Held("Coppegate", 2589) == 0,
+            tostring(ns.Synd.Held("Coppegate", 2589)))
+        check("[12] ...and the toon who IS in the list still answers his own sum",
+            ns.Synd.Held("Vaultbank", 2589) == 3, tostring(ns.Synd.Held("Vaultbank", 2589)))
+    end
+    reset()
+    do
+        -- Synd.Stock's own rule (an empty `characters` list is an answer) is the
+        -- same fact seen per toon: 0, not nil.
+        plantSyndicator(function() return { characters = {}, guilds = {} } end)
+        local ns = loadFresh(files)
+        check("[12] an EMPTY characters list is an answer: 0",
+            ns.Synd.Held("Coppegate", 2589) == 0,
+            tostring(ns.Synd.Held("Coppegate", 2589)))
+    end
+
     out(("\n%d passed, %d failed"):format(passes, failures))
     if failures > 0 then error("syndicator failures: " .. failures) end
 end

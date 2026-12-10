@@ -32,6 +32,9 @@
 --        bank alt labelled), with the pre-QM-188 pool geometry unchanged.
 --   [12] QM-188: an unreadable holding is `?` on the row and `hold ?` in every
 --        character's line -- never 0.
+--   [13] QM-195: a toon the API ANSWERED for with NO record of the item holds
+--        ZERO -- `have 0` / `short +20` / `hold 0` -- while the same world with
+--        the API throwing still says `?`.
 
 unpack = unpack or table.unpack
 
@@ -877,6 +880,79 @@ local function run(files)
             and has(join, "\nCoppegate (bank) hold ? " .. DOT .. " floor -")
             and not has(join, "hold 0"),
             join)
+    end
+
+    -- ================================================= [13] QM-195 zero vs ?
+    -- The field report (0.29.32): Brinwen had a STOCK floor of 20 Clamlette
+    -- Surprise (16971) and the row read `have ?` / `short ?` although
+    -- Syndicator had ANSWERED -- its `characters` list simply has no Brinwen
+    -- record for that item (Amelia's 20 of it IS in the list). That is a real 0,
+    -- and the block proves BOTH facts side by side from ONE world builder: the
+    -- same fixture with the API throwing still answers `?`.
+    do
+        local CLAM = 16971
+        local held = {
+            Nocturne = { [2589] = 20 },
+            Brinwen = { [2589] = 12 },
+            Amelia = { [2589] = 25, [16971] = 20 },
+            Coppegate = { [2589] = 40 },
+        }
+        local function playerWorld(opts)
+            local o = opts or {}
+            o.held = held
+            o.floors = false                       -- the STOCK page needs no everyone-floor
+            o.stock = { brinwen = { ["16971"] = { hold = 20 }, ["2589"] = { hold = 12 } } }
+            local ns = world(files, o)
+            ns.Main:Toggle()
+            ns.Tabs.Select("stock")
+            ns.StockUI.Select("Brinwen")
+            return ns
+        end
+        local ns = playerWorld()
+        local map = drawn(ns)
+        local row = findButton(page(), function(w) return rawget(w, "__id") == CLAM end)
+        local have = row and row.fsHave and row.fsHave:GetText() or nil
+        local short = row and row.fsShort and row.fsShort:GetText() or nil
+        check("[13] the API answered without a Brinwen record: `have 0`, not `have ?`",
+            map[CLAM] ~= nil and map[CLAM].held == 0 and map[CLAM].short == 20
+            and have == "have 0" and short == "+20",
+            ("held=%s short=%s have=%s drawn=%s"):format(
+                tostring(map[CLAM] and map[CLAM].held),
+                tostring(map[CLAM] and map[CLAM].short), tostring(have), tostring(short)))
+        local heldRow = findButton(page(), function(w) return rawget(w, "__id") == 2589 end)
+        local heldShort = heldRow and heldRow.fsShort and heldRow.fsShort:GetText() or nil
+        check("[13] ...a floor at his hold stays `ok` (2589: 12 of 12, no invented shortfall)",
+            map[2589] ~= nil and map[2589].held == 12 and map[2589].short == 0
+            and heldShort == "ok",
+            ("held=%s short=%s drawn=%s"):format(tostring(map[2589] and map[2589].held),
+                tostring(map[2589] and map[2589].short), tostring(heldShort)))
+        local join = table.concat(hoverTip(row), "\n")
+        check("[13] ...and every character's line says `hold 0`, never `hold ?`",
+            has(join, "\nBrinwen hold 0 " .. DOT .. " floor 20 " .. DOT .. " selected")
+            and has(join, "\nNocturne hold 0 " .. DOT .. " floor -")
+            and has(join, "\nAmelia hold 20 " .. DOT .. " floor -")
+            and has(join, "\nCoppegate (bank) hold 0 " .. DOT .. " floor -")
+            and not has(join, "hold ?"), join)
+        local dump = ns.Debug.Build()
+        check("[13] /fac debug counts the zero as the shortfall (Brinwen floors=2 short=1 units=20)",
+            has(dump, "Brinwen floors=2 short=1 units=20"),
+            tostring(dump:match("ui toons[^\n]*")))
+
+        -- The SAME world, the API throwing: this is the "cannot say" fact, and
+        -- it must keep `?` on the row and on every line.
+        local blind = playerWorld({ throwOn = { [16971] = true } })
+        local bmap = drawn(blind)
+        check("[13] the API THREW: the same row is `have ?` / `short ?`, never 0",
+            bmap[CLAM] ~= nil and bmap[CLAM].held == nil and bmap[CLAM].short == nil
+            and findText(page(), "have ?") ~= nil,
+            ("held=%s short=%s"):format(tostring(bmap[CLAM] and bmap[CLAM].held),
+                tostring(bmap[CLAM] and bmap[CLAM].short)))
+        local brow = findButton(page(), function(w) return rawget(w, "__id") == CLAM end)
+        local bjoin = table.concat(hoverTip(brow), "\n")
+        check("[13] ...and the throw keeps `hold ?` on every line (it is not an answer)",
+            has(bjoin, "\nBrinwen hold ? " .. DOT .. " floor 20 " .. DOT .. " selected")
+            and has(bjoin, "\nCoppegate (bank) hold ? " .. DOT .. " floor -")
+            and not has(bjoin, "hold 0"), bjoin)
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
