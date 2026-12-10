@@ -1041,8 +1041,12 @@ local function run(files)
             #faults == 0, table.concat(faults, " | "))
 
         -- Static guard for the template buttons the runtime walk cannot reach: the
-        -- keep / minimum prompts are built lazily, so a template button that is
-        -- never handed over would keep its rounded art and no built window shows it.
+        -- keep prompt and the debug pages are built lazily, so a template button that
+        -- is never handed over would keep its rounded art and no built window shows it.
+        -- QM-199 removed the account-wide "Everyone needs" section from Settings.lua:
+        -- its two UIPanelButtonTemplate sites (`Clear all` and the per-row `Clear`) are
+        -- gone, so the floor of this count is 12 - 2 = 10. The unskinned half of the
+        -- check is unchanged: every remaining site must still be handed to the skin.
         local sites, unskinned = 0, {}
         for _, f in ipairs(files) do
             local ls = {}
@@ -1062,7 +1066,7 @@ local function run(files)
             end
         end
         check("[7] static: every UIPanelButtonTemplate button is handed to the flat button skin",
-            sites >= 12 and #unskinned == 0,
+            sites >= 10 and #unskinned == 0,
             ("%d sites%s"):format(sites,
                 #unskinned > 0 and (", unskinned: " .. table.concat(unskinned, " ")) or ""))
     end

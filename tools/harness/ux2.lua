@@ -1380,24 +1380,24 @@ local function run(files)
             escOnly, table.concat(_G.UISpecialFrames, ","))
 
         -- the working set a collapse must not lose: a selection, the row menu
-        -- and the minimum prompt open, the tab it is on
+        -- open, the tab it is on. (QM-199 retired the "Everyone needs" minimum
+        -- prompt, so the menu is the popup this fixture drives.)
         local rows = shownRows()
         local row = rows[3]
         local selID = tostring(idOf(row))
         local tabBefore = ns.Tabs.Current()
         clickRow(row)
         row.__scripts.OnMouseUp(row, "RightButton")
-        ns.Main.OpenMinPrompt(row)
-        check("[8] (before minimizing: a row is selected, the menu and the min prompt are up)",
-            selSet(ns) == selID and _G.FacteurMenu ~= nil and _G.FacteurMenu:IsShown() == true
-            and _G.FacteurMinPrompt ~= nil and _G.FacteurMinPrompt:IsShown() == true,
+        check("[8] (before minimizing: a row is selected and the row menu is up)",
+            selSet(ns) == selID and _G.FacteurMenu ~= nil and _G.FacteurMenu:IsShown() == true,
             selSet(ns))
 
         local okMin, errMin = pcall(min.__scripts.OnClick, min)
         check("[8] clicking MINIMIZE hides the window and does not throw",
             okMin and win:IsShown() == false, errMin)
         check("[8] ...it takes the row menu with it", _G.FacteurMenu:IsShown() == false)
-        check("[8] ...and the minimum prompt", _G.FacteurMinPrompt:IsShown() == false)
+        check("[8] ...and the retired minimum prompt is not even a frame any more",
+            _G.FacteurMinPrompt == nil, tostring(_G.FacteurMinPrompt))
         check("[8] ...and the bulk bar (no popup survives the collapse)",
             ns.Main.bulkBar:IsShown() == false)
         check("[8] the minimap icon is still there, still shown (nothing destroyed it)",
@@ -1415,8 +1415,7 @@ local function run(files)
         check("[8] ...with the selection intact (a collapse is not a close)",
             selSet(ns) == selID, selSet(ns))
         check("[8] ...and no popup re-opened by itself",
-            (_G.FacteurMenu == nil or _G.FacteurMenu:IsShown() == false)
-            and (_G.FacteurMinPrompt == nil or _G.FacteurMinPrompt:IsShown() == false))
+            (_G.FacteurMenu == nil or _G.FacteurMenu:IsShown() == false))
 
         -- the X is still a CLOSE: it forgets the selection. The two buttons do
         -- different things -- that is why there are two.
