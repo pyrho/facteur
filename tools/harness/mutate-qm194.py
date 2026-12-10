@@ -66,6 +66,9 @@ AUTOFILL_NEW = """                seen[id] = already + count
                 end
                 -- QM-194: the dump's record"""
 
+REQUIRED_OLD = "                        local okRow, saved = pcall(rowFor, preMe, id)"
+REQUIRED_NEW = "                        local okRow, saved = true, rowFor(preMe, id)"
+
 MUTANTS = [
     ("minpert", MINPERT_OLD, MINPERT_NEW,
      "[30] 47 held against a floor of 20: exactly 27 goes back to the bank alt"),
@@ -79,6 +82,8 @@ MUTANTS = [
      "[34] bound / quest / equipment-set / override rows keep their verdict"),
     ("autofill", AUTOFILL_OLD, AUTOFILL_NEW,
      "[30] ...the scan itself mails nothing (one click, one fill)"),
+    ("required", REQUIRED_OLD, REQUIRED_NEW,
+     "[36] Orders throwing: the scan still runs and caps nothing"),
 ]
 
 
