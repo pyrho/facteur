@@ -39,13 +39,9 @@ FALLBACK_OLD = """    table.sort(ids)
     return ids
 end"""
 FALLBACK_NEW = """    local floors = type(db.minPerToon) == "table" and db.minPerToon or {}
-    local j = ns.Judge
-    for key in pairs(floors) do
+    for key, n in pairs(floors) do
         local id = tonumber(key)
-        if id and type(j) == "table" and type(j.Minimum) == "function" then
-            local okJ, n = pcall(j.Minimum, j, id)
-            if okJ and Num(n) and n > 0 then ids[#ids + 1] = id end
-        end
+        if id and Num(n) and n > 0 then ids[#ids + 1] = id end
     end
     table.sort(ids)
     return ids

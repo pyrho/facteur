@@ -1,135 +1,36 @@
 #!/usr/bin/env python3
-"""mutate-qm096.py -- prove the "short:" list's roster policy, once around the loop.
+"""mutate-qm096.py -- RETIRED by QM-205 (2026-12-11). NOT in mutations.sh.
 
-QM-096, Logic/Syndicator.lua: Short() reports who needs stock. The bank alt is
-the SINK for unclaimed surplus (Judge routes it there) and the toon you are on
-keeps its own floor locally, so neither is ever reported "short" -- one policy,
-applied in Short, inherited by the row hint, the tooltip and /fac debug.
+QM-096 proved Short()'s roster policy: the bank alt is the SINK and the toon you
+are on keeps its own floor locally, so neither is ever reported "short" -- one
+policy in Syndicator.Short, inherited by the row hint, the tooltip and /fac
+debug. Three mutants:
 
-  MA  drop the bank-alt exclusion        -> the row hint names the bank alt again
-  MB  skip EVERY name                    -> the roster is empty, "nobody is short"
-  MC  apply the exclusion to the sink    -> the surplus no longer reaches the
-                                            bank alt (an ALLOCATION check)
+  MA  drop the bank-alt exclusion        -> needle "[7] QM-096: the row hint
+                                            names the short toon, not the
+                                            bank alt" (ux4.lua)
+  MB  skip EVERY name                   -> needle "[1] the roster is Nocturne
+                                            +14 then Brinwen +5" (qm021.lua)
+  MC  apply the exclusion to the sink   -> `local sink = ovTo or (not onBank and
+                                            not sentBy and st.bank) or nil`
 
-Run:  python tools/harness/mutate-qm096.py
-CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
-SURVIVED = PASS lines and no FAIL naming it.
-INVALID  = the suite never ran (no PASS/FAIL), or the pattern was gone.
--- anchors: Logic/Syndicator.lua: SkipName, Short
--- anchors: Logic/Judge.lua: st.bank
+All three lost their target in QM-199 (fa39480): MC's `sink`/`st.bank` live only
+in Judge:Allocate, which that card deleted, and ux4 (2144 -> 535 lines) and
+qm021 (1185 -> 357 lines) were rewritten with it, taking both needles. The
+anchor guard fired first on `Logic/Judge.lua: st.bank` -- which is why this
+script has been SKIPPED (caught=0 of nothing) since the tag.
+
+The POLICY still ships (Syndicator.Short still refuses the bank alt and the
+current toon), and Judge.Demand takes the same `skipName` argument, so the rule
+is pinned by mutate-qm196's `selfmail` mutant (re-aimed by QM-205 at
+`and not (skipName and ns.SameToon(name, skipName))`, CAUGHT by mailmoney [45]
+"the bank alt's own floor never mails to itself"). What is NOT covered any more
+is the row-hint / tooltip / debug sentence that repeats it: COVERAGE LOSS, a
+follow-up card should pin it on ux4's current hint block.
 """
-import os
-import shutil
-import subprocess
 import sys
 
-REPO = os.environ.get("QM_REPO", "C:/Users/black/wow-addons/quartermaster")
-HARNESS = os.environ.get("QM_HARNESS", REPO + "/tools/harness")
-SRC = os.environ.get("QM_SRC", REPO + "/src/Facteur")
-MUT = os.environ.get("QM_MUT", REPO + "/scratch/qm-mut-qm096")
-NODE = os.environ.get("QM_NODE", "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe")
-NODE_PATH = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-tooling/node_modules")
-
-SYND = "Logic/Syndicator.lua"
-JUDGE = "Logic/Judge.lua"
-
-BANK_SKIP = '        return bank ~= nil and ns.SameToon(name, bank)\n'
-ME_SKIP = '        if me ~= "" and ns.SameToon(name, me) then return true end\n'
-SINK = '    local sink = ovTo or (not onBank and not sentBy and st.bank) or nil\n'
-
-G_HINT = "[7] QM-096: the row hint names the short toon, not the bank alt"
-G_SINK = "[12] the unclaimed surplus still lands on the bank alt (the SINK)"
-
-# (tag, [(file, old, new), ...], [(suite, needle-that-must-appear-in-a-FAIL), ...])
-MUTANTS = [
-    ("MA-report-the-bank-alt-as-short", [
-        (SYND, BANK_SKIP,
-         '        return false   -- MUTANT MA: the bank alt is a recipient again\n'),
-    ], [("ux4.lua", G_HINT)]),
-    ("MB-skip-every-name", [
-        (SYND, ME_SKIP,
-         '        if name ~= nil then return true end   -- MUTANT MB: nobody is short\n'),
-    ], [("qm021.lua", "[1] the roster is Nocturne +14 then Brinwen +5")]),
-    ("MC-exclude-the-sink-too", [
-        (JUDGE, SINK,
-         '    local sink = ovTo or nil   -- MUTANT MC: the bank alt never receives\n'),
-    ], [("qm021.lua", G_SINK)]),
-]
-
-
-def fresh_copy(tag):
-    dst = os.path.join(MUT, tag)
-    if os.path.isdir(dst):
-        shutil.rmtree(dst)
-    os.makedirs(dst)
-    shutil.copytree(SRC, dst + "/src")
-    return dst + "/src"
-
-
-def apply(root, rel, old, new):
-    path = os.path.join(root, rel)
-    with open(path, encoding="utf-8") as fh:
-        text = fh.read()
-    if text.count(old) != 1:
-        return False
-    with open(path, "w", encoding="utf-8", newline="") as fh:
-        fh.write(text.replace(old, new, 1))
-    return True
-
-
-def run_node(addon_dir, suite):
-    env = dict(os.environ)
-    env["NODE_PATH"] = NODE_PATH
-    proc = subprocess.run(
-        [NODE, HARNESS + "/run.js", addon_dir, HARNESS + "/harness.lua", HARNESS + "/" + suite],
-        cwd=HARNESS, env=env, capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=900,
-    )
-    return proc.stdout + proc.stderr
-
-
-def main():
-    if not os.path.isdir(MUT):
-        os.makedirs(MUT)
-    caught = survived = invalid = 0
-    for tag, edits, guards in MUTANTS:
-        root = fresh_copy(tag)
-        applied = True
-        for rel, old, new in edits:
-            if not apply(root, rel, old, new):
-                print("INVALID  %-38s pattern gone from %s" % (tag, rel))
-                applied = False
-                break
-        if not applied:
-            invalid += 1
-            continue
-        for suite, needle in guards:
-            out = run_node(root, suite)
-            lines = out.splitlines()
-            passes = [l for l in lines if l.startswith("PASS")]
-            fails = [l for l in lines if l.startswith("FAIL")]
-            run_error = [l for l in lines
-                         if l.startswith("RUN error") or "LOAD error" in l or l.startswith("SYNTAX")]
-            named = [l for l in fails if needle in l]
-            if not passes and not fails:
-                print("INVALID  %-38s %-14s suite did not run" % (tag, suite))
-                for l in run_error[:1]:
-                    print("         " + l[:170])
-                invalid += 1
-            elif named:
-                print("CAUGHT   %-38s %-14s %d PASS / %d FAIL -- %s"
-                      % (tag, suite, len(passes), len(fails), named[0][:110]))
-                caught += 1
-            else:
-                print("SURVIVED %-38s %-14s %d PASS / %d FAIL (no FAIL naming %r)"
-                      % (tag, suite, len(passes), len(fails), needle))
-                if fails:
-                    print("         " + fails[0][:170])
-                survived += 1
-    total = len(MUTANTS)
-    print("\ncaught=%d survived=%d invalid=%d of %d" % (caught, survived, invalid, total))
-    return 0 if (caught == total and survived == 0 and invalid == 0) else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+print("mutate-qm096.py: RETIRED by QM-205 -- QM-199 (fa39480) deleted Judge:"
+      "Allocate and rewrote ux4/qm021; the roster policy survives under "
+      "mutate-qm196 selfmail. See the header.")
+sys.exit(0)

@@ -56,8 +56,12 @@ FLOORSTAR_NEW = ('        local hold = (type(ns.db.stock) == "table" and type(ns
                  '            and tonumber(ns.db.stock["*"][tostring(id)].hold)) or nil')
 
 # held: false (cannot answer) is NOT a zero
+# QM-205: QM-199 (fa39480) lifted Judge:BankDemand's step 1+2 into
+# `Judge.Demand`, so the unknown list is now a field of the returned table
+# (`out.unknown`) instead of a local. Same rule, same sentence -- only the
+# scope changed.
 HELD_OLD = """            if h == false then
-                unknown[#unknown + 1] = CapWord(ShortName(d.toon), d.floor, nil, 0)
+                out.unknown[#out.unknown + 1] = CapWord(ShortName(d.toon), d.floor, nil, 0)
             else
                 d.held = h
                 d.gap = math.max(0, d.floor - h)
@@ -95,7 +99,9 @@ STACK_NEW = """                    for _, pc in ipairs(pool) do
                         local take = math.min(pc.left, gap)"""
 
 # the sender is never its own demand
-SELF_OLD = "                and not ns.SameToon(name, me) then"
+# QM-205: the same rule, re-aimed at QM-199's `Judge.Demand(skipName)`: the
+# pass hands its own name in instead of reading `me` from an upvalue.
+SELF_OLD = "                and not (skipName and ns.SameToon(name, skipName)) then"
 SELF_NEW = "                then"
 
 MUTANTS = [

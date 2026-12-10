@@ -45,7 +45,12 @@ STASH_WRITE = "    Mail.sentStash = { at = Epoch(), items = items }\n    return 
 SENT_READ = "    local ok, rec = pcall(mail.Sent, mail, id)\n    if ok and type(rec) == \"table\" then return rec end"
 FRESH = "    return (now - at) <= Mail.SENT_MAX_AGE"
 FROM_ROW = "        book[id] = { to = to, from = from, at = now, count = total[id] }"
-SINK = "    local sink = ovTo or (not onBank and not sentBy and st.bank) or nil"
+# QM-205: QM-199 (fa39480) deleted the floor pass that owned `local sink = ...`.
+# The same rule -- the bank alt that mailed the item here is NOT where its
+# surplus goes back to -- now lives as the `sentBy` branch of
+# Judge:ApplyKeepCounts, so the mutant removes THAT branch. Named failure
+# unchanged.
+SINK = "            elseif sentBy and not capOwn then"
 
 MUTANTS = [
     ("QA", "the letter is recorded at STASH time, not on success", MAIL, STASH_WRITE,
@@ -68,8 +73,11 @@ MUTANTS = [
      "    return true",
      "[15] a 31-day-old record is ignored"),
     ("QE", "the floor's surplus sinks to the bank alt anyway", JUDGE, SINK,
-     "    local sink = ovTo or (not onBank and st.bank) or nil",
-     "[17] after: nothing is mailed to the sender"),
+     "            elseif false then   -- MUTANT QE: the surplus sinks to the sender",
+     # QM-205: mailmoney renumbered this block when QM-200/204 added checks above
+     # it -- [17] became [18] and the sentence changed with it. The FAIL is the
+     # same measurement ("nothing goes back to the sender"), so track the label.
+     "[18] after: the sent stack keeps the lot, nothing goes back"),
 ]
 
 

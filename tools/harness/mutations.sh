@@ -119,13 +119,22 @@ SCRIPTS=(
     # INVALID concept, so the sweep could only count them. Each one below was
     # re-read, its dead mutants retired with the retiring card written in the
     # file, converted to the canonical summary and registered here.
+    # QM-205 (2026-12-10) RETIRED two of them into NOT-run stubs, because the
+    # model they proved was deleted rather than moved (each file carries the
+    # reason):
+    #   mutate-qm021.py  the account-wide FLOOR MODEL (Allocate/WaterFill/
+    #                    fillRank/grants) -- deleted by QM-199 (fa39480); its
+    #                    suites were rewritten with it. 24 mutants lost their
+    #                    code, 4 lost their checks.
+    #   mutate-qm030.py  ux4 block [12] (one glyph per control, the two-hairline
+    #                    caret, the EUI skin hand-off) -- ux4 was rewritten
+    #                    wholesale by the same card. The behaviour still ships
+    #                    UNGUARDED; the file carries the restore recipe.
     mutate-qm020f.py
-    mutate-qm021.py
     mutate-qm022.py
     mutate-qm023.py
     mutate-qm028.py
     mutate-qm029.py
-    mutate-qm030.py
     mutate-qm031.py
     mutate-qm032.py
     mutate-qm033.py
@@ -146,7 +155,18 @@ SCRIPTS=(
     mutate-qm093.py
     mutate-qm094.py
     mutate-qm095.py
-    mutate-qm096.py
+    # QM-205 (2026-12-11) RETIRED into NOT-run stubs, anchored on code QM-199
+    # (fa39480) deleted rather than moved:
+    #   mutate-qm096.py  Short()'s roster policy -- Judge:Allocate's `st.bank`
+    #                    and both needles (ux4 [7], qm021 [1]) went with the
+    #                    floor model. The policy survives under mutate-qm196
+    #                    `selfmail`.
+    #   mutate-qm109.py  the Settings "Everyone needs" list (ClampOffset /
+    #                    SetFloorOffset / PaintFloorRail): the list is deleted;
+    #                    mutate-stock.py + stockux.lua pin the STOCK page.
+    #   mutate-qm182.py  the BUY press's proven spend (BuySettle/BuyRow/Purse/
+    #                    BuyDialogOpen are gone from UI/Auction.lua). The rule is
+    #                    CHECK-ONLY now (ahpanel [13] f2/f3/f5).
     # QM-199 (2026-12-10) RETIRED the account-wide "Everyone needs" floor; the
     # scripts below aimed only at its surfaces and are now stubs carrying the
     # reason (NOT run): mutate-qm098 (LOW STOCK notice), mutate-qm101 (blocked
@@ -157,7 +177,6 @@ SCRIPTS=(
     mutate-qm102.py
     mutate-qm103.py
     mutate-qm107.py
-    mutate-qm109.py
     mutate-qm116.py
     mutate-qm119.py
     mutate-qm120.py
@@ -200,7 +219,9 @@ SCRIPTS=(
     mutate-qm179.py
     mutate-qm180.py
     mutate-qm181.py
-    mutate-qm182.py
+    # QM-205: qm182's entry was left behind when QM-174 retired it (its own
+    # anchor guard then fired on every run). Removed; qm184's was restored with
+    # the anchors header its script had never carried, so it RUNS now.
     mutate-qm183.py
     mutate-qm189.py
     mutate-qm184.py
