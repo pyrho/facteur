@@ -353,6 +353,32 @@ local function StockPassLine()
         ("%d low"):format(low)
 end
 
+--- QM-194: the own-floor cap's last pass, one continuation line under the
+--- `stock:` label. Printed only when the pass acted or a read failed closed, so
+--- a bag with no per-toon floors keeps today's dump byte for byte.
+---   own floors: 13931 Nightfin Soup held 47, keep 20, mail 27 to Amelia
+---   own floors: none applied (orders module missing)
+local function OwnFloorLine()
+    local judge = ns.Judge
+    if type(judge) ~= "table" or type(judge.OwnFloorPass) ~= "function" then return nil end
+    local ok, pass = Quiet(judge.OwnFloorPass)
+    if not ok or type(pass) ~= "table" then return nil end
+    local cells = {}
+    for _, rec in ipairs(type(pass.items) == "table" and pass.items or {}) do
+        if type(rec) == "table" then
+            cells[#cells + 1] = ("%s %s held %d, keep %d, mail %d to %s"):format(
+                T(rec.id), T(rec.name or ("item " .. tostring(rec.id)), 40),
+                Floor(rec.held), Floor(rec.cap), Floor(rec.mail), T(rec.to))
+        end
+    end
+    local why = type(pass.why) == "string" and pass.why or nil
+    if #cells == 0 and not why then return nil end
+    local line = ("own floors: %s"):format(
+        #cells > 0 and table.concat(cells, "; ") or "none applied")
+    if why then line = line .. ((" (%s)"):format(T(why, 60))) end
+    return line
+end
+
 --- QM-177: the STOCK page's per-toon line, APPENDED under the pass summary above
 --- (the `stock:` label is QM-098's; the page's line is a continuation, so the
 --- dump keeps exactly one `stock:` row). Shape, pinned by stockux:
@@ -370,6 +396,8 @@ local function Stock()
             end
         end
     end
+    local own = OwnFloorLine()
+    if own then lines[#lines + 1] = own end
     return lines, chat
 end
 

@@ -1843,6 +1843,39 @@ local function FloorRows(g, id, st)
     return out, #grants
 end
 
+--------------------------------------------------------------------------------
+-- QM-194: the toon's OWN per-character floor (ns.db.stock[toonKey][itemKey].hold,
+-- the STOCK page's rule) is a cap too.
+--
+-- The field case: Brinwen holds 47 Nightfin Soup against her own floor of 20, so
+-- her client must keep 20 and mail the other 27 back to the bank alt. The number
+-- is the HOLDER's floor, the mirror of QM-193's delivery budget (which is the
+-- DESTINATION's floor): one budget per direction, both read from
+-- ns.Orders.Row(toon, id).hold.
+--
+-- The floor WINS over QM-100's "never send back" ledger for the units above the
+-- floor only. A letter the bank just sent cannot bounce straight back -- those
+-- units are inside the floor -- but a toon holding 47 against a floor of 20
+-- returns 27. A row with no per-toon floor keeps today's "Keep %d here (sent
+-- here by <bank>)" answer exactly.
+--
+-- The read is SOFT (the player's standing neighbour rule): Orders absent,
+-- throwing, or answering a shape that is not a positive `hold` leaves no cap
+-- (today's behaviour) and records the reason for /fac debug. No new
+-- SavedVariables key and no second ledger: the quantity comes from the LOCAL
+-- scan's stacks, never from ns.db.sent (that book says who sent what, not what
+-- is in the bags).
+local ownPass = { rows = 0, units = 0, items = {}, why = nil }
+
+--- The own-floor cap's last pass, read by /fac debug (read-only).
+---   rows   how many bag rows it mailed
+---   units  how many units those rows carry
+---   items  one { id, name, cap, held, mail, to } per item it acted on
+---   why    the sentence for a read that failed closed (nil when it answered)
+function Judge.OwnFloorPass()
+    return ownPass
+end
+
 --- Rewrite the verdicts of a finished scan so the cap -- or the floor -- wins.
 --- Walking in bag order keeps the first units up to the limit; a stack that
 --- straddles it gets `sendCount` set to the surplus so Mail:Fill splits off
@@ -1855,17 +1888,74 @@ function Judge:ApplyKeepCounts(rows)
     skipped.total, skipped.bound, skipped.quest, skipped.override = 0, 0, 0, 0
     -- QM-101: this pass re-derives the blocked floors from ITS rows.
     floorBlocked = {}
-    if not caps and not floors then return end
+    ownPass.rows, ownPass.units, ownPass.items, ownPass.why = 0, 0, {}, nil
+    -- QM-194: is there ANY per-toon floor to honour? Read only to decide whether
+    -- the pass has work -- the NUMBER still comes from ns.Orders.Row below.
+    -- With no book the pass asks for no player name either, so a plain bag moves
+    -- no ns.Call counter (qm016 pins that).
+    local dbStock = type(ns.db.stock) == "table" and ns.db.stock or nil
+    local anyStock = false
+    if dbStock then
+        for _, book in pairs(dbStock) do
+            if not anyStock and type(book) == "table" then
+                for _, saved in pairs(book) do
+                    if type(saved) == "table" and saved.hold ~= nil then anyStock = true break end
+                end
+            end
+        end
+    end
+    -- One read per item id, before the pass decides whether it has any work.
+    -- `own[id]` is a NUMBER or false -- "not read yet" is nil, so a second row
+    -- of the same item never re-reads the book.
+    local own, ownHeld, ownName, ownOrder = {}, {}, {}, {}
+    local ownItems = {}
+    local preMe
+    if anyStock then
+        local orders = type(ns.Orders) == "table" and ns.Orders or nil
+        local rowFor = type(orders) == "table" and orders.Row or nil
+        if type(rowFor) ~= "function" then
+            ownPass.why = "orders module missing"
+        else
+            preMe = MyName()
+            for _, row in ipairs(rows) do
+                local e = type(row) == "table" and row.entry or nil
+                local id = type(e) == "table" and tonumber(e.itemID) or nil
+                if id then
+                    if own[id] == nil then
+                        own[id] = false
+                        local okRow, saved = pcall(rowFor, preMe, id)
+                        if not okRow then
+                            ownPass.why = ownPass.why or ("orders threw: " .. tostring(saved))
+                        elseif type(saved) == "table" then
+                            local n = tonumber(saved.hold)
+                            if n and n > 0 then
+                                own[id] = math.floor(n)
+                            elseif saved.hold ~= nil then
+                                ownPass.why = ownPass.why
+                                    or ("hold is not a number: " .. tostring(saved.hold))
+                            end
+                        end
+                    end
+                    ownHeld[id] = (ownHeld[id] or 0) + (tonumber(e.count) or 1)
+                    if ownName[id] == nil then ownName[id] = e.name end
+                end
+            end
+        end
+    end
+    local anyOwn = false
+    for _, n in pairs(own) do if n then anyOwn = true end end
+    if not caps and not floors and not anyOwn then return end
     local bank = ns.Alts and ns.Alts:Bank()
     if type(bank) ~= "string" or bank == "" then bank = nil end
     -- QM-020b: a floored surplus can go to a character who is SHORT, so the
-    -- floor pass runs without a bank alt; the keep cap has no other
-    -- destination, so without a bank alt it has nothing to apply.
+    -- floor pass runs without a bank alt; the keep cap and the own-floor cap
+    -- have no other destination, so without a bank alt they have nothing to
+    -- apply.
     if not bank then
         if not floors then return end
-        caps = nil
+        caps, own, anyOwn = nil, {}, false
     end
-    local me = MyName()
+    local me = preMe or MyName()
     local onBankAlt = bank ~= nil and ns.SameToon(bank, me)
 
     local seen, groups, order = {}, {}, {}
@@ -1914,6 +2004,16 @@ function Judge:ApplyKeepCounts(rows)
         local cap = not blocked and id and caps and tonumber(caps[id]) or nil
         cap = cap and math.floor(cap) or nil
         if cap and cap <= 0 then cap = nil end
+        -- QM-194: the toon's own floor is the SECOND cap source. Read for a
+        -- non-bank toon only (the bank alt is the sink and keeps the lot). When
+        -- both bounds exist the tighter one wins: the floor says "exactly N",
+        -- the keep cap says "at most M", and neither may be exceeded.
+        local ownFloor = (not blocked and not onBankAlt and id) and own[id] or nil
+        local capOwn = false
+        if ownFloor then
+            cap = cap and math.min(cap, ownFloor) or ownFloor
+            capOwn = true
+        end
         if floor then
             -- QM-020b/c read this to know the row came from a floor rule.
             row.floor = floor
@@ -1934,13 +2034,16 @@ function Judge:ApplyKeepCounts(rows)
             g.override = g.override or PlayerOverride(row.entry)
         elseif cap then
             -- QM-100: the bank alt mailed this item here -- it is not where the
-            -- surplus goes back to.
+            -- surplus goes back to. QM-194: ...unless the toon holds its OWN
+            -- stock floor for the item: then the floor's units stay and only
+            -- the surplus above it goes back, so the floor-capped row can never
+            -- bounce itself below the floor.
             local sentBy = (not onBankAlt) and SentByBank(id, bank) or nil
             if onBankAlt then
                 -- The bank alt is where the surplus lands: keep the lot.
                 row.verdict, row.reason, row.to = "keep", ("Keep %d here (bank alt)"):format(cap), nil
                 row.sendCount, row.keepCount = nil, nil
-            elseif sentBy then
+            elseif sentBy and not capOwn then
                 -- Same shape: keep the lot, and say who sent it.
                 row.verdict, row.reason, row.to = "keep",
                     ("Keep %d here (sent here by %s)"):format(cap, ShortName(sentBy.from)), nil
@@ -1948,15 +2051,20 @@ function Judge:ApplyKeepCounts(rows)
             else
                 local count = tonumber(row.entry.count) or 1
                 local already = seen[id] or 0
+                -- QM-194: a floor-capped row says where the surplus goes. The
+                -- keep-cap sentences stay exactly as they were.
+                local dest = capOwn and (" to " .. ShortName(bank)) or nil
                 if already >= cap then
                     row.verdict, row.reason, row.to = "mail",
-                        ("Keep %d, send the rest"):format(cap), bank
+                        (capOwn and ("Keep %d, mail %d%s"):format(cap, count, dest)
+                            or ("Keep %d, send the rest"):format(cap)), bank
                     row.sendCount, row.keepCount = count, nil
                 elseif already + count > cap then
                     local keepHere = cap - already
                     local send = count - keepHere
                     row.verdict, row.reason, row.to = "mail",
-                        ("Keep %d, mail %d"):format(cap, send), bank
+                        (capOwn and ("Keep %d, mail %d%s"):format(cap, send, dest)
+                            or ("Keep %d, mail %d"):format(cap, send)), bank
                     row.sendCount, row.keepCount = send, keepHere
                 else
                     row.verdict, row.reason, row.to = "keep",
@@ -1964,6 +2072,21 @@ function Judge:ApplyKeepCounts(rows)
                     row.sendCount, row.keepCount = nil, nil
                 end
                 seen[id] = already + count
+                -- QM-194: the dump's record -- the item's whole surplus in ONE
+                -- line, built from the LOCAL stacks (ownHeld), never from the
+                -- sent ledger.
+                if capOwn and row.verdict == "mail" then
+                    local rec = ownItems[id]
+                    if not rec then
+                        rec = { id = id, name = ownName[id], cap = cap,
+                            held = ownHeld[id], mail = 0, to = bank }
+                        ownItems[id] = rec
+                        ownOrder[#ownOrder + 1] = id
+                    end
+                    rec.mail = rec.mail + (row.sendCount or 0)
+                    ownPass.rows = ownPass.rows + 1
+                    ownPass.units = ownPass.units + (row.sendCount or 0)
+                end
             end
         end
     end
@@ -1973,6 +2096,8 @@ function Judge:ApplyKeepCounts(rows)
     for id, n in pairs(floorRows) do
         if n > 0 and floorSkipped[id] == n then floorBlocked[id] = floorWhy[id] end
     end
+    -- QM-194: the dump's per-item records, in bag order.
+    for _, id in ipairs(ownOrder) do ownPass.items[#ownPass.items + 1] = ownItems[id] end
     if #order > 0 then self:ApplyFloors(rows, groups, order, bank, me, onBankAlt) end
 end
 
