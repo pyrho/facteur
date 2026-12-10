@@ -1456,6 +1456,10 @@ end
 --- bank alt (the sink keeps the lot), and the row is not soulbound (the mailbox
 --- refuses it). Where any fails the entry keeps the plain label it always had:
 --- a label that promises a mail the rule does not perform is worse than none.
+--- QM-204: the same holds per STACK, not just per row on screen. `held` sums
+--- only the stacks of the id that the cap pass will consider -- SkipReason, the
+--- pass's own gate, is asked again here -- so a soulbound sibling stack of the
+--- same item cannot make the note promise a letter the pass will not send.
 function Judge.FloorNote(itemID, entry)
     local id = tonumber(itemID)
     if not id then return nil end
@@ -1476,11 +1480,18 @@ function Judge.FloorNote(itemID, entry)
         if n and n > 0 then floor = math.floor(n) end
     end
     if not floor then return nil end
+    -- QM-204: only the stacks the cap pass will actually act on are "above the
+    -- floor". A soulbound (or quest, or equipment-set, or non-keep) SIBLING stack
+    -- of the same id is skipped by SkipReason and never rides a letter, so its
+    -- units must not inflate the mail this entry promises. Same gate as the pass,
+    -- asked with the floor this note already read -- never a second rule.
     local held = 0
+    local gateOwn = { [id] = floor }
     local rows = type(Judge.last) == "table" and Judge.last.rows or nil
     for _, row in ipairs(type(rows) == "table" and rows or {}) do
         local e = type(row) == "table" and row.entry or nil
-        if type(e) == "table" and tonumber(e.itemID) == id then
+        if type(e) == "table" and tonumber(e.itemID) == id
+            and not SkipReason(row, gateOwn, ov) then
             held = held + (tonumber(e.count) or 1)
         end
     end
