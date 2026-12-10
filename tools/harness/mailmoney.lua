@@ -1519,6 +1519,288 @@ local function run(files)
             has(text, "refusedConjured=1 this session"), text:match("conjured%s*: ([^\n]*)"))
     end
 
+    -- ================================================================ 12c
+    -- QM-196: the DEMAND half. Brinwen's own STOCK floor (20 of 16971
+    -- Clamlette Surprise) is a demand ON THE BANK ALT: Amelia's client mails the
+    -- gap out of its own bag stacks. The field case was exactly this and FILL
+    -- MAIL sent nothing, because a per-toon hold was display only.
+    local function clam(count, slot)
+        return { itemID = 16971, count = count or 1, link = "item:16971",
+            name = "Clamlette Surprise", classID = 0, subclassID = 0, quality = 1,
+            sellPrice = 6000, bag = 0, slot = slot or 1 }
+    end
+    local function verdictsOnly(rows)
+        local out = {}
+        for _, r in ipairs(rows) do out[#out + 1] = tostring(r.verdict) end
+        return table.concat(out, ",")
+    end
+    local function mailRows(rows)
+        local out = {}
+        for _, r in ipairs(rows) do
+            if type(r) == "table" and r.verdict == "mail" then out[#out + 1] = r end
+        end
+        return out
+    end
+    local function vendoredUnits(rows)
+        local n = 0
+        for _, r in ipairs(rows) do
+            if type(r) == "table" and r.verdict == "vendor" then
+                n = n + (tonumber(r.units) or tonumber(r.entry and r.entry.count) or 0)
+            end
+        end
+        return n
+    end
+    local function brinwenBook()
+        return { brinwen = { ["16971"] = { hold = 20, toon = "Brinwen" } } }
+    end
+
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        local heldCalls = 0
+        ns.Synd.Held = function() heldCalls = heldCalls + 1 return 0 end
+        local fills, delivered = 0, nil
+        -- Mail:Fill is a METHOD (Mail:Fill(delivery)), so the delivery is the
+        -- second argument -- capture whichever one is a table.
+        ns.Mail.Fill = function(a, b)
+            fills = fills + 1
+            delivered = (type(b) == "table" and b) or (type(a) == "table" and a) or nil
+            return true
+        end
+        -- the control: with NO per-toon floor these are exactly today's rows
+        local control = rowsFor(ns, { clam(20, 1), clam(20, 2) })
+        check("[45] control: no per-toon floor -> both stacks judge vendor",
+            verdictsOnly(control) == "vendor,vendor", snap(control))
+        check("[45] control: nothing names a mail target",
+            ns.Judge:FirstDeliveryFrom(control) == nil, snap(control))
+        -- the player's exact world
+        ns.db.stock = brinwenBook()
+        local rows = rowsFor(ns, { clam(20, 1), clam(20, 2) })
+        local mail = mailRows(rows)
+        check("[45] bank alt, floor 20, held 0: ONE mail row of 20 to Brinwen",
+            #mail == 1 and mailedTo(rows, "Brinwen") == 20, snap(rows))
+        check("[45] ...and the other stack keeps its verdict (20 units vendor)",
+            vendoredUnits(rows) == 20, snap(rows))
+        check("[45] ...the reason names both numbers and the destination",
+            mail[1] and mail[1].reason == "Brinwen has 0, floor 20 - send 20",
+            mail[1] and tostring(mail[1].reason))
+        local to, items = ns.Judge:FirstDeliveryFrom(rows)
+        check("[45] ...Fill stages exactly 20 units for Brinwen",
+            to == "Brinwen" and staged(items) == 20,
+            tostring(to) .. "/" .. tostring(staged(items)))
+        check("[45] ...one held read for the one (toon, item)", heldCalls == 1, tostring(heldCalls))
+        check("[45] ...the scan itself mails nothing (one click, one fill)", fills == 0, tostring(fills))
+        check("[45] ...no second stock book and no order row",
+            ns.db.stockCap == nil and ns.db.demand == nil
+            and ns.db.stock.brinwen["16971"].order == nil,
+            tostring(ns.db.stockCap) .. "/" .. tostring(ns.db.stock.brinwen["16971"].order))
+        local dump = ns.Debug.Build()
+        check("[45] /fac debug names the same gap",
+            has(dump, "bank sends: 16971 Clamlette Surprise -> Brinwen floor 20, held 0, send 20"),
+            dump:match("bank sends[^\n]*") or "<no line>")
+        check("[45] ...and its mail line names Brinwen", has(dump, "to=Brinwen"),
+            dump:match("mail      : ([^\n]*)") or "<no line>")
+        check("[45] /fac debug's verdicts line carries the same gap",
+            has(dump, "mail 20x 16971 Clamlette Surprise -> Brinwen [Brinwen has 0, floor 20 - send 20]"),
+            dump:match("mail 20x[^\n]*") or "<no row>")
+        -- the PLAYER path: one press of FILL MAIL stages one mail (MailTargets ->
+        -- FillMail -> FirstDeliveryFrom -> Mail:Fill), not a scan-time send.
+        ns.Main.FillMail()
+        check("[45] FILL MAIL stages one mail to Brinwen with exactly 20 units",
+            fills == 1 and delivered and delivered.to == "Brinwen"
+            and staged(delivered.items) == 20,
+            tostring(fills) .. "/" .. tostring(delivered and delivered.to)
+            .. "/" .. tostring(delivered and staged(delivered.items)))
+        -- the migration's "*" account row is NOT this toon's floor: it says 5,
+        -- Brinwen's own row says 20, and 20 is what rides.
+        ns.db.stock["*"] = { ["16971"] = { hold = 5 } }
+        rows = rowsFor(ns, { clam(20, 1), clam(20, 2) })
+        check("[45] the account row's hold never becomes the per-toon floor",
+            mailedTo(rows, "Brinwen") == 20, snap(rows))
+        -- the bank alt's OWN floor (stockux pins that Amelia can have one) is
+        -- not a demand on itself: the reading of "demand" is one-directional.
+        ns.db.stock.amelia = { ["16971"] = { hold = 20, toon = "Amelia" } }
+        rows = rowsFor(ns, { clam(20, 1), clam(20, 2) })
+        check("[45] the bank alt's own floor never mails to itself",
+            mailedTo(rows, "Amelia") == 0 and #mailRows(rows) == 1, snap(rows))
+    end
+
+    -- [38] held 12: the gap is a SPLIT of one stack, never a whole one, and the
+    -- units that stay keep their own verdict.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        ns.db.stock = brinwenBook()
+        ns.Synd.Held = function() return 12 end
+        local rows = rowsFor(ns, { clam(20, 1), clam(20, 2) })
+        local mail = mailRows(rows)
+        check("[46] held 12 against floor 20: exactly 8 rides",
+            #mail == 1 and mailedTo(rows, "Brinwen") == 8, snap(rows))
+        check("[46] ...off ONE 20-stack, split (the bag stack is still 20)",
+            mail[1] and mail[1].parts and mail[1].parts[1]
+            and mail[1].parts[1].count == 8 and mail[1].parts[1].entry.count == 20,
+            mail[1] and tostring(mail[1].parts and mail[1].parts[1] and mail[1].parts[1].count))
+        check("[46] ...and 32 units stay vendor (12 left + the untouched 20)",
+            vendoredUnits(rows) == 32, snap(rows))
+    end
+
+    -- [39] held at or over the floor: nothing to send, nothing re-judged.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        ns.db.stock = brinwenBook()
+        ns.Synd.Held = function() return 20 end
+        local rows = rowsFor(ns, { clam(20, 1), clam(20, 2) })
+        check("[47] held exactly the floor: no mail row, both stacks vendor",
+            #mailRows(rows) == 0 and verdictsOnly(rows) == "vendor,vendor", snap(rows))
+        ns.Synd.Held = function() return 34 end
+        rows = rowsFor(ns, { clam(20, 1), clam(20, 2) })
+        check("[47] held OVER the floor: still no mail row",
+            #mailRows(rows) == 0 and verdictsOnly(rows) == "vendor,vendor", snap(rows))
+    end
+
+    -- [40] two toons, two floors: each gets its own gap out of the SAME stock,
+    -- and no unit is counted twice.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        ns.db.stock = { brinwen = { ["16971"] = { hold = 20, toon = "Brinwen" } },
+            nocturne = { ["16971"] = { hold = 12, toon = "Nocturne" } } }
+        ns.Synd.Held = function(toon) return toon == "Brinwen" and 0 or 5 end
+        local rows = rowsFor(ns, { clam(20, 1), clam(20, 2), clam(20, 3) })
+        check("[48] each toon at its own gap: 20 to Brinwen, 7 to Nocturne",
+            mailedTo(rows, "Brinwen") == 20 and mailedTo(rows, "Nocturne") == 7, snap(rows))
+        check("[48] ...the shared stock is consumed once (33 units stay vendor)",
+            vendoredUnits(rows) == 33, snap(rows))
+    end
+
+    -- [41] the soft dependency: an unanswerable "held" is NEVER a zero.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        ns.db.stock = brinwenBook()
+        ns.Synd.Held = function() error("syndicator blew up") end
+        local rows = rowsFor(ns, { clam(20, 1), clam(20, 2) })
+        check("[49] Syndicator throws: no mail row, no fabricated shortfall",
+            #mailRows(rows) == 0 and verdictsOnly(rows) == "vendor,vendor", snap(rows))
+        local dump = ns.Debug.Build()
+        check("[49] ...and /fac debug labels it held unknown",
+            has(dump, "bank sends: none applied (Brinwen: floor 20, held unknown)"),
+            dump:match("bank sends[^\n]*") or "<no line>")
+        -- absent: the module answers no Held at all
+        local kept = ns.Synd.Held
+        ns.Synd.Held = nil
+        local okAbs, rowsAbs = pcall(rowsFor, ns, { clam(20, 1), clam(20, 2) })
+        check("[49] Syndicator absent: the scan still runs and sends nothing",
+            okAbs == true and #mailRows(rowsAbs) == 0,
+            okAbs and snap(rowsAbs) or tostring(rowsAbs))
+        ns.Synd.Held = kept
+    end
+
+    -- [42] the mailbox's own gates still win: bound, quest, equipment-set and a
+    -- player override are never demanded.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = function() return 0 end
+        ns.Equip.SetName = function(id) return id == 16974 and "PVP" or nil end
+        local bound = { itemID = 16972, count = 20, link = "item:16972", name = "Bound Clam",
+            classID = 0, sellPrice = 6000, bag = 0, slot = 1, bound = true }
+        local quest = { itemID = 16973, count = 20, link = "item:16973", name = "Quest Clam",
+            classID = 0, sellPrice = 6000, bag = 0, slot = 2, quest = "item" }
+        local setItem = { itemID = 16974, count = 20, link = "item:16974", name = "Set Clam",
+            classID = 4, subclassID = 1, sellPrice = 6000, bag = 0, slot = 3 }
+        ns.db.stock = { brinwen = {
+            ["16972"] = { hold = 5, toon = "Brinwen" },
+            ["16973"] = { hold = 5, toon = "Brinwen" },
+            ["16974"] = { hold = 5, toon = "Brinwen" },
+        } }
+        local rows = rowsFor(ns, { bound, quest, setItem })
+        check("[50] bound / quest / equipment-set stacks are never demanded",
+            #mailRows(rows) == 0, snap(rows))
+        ns.db.stock.brinwen["16971"] = { hold = 20, toon = "Brinwen" }
+        check("[50] the player overrides the demanded item", ns.Judge:SetOverride(16971, "vendor") == true)
+        rows = rowsFor(ns, { clam(20, 1) })
+        check("[50] ...and the override keeps its own verdict",
+            #mailRows(rows) == 0 and rows[1] and rows[1].verdict == "vendor", snap(rows))
+        ns.Judge:ClearOverride(16971)
+    end
+
+    -- [43] an everyone-floor on the same item keeps its own answer.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = function() return 0 end
+        ns.db.stock = brinwenBook()
+        ns.db.minPerToon = { [16971] = 20 }
+        local rows = rowsFor(ns, { clam(20, 1), clam(20, 2) })
+        check("[51] everyone-needs wins where both exist",
+            #mailRows(rows) == 0
+            and has(tostring(rows[1] and rows[1].reason), "Everyone needs 20"), snap(rows))
+    end
+
+    -- [44] on any other toon this pass sends NOTHING: the same number there is
+    -- QM-193's cap (destination) or QM-194's surplus rule (holder).
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = function() return 0 end
+        ns.db.stock = brinwenBook()
+        local rows = rowsFor(ns, { clam(20, 1) })
+        check("[52] the toon playing its own floor gets no demand row",
+            #mailRows(rows) == 0 and rows[1] and rows[1].verdict == "keep", snap(rows))
+    end
+
+    -- [53] the bank alt cannot fill the whole gap: it sends what it has and the
+    -- row says so -- the destination stays short, nothing is invented.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        ns.db.stock = brinwenBook()
+        ns.Synd.Held = function() return 0 end
+        local rows = rowsFor(ns, { clam(12, 1) })
+        local mail = mailRows(rows)
+        check("[53] stock short of the gap: 12 rides and the row says so",
+            #mail == 1 and mailedTo(rows, "Brinwen") == 12
+            and mail[1].reason == "Brinwen has 0, floor 20 - send 12", snap(rows))
+    end
+
     _G.print = realPrint
     reset()
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

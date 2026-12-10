@@ -379,6 +379,32 @@ local function OwnFloorLine()
     return line
 end
 
+--- QM-196: the bank-alt DEMAND pass, one continuation line under the `stock:`
+--- label (never a second label). Printed only when it made rows or a read failed
+--- closed, so a bag with no per-toon floor keeps today's dump byte for byte.
+---   bank sends: 16971 Clamlette Surprise -> Brinwen floor 20, held 0, send 20
+---   bank sends: none applied (Brinwen: floor 20, held unknown)
+local function BankSendLine()
+    local judge = ns.Judge
+    if type(judge) ~= "table" or type(judge.BankDemandPass) ~= "function" then return nil end
+    local ok, pass = Quiet(judge.BankDemandPass)
+    if not ok or type(pass) ~= "table" then return nil end
+    local cells = {}
+    for _, rec in ipairs(type(pass.items) == "table" and pass.items or {}) do
+        if type(rec) == "table" then
+            cells[#cells + 1] = ("%s %s -> %s floor %d, held %d, send %d"):format(
+                T(rec.id), T(rec.name or ("item " .. tostring(rec.id)), 40),
+                T(rec.toon), Floor(rec.floor), Floor(rec.held), Floor(rec.send))
+        end
+    end
+    local why = type(pass.why) == "string" and pass.why or nil
+    if #cells == 0 and not why then return nil end
+    local line = ("bank sends: %s"):format(
+        #cells > 0 and table.concat(cells, "; ") or "none applied")
+    if why then line = line .. ((" (%s)"):format(T(why, 60))) end
+    return line
+end
+
 --- QM-177: the STOCK page's per-toon line, APPENDED under the pass summary above
 --- (the `stock:` label is QM-098's; the page's line is a continuation, so the
 --- dump keeps exactly one `stock:` row). Shape, pinned by stockux:
@@ -398,6 +424,8 @@ local function Stock()
     end
     local own = OwnFloorLine()
     if own then lines[#lines + 1] = own end
+    local sends = BankSendLine()
+    if sends then lines[#lines + 1] = sends end
     return lines, chat
 end
 
