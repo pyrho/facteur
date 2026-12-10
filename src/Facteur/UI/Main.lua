@@ -3057,6 +3057,19 @@ end
 --- /fac debug; MAIL_CLOSED clears it when it takes the window back down.
 function Main.MailboxAutoOpened() return mailAutoOpened and true or false end
 
+--- QM-193: print each delivery-cap sentence once (two stacks of one item make
+--- the same sentence twice). Every refusal names the gate that fired -- never a
+--- silent no-op, and never a row removed from the list.
+local function PrintCaps(caps)
+    local said = {}
+    for _, sentence in ipairs(type(caps) == "table" and caps or {}) do
+        if type(sentence) == "string" and sentence ~= "" and not said[sentence] then
+            said[sentence] = true
+            ns.Print(sentence)
+        end
+    end
+end
+
 --- Fill the Send Mail page for the biggest mail pile (the first Mail section).
 --- Same guards as ever: Mail:Fill refuses without a mailbox, in combat, or for
 --- yourself, and its reason is printed. The bags are re-read first, because
@@ -3068,6 +3081,8 @@ function Main.FillMail()
     -- QM-034: the same filter the window draws with, so /fac mail can never send
     -- a quest item the list does not show.
     rows = ShownRows(rows)
+    -- QM-193: what the destination's own floor refused or trimmed this scan.
+    local caps = Judge.DeliveryCaps and Judge.DeliveryCaps() or nil
     -- QM-019b: gold rides even when the item pile is EMPTY. In that case the
     -- recipient is the BANK ALT (the only toon the gold rule ever pays); the
     -- surplus is resolved for a gold-only mail instead of the old early
@@ -3108,7 +3123,12 @@ function Main.FillMail()
         -- the old generic line instead of being nagged about a rule they never
         -- turned on -- including the bank alt with no keep set.
         local keepOn = ns.Gold and ns.Gold.Keep and (tonumber(ns.Gold.Keep()) or 0) > 0
-        if not keepOn then
+        if type(caps) == "table" and #caps > 0 then
+            -- QM-193: the pile is empty because the destination's own floor is
+            -- satisfied -- say WHICH gate, never the generic "nothing to mail".
+            PrintCaps(caps)
+            if not keepOn then return end
+        elseif not keepOn then
             ns.Print("Nothing to mail right now.")
             return
         end
@@ -3129,6 +3149,9 @@ function Main.FillMail()
         ns.Print(why or "couldn't fill the mail")
         return
     end
+    -- QM-193: what the floor budget kept off this mail (the summary line above
+    -- says what rode; this says what did not, and why).
+    if type(caps) == "table" and #caps > 0 then PrintCaps(caps) end
     -- Printed even when `money` is nil: a refusal is the explanation for the
     -- empty Send Money field (QM-014: no more silent nils).
     if moneyHint then ns.Print(moneyHint) end

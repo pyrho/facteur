@@ -683,6 +683,20 @@ local function BlockedFloorWhy()
     return "ok, but the floor is blocked (" .. table.concat(names, ", ") .. ")"
 end
 
+--- QM-193: the delivery cap's own sentence for the last scan, when the
+--- destination's per-character floor is what emptied the mail pile. Read under
+--- Quiet so asking never moves the ns.Call counters this dump reports.
+local function CappedWhy()
+    local judge = ns.Judge
+    if type(judge) ~= "table" or type(judge.DeliveryCaps) ~= "function" then return nil end
+    local ok, caps = Quiet(judge.DeliveryCaps)
+    if not ok or type(caps) ~= "table" then return nil end
+    for _, sentence in ipairs(caps) do
+        if type(sentence) == "string" and sentence ~= "" then return sentence end
+    end
+    return nil
+end
+
 local function Mail(ctx)
     local to = NextMailTarget(ctx)
     local can, why = false, "mail module missing"
@@ -691,7 +705,10 @@ local function Mail(ctx)
         if ok then
             can, why = canFill, reason
             if can and not to then
-                can, why = false, BlockedFloorWhy() or "ok, but the last scan has nothing to mail"
+                -- QM-193: the destination's own floor emptied the pile -- name
+                -- that gate before the floor-blocked / generic answers.
+                can, why = false, CappedWhy() or BlockedFloorWhy()
+                    or "ok, but the last scan has nothing to mail"
             end
             if can then why = "ok" end
         else

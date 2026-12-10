@@ -774,6 +774,57 @@ local function run(files)
     end
 
     reset()
+    do
+        -- QM-193: a stack LARGER than the destination's remaining floor budget
+        -- is split, not mailed whole. 40 in one stack, Brinwen's per-character
+        -- floor 20, Brinwen holding none -> 20 ride (a split) and 20 stay.
+        local w = buildWorld({
+            [0] = { size = 8, family = 0, slots = { [1] = { id = 2589, count = 40 } } },
+        }, { splitDelay = 2 })
+        override("Syndicator", {
+            API = {
+                GetInventoryInfoByItemID = function()
+                    return { characters = { { character = "Brinwen Stonecursed",
+                        realmNormalized = "Realm", className = "PALADIN", race = "Human",
+                        sex = 2, bags = 0, bank = 0, mail = 0, equipped = 0,
+                        void = 0, auctions = 0 } }, guilds = {} }
+                end,
+                IsReady = function() return true end,
+            },
+        })
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        assert(ns.Orders.SetHold("Brinwen Stonecursed", 2589, 20))
+        ns.Judge:SetOverride(2589, "mail", "Brinwen Stonecursed")
+
+        local rows = ns.Judge:Verdicts()
+        check("[10] a 40-stack capped at the floor's 20 carries sendCount 20",
+            rows[1] and rows[1].verdict == "mail" and rows[1].sendCount == 20,
+            rows[1] and (tostring(rows[1].verdict) .. "/" .. tostring(rows[1].sendCount)))
+        check("[10] the row names the gate and the split share",
+            rows[1].stockHint == "Brinwen has 0, floor 20 - send 20", tostring(rows[1].stockHint))
+
+        ns.Main:Toggle()
+        ns.Main.FillMail()
+        w.pump()
+        check("[10] SplitContainerItem(0, 1, 20) called once",
+            #w.calls.split == 1 and w.calls.split[1][1] == 0
+            and w.calls.split[1][2] == 1 and w.calls.split[1][3] == 20,
+            #w.calls.split)
+        check("[10] the bag keeps the other 20, unlocked",
+            w.bags[0].slots[1] and w.bags[0].slots[1].count == 20
+            and not w.bags[0].slots[1].locked,
+            w.bags[0].slots[1] and w.bags[0].slots[1].count)
+        local _, mID, _, mCount = _G.GetSendMailItem(1)
+        check("[10] the mail page holds exactly 20", mID == 2589 and mCount == 20,
+            tostring(mID) .. " x" .. tostring(mCount))
+        check("[10] the chat says what rode and what stayed",
+            w.chatHas("1 attached for Brinwen") and w.chatHas("Brinwen has 0, floor 20 - send 20"))
+        check("[10] driver unlocked, cursor clear", ns.Mail.filling == false
+            and not _G.CursorHasItem())
+    end
+
+    reset()
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
     if failures > 0 then error("splitstack harness failures: " .. failures) end
 end
