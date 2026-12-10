@@ -16,12 +16,17 @@
 -- window is really on screen, and only for the one stack that slot holds.
 --
 -- Rules this file keeps:
---   * Nothing is sold without the player's click: no timer, no auto-sell, no
---     "sell everything" path.
+--   * Nothing is sold without the player's click: no timer, no auto-sell and no
+--     unattended "sell everything" path. A bulk sale exists only as an explicit
+--     two-step: SELL ALL opens a confirmation, and CONFIRM is the consent.
+--     Cancel means zero sales, and the offer dies with the vendor's window.
 --   * VEND rows only, by definition: a keep / quest / soulbound-upgrade item
 --     is not in this list, so it can never be clicked here.
 --   * One click, one stack. The slot is re-read and re-judged just before the
 --     sale, so a stack that moved or was reclassified is left alone.
+--   * The bulk sale never trusts the rows the confirmation was drawn from: each
+--     sale re-runs the eligible pass, verifies the slot, and stops at the first
+--     stack (or guard) that no longer holds -- reporting what it sold.
 --   * Draws through UI/Skin.lua only (QM-013 tokens); it writes nothing to
 --     another addon and nothing to SavedVariables.
 --
@@ -73,6 +78,10 @@ local EDGE = 1                 -- the scroll's own border inset inside the panel
 local GAP = 8                  -- between the vendor's window and this panel
 local QUEUE_DELAY = 0.25       -- BAG_UPDATE bursts collapse into one redraw
 local COUNT_HEX = "|cffa2a5a9" -- the dim tone /fac uses after a name
+local SELLALL_W = 74           -- the footer's one bulk control
+local SELLALL_H = 18
+local CONFIRM_BTN_H = 18
+local ACCENT = C.accent or { 0.345, 0.651, 1.000, 0.90 }
 
 -- QM-078: ONE inset, one home. A row's box is EDGE + PAD from the panel's
 -- border on the left and on the right, because `content` is inset by PAD inside
@@ -143,6 +152,7 @@ local function LayoutRow(row)
 end
 
 local frame, scroll, content, titleFS, subFS, hintFS, emptyFS
+local sellAllBtn, confirmFrame, confirmText, confirmHint, confirmYes, confirmNo
 local pool = {}                -- row buttons, reused
 local panelH = 240
 local refreshQueued = false
@@ -164,8 +174,12 @@ local RETRY_TICKS = 60         -- QM-024: ~1s of frames to wait for the merchant
 
 -- What the panel last drew, and what the last sale did. Read-only, for
 -- /fac debug: a paste has to say what the panel thinks it is doing.
+-- QM-186: `pending` is the offer the confirmation is showing (nil = no popup),
+-- `selling` guards a re-entrant press, `lastSellAll` is what the run actually
+-- did -- the numbers the chat line and the debug line both quote.
 local state = { rows = {}, shown = false, side = nil, lastSale = nil, sold = 0,
-    lastKeep = nil, kept = 0 }
+    lastKeep = nil, kept = 0,
+    pending = nil, selling = false, lastSellAll = nil }
 
 local function Solid(parent, layer, sublevel, col, alpha)
     local t = parent:CreateTexture(nil, layer or "BACKGROUND", nil, math.max(-8, math.min(7, sublevel or 0)))
@@ -296,7 +310,152 @@ function Vendor.Collect()
     return out
 end
 
+-- ------------------------------------------------- QM-186: the bulk sale list
+
+--- Every bag slot the panel may sell RIGHT NOW: one record per SLOT, never one
+--- per display row -- Collect groups the stacks of one item into a single row,
+--- and a grouped row is a summary, not a sale unit. The list is read fresh on
+--- every call: the confirmation's offer is a snapshot, the sale never is.
+--- Same eligibility as Collect (vendor verdict, not quest, not an equipment
+--- set), plus one more fact: the slot must still HOLD the item.
+function Vendor.Stacks()
+    local out = {}
+    if type(ns.Judge) ~= "table" or type(ns.Judge.Verdicts) ~= "function" then return out end
+    local ok, judged = pcall(ns.Judge.Verdicts, ns.Judge)
+    if not ok or type(judged) ~= "table" then return out end
+    for _, r in ipairs(judged) do
+        local e = type(r) == "table" and type(r.entry) == "table" and r.entry or nil
+        if e and r.verdict == "vendor" and not r.questItem and e.itemID
+            and not SetItem(e.itemID)
+            and type(e.bag) == "number" and type(e.slot) == "number" then
+            local info = ns.Call({ "C_Container.GetContainerItemInfo" }, e.bag, e.slot)
+            if type(info) == "table" and info.itemID == e.itemID then
+                out[#out + 1] = {
+                    bag = e.bag, slot = e.slot, itemID = e.itemID,
+                    name = e.name, count = tonumber(e.count) or 1,
+                    sellPrice = tonumber(e.sellPrice) or 0,
+                }
+            end
+        end
+    end
+    return out
+end
+
+--- What a sell-all would do, without doing any of it: the stacks it would sell
+--- (one per slot) and what the pile pays. The confirmation quotes both.
+function Vendor.Preview()
+    local stacks = Vendor.Stacks()
+    local value = 0
+    for _, s in ipairs(stacks) do value = value + s.sellPrice * s.count end
+    return stacks, value
+end
+
 -- ---------------------------------------------------------------- the drawing
+
+-- ------------------------------------------------- QM-186: the two controls
+
+--- One small control: a ground, the house hairline, a centred label. `accent`
+--- paints the border with the live accent -- the primary action's job on this
+--- panel (SELL ALL, and the confirmation's yes).
+local function MakeButton(parent, name, label, width, height, accent, onClick)
+    local b = CreateFrame("Button", name, parent)
+    b:SetSize(width, height)
+    local bg = Solid(b, "BACKGROUND", -4, C.panel)
+    bg:SetAllPoints(b)
+    if ns.Skin and type(ns.Skin.Border) == "function" then
+        -- No px argument: Skin.Border asks Skin.Px for the nearest DEVICE pixel,
+        -- so the hairline is one physical pixel at the player's 0.64 too (a
+        -- literal 1 UI unit is 1.56 device px and rasterises as 1/2 alternating).
+        ns.Skin.Border(b, accent and ACCENT or C.border)
+    end
+    local hl = b:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE8X8)
+    ns.PaintTex(hl, C.hover)
+    hl:SetAllPoints(b)
+    local fs = FS(b, "GameFontNormalSmall", "body")
+    fs:SetPoint("CENTER", b, "CENTER", 0, 0)
+    fs:SetJustifyH("CENTER")
+    fs:SetWordWrap(false)
+    fs:SetNonSpaceWrap(false)
+    ns.PaintText(fs, accent and C.text or C.textDim)
+    fs:SetText(label)
+    b.label = fs
+    -- The client only delivers an OnClick for a button that registered it.
+    b:RegisterForClicks("LeftButtonUp")
+    b:SetScript("OnClick", function(self, button)
+        if button == "RightButton" then return false end
+        if onClick then return onClick(self) end
+        return false
+    end)
+    return b
+end
+
+--- QM-186: the confirmation. A child of the panel, on the DIALOG strata one
+--- level above the panel's own header hit-area (which sits at level + 10), so
+--- nothing of the panel can eat its clicks. It starts hidden; the panel's
+--- OnHide puts it away, so an offer can never outlive its vendor.
+local function BuildConfirm()
+    if confirmFrame then return confirmFrame end
+    local W = PANEL_W - 2 * PAD
+    confirmFrame = CreateFrame("Frame", "FacteurVendorConfirm", frame)
+    confirmFrame:SetFrameStrata("DIALOG")
+    confirmFrame:SetFrameLevel(frame:GetFrameLevel() + 20)
+    confirmFrame:EnableMouse(true)
+    if ns.Skin and type(ns.Skin.Popup) == "function" then ns.Skin.Popup(confirmFrame) end
+
+    confirmText = FS(confirmFrame, "GameFontNormalSmall", "body")
+    confirmText:SetPoint("TOPLEFT", confirmFrame, "TOPLEFT", PAD, -PAD)
+    confirmText:SetWidth(W - 2 * PAD)
+    confirmText:SetJustifyH("LEFT")
+    confirmText:SetWordWrap(true)
+    confirmText:SetNonSpaceWrap(false)
+    ns.PaintText(confirmText, C.text)
+    confirmText:SetText("Sell these stacks?")
+
+    confirmHint = FS(confirmFrame, "GameFontNormalSmall", "meta")
+    confirmHint:SetPoint("TOPLEFT", confirmText, "BOTTOMLEFT", 0, -4)
+    confirmHint:SetWidth(W - 2 * PAD)
+    confirmHint:SetJustifyH("LEFT")
+    confirmHint:SetWordWrap(true)
+    confirmHint:SetNonSpaceWrap(false)
+    ns.PaintText(confirmHint, C.textMuted)
+    confirmHint:SetText("Only the rows listed here. Cancel sells nothing.")
+
+    -- The band's height comes from its two strings, never from a literal.
+    local textH, hintH = 12, 10
+    if ns.Skin and type(ns.Skin.TextBox) == "function" then
+        textH = ns.Skin.TextBox(confirmText, 8)
+        hintH = ns.Skin.TextBox(confirmHint, 7)
+    end
+    confirmFrame:SetSize(W, PAD + textH + 4 + hintH + 8 + CONFIRM_BTN_H + PAD)
+    confirmFrame:SetPoint("CENTER", frame, "CENTER", 0, 0)
+
+    confirmNo = MakeButton(confirmFrame, "FacteurVendorConfirmNo", "CANCEL", 70, CONFIRM_BTN_H, false, function()
+        return Vendor:CancelSellAll()
+    end)
+    confirmNo:SetPoint("BOTTOMLEFT", confirmFrame, "BOTTOMLEFT", PAD, PAD)
+    confirmYes = MakeButton(confirmFrame, "FacteurVendorConfirmYes", "CONFIRM", 86, CONFIRM_BTN_H, true, function()
+        return Vendor:ConfirmSellAll()
+    end)
+    confirmYes:SetPoint("BOTTOMRIGHT", confirmFrame, "BOTTOMRIGHT", -PAD, PAD)
+    confirmFrame:Hide()
+    return confirmFrame
+end
+
+--- Show the confirmation and every part of it. The strict stub never re-shows
+--- a hidden parent's children; on the client the frame's children follow it.
+local function ShowConfirm()
+    if not confirmFrame then return false end
+    confirmFrame:Show()
+    for _, w in ipairs({ confirmText, confirmHint, confirmYes, confirmNo }) do
+        if w and type(w.Show) == "function" then w:Show() end
+    end
+    for _, b in ipairs({ confirmYes, confirmNo }) do
+        local lab = b and rawget(b, "label") or nil
+        if lab and type(lab.Show) == "function" then lab:Show() end
+    end
+    return true
+end
 
 local function Build()
     if frame then return frame end
@@ -317,6 +476,15 @@ local function Build()
     end)
     frame:SetScript("OnDragStop", function(this)
         this:StopMovingOrSizing()
+    end)
+    -- QM-186: hiding the panel puts the confirmation away with it, and an offer
+    -- cannot survive its vendor (MERCHANT_CLOSED calls Close(), which hides the
+    -- frame). Registered on the window alone: UISpecialFrames hides every shown
+    -- entry, so the popup must never be registered on its own.
+    frame:SetScript("OnHide", function()
+        state.shown = false
+        state.pending = nil
+        if confirmFrame and confirmFrame:IsShown() then confirmFrame:Hide() end
     end)
 
     -- A dedicated header hit-area: dragging by the title band works even
@@ -399,15 +567,36 @@ local function Build()
         .. "mail, AH or look.")
     emptyFS:Hide()
 
+    -- QM-186: the panel's ONE bulk control, on the footer's right edge. It never
+    -- sells on this press -- it freezes what it would sell and asks.
+    sellAllBtn = MakeButton(frame, "FacteurVendorSellAll", "SELL ALL", SELLALL_W, SELLALL_H, true, function()
+        return Vendor:OfferSellAll()
+    end)
+    sellAllBtn:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -(EDGE + PAD), 2)
+    sellAllBtn:SetScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Sell all vendor stacks", ns.Shade(C.text))
+        GameTooltip:AddLine("Opens a confirmation first - nothing is sold until you confirm.",
+            ns.Shade(C.textDim))
+        GameTooltip:Show()
+    end)
+    sellAllBtn:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+
     hintFS = FS(frame, "GameFontNormalSmall", "meta")
     -- QM-078: same left inset as the rows (EDGE + PAD), so the footer note lines
-    -- up with the list instead of sitting PAD from the panel border.
+    -- up with the list instead of sitting PAD from the panel border. QM-186: its
+    -- right bound is the button's box, so the note can never run under it.
     hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", EDGE + PAD, 7)
+    hintFS:SetPoint("RIGHT", sellAllBtn, "LEFT", -6, 0)
     hintFS:SetWordWrap(false)
     hintFS:SetNonSpaceWrap(false)
     ns.PaintText(hintFS, C.textMuted)
     hintFS:SetText("Click a row to sell one stack")
 
+    BuildConfirm()
     return frame
 end
 
@@ -817,6 +1006,156 @@ function Vendor:SellRow(row)
     return true
 end
 
+-- ------------------------------------------------- QM-186: the confirmed batch
+
+--- Put the confirmation away without selling anything. Safe to call twice; the
+--- offer is dropped either way, so Cancel can never be followed by a stale yes.
+function Vendor.HideConfirm()
+    if confirmFrame and confirmFrame:IsShown() then confirmFrame:Hide() end
+    return true
+end
+
+--- The FIRST press on SELL ALL: it never sells. It freezes what it would sell
+--- RIGHT NOW (stack count and the pile's worth), shows the confirmation, and
+--- waits for the player. An impossible run (combat, no vendor, buyback tab, a
+--- held cursor) is refused here, before anything is offered.
+function Vendor:OfferSellAll()
+    Build()
+    if state.selling then return false end
+    if InCombat() then
+        state.lastBlock = "in combat (sell all)"
+        ns.Print("Not while in combat.")
+        return false
+    end
+    local open, whyNot = VendorOpen(true)
+    if not open then
+        if whyNot == "buyback" then
+            state.lastBlock = "the buyback tab (sell all)"
+            ns.Print("Switch off the buyback tab to sell.")
+        else
+            state.lastBlock = "vendor probe failed (sell all)"
+            ns.Print("No vendor open.")
+        end
+        return false
+    end
+    if ns.Call("GetCursorInfo") then
+        state.lastBlock = "cursor holding (sell all)"
+        ns.Print("Your cursor is holding something. Put it down first.")
+        return false
+    end
+    local stacks, value = Vendor.Preview()
+    if #stacks == 0 then
+        state.lastBlock = "nothing to sell (sell all)"
+        ns.Print("Nothing to sell.")
+        Vendor.HideConfirm()
+        return false
+    end
+    -- The OFFER: a snapshot, and only an offer. It carries the numbers so the
+    -- confirmation says what the player is agreeing to; the sale below never
+    -- reads it back as a to-do list.
+    state.pending = { count = #stacks, value = value,
+        at = (type(time) == "function") and time() or true }
+    state.lastBlock = nil
+    confirmText:SetText(("Sell %d %s for ~%s?"):format(#stacks,
+        #stacks == 1 and "stack" or "stacks", Money(value)))
+    ShowConfirm()
+    return true
+end
+
+--- The CANCEL press: the offer is dropped and nothing is sold. Zero client
+--- calls, by construction.
+function Vendor:CancelSellAll()
+    state.pending = nil
+    Vendor.HideConfirm()
+    state.lastBlock = nil
+    ns.Print("Sell all cancelled - nothing was sold.")
+    return true
+end
+
+--- The CONFIRM press: sell what is eligible NOW, one verified stack at a time.
+--- Guards re-run before every sale (merchant open and not on buyback, combat,
+--- cursor, the verdict pass, the slot itself), and the first stack that fails
+--- one stops the run -- the player is told the exact tally, never a blanket
+--- "done". Returns true only when the whole offer was sold.
+function Vendor:ConfirmSellAll()
+    local offer = state.pending
+    if type(offer) ~= "table" then
+        state.lastBlock = "confirm with no offer on screen"
+        return false
+    end
+    -- CONSUMED FIRST: the offer is spent before the loop runs, so a second
+    -- press on the same popup cannot start a second run.
+    state.pending = nil
+    if state.selling then return false end
+    state.selling = true
+    local run = { asked = tonumber(offer.count) or 0, sold = 0, value = 0,
+        skipped = 0, stopped = nil }
+
+    local guard = 0
+    -- One fresh pass to start, then ONE more after every sale: the eligible
+    -- units before/after are the progress test, and the next iteration's list.
+    local stacks = Vendor.Stacks()
+    while run.sold < run.asked do
+        guard = guard + 1
+        if guard > run.asked + 1 then
+            run.stopped = "the bags stopped changing"
+            break
+        end
+        if InCombat() then run.stopped = "in combat"; break end
+        local open, whyNot = VendorOpen(true)
+        if not open then
+            run.stopped = (whyNot == "buyback") and "the buyback tab" or "the vendor closed"
+            break
+        end
+        if ns.Call("GetCursorInfo") then run.stopped = "cursor holding"; break end
+        local target = stacks[1]
+        if not target then run.stopped = "no stack still verifies"; break end
+        local info = ns.Call({ "C_Container.GetContainerItemInfo" }, target.bag, target.slot)
+        if type(info) ~= "table" or info.itemID ~= target.itemID then
+            run.stopped = "a stack moved"
+            break
+        end
+        local before = 0
+        for _, s in ipairs(stacks) do before = before + s.count end
+        local okCall, err = ns.PCall({ "C_Container.UseContainerItem", "UseContainerItem" },
+            target.bag, target.slot)
+        if not okCall then
+            run.stopped = "the vendor did not take it: " .. tostring(err)
+            break
+        end
+        -- The sale has to REMOVE units, or the loop would keep calling the API
+        -- on a slot the client silently refused. Counting the whole eligible
+        -- pile (not this slot) is what makes a shifted stack look different:
+        -- when a sold stack's slot is refilled by its neighbour the ITEM is the
+        -- same and the count is the same, only the pile got smaller.
+        stacks = Vendor.Stacks()
+        local after = 0
+        for _, s in ipairs(stacks) do after = after + s.count end
+        if after >= before then
+            run.stopped = "the vendor did not take it"
+            break
+        end
+        run.sold = run.sold + 1
+        run.value = run.value + target.sellPrice * target.count
+    end
+
+    state.selling = false
+    if run.stopped then run.skipped = run.asked - run.sold end
+    state.lastSellAll = run
+    state.sold = (state.sold or 0) + run.sold
+    if run.sold > 0 then state.lastBlock = nil end
+    Vendor.HideConfirm()
+    -- Exactly what happened, including a partial run and WHY it stopped.
+    if run.stopped then
+        ns.Print(("Sold %d of %d stacks (%s). Stopped: %s."):format(
+            run.sold, run.asked, Money(run.value), run.stopped))
+    else
+        ns.Print(("Sold %d %s for %s."):format(run.sold,
+            run.sold == 1 and "stack" or "stacks", Money(run.value)))
+    end
+    return run.sold == run.asked
+end
+
 --- Right-click: stop offering one item to a vendor. This is the player's own
 --- override (`keep`), so the automatic judge leaves it alone from now on; the
 --- row has to leave the panel NOW, because a client-side override fires no
@@ -878,6 +1217,10 @@ end
 --- MERCHANT_CLOSED: put it away. The frame is kept for the next vendor.
 function Vendor:Close()
     state.shown = false
+    -- QM-186: an offer cannot outlive its vendor. The frame's OnHide does this
+    -- too; doing it here as well covers the panel that was already down.
+    state.pending = nil
+    Vendor.HideConfirm()
     if frame and frame:IsShown() then frame:Hide() end
     StopRetry()            -- a hidden panel gets no OnUpdate; drop the loop anyway
     return true
@@ -901,6 +1244,11 @@ function Vendor.Info()
         moved = state.moved and true or false,
         clicks = state.clicks or 0,
         lastBlock = state.lastBlock,
+        -- QM-186: the sell-all offer and what the last run actually did.
+        pending = (type(state.pending) == "table") and state.pending.count or nil,
+        pendingValue = (type(state.pending) == "table") and state.pending.value or nil,
+        selling = state.selling and true or false,
+        lastSellAll = state.lastSellAll,
         -- QM-024: the placement retry and the item-cache watcher, so a paste
         -- says whether the panel settled beside the vendor and whether the
         -- cache ever told us anything.

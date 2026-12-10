@@ -93,6 +93,9 @@ fi
 #                    client's change event (VerdictOf/EquipReason/DeliveryTo/
 #                    SetOverride/SkipReason, Equip.Refresh, BuildSections)
 #   mutate-qm184.py  the BUY handoff stages native details and row feedback, never purchase
+#   mutate-sellall.py  the vendor panel's confirmed SELL ALL: the confirmation
+#                    gate, CANCEL, the per-sale fresh pass, one run per offer
+#                    (OfferSellAll/ConfirmSellAll/CancelSellAll, Stacks)
 # Surviving: qm126/131/136 (own-auction log), qm170 (agg memo), qm172 (price
 # adapter), qm173 (Midas import), qm139/142/147/164/165 (panel width, rows, BUY, SELL).
 SCRIPTS=(
@@ -197,6 +200,7 @@ SCRIPTS=(
     mutate-qm183.py
     mutate-qm184.py
     mutate-stock.py
+    mutate-sellall.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
