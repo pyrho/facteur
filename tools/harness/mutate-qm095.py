@@ -54,7 +54,12 @@ BORDER_IC = '    row.iconBorder:SetPoint("LEFT", row, "LEFT", 8, rowH / 2 - topP
 G_WASH ="no texture on HIGHLIGHT covers a row or a chip"
 G_REASON = "every reason fits its column or ends in ..."
 G_BORDER = "the selection wash and its 4 edges cover exactly the row"
-G_HINT = "the hint line sits inside the row it belongs to"
+# QM-205: QM-199 (fa39480) rewrote ux1 [17] into "[17] at 0.5 every hint stays
+# inside its row and names no retired floor" -- the same measurement under a new
+# sentence, because the retired floor hint was the only thing that could push a
+# row's hint out of the row. The old string never appears, so an intact guard
+# read as SURVIVED. Track the label; never relax the check.
+G_HINT = "every hint stays inside its row"
 G_LINE = "ride the name line"
 
 # (tag, [(file, old, new), ...], [(suite, needle-that-must-appear-in-a-FAIL), ...])

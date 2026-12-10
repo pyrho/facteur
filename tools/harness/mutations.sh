@@ -119,13 +119,22 @@ SCRIPTS=(
     # INVALID concept, so the sweep could only count them. Each one below was
     # re-read, its dead mutants retired with the retiring card written in the
     # file, converted to the canonical summary and registered here.
+    # QM-205 (2026-12-10) RETIRED two of them into NOT-run stubs, because the
+    # model they proved was deleted rather than moved (each file carries the
+    # reason):
+    #   mutate-qm021.py  the account-wide FLOOR MODEL (Allocate/WaterFill/
+    #                    fillRank/grants) -- deleted by QM-199 (fa39480); its
+    #                    suites were rewritten with it. 24 mutants lost their
+    #                    code, 4 lost their checks.
+    #   mutate-qm030.py  ux4 block [12] (one glyph per control, the two-hairline
+    #                    caret, the EUI skin hand-off) -- ux4 was rewritten
+    #                    wholesale by the same card. The behaviour still ships
+    #                    UNGUARDED; the file carries the restore recipe.
     mutate-qm020f.py
-    mutate-qm021.py
     mutate-qm022.py
     mutate-qm023.py
     mutate-qm028.py
     mutate-qm029.py
-    mutate-qm030.py
     mutate-qm031.py
     mutate-qm032.py
     mutate-qm033.py

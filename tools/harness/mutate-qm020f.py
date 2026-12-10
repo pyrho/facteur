@@ -48,29 +48,41 @@ env = dict(os.environ, NODE_PATH=MODULES)
 #       (0.26.0, commit 3f741ab, rewrote the floors/caps pass). The surplus split is
 #       asserted by qm020a/qm020b's current checks; there is no separate RouteFloorSends
 #       call left to remove a guard from.
+#
+# RETIRED BY QM-205 (2026-12-10) -- the floor model QM-199 (fa39480) deleted.
+# These four could not be re-aimed because the code they patched is gone, not
+# moved; the fifth applies but nothing asserts the rule any more:
+#
+#   A1  straddle-off-by-one (`local keep = math.min(budget, count)`) -- this was
+#       Judge:Allocate's per-toon floor packing. QM-199 deleted Judge:Allocate
+#       with the account-wide floor; the cap that replaced it is
+#       Judge:ApplyKeepCounts' `cap`, proven by mutate-qm194 (minpert, floormail)
+#       and mutate-qm196 (floorfrommin, perstack).
+#   B5  no-bank-alt early return -- the `floors`/`caps` locals it guarded were
+#       deleted by the same card.
+#   C4  FloorHint naming 4 characters -- UI.FloorHint and the floor prompt were
+#       deleted with the model; the surface does not exist, so no check can name it.
+#   C7  the floor prompt counting as typing (Ctrl+A) -- `Main.minPrompt` went with
+#       the same model.
+#   A6  Short returns {} when the API throws -- the mutant APPLIES and the suite
+#       passes: the check that named it was deleted when QM-199 cut qm020a
+#       (676 -> ~200 lines) and qm020b (547 -> ~260), and neither suite drives a
+#       THROWING Syndicator any more. The behaviour still ships (Short returns
+#       nil, "syndicator off"), so this is a COVERAGE LOSS, not a fixed guard:
+#       a follow-up card must re-pin it, and the retirement stays on the record
+#       until it does.
 # QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
 # and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
 # read the LIVE tree instead, so a green mutant could prove bytes nobody ships.
 SRC = os.environ.get("QM_SRC", SRC)
 AFTER = os.environ.get("QM_HARNESS", AFTER)
 M = [
- ("A1", "straddle off by one: one unit past the floor stays home", "Logic/Judge.lua",
-  "        local keep = math.min(budget, count)", "        local keep = math.min(budget + 1, count)", ["qm020a"]),
  ("A5", "Held drops the mail term", "Logic/Syndicator.lua",
-  "\n                + (tonumber(held.mail) or 0)", "", ["qm020a", "syndicator"]),
- ("A6", "Short returns {} when the API throws", "Logic/Syndicator.lua",
-  'if not ok or not called or type(info) ~= "table" then return nil, "syndicator off" end',
-  'if not ok or not called or type(info) ~= "table" then return {} end', ["qm020a", "qm020b"]),
- ("B5", "no-bank-alt floor early return restored", "Logic/Judge.lua",
-  "        if not floors then return end\n        caps = nil\n", "        return\n", ["qm020b"]),
- ("C4", "FloorHint names 4 characters, not 3", "UI/Main.lua",
-  "for i = 1, math.min(#list, 3) do\n            local who", "for i = 1, math.min(#list, 4) do\n            local who", ["ux4"]),
+  "\n                + (tonumber(held.mail) or 0)", "", ["syndicator", "qm020a"]),
  # C6 "settings '+N more' needs rows + 1" -- RETIRED BY QM-109: the "+N more"
  # sentence and the `if #list > FLOOR_ROWS then` line it patched are deleted (the
  # list scrolls now). Its replacement is mutate-qm109.py M3, which restores the
  # sentence and must be caught by ux4's "no text says 'see the next'" check.
- ("C7", "floor prompt no longer counts as typing (Ctrl+A)", "UI/Main.lua",
-  "            or (Main.minPrompt and Main.minPrompt:IsShown())\n", "\n", ["ux4"]),
 ]
 
 def run(harn, d, suite):
@@ -111,14 +123,21 @@ def main():
         if chk.returncode != 0:
             print(f"{tag} BROKEN: mutant does not parse -- not counted"); invalid += 1; continue
         print(f"{tag}  {what}  [{rel}]")
+        statuses = []
         for suite in suites:
             a = run(AFTER, d, suite)
+            statuses.append(a[0])
             print(f"   {suite:9} AFTER {a[0]:8} pass={a[1]} fail={a[2]}")
             for l in a[3]: print("        " + l[:170])
-        owning = run(AFTER, d, suites[0])[0]
-        if owning == "CAUGHT":
+        # QM-205: a mutant is CAUGHT when ANY suite it names catches it. Scoring
+        # only suites[0] read A5 as SURVIVED while syndicator.lua [7] named it
+        # ("Held = bags 3 + bank 4 + mail 5 = 12") -- qm020a simply has no such
+        # check, so the first suite was never the owning one.
+        if "CAUGHT" in statuses:
             caught += 1
-        elif owning == "SURVIVED" or owning == "INVALID":
+        elif statuses and statuses[0] == "NOT-RUN":
+            invalid += 1
+        elif "SURVIVED" in statuses:
             survived += 1
         else:
             invalid += 1
