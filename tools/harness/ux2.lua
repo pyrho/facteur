@@ -1162,6 +1162,147 @@ local function run(files)
         check("[4] ...a late OnDragStop and mouse-up change nothing", #s.applied == 1 and selSet(ns) == "2770", #s.applied)
     end
 
+    -- ================================== 4b the drag trace (temporary, t_eb2fc058)
+    -- The player's report is "a drag started on an UNSELECTED row sometimes
+    -- shows no ghost". These checks pin the recorder the diagnostic build ships:
+    -- OFF by default, one attempt per press, bounded, and every step of the real
+    -- handlers named, so one failed try in game says which step went missing.
+    do
+        local ns, win = dragSetup()
+        local api = ns.Main.DragTrace
+        check("[4b] the recorder is wired and OFF by default",
+            type(api) == "table" and type(api.State) == "function" and type(api.Lines) == "function"
+            and api.State().on == false and #api.Lines() == 0, type(api))
+
+        -- An off recorder must cost nothing: no string is built and no focus
+        -- question is asked (the focus query is a point's only game call). The
+        -- count is read BEFORE the drag-stop, because the DROP path asks on its
+        -- own (ResolveDropTarget) whatever the trace does.
+        local focusCalls = 0
+        override("GetMouseFoci", function() focusCalls = focusCalls + 1 return foci and { foci } or {} end)
+        local r0 = rowFor("Copper Ore")
+        press(r0, 300, 300)
+        cur.x, cur.y = 340, 300
+        r0.__scripts.OnDragStart(r0)
+        local offCalls = focusCalls
+        r0.__scripts.OnDragStop(r0)
+        release(r0)
+        check("[4b] OFF: a whole gesture records nothing and asks the client nothing",
+            api.State().points == 0 and offCalls == 0,
+            api.State().points .. " points, " .. offCalls .. " focus calls")
+
+        -- The reported case: the drag starts on a row that is NOT in the
+        -- selection, and it arrives through the pending/watcher path (<4px first).
+        local target = rowFor("Tin Ore")
+        local dragOn = rowFor("Copper Ore")
+        clickRow(dragOn)                       -- selects the OTHER row, before arming
+        -- Armed through the exact slash the player types.
+        capture()
+        _G.SlashCmdList.FACTEUR("debug drag on")
+        check("[4b] '/fac debug drag on' arms it and says so",
+            api.State().on == true and said("drag trace ON") == 1, table.concat(chat, " / "))
+        check("[4b] ...and arming starts from an empty buffer", api.State().held == 0 and api.State().attempts == 0,
+            api.State().held)
+        press(target, 300, 300)
+        cur.x, cur.y = 301, 300
+        target.__scripts.OnDragStart(target)   -- under 4px: the watcher takes it
+        local watcher
+        for _, f in ipairs(created) do
+            if rawget(f, "__parent") == win and rawget(f, "__shown") and f.__scripts.OnUpdate then watcher = f end
+        end
+        local armedCalls = focusCalls
+        cur.x, cur.y = 340, 300
+        watcher.__scripts.OnUpdate(watcher)    -- crosses 4px -> BeginDrag
+        local g = ns.Main.DragGhost()
+        check("[4b] ON: the same press+drag-start does ask the focus question (positive control)",
+            armedCalls >= 2, armedCalls)
+        local traceText = table.concat(api.Lines(), "\n")
+        local order = {}
+        for i, line in ipairs(api.Lines()) do
+            local point = line:match("^%s*%d+%.%d+s%s+([%w:_-]+)")
+            if point then order[point] = order[point] or i end
+        end
+        check("[4b] an unselected-row drag is recorded point by point",
+            order.down and order.dragstart and order["dragstart:pending"] and order["watch:cross"]
+            and order.begin and order.ghost, traceText)
+        -- A missing point must FAIL this, never crash the suite on a nil compare.
+        local function at(point) return order[point] or math.huge end
+        check("[4b] ...in the order the client delivered it",
+            at("down") < at("dragstart") and at("dragstart") < at("watch:cross")
+            and at("watch:cross") < at("begin") and at("begin") < at("ghost"), traceText)
+        check("[4b] ...and the trace names the state that matters: the row was NOT selected",
+            has(traceText, "was-selected=false -> n=1"), traceText)
+        check("[4b] ...the point lines carry the row index and item id",
+            has(traceText, "item 2771"), traceText)
+        check("[4b] ...and the ghost really was shown (so a missing ghost in game is not this step)",
+            g ~= nil and g:IsShown() == true and has(traceText, "ghost"), tostring(g))
+        check("[4b] arming the trace changed no drag behaviour: the selection followed the drag",
+            selSet(ns) == "2771", selSet(ns))
+        foci = headerFor("vendor")
+        local s = spy(ns)
+        target.__scripts.OnDragStop(target)
+        release(target)
+        traceText = table.concat(api.Lines(), "\n")
+        check("[4b] drag-stop and mouse-up are recorded, with what the drop did",
+            has(traceText, "dragstop") and has(traceText, "dragstop:settled") and has(traceText, "mouseup")
+            and has(traceText, "drop="), traceText)
+        check("[4b] ...and the drop itself still happened (the trace wrote nothing itself)",
+            #s.applied == 1 and s.applied[1].verdict == "vendor", #s.applied)
+
+        -- Two tries are two attempts, and the buffer is bounded to the newest.
+        target = rowFor("Tin Ore")             -- the drop re-laid the pool: re-fetch
+        press(target, 300, 300)
+        release(target)
+        check("[4b] a second press opens a second attempt",
+            api.State().attempts == 2 and has(table.concat(api.Lines(), "\n"), "attempt 2"), api.State().attempts)
+        api.On()
+        for i = 1, 30 do api.Record("probe", "n=%s", i) end
+        local st = api.State()
+        check("[4b] the buffer is bounded: 30 points keep the newest " .. tostring(api.Max),
+            st.held == api.Max and st.points == 30 and st.lost == 30 - api.Max,
+            ("held=%s points=%s lost=%s"):format(st.held, st.points, st.lost))
+        check("[4b] ...and it is the newest ones that survived",
+            has(table.concat(api.Lines(), "\n"), "n=30") and not has(table.concat(api.Lines(), "\n"), "n=1\n"),
+            table.concat(api.Lines(), " | "):sub(1, 120))
+
+        -- Off and clear, through the slash.
+        capture()
+        _G.SlashCmdList.FACTEUR("debug drag off")
+        check("[4b] '/fac debug drag off' disarms it", api.State().on == false and said("drag trace off") == 1,
+            table.concat(chat, " / "))
+        local kept = api.State().points
+        press(target, 300, 300)
+        release(target)
+        check("[4b] ...and a later press records nothing", api.State().points == kept, api.State().points)
+        _G.SlashCmdList.FACTEUR("debug drag clear")
+        check("[4b] '/fac debug drag clear' empties it", api.State().points == 0 and #api.Lines() == 0,
+            api.State().points)
+
+        -- The dump the player pastes.
+        local block = ns.Debug.DragBlock()
+        local blockText = table.concat(block, "\n")
+        check("[4b] the dump block is labelled and self-describing",
+            has(blockText, "--- drag: ITEMS row drag trace (temporary) ---")
+            and has(blockText, "trace=") and has(blockText, "no points yet")
+            and has(blockText, "--- end drag ---"), blockText)
+        -- An overlay that ate the press is NAMED, not left to guesswork.
+        foci = ns.Main.bulkButtons.mail
+        _G.SlashCmdList.FACTEUR("debug drag on")
+        press(target, 300, 300)
+        local overlayText = table.concat(api.Lines(), "\n")
+        release(target)
+        foci = nil
+        check("[4b] a press whose cursor sits on another frame names it and says it is not the row",
+            has(overlayText, "NOT the row"), overlayText)
+        _G.SlashCmdList.FACTEUR("debug drag on")
+        press(target, 300, 300)
+        release(target)
+        blockText = table.concat(ns.Debug.DragBlock(), "\n")
+        check("[4b] ...and after an attempt it carries the points and the state line",
+            has(blockText, "trace=ON") and has(blockText, "attempt 1") and has(blockText, "mouseup:click"),
+            blockText)
+    end
+
     -- ========================================================== 5 in combat
     do
         local ns, win = dragSetup()

@@ -1300,6 +1300,59 @@ local function EquipLine()
     return { line }, line
 end
 
+-- ------------------------------------------------------- drag trace (TEMPORARY)
+-- Card t_eb2fc058: the ITEMS row drag recorder UI/Main.lua keeps (a drag on an
+-- unselected row that "sometimes shows no ghost"). This side is READ-ONLY: it
+-- copies the recorder's buffer and prints it. Arming, disarming and clearing
+-- happen only from explicit actions (/fac debug drag on|off|clear, or the
+-- Diagnostics menu's buttons). Delete this block with the recorder once the
+-- drag is diagnosed.
+
+local function DragApi()
+    local main = ns.Main
+    local api = type(main) == "table" and rawget(main, "DragTrace") or nil
+    if type(api) == "table" and type(api.State) == "function" and type(api.Lines) == "function" then
+        return api
+    end
+    return nil
+end
+
+local function DragState(api)
+    local ok, st = pcall(api.State)
+    if not ok or type(st) ~= "table" then return "unreadable" end
+    return ("trace=%s attempts=%s points=%s/%s dropped=%s"):format(
+        st.on and "ON" or "off", T(st.attempts), T(st.held), T(st.max or st.held), T(st.lost))
+end
+
+--- The one line the full /fac debug dump carries.
+local function Drag()
+    local api = DragApi()
+    if not api then return { "not loaded (UI/Main.lua missing)" }, "not loaded" end
+    local line = DragState(api) .. "  (/fac debug drag)"
+    return { line }, line
+end
+
+--- The paste-ready block: what /fac debug drag prints and what the Diagnostics
+--- menu's Drag dump button shows. Never throws.
+function Debug.DragBlock()
+    local lines = { "--- drag: ITEMS row drag trace (temporary) ---" }
+    local api = DragApi()
+    if not api then
+        lines[#lines + 1] = "not loaded (UI/Main.lua missing)"
+        lines[#lines + 1] = "--- end drag ---"
+        return lines
+    end
+    lines[#lines + 1] = DragState(api)
+    local ok, points = pcall(api.Lines)
+    if not ok or type(points) ~= "table" or #points == 0 then
+        lines[#lines + 1] = "no points yet - arm it (/fac debug drag on), then drag a row once"
+    else
+        for _, point in ipairs(points) do lines[#lines + 1] = "  " .. T(point, 200) end
+    end
+    lines[#lines + 1] = "--- end drag ---"
+    return lines
+end
+
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
     { "equip", EquipLine },
@@ -1313,7 +1366,7 @@ local SECTIONS = {
     { "posting", PostingLine },
     { "buy", BuyLine },
     { "itemindex", ItemIndexLine },
-    { "tooltip", TooltipState }, { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },
+    { "tooltip", TooltipState }, { "frames", Frames }, { "drag", Drag }, { "overrides", Overrides }, { "errors", Errors },
 }
 
 local function Label(name)
@@ -1688,14 +1741,45 @@ local function SettingsReport(forceOpen)
     end
 end
 
---- /fac debug [mail | settings | open]
+--- TEMPORARY (t_eb2fc058): /fac debug drag [on | off | clear]. No argument
+--- prints the trace block in chat AND in the read-only copy window, so one
+--- failed attempt is a paste instead of a description.
+local function DragSlash(rest)
+    local api = DragApi()
+    if not api then return Say("the drag trace is not loaded (UI/Main.lua missing)") end
+    if rest == "" then
+        local lines = Debug.DragBlock()
+        for _, line in ipairs(lines) do Say(line) end
+        return Debug.Show(table.concat(lines, "\n"), "drag")
+    end
+    local verb = rest:match("^(%a+)")
+    if verb == "on" then
+        local ok, on = pcall(api.On)
+        if not ok then return Say("the drag trace refused to arm: " .. T(on, 120)) end
+        return Say(("drag trace ON - drag a row once, then /fac debug drag (keeps the newest %s points)"):format(T(api.Max)))
+    end
+    if verb == "off" then
+        pcall(api.Off)
+        return Say("drag trace off - /fac debug drag still shows what was kept")
+    end
+    if verb == "clear" then
+        pcall(api.Clear)
+        return Say("drag trace cleared")
+    end
+    Say("drag: on | off | clear  (no argument: print the trace)")
+end
+
+--- /fac debug [mail | drag [on|off|clear] | settings | open]
 function Debug.Slash(rest)
     rest = tostring(rest or ""):lower():match("^%s*(.-)%s*$")
     if rest == "" then return Debug.Run() end
     if rest == "mail" then return Debug.Run("mail") end
+    if rest == "drag" or rest:match("^drag%s") then
+        return DragSlash(rest:match("^drag%s*(.-)%s*$") or "")
+    end
     if rest == "settings" then return SettingsReport(false) end
     if rest == "open" then return SettingsReport(true) end
-    Say("/fac debug [mail | settings | open]  - no argument: the full state dump")
+    Say("/fac debug [mail | drag | settings | open]  - no argument: the full state dump")
 end
 
 ns.Debug = Debug

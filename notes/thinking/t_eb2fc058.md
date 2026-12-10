@@ -1,0 +1,16 @@
+# t_eb2fc058 — temporary ITEMS drag diagnostic
+
+- 10:05 read Main.lua's drag path: row scripts (RowAt 583-631), dragWatcher (3296-3311), BeginDrag/CancelDrag/FinishDrag (2040-2185), ResolveDropTarget/FocusName/MouseFoci. Trace points map onto those exact seams; no new drag logic.
+- 10:07 decided the recorder lives in UI/Main.lua (the drag owner) and the dump in Logic/Debug.lua + UI/DebugMenu.lua, so no new file and no fourth toc wiring. `ns.Main.DragTrace` is the one API both surfaces read.
+- 10:08 decided OFF semantics: `On()` = clear + arm; the buffer is a bounded ring (24 points) so a repeated "sometimes" press sequence keeps the newest attempt; `attempt` marker line at each row OnMouseDown so two tries are not read as one.
+- 10:10 decided foci names come from the EXISTING FocusName/MouseFoci path (GetMouseFoci is already used in Main; 16001 has no GetMouseFocus). TraceFocus is self-guarding on `trace.on`, so an off recorder costs nothing per event.
+- 10:12 decided `TracePoint` formats only when armed; the per-frame points (watcher, ghost first tick) pass constants only, so no per-frame garbage is built when off.
+- 10:15 decided against a new harness suite: ux2 already owns the drag contract and is wired in run.js/runall.sh/countall.sh twice. Editing the tree's own harness gets a dedicated block instead.
+- 10:38 first ux2 run taught two things: the OFF-cost check must count focus calls BEFORE the drag-stop (FinishDrag's ResolveDropTarget asks on its own), and the watcher frame is only findable AFTER the pending OnDragStart shows it — same lookup the existing 4px block uses.
+- 10:44 replaced the entry point's `sel=` with `begin:sel was-selected=%s -> n=%s`: the report is about an UNSELECTED row, so the point has to say whether the selection was already there. Entry point no longer calls SelectedCount() a second time; InCombat() is read once per handler (no behaviour change, one fewer pcall'd call).
+- 10:47 TraceFocus(want) appends " (this row)" / " (NOT the row)": rows are unnamed frames, so FocusName alone prints "Frame" and cannot answer the overlay question the player's report needs.
+- 10:50 State() carries max; without it the dump printed points=3/3 instead of 3/24.
+- 10:55 proofs: four mutants (records while off / unbounded / forgets was-selected / drops watch:cross) each print a NAMED FAIL, and the order check was made nil-safe (math.huge) so a missing point FAILS instead of killing the suite with a nil compare.
+- 10:58 registered the same four mutants in tools/harness/mutate-ux2.sh after verifying each sed expression APPLIES on this tree (the pre-existing `selected\\[id\\]` form does not match GNU sed; single backslashes do — noted for the gate kit owner).
+- 11:12 gate: frozen export of the commit, all 46 suites countall.sh lists, `TOTAL ok=5941 fail=0` (no suspect). Per-suite delta vs an export of the parent HEAD is exactly ux2 +22 checks / debug +8, and no other suite moved a count. The 2nd negative control (parent src + the new suites) dies at the first [4b] check with `nil` — i.e. the new checks cannot pass without the new source.
+- 11:14 kept the branch unmerged (card forbids merge/tag/deploy); packaged as a git format-patch next to the card so the Windows side can apply it or copy the three src files.

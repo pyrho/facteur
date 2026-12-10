@@ -119,6 +119,7 @@ local bulkMailRows, bulkButtons = {}, {}
 local menu, OpenMenu, HideMenu, Refresh, Render, OpenKeepPrompt
 local SyncSelectionUI, UpdateBulkBar, HideBulkMailMenu
 local CancelDrag, BeginDrag, FinishDrag, ClickRow, SelectSection, SelectAllVisible
+local FocusName                 -- TEMPORARY (t_eb2fc058): forward for TraceFocus, defined with the drop target
 local menuRows = {}
 local COLOR = {
     keep    = "ff4dd44d",
@@ -210,6 +211,102 @@ local warnedNoMail = false          -- the "no mail target" notice is said once
 local mailAutoOpened = false        -- the mailbox put the window up (QM-010): what we put up, we mark
 local mailboxBound = false          -- QM-088: the window is up WITH a mailbox; its session end takes it down
 local foldsPending = false          -- QM-088: the next draw applies the open-state fold default
+
+-- ============================================================ TEMPORARY DIAG
+-- Card t_eb2fc058 (2026-12-10). The player reports "a drag started on an
+-- UNSELECTED row sometimes produces no ghost", and we have no way to capture
+-- it. This recorder writes down one row drag attempt, point by point, so a
+-- single failed try says WHICH step is missing: no row event at all, a
+-- drag-start the engine never delivered, a BeginDrag that bailed on its own
+-- guard, or a ghost that was shown but did not paint.
+--
+-- Instrumentation only: it changes no verdict, no drag, no saved variable, and
+-- it is OFF unless the player arms it (/fac debug drag on, or Diagnostics ->
+-- "Drag trace"). Bounded to the newest TRACE_MAX points.
+--
+-- REMOVAL (once the drag is diagnosed): delete this block and the one marked
+-- "TEMPORARY DIAG 2" (TraceFocus, under FocusName), every standalone
+-- TracePoint(/TraceRow(/TraceFocus( line, the `local FocusName` forward
+-- declaration above, and turn `FocusName = function(f)` back into
+-- `local function FocusName(f)`.
+local TRACE_MAX = 24                -- the bound: the newest 24 points are kept
+local trace = { on = false, attempts = 0, count = 0, lost = 0, t0 = 0, lines = {} }
+local TraceFocus                    -- defined below FocusName: it needs that namer
+
+local function TraceClock()
+    local ok, t = true, 0
+    if type(ns.Now) == "function" then ok, t = pcall(ns.Now) end
+    t = ok and tonumber(t) or 0
+    return t or 0
+end
+
+--- "row 4 item 2770" for a row widget; "-" (no work at all) when the trace is
+--- off, so an idle recorder builds no strings and makes no game calls.
+local function TraceRow(row)
+    if not trace.on or type(row) ~= "table" then return "-" end
+    local idx = tonumber(rawget(row, "__rowIdx"))
+    local e = rawget(row, "__entry")
+    local id = type(e) == "table" and e.itemID or nil
+    return ("row %s item %s"):format(idx and tostring(idx) or "?", tostring(id or "?"))
+end
+
+local function TracePush(line)
+    if #trace.lines >= TRACE_MAX then
+        table.remove(trace.lines, 1)
+        trace.lost = trace.lost + 1
+    end
+    trace.lines[#trace.lines + 1] = line
+    trace.count = trace.count + 1
+end
+
+--- One point. `point` is the fixed label the dump reads; `fmt`/%s args are only
+--- formatted when the trace is armed. A "down" point opens a new attempt, so
+--- two tries in a row are never read as one.
+local function TracePoint(point, fmt, ...)
+    if not trace.on then return end
+    local detail = ""
+    if select("#", ...) > 0 then
+        local ok, s = pcall(string.format, tostring(fmt), ...)
+        detail = ok and s or tostring(fmt)
+    elseif fmt ~= nil then
+        detail = tostring(fmt)
+    end
+    local t = TraceClock()
+    if point == "down" then
+        trace.attempts = trace.attempts + 1
+        trace.t0 = t
+        TracePush(("---- attempt %d ----"):format(trace.attempts))
+    end
+    local rel = (trace.t0 > 0 and t >= trace.t0) and (t - trace.t0) or 0
+    TracePush(("%6.2fs  %-16s %s"):format(rel, tostring(point), detail))
+end
+
+local function TraceClear()
+    trace.lines = {}
+    trace.count, trace.lost, trace.attempts, trace.t0 = 0, 0, 0, 0
+end
+
+--- What /fac debug drag and the Diagnostics menu drive. Arm = clear + on, so a
+--- press always starts a clean attempt; Lines() hands out a copy.
+Main.DragTrace = {
+    Max = TRACE_MAX,
+    State = function()
+        return { on = trace.on, attempts = trace.attempts, points = trace.count,
+            held = #trace.lines, lost = trace.lost, max = TRACE_MAX }
+    end,
+    On = function() TraceClear() trace.on = true return true end,
+    Off = function() trace.on = false return false end,
+    Toggle = function() if trace.on then return Main.DragTrace.Off() end return Main.DragTrace.On() end,
+    Clear = function() TraceClear() return true end,
+    Lines = function()
+        local out = {}
+        for i, line in ipairs(trace.lines) do out[i] = line end
+        return out
+    end,
+    -- The one writer every point above goes through; the suite drives it
+    -- directly to pin the bound and the OFF switch.
+    Record = TracePoint,
+}
 
 local function Pixel(region)
     local util = rawget(_G, "PixelUtil")
@@ -582,6 +679,7 @@ local function RowAt(i)
         end)
         row:SetScript("OnMouseDown", function(self, button)
             if button == "LeftButton" then
+                TracePoint("down", "%s foci=%s", TraceRow(self), TraceFocus(self))
                 local x, y = RawCursor()
                 pressDown = { row = self, x = x, y = y }
                 suppressClick = false
@@ -591,30 +689,48 @@ local function RowAt(i)
         -- a click in the making: wait for the cursor to move (dragWatcher), or
         -- for the release, which then counts as a click.
         row:SetScript("OnDragStart", function(self)
-            if InCombat() then return end
-            if self.chip and self.chip.IsMouseOver and self.chip:IsMouseOver() then return end
+            local combat = InCombat()
+            TracePoint("dragstart", "%s combat=%s foci=%s", TraceRow(self),
+                tostring(combat and true or false), TraceFocus(self))
+            if combat then TracePoint("dragstart:combat") return end
+            if self.chip and self.chip.IsMouseOver and self.chip:IsMouseOver() then
+                TracePoint("dragstart:chip") return
+            end
             if pressDown and pressDown.row == self and not MovedEnough(pressDown) then
                 pendingDrag = self
                 if dragWatcher then dragWatcher:Show() end
+                TracePoint("dragstart:pending", "moved<4px - waiting for the watcher")
                 return
             end
+            TracePoint("dragstart:begin")
             if BeginDrag then BeginDrag(self) end
         end)
         row:SetScript("OnDragStop", function(self)
+            TracePoint("dragstop", "%s active=%s foci=%s", TraceRow(self),
+                tostring(dragActive), TraceFocus(self))
+            local was = lastDrop
             if FinishDrag then FinishDrag(self) end
+            TracePoint("dragstop:settled", "drop=%s%s", tostring(lastDrop),
+                lastDrop == was and " (unchanged)" or "")
         end)
         -- The engine may deliver OnMouseUp before or after OnDragStop; whichever
         -- comes first settles the press, the other one finds nothing to do.
         row:SetScript("OnMouseUp", function(self, button)
+            TracePoint("mouseup", "btn=%s active=%s pending=%s suppress=%s", tostring(button),
+                tostring(dragActive), tostring(pendingDrag == self), tostring(suppressClick))
             if button == "RightButton" then
                 pressDown, pendingDrag = nil, nil
                 if OpenMenu then OpenMenu(self) end
             elseif button == "LeftButton" then
                 if dragActive or pendingDrag == self then
+                    TracePoint("mouseup:settle")
                     if FinishDrag then FinishDrag(self) end
                 elseif not suppressClick then
+                    TracePoint("mouseup:click")
                     if HideMenu then HideMenu() end
                     if ClickRow then ClickRow(self) end
+                else
+                    TracePoint("mouseup:swallowed")
                 end
                 suppressClick = false
                 pressDown = nil
@@ -623,10 +739,14 @@ local function RowAt(i)
         end)
         row:SetScript("OnHide", function(self)
             if self.hover then self.hover:Hide() end
-            if pressDown and pressDown.row == self then pressDown = nil end
+            if pressDown and pressDown.row == self then
+                pressDown = nil
+                TracePoint("hide:press-cleared", "%s", TraceRow(self))
+            end
             if pendingDrag == self then
                 pendingDrag = nil
                 if dragWatcher then dragWatcher:Hide() end
+                TracePoint("hide:pending-cleared", "%s", TraceRow(self))
             end
         end)
 
@@ -2039,6 +2159,7 @@ end
 
 CancelDrag = function(why)
     local was = dragActive
+    TracePoint("cancel", "active=%s why=%s", tostring(was), tostring(why or "-"))
     dragActive = false
     pendingDrag = nil
     pressDown = nil
@@ -2061,12 +2182,18 @@ local function LeftReleased()
 end
 
 BeginDrag = function(row)
-    if InCombat() then CancelDrag() return end
+    local combat = InCombat()
+    TracePoint("begin", "%s combat=%s", TraceRow(row), tostring(combat and true or false))
+    if combat then TracePoint("begin:abort", "combat") CancelDrag() return end
     local e = row and row.__entry
-    if type(e) ~= "table" or not e.itemID then CancelDrag() return end
+    if type(e) ~= "table" or not e.itemID then
+        TracePoint("begin:abort", "the row carries no entry/itemID")
+        CancelDrag() return
+    end
     if HideMenu then HideMenu() end
     -- A drag from a row outside the selection selects that row first; from a
     -- row inside it, the whole selection travels.
+    local inSel = selected[e.itemID] and true or false
     if not selected[e.itemID] then
         selected = { [e.itemID] = true }
         lastClickedID = e.itemID
@@ -2074,7 +2201,8 @@ BeginDrag = function(row)
         SyncSelectionUI()
     end
     local n = SelectedCount()
-    if n == 0 then CancelDrag() return end
+    TracePoint("begin:sel", "was-selected=%s -> n=%s", tostring(inSel), tostring(n))
+    if n == 0 then TracePoint("begin:abort", "selection empty") CancelDrag() return end
     local g = EnsureGhost()
     g.label:SetText(n == 1 and Truncate(Name_of(e), 22) or ("Move " .. n .. " items"))
     dragActive = true
@@ -2083,8 +2211,14 @@ BeginDrag = function(row)
     if dragWatcher then dragWatcher:Hide() end
     PositionGhost()
     g:Show()
+    TracePoint("ghost", "shown=%s n=%s", tostring(g:IsShown()), tostring(n))
+    local firstTick = true
     g:SetScript("OnUpdate", function()
         if not dragActive then return end
+        if firstTick then
+            firstTick = false
+            TracePoint("ghost:tick", "first tick, ghost shown=%s", tostring(g:IsShown()))
+        end
         if InCombat() then CancelDrag("cancelled: combat") return end
         if not frame or not frame:IsShown() then CancelDrag("cancelled: window closed") return end
         -- Leaving the window ends the drag for good: coming back in does not
@@ -2098,7 +2232,7 @@ BeginDrag = function(row)
 end
 
 --- A frame's name for the debug line, or what kind of thing it is.
-local function FocusName(f)
+FocusName = function(f)          -- TEMPORARY (t_eb2fc058): was local function; TraceFocus needs it
     if type(f) ~= "table" then return "nothing" end
     local ok, name = pcall(function() return f.GetName and f:GetName() end)
     if ok and type(name) == "string" and name ~= "" then return name end
@@ -2107,6 +2241,25 @@ local function FocusName(f)
     local okT, kind = pcall(function() return f.GetObjectType and f:GetObjectType() end)
     if okT and type(kind) == "string" then return kind end
     return "a frame"
+end
+
+-- ------------------------------------------------------- TEMPORARY DIAG 2
+-- t_eb2fc058: the frame under the cursor, for the points that ask "did the row
+-- get the event, or did something else eat it". Self-guarding: off trace = the
+-- string "-" and no game call. Uses the SAME naming as the drop line, so a trace
+-- and /fac debug's `drop=` line can never disagree about what was under the
+-- mouse.
+TraceFocus = function(want)
+    if not trace.on then return "-" end
+    local top
+    for _, f in ipairs(MouseFoci()) do
+        if f ~= ghost then top = f break end
+    end
+    local name = FocusName(top)
+    if type(want) == "table" and top ~= nil then
+        name = name .. (top == want and " (this row)" or " (NOT the row)")
+    end
+    return name
 end
 
 --- What is under the cursor, walking up from the top frame: a section header
@@ -3300,12 +3453,16 @@ function Main.BuildInput()
             dragWatcher:Hide()
             return
         end
-        if InCombat() or not frame or not frame:IsShown() then
+        local combat = InCombat()
+        if combat or not frame or not frame:IsShown() then
+            TracePoint("watch:abort", "combat=%s window-shown=%s",
+                tostring(combat and true or false), tostring(frame and frame:IsShown() or false))
             CancelDrag()
             return
         end
         if MovedEnough(pressDown) then
             dragWatcher:Hide()
+            TracePoint("watch:cross", "%s passed the 4px test", TraceRow(pendingDrag))
             BeginDrag(pendingDrag)
         end
     end)

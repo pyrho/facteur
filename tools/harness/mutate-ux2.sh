@@ -63,3 +63,9 @@ run_mut "Mail enabled with no toon"         's/local ok = (not inCombat) and has
 run_mut "Mail button drop guesses a toon"   's/if #cands > 1 then$/if false then/'
 run_mut "drop onto the Muted header"        's/if cand.__verdict and cand.__verdict ~= "muted" then/if cand.__verdict then/'
 run_mut "debug drops the selection count"   's/ selected=%d drop=%s/ drop=%s/' Logic/Debug.lua
+# t_eb2fc058 (TEMPORARY, the ITEMS drag diagnostic): the recorder's own rules --
+# off is off, the buffer is bounded, and the unselected-row state is recorded.
+run_mut "trace records while off"           's/^    if not trace.on then return end$/    if false then return end/'
+run_mut "trace buffer unbounded"            's/^    if #trace.lines >= TRACE_MAX then$/    if false then/'
+run_mut "trace forgets the unselected row"  's/^    local inSel = selected\[e.itemID\] and true or false$/    local inSel = true/'
+run_mut "trace drops the 4px crossing"      's/^            TracePoint("watch:cross", "%s passed the 4px test", TraceRow(pendingDrag))$/            -- no watch point/'

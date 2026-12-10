@@ -33,7 +33,7 @@ local DebugMenu = {}
 -- for every function in this file and the Lua 5.1 budget is 60 per function.
 local state = {
     frame = nil, edit = nil, scroll = nil, status = nil,
-    buttons = {}, text = "", arg = nil, page = nil, recorder = nil,
+    buttons = {}, text = "", arg = nil, page = nil, recorder = nil, drag = nil,
 }
 
 local W, H = 260, 340        -- the popup: ~260px wide per the card
@@ -248,6 +248,57 @@ local function ActRecorder()
         or "recorder OFF - Posting's median falls back to Midas and Auctionator")
 end
 
+-- ----------------------------------------- TEMPORARY (t_eb2fc058) drag trace
+-- The ITEMS row drag recorder, as two buttons (the standing rule: no slash line
+-- to type). "Drag trace" arms/disarms it and always says which state it is in;
+-- "Drag dump" puts the kept points in the box. Read-only on the addon's state
+-- beyond the recorder itself: arming writes no saved variable.
+
+local function DragApi()
+    local main = ns.Main
+    local api = type(main) == "table" and rawget(main, "DragTrace") or nil
+    if type(api) == "table" and type(api.State) == "function" and type(api.Toggle) == "function" then
+        return api
+    end
+    return nil
+end
+
+local function DragLabel()
+    local api = DragApi()
+    local on = false
+    if api then
+        local ok, st = pcall(api.State)
+        on = ok and type(st) == "table" and st.on == true
+    end
+    return on and "Drag trace: ON" or "Drag trace: OFF", on
+end
+
+local function ActDragToggle()
+    local api = DragApi()
+    if not api then return Report("the drag trace is not loaded (UI/Main.lua)") end
+    local ok, on = Quiet(api.Toggle)
+    if not ok then return Report("the drag trace refused the switch: " .. tostring(on)) end
+    local label = DragLabel()
+    if state.drag then state.drag:SetText(label) end
+    Report(on and "drag trace ON - drag a row once, then Drag dump"
+        or "drag trace off - the kept points stay until you arm it again")
+end
+
+local function ActDragDump()
+    local dbg = ns.Debug
+    if type(dbg) ~= "table" or type(dbg.DragBlock) ~= "function" then
+        return Report("the debug module is not loaded")
+    end
+    local ok, lines = Quiet(dbg.DragBlock)
+    if not ok or type(lines) ~= "table" then
+        return Report("the drag block failed: " .. tostring(lines))
+    end
+    Render(lines, "drag")
+    if state.status then
+        state.status:SetText(("drag trace: %d lines - Copy puts them on the clipboard"):format(#lines))
+    end
+end
+
 -- -------------------------------------------------------------------- frame
 
 --- QM-132: the posting probe -- ONE chat line, nothing posted. The client
@@ -333,9 +384,13 @@ local function Build()
     -- row under the three actions.
     local label = RecorderLabel()
     state.recorder = MakeButton(f, label, 118, PAD, ActRecorder, -(HEAD_H + 6) - ROW_STEP)
+    -- t_eb2fc058 (TEMPORARY): the ITEMS row drag trace, on the empty second row
+    -- the own-auction log's probe used to sit on.
+    state.drag = MakeButton(f, DragLabel(), 118, PAD, ActDragToggle, -(HEAD_H + 6) - 2 * ROW_STEP)
     -- QM-132: the posting probe (QM-175 removed the own-auction log's probe
     -- from the row between them; the slot stays empty).
     MakeButton(f, "Post probe", 96, PAD, ActPostProbe, -(HEAD_H + 6) - 3 * ROW_STEP)
+    MakeButton(f, "Drag dump", 90, PAD + 104, ActDragDump, -(HEAD_H + 6) - 3 * ROW_STEP)
 
     -- The list: a multi-line, read-only EditBox inside a scroll frame -- the
     -- same pair Logic/Debug.lua's copy window uses, proven on this client.
@@ -395,8 +450,10 @@ local function Build()
     end)
 
     Render({ "Press Dump for the state dump, Mail for the last Fill() block, or",
-        "Self-test for the /fac test stages. Read-only: nothing is scanned,",
-        "mailed or sold. Copy puts this list on the clipboard." }, nil)
+        "Self-test for the /fac test stages. Drag trace arms the temporary",
+        "ITEMS row drag recorder; Drag dump shows what it kept.",
+        "Read-only: nothing is scanned, mailed or sold. Copy puts this list",
+        "on the clipboard." }, nil)
     if state.status then state.status:SetText("press a button") end
     return f
 end

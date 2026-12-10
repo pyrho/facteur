@@ -152,7 +152,7 @@ local SECTION_HEADERS = {
     "client     :", "player     :", "zone       :", "roles      :", "equip      :", "keep       :",
     "minimums   :", "stock      :", "scan       :", "verdicts   :", "de         :", "wear       :", "upgrade    :", "sections   :", "header     :", "orders     :", "prices     :", "mail       :",
     "vendor     :", "ahpanel    :", "money      :", "gold       :", "market     :", "posts      :", "posting    :", "buy        :", "itemindex  :", "tooltip    :",
-    "frames     :", "overrides  :", "errors     :",
+    "frames     :", "drag       :", "overrides  :", "errors     :",
 }
 
 --- Every header present, in the card's order, between the opening and closing line.
@@ -404,7 +404,7 @@ local function run(files)
         -- popup with the recorder / tooltip block / panel market view.
         -- QM-175: "Posts probe" left with the own-auction log.
         local HAND = { "Dump", "Mail", "Self-test", "Recorder: ",
-            "Post probe", "Copy" }
+            "Post probe", "Drag trace: ", "Drag dump", "Copy" }
         local popped = ns.DebugMenu.Popup()
         local buttons = {}
         for _, child in ipairs(rawget(popped, "__children") or {}) do
@@ -881,8 +881,31 @@ local function run(files)
             has(table.concat(chat, "\n"), "pool:") and not has(table.concat(chat, "\n"), "handler ran="))
         for i in pairs(chat) do chat[i] = nil end
         slash("debug wat")
-        check("[7] an unknown argument prints usage", has(table.concat(chat, "\n"), "/fac debug [mail | settings | open]"))
+        check("[7] an unknown argument prints usage", has(table.concat(chat, "\n"), "/fac debug [mail | drag | settings | open]"))
         check("[7] /fac (no args) still toggles the main window", pcall(slash, ""))
+        -- t_eb2fc058 (TEMPORARY): the ITEMS row drag trace is armable, printable
+        -- and clearable from the slash the player types, and the full dump
+        -- carries its state as one line.
+        for i in pairs(chat) do chat[i] = nil end
+        slash("debug drag on")
+        check("[7] /fac debug drag on arms the temporary drag trace",
+            has(table.concat(chat, " | "), "drag trace ON"), table.concat(chat, " | "))
+        local dragDump = ns.Debug.Build()
+        check("[7] ...and the full dump carries one drag line",
+            has(dragDump, "drag       : trace=ON attempts=0 points=0/"),
+            tostring(dragDump:match("drag       : [^|]*")))
+        for i in pairs(chat) do chat[i] = nil end
+        slash("debug drag")
+        local box = _G.FacteurDebugEdit and _G.FacteurDebugEdit:GetText() or ""
+        check("[7] /fac debug drag prints the labelled block and the empty-buffer sentence",
+            has(box, "--- drag: ITEMS row drag trace (temporary) ---") and has(box, "trace=ON")
+            and has(box, "no points yet") and has(box, "--- end drag ---"), box:sub(1, 160))
+        for i in pairs(chat) do chat[i] = nil end
+        slash("debug drag off")
+        check("[7] /fac debug drag off disarms it", has(table.concat(chat, " | "), "drag trace off"))
+        for i in pairs(chat) do chat[i] = nil end
+        slash("debug drag clear")
+        check("[7] /fac debug drag clear empties it", has(table.concat(chat, " | "), "drag trace cleared"))
         -- QM-069: with the window up, the header line carries the REAL rect --
         -- 16 px badge, 16 px inset, 16 device px at uiScale 1.0 -- so the next
         -- "I can't see the logo" is answered by a paste, not a screenshot.
