@@ -3,11 +3,11 @@
 
 QM-177 adds UI/Stock.lua: a page of the /fac window that answers, per toon,
 "what is his floor, what does he hold, how short is he, and is NOW a good time
-to buy?" The page WRITES the existing per-character rule (`stock[toon][item].hold`
-via Logic/Orders.lua's O.SetHold) and READS the everyone-floor through
-Judge.Minimum; the timing chip is Midas's opinion from one GetMarketInfo call
-(no Auctionator fallback -- a different source's price wearing Midas's badge
-would be a different claim).
+to buy?" The page WRITES and READS the existing per-character rule
+(`stock[toon][item].hold` via Logic/Orders.lua's O.SetHold) -- since t_3735d27d
+it reads nothing else, so an everyone-floor is not a row here; the timing chip
+is Midas's opinion from one GetMarketInfo call (no Auctionator fallback -- a
+different source's price wearing Midas's badge would be a different claim).
 
 Each mutant is a literal replacement in a copy of src; its suite must print a
 real `FAIL  <check name>` line naming the check below. THE BASELINE RUNS FIRST:
@@ -22,9 +22,9 @@ check are the same reading.
   MC  a floor edit writes a NEW model instead of the existing per-character
       rule -> "[3] a per-toon edit writes the EXISTING per-character rule"
                                                                        (stockux.lua)
-  MD  the page drops the everyone-floor fallback (a toon with no override has
-      no floor at all) -> "[4] clearing the per-toon floor falls back to the
-      everyone-floor"                                                  (stockux.lua)
+  MD  RETIRED (t_3735d27d): the page no longer reads the everyone-floor at all,
+      so "the fallback is dropped" is not a defect any more -- the inverse (a
+      fallback REINTRODUCED) is mutate-stock.py's `fallback` mutant.
   ME  the BUY band stops reading the query's unit price, so its cost is its own
       arithmetic instead of B.List's answer -> "[7] the bottom cost line is the
       shortfall query's own answer"                                    (stockux.lua)
@@ -78,17 +78,9 @@ SET_BAD = (
     "    end)\n"
 )
 
-# MD: the everyone-floor fallback is dropped (only an override is a floor).
-FALLBACK_OK = (
-    "    local j = Judge()\n"
-    "    if j then\n"
-    "        local ok, n = pcall(j.Minimum, j, itemID)\n"
-)
-FALLBACK_BAD = (
-    "    local j = nil\n"
-    "    if j then\n"
-    "        local ok, n = pcall(j.Minimum, j, itemID)\n"
-)
+# MD: RETIRED by t_3735d27d -- the page no longer reads the everyone-floor at
+# all (STOCKS is per-character only), so there is no fallback to drop. The
+# inverse defect (a fallback reintroduced) is guarded by mutate-stock.py.
 
 # ME: the BUY band stops reading the query's unit price, so its cost is its own
 # arithmetic (zero) instead of B.List's answer.
@@ -105,9 +97,6 @@ MUTANTS = [
     ("MC", "a floor edit writes a NEW model instead of the existing rule",
      STOCK, [(SET_OK, SET_BAD)], "stockux.lua",
      "a per-toon edit writes the EXISTING per-character rule"),
-    ("MD", "the everyone-floor fallback is dropped",
-     STOCK, [(FALLBACK_OK, FALLBACK_BAD)], "stockux.lua",
-     "clearing the per-toon floor falls back to the everyone-floor"),
     ("ME", "the BUY band ignores the shortfall query's unit price",
      STOCK, [(COST_OK, COST_BAD)], "stockux.lua",
      "the bottom cost line is the shortfall query's own answer"),

@@ -14,18 +14,19 @@
 --      list (B.List), the same query the shortfall BUY draws. No second
 --      arithmetic.
 --
--- The floor model is NOT invented here. QM-020a's floor is the everyone-floor
--- (`ns.db.minPerToon`, Judge:Minimum/SetMinimum). QM-080's per-character rule is
--- `ns.db.stock[toonKey][itemKey].hold` (Logic/Orders.lua, O.Key/ToonStore; this
--- card adds O.SetHold). The page READS both and WRITES only the per-character
--- rule:
+-- STOCKS is PER-CHARACTER stock: one row per item the selected toon keeps a
+-- floor of HIS OWN, `ns.db.stock[toonKey][itemKey].hold` (Logic/Orders.lua,
+-- O.Key/ToonStore/O.SetHold). The account-wide "Everyone needs" floor
+-- (`ns.db.minPerToon`, Judge:Minimum/SetMinimum) is NOT this page's model: it
+-- never creates a row here and it never brings a removed row back, so a floor
+-- set for "everyone" cannot put a column of phantom rows on a character who
+-- keeps no stock of his own. That setting keeps its own home in SETTINGS and
+-- its own consumers (Judge, Buy); this page neither reads nor writes it.
 --
---   floor for (toon, item) = the toon's own hold, else the everyone-floor.
---
--- Note the deliberate omission of O.Hold's "*" row: "*" is a MIGRATION SEED
--- (O.Migrate copies minPerToon into it once). After the settings page's
--- SetMinimum the seed can be stale, and the live everyone-floor is Judge's
--- number. Same rule, one writer, no stale mirror on this page.
+-- Two O.* readers are deliberately NOT used here: `O.Hold`'s everyone-floor
+-- fallback, and its "*" row -- "*" is a MIGRATION SEED (O.Migrate copies
+-- minPerToon into it once, and it goes stale the moment SETTINGS edits the
+-- live number). The page reads the toon's OWN book and nothing else.
 --
 -- The timing chip is MIDAS's opinion, from ONE `MidasAPI.GetMarketInfo` call
 -- (Midas/API.lua's public API v1 answers { fair, current, ... } together). It is
@@ -185,12 +186,6 @@ local function Orders()
     return nil
 end
 
-local function Judge()
-    local j = ns.Judge
-    if type(j) == "table" and type(j.Minimum) == "function" then return j end
-    return nil
-end
-
 --- What `toon` holds of itemID right now (bags + bank + mail), nil when
 --- Syndicator cannot answer. Dot-declared on purpose: Synd.Held takes no self.
 local function Held(toon, itemID)
@@ -312,9 +307,11 @@ function UI.Toons()
     return out
 end
 
---- The floor `toon` must hold of itemID: his own per-character rule first, then
---- the everyone-floor (Judge.Minimum). nil = the item is not floored for him.
---- Returns floor, isOverride.
+--- The floor `toon` keeps of itemID: his OWN per-character rule, and nothing
+--- else. nil = the item is not his to stock -- an everyone-floor is not a
+--- STOCKS row (that is the whole per-character rule of this page).
+--- Returns floor, isOverride -- isOverride is true whenever a number came back,
+--- because every row on this page is his own rule.
 function UI.Floor(toon, itemID)
     local o = Orders()
     if o then
@@ -322,30 +319,16 @@ function UI.Floor(toon, itemID)
         local n = ok and type(row) == "table" and Num(row.hold) or nil
         if n and n > 0 then return math.floor(n), true end
     end
-    local j = Judge()
-    if j then
-        local ok, n = pcall(j.Minimum, j, itemID)
-        n = ok and Num(n) or nil
-        if n and n > 0 then return math.floor(n), false end
-    end
     return nil, false
 end
 
---- Every item id floored for `toon`: the everyone-floors (minPerToon, read
---- through Judge so a cleared floor drops off) UNION his own saved holds.
+--- Every item id `toon` keeps a floor of HIS OWN: `stock[toonKey][itemKey].hold`
+--- with a positive hold. The everyone-floor (`ns.db.minPerToon`) is NOT unioned
+--- in -- a floor set for "everyone" never creates a row here, and removing a
+--- toon's own row can never bring it back.
 function UI.FlooredIDs(toon)
-    local set = {}
+    local ids = {}
     local db = type(ns.db) == "table" and ns.db or {}
-    local floors = type(db.minPerToon) == "table" and db.minPerToon or {}
-    local j = Judge()
-    for key in pairs(floors) do
-        local id = tonumber(key)
-        if id then
-            local ok, n = false, nil
-            if j then ok, n = pcall(j.Minimum, j, id) end
-            if ok and Num(n) and n > 0 then set[id] = true end
-        end
-    end
     local o = Orders()
     local key = o and type(o.Key) == "function" and o.Key(toon) or nil
     local stock = type(db.stock) == "table" and db.stock or nil
@@ -353,11 +336,11 @@ function UI.FlooredIDs(toon)
     if type(book) == "table" then
         for ik, row in pairs(book) do
             local id = tonumber(ik)
-            if id and type(row) == "table" and Num(row.hold) and row.hold > 0 then set[id] = true end
+            if id and type(row) == "table" and Num(row.hold) and row.hold > 0 then
+                ids[#ids + 1] = id
+            end
         end
     end
-    local ids = {}
-    for id in pairs(set) do ids[#ids + 1] = id end
     table.sort(ids)
     return ids
 end
@@ -448,7 +431,8 @@ end
 
 --- Write `toon`'s per-character floor for one item (the existing rule store),
 --- then redraw: the row's shortfall is re-queried from the model, in place.
---- n <= 0 clears the rule -> the toon falls back to the everyone-floor.
+--- n <= 0 clears HIS rule -> the row leaves STOCKS (this page has no
+--- everyone-floor to fall back to; the account setting is not touched).
 function UI.SetFloor(toon, itemID, n)
     local o = Orders()
     if type(o) ~= "table" or type(o.SetHold) ~= "function" then return false, "no floor store" end
@@ -460,9 +444,26 @@ function UI.SetFloor(toon, itemID, n)
     return true
 end
 
---- Clear the toon's own floor: back to the everyone-floor (or off the list when
---- the item has none).
+--- Clear the toon's OWN floor: the row leaves his list. Silent and idempotent
+--- -- the player-facing sentence is UI.RemoveFloor's.
 function UI.ClearFloor(toon, itemID) return UI.SetFloor(toon, itemID, 0) end
+
+--- The player's removal: clear the selected toon's own floor and say so.
+--- ONE sentence for both paths (the editor's REMOVE chip and a blank SET), so
+--- the page can never report two different outcomes for one write. The write
+--- goes through O.SetHold, which clears only the `hold` field and keeps a row
+--- that still carries an order or a recipe link; the everyone-floor and every
+--- other toon's rule are never touched.
+function UI.RemoveFloor(toon, itemID)
+    local ok, err = UI.ClearFloor(toon, itemID)
+    if not ok then
+        ns.Print("stock: " .. tostring(err))
+        return false, err
+    end
+    ns.Print(("stock: removed %s from %s's list %s Everyone needs stays in SETTINGS")
+        :format(ItemName(itemID), tostring(toon), DOT))
+    return true
+end
 
 --- The "keep N" quick-set: N = what the toon holds RIGHT NOW, so one press says
 --- "keep exactly what he has". Refuses when the stock cannot be read (a guessed
@@ -645,7 +646,7 @@ end
 -- ------------------------------------------------------------------ the editor
 
 --- Open the row editor for (toon, item): the current floor in the box, the keep
---- quick-set labelled with what he holds, and the everyone-floor fallback.
+--- quick-set labelled with what he holds, and REMOVE for his own row.
 function UI.EditOpen(row)
     local pop = S.edit
     local id = type(row) == "table" and tonumber(row.id or row.__id) or nil
@@ -671,8 +672,8 @@ function UI.EditClose()
     if S.edit then S.edit:Hide() end
 end
 
---- SET: the number in the box becomes the toon's floor. Blank/0 clears -> the
---- everyone-floor.
+--- SET: the number in the box becomes the toon's floor. A blank box (or 0)
+--- removes his row -- the page has no everyone-floor to fall back to.
 function UI.EditSubmit()
     local pop = S.edit
     if type(pop) ~= "table" or not pop.id then return false, "no row" end
@@ -680,22 +681,35 @@ function UI.EditSubmit()
     local n = 0
     if text ~= "" then
         if not text:match("^%d+$") then
-            ns.Print(("stock: couldn't read \"%s\" - type a whole number (blank clears)"):format(text))
+            ns.Print(("stock: couldn't read \"%s\" - type a whole number (blank removes)"):format(text))
             return false, "not a number"
         end
         n = tonumber(text)
+    end
+    if n <= 0 then
+        local removed, err = UI.EditRemove()
+        if not removed then return false, err end
+        return true
     end
     local ok, err = UI.SetFloor(pop.toon, pop.id, n)
     if not ok then
         ns.Print("stock: " .. tostring(err))
         return false, err
     end
-    if n > 0 then
-        ns.Print(("stock: %s keeps %d of %s"):format(tostring(pop.toon), n, ItemName(pop.id)))
-    else
-        ns.Print(("stock: %s is back on the everyone-floor for %s"):format(
-            tostring(pop.toon), ItemName(pop.id)))
-    end
+    ns.Print(("stock: %s keeps %d of %s"):format(tostring(pop.toon), n, ItemName(pop.id)))
+    UI.EditClose()
+    return true
+end
+
+--- REMOVE: the editor's one-press removal of the SELECTED toon's row. Clears
+--- only HIS per-character floor (O.SetHold keeps order/recipe fields); the
+--- everyone-floor and every other toon's rule are untouched, and the row leaves
+--- the list because STOCKS shows personal floors only.
+function UI.EditRemove()
+    local pop = S.edit
+    if type(pop) ~= "table" or not pop.id then return false, "no row" end
+    local ok, err = UI.RemoveFloor(pop.toon or S.selected, pop.id)
+    if not ok then return false, err end
     UI.EditClose()
     return true
 end
@@ -737,9 +751,9 @@ local function PaintRow(row, r)
     local detail = UI.ChipDetail(r.fair, r.current)
     row.fsNums:SetText(detail ~= "" and detail or "no Midas price")
     ns.PaintText(row.fsNums, Ink("textMuted"))
-    -- a per-character override wears the accent so "why is his floor 30 when
-    -- everyone needs 20" is answered on the row itself
-    ns.PaintText(row.fsFloor, r.override and Ink("accent") or Ink("textDim"))
+    -- every row here IS his own floor, and the accent is not a text role (three
+    -- jobs: selection, on-states, primary action) -- the value stays on the ramp
+    ns.PaintText(row.fsFloor, Ink("textDim"))
     row.__id, row.__name = r.id, r.name
 end
 
@@ -859,7 +873,7 @@ function UI.Draw()
     end
     if S.footer then
         S.footer:SetText("click a row to set his floor " .. DOT
-            .. " blank clears to the everyone-floor")
+            .. " blank or REMOVE drops it from his list")
         ns.PaintText(S.footer, Ink("textMuted"))
     end
     return #rows
@@ -967,11 +981,19 @@ local function BuildEdit(page)
         UI.EditSubmit()
     end)
     pop.keep:SetPoint("TOPLEFT", pop, "TOPLEFT", 152, -50)
-    local no = Chip(pop, "EVERYONE", 76, function()
-        pop.box:SetText("")
-        UI.EditSubmit()
-    end)
-    no:SetPoint("TOPLEFT", pop, "TOPLEFT", 234, -50)
+    -- the removal action: the row IS his own floor, so clearing it removes it
+    -- from THIS list. The account-wide "Everyone needs" setting is not involved
+    -- and keeps its own home in SETTINGS.
+    local remove = Chip(pop, "REMOVE", 76, function() UI.EditRemove() end)
+    remove:SetPoint("TOPLEFT", pop, "TOPLEFT", 234, -50)
+    -- ONE short line: the popup is a fixed 320x136 dialog, so a long sentence
+    -- wraps into the CLOSE chip at 0.5 scale. The SETTINGS pointer rides the
+    -- chat line the press prints instead (UI.RemoveFloor).
+    pop.hint = FS(pop, "GameFontNormalSmall", "meta", "REMOVE drops HIS floor")
+    pop.hint:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -78)
+    pop.hint:SetWidth(300)
+    pop.hint:SetJustifyH("LEFT")
+    ns.PaintText(pop.hint, Ink("textMuted"))
     local close = Chip(pop, "CLOSE", 60, function() UI.EditClose() end)
     close:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -100)
 
