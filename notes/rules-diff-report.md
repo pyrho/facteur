@@ -11,6 +11,12 @@ arrangements the card asked for.
 **Result: 18 cases. 11 agree (7 identical, 4 differ only in wording). 7 differ in
 the decision. 0 differences that no rule explains.**
 
+One caveat that decides how row 17–18 read: **this tree already carries QM-200**
+(the fix you approved today). If the 0.29.33 on your PC is older than that, the
+old side *there* would still say "Keep 32" on your bandages; in this tree both
+deciders mail the same 12 units, which is the fix proved rather than a change.
+Everything below is measured on this tree, branch `wt/t_187eba86`.
+
 In one sentence: **the new model differs from 0.29.33 in exactly 7 places, and
 here they are** (one line each, then what they mean in game):
 
