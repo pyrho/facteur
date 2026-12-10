@@ -187,6 +187,28 @@ for (const rel of ['Media/FacteurIcon32.tga', 'Media/FacteurIcon64.tga', 'Media/
   lua.lua_setfield(L, -2, to_luastring(rel));
 }
 lua.lua_setglobal(L, to_luastring('MEDIA_HEX'));
+
+// QM-202: FIXTURES -- the harness's own data chunks. fengari has no io.open, so
+// a suite's corpus under <harness dir>/fixtures/ is unreachable unless the
+// runner hands it over the same way it hands over SRC_TEXT. Additive: a suite
+// that never reads FIXTURES is untouched, and a missing directory is an empty
+// table (the suite fails by name, like MEDIA_HEX).
+const fixturesDir = path.resolve(path.dirname(argv[1] || '.'), 'fixtures');
+const fixtures = [];
+try {
+  for (const ent of fs.readdirSync(fixturesDir, { withFileTypes: true })) {
+    if (!ent.isFile() || !/\.lua$/i.test(ent.name)) continue;
+    fixtures.push({ name: ent.name,
+      code: fs.readFileSync(path.join(fixturesDir, ent.name), 'utf8') });
+  }
+} catch (e) { /* no fixtures dir: the suite says so by name */ }
+lua.lua_newtable(L);
+fixtures.forEach((f) => {
+  lua.lua_pushstring(L, to_luastring(f.code));
+  lua.lua_setfield(L, -2, to_luastring(f.name));
+});
+lua.lua_setglobal(L, to_luastring('FIXTURES'));
+
 lua.lua_pushstring(L, to_luastring(addonDir));
 lua.lua_setglobal(L, to_luastring('ADDON_DIR'));
 lua.lua_pushboolean(L, trace ? 1 : 0);
