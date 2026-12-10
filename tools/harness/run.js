@@ -10,6 +10,7 @@ const onlyLoad = (process.env.LOAD || '').trim();
 const addonDir = argv[0];
 const files = [
   'Core/Core.lua',
+  'Core/Rules.lua',
   'Data/Professions.lua',
   'Data/Prices.lua',
   'Logic/Alts.lua',
