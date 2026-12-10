@@ -717,6 +717,201 @@ local function run(files)
             row and (tostring(row.verdict) .. " / " .. tostring(row.reason)))
     end
 
+    -- ================================================================ 12b
+    -- QM-194: the SURPLUS half. Brinwen holds 47 Nightfin Soup against her OWN
+    -- STOCK floor of 20, and the bank alt has just sent her a letter of it: her
+    -- client keeps 20 and mails the other 27 BACK. The floor units never move,
+    -- so QM-100's "never send back" ledger is not overruled below the floor.
+    local function soup(count, slot)
+        return { itemID = 13931, count = count or 1, link = "item:13931",
+            name = "Nightfin Soup", classID = 0, subclassID = 0, quality = 1,
+            bag = 0, slot = slot or 1 }
+    end
+    local function mailedTo(rows, who)
+        local n = 0
+        for _, r in ipairs(rows) do
+            if type(r) == "table" and r.to == who then n = n + (tonumber(r.sendCount) or 0) end
+        end
+        return n
+    end
+    local function staged(items)
+        local n = 0
+        for _, it in ipairs(type(items) == "table" and items or {}) do
+            n = n + (tonumber(it.count) or 0)
+        end
+        return n
+    end
+    local function snap(rows)
+        local out = {}
+        for _, r in ipairs(rows) do
+            out[#out + 1] = tostring(r.verdict) .. "/" .. tostring(r.reason)
+                .. "/" .. tostring(r.to or "-") .. "/" .. tostring(r.sendCount or 0)
+        end
+        return table.concat(out, " | ")
+    end
+
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end     -- nobody is short
+        ns.db.stock = { brinwen = { ["13931"] = { hold = 20 } } }
+        -- the ledger that used to freeze the whole lot: Amelia sent this item here
+        ns.db.sent = { [13931] = { to = "Brinwen", from = "Amelia", at = epoch, count = 40 } }
+        local fills = 0
+        ns.Mail.Fill = function() fills = fills + 1 end
+        local rows = rowsFor(ns, { soup(20, 1), soup(20, 2), soup(7, 3) })
+        check("[30] 47 held against a floor of 20: exactly 27 goes back to the bank alt",
+            mailedTo(rows, "Amelia") == 27, snap(rows))
+        local kept = 0
+        for _, r in ipairs(rows) do
+            if r.verdict == "keep" then kept = kept + (tonumber(r.keepCount or r.entry.count) or 0) end
+        end
+        check("[30] ...the floor's own 20 stay in the bags", kept == 20, snap(rows))
+        local to, items = ns.Judge:FirstDeliveryFrom(rows)
+        check("[30] ...FirstDeliveryFrom stages exactly 27 units for Amelia",
+            to == "Amelia" and staged(items) == 27, tostring(to) .. "/" .. tostring(staged(items)))
+        check("[30] ...the scan itself mails nothing (one click, one fill)",
+            fills == 0, tostring(fills))
+        check("[30] ...no second stock book is written (one model, one table)",
+            ns.db.stockCap == nil and ns.db.ownFloors == nil, tostring(ns.db.stockCap))
+        local text = ns.Debug.Build()
+        check("[30] /fac debug says 47 -> keep 20, mail 27 to Amelia",
+            has(text, "own floors: 13931 Nightfin Soup held 47, keep 20, mail 27 to Amelia"),
+            text:match("own floors[^\n]*") or "<no line>")
+
+        -- the same quantity in ONE stack: the straddling row names both numbers
+        rows = rowsFor(ns, { soup(47, 1) })
+        check("[31] one 47-stack splits 20/27 and reads 'Keep 20, mail 27 to Amelia'",
+            rows[1] and rows[1].verdict == "mail" and rows[1].sendCount == 27
+            and rows[1].keepCount == 20 and rows[1].reason == "Keep 20, mail 27 to Amelia",
+            rows[1] and (tostring(rows[1].reason) .. " send=" .. tostring(rows[1].sendCount)
+                .. " keep=" .. tostring(rows[1].keepCount)))
+        check("[31] ...and the stack count comes from the bag, not the sent ledger",
+            ns.db.sent[13931] ~= nil and ns.db.sent[13931].count == 40, "sent book missing")
+
+        -- held exactly the floor: nothing to mail (the partner case of QM-193)
+        rows = rowsFor(ns, { soup(20, 1) })
+        check("[32] held exactly 20 against a floor of 20: no mail row",
+            #rows == 1 and rows[1].verdict == "keep" and rows[1].to == nil
+            and ns.Judge:FirstDeliveryFrom(rows) == nil, snap(rows))
+
+        -- held under the floor: keep what is here, nothing invented
+        rows = rowsFor(ns, { soup(12, 1) })
+        check("[33] held 12: no mail row and no fabricated shortfall",
+            #rows == 1 and rows[1].verdict == "keep" and rows[1].to == nil
+            and not has(tostring(rows[1].reason), "short"), snap(rows))
+    end
+
+    -- [30b] a row the mailbox or the player owns keeps its verdict, exactly as
+    -- before the stock floor existed: bound, quest, equipment-set and override
+    -- rows are all off limits to the cap.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.Equip.SetName = function(id) return id == 13934 and "PVP" or nil end
+        local bound = { itemID = 13932, count = 10, link = "item:13932", name = "Bound Soup",
+            classID = 0, bag = 0, slot = 1, bound = true }
+        local quest = { itemID = 13933, count = 10, link = "item:13933", name = "Quest Soup",
+            classID = 0, bag = 0, slot = 2, quest = "item" }
+        local setItem = { itemID = 13934, count = 10, link = "item:13934", name = "Set Soup",
+            classID = 4, subclassID = 1, bag = 0, slot = 3 }
+        local entries = { bound, quest, setItem, soup(10, 4) }
+        ns.Judge:SetOverride(13931, "keep")     -- the player owns the soup row
+        local before = snap(rowsFor(ns, entries))
+        ns.db.stock = { brinwen = {
+            ["13932"] = { hold = 5 }, ["13933"] = { hold = 5 },
+            ["13934"] = { hold = 5 }, ["13931"] = { hold = 5 },
+        } }
+        local after = snap(rowsFor(ns, entries))
+        check("[34] bound / quest / equipment-set / override rows keep their verdict",
+            before == after, before .. "  VS  " .. after)
+        ns.Judge:SetOverride(13931, nil)
+    end
+
+    -- [30c] "Everyone needs" is a DIFFERENT model and still wins.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.db.stock = { brinwen = { ["13931"] = { hold = 20 } } }
+        ns.db.minPerToon = { [13931] = 20 }
+        local rows = rowsFor(ns, { soup(47, 1) })
+        check("[35] an every-one floor on the same item still wins with its own sentence",
+            rows[1] and tonumber(rows[1].floor) == 20
+            and has(tostring(rows[1].reason), "Everyone needs 20"), snap(rows))
+    end
+
+    -- [30d] the soft dependency: Orders absent, throwing, or answering a shape
+    -- that is not a number leaves today's behaviour and says why. Never throws.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.db.stock = { brinwen = { ["13931"] = { hold = 20 } } }
+        local orders = ns.Orders
+        -- the control: the SAME bags with no per-toon floor at all (today's answer)
+        local stock = ns.db.stock
+        ns.db.stock = nil
+        local control = snap(rowsFor(ns, { soup(47, 1) }))
+        ns.db.stock = stock
+        ns.Orders = nil
+        local ok, rows = pcall(rowsFor, ns, { soup(47, 1) })
+        check("[36] Orders absent: the scan still runs (soft dependency)", ok == true, tostring(rows))
+        check("[36] ...and nothing is capped (today's behaviour)",
+            ok and snap(rows) == control, ok and (snap(rows) .. "  VS  " .. control) or "-")
+        local text = ns.Debug.Build()
+        check("[36] .../fac debug says why the floor cap is off",
+            has(text, "own floors: none applied (orders module missing)"),
+            text:match("own floors[^\n]*") or "<no line>")
+        ns.Orders = orders
+        ns.Orders.Row = function() error("Orders blew up") end
+        local okThrow, rowsThrow = pcall(rowsFor, ns, { soup(47, 1) })
+        check("[36] Orders throwing: the scan still runs and caps nothing",
+            okThrow == true and snap(rowsThrow) == control, tostring(rowsThrow))
+        local textThrow = ns.Debug.Build()
+        check("[36] ...and names the throw",
+            has(textThrow, "own floors: none applied (orders threw:")
+            and not has(textThrow, "hold is not a number"),
+            textThrow:match("own floors[^\n]*") or "<no line>")
+        ns.Orders.Row = function() return { hold = "twenty" } end
+        local okShape, rowsShape = pcall(rowsFor, ns, { soup(47, 1) })
+        check("[36] a changed shape (hold not a number) caps nothing either",
+            okShape == true and snap(rowsShape) == control, tostring(rowsShape))
+        check("[36] ...and says which shape it saw",
+            has(ns.Debug.Build(), "own floors: none applied (hold is not a number: twenty)"))
+    end
+
+    -- [30e] the QM-100 boundary: a keep CAP with no per-toon floor still keeps
+    -- the whole lot and says who sent it -- the floor is the only thing that
+    -- lifts the no-bounce rule.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.db.keepCounts = { [13931] = 20 }
+        ns.db.sent = { [13931] = { to = "Brinwen", from = "Amelia", at = epoch, count = 40 } }
+        local rows = rowsFor(ns, { soup(47, 1) })
+        check("[37] no per-toon floor: the sent ledger still keeps the lot",
+            rows[1] and rows[1].verdict == "keep" and rows[1].to == nil
+            and has(tostring(rows[1].reason), "sent here by Amelia"), snap(rows))
+    end
+
     -- [8] /fac debug: one line, read-only and idempotent.
     world()
     do
