@@ -105,6 +105,9 @@ local function instrument()
             return t
         end
         w.SetAlpha = function(s, a) rawset(s, "__alpha", a) end
+        -- QM-186: mouse input is part of a popup's contract -- a frame that
+        -- never enabled it cannot be clicked, whatever its scripts say.
+        w.EnableMouse = function(s, on) rawset(s, "__mouse", on and true or false) end
         w.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
         w.SetHeight = function(s, hh) rawset(s, "__h", hh) end
         w.SetPoint = function(s, ...)
@@ -345,6 +348,53 @@ local function clickAndRefresh(row)
     fireEvent("BAG_UPDATE")
     if _G.RUN_TIMERS then _G.RUN_TIMERS() end
     return r
+end
+
+-- --------------------------------------------- QM-186: the sell-all controls
+
+--- Drive a button the way the client does: its own OnClick script, with the
+--- button name a real click carries.
+local function pressButton(b)
+    local h = b and rawget(b, "__scripts") and rawget(b, "__scripts").OnClick
+    if h then return h(b, "LeftButton") end
+end
+
+--- The confirmation's own buttons, by their label.
+local function confirmButton(label)
+    local pop = _G.FacteurVendorConfirm
+    for _, k in ipairs(rawget(pop, "__children") or {}) do
+        local lab = rawget(k, "label")
+        if lab and lab:GetText() == label then return k end
+    end
+end
+
+--- Every text the confirmation draws.
+local function confirmTexts()
+    local out = {}
+    for _, k in ipairs(rawget(_G.FacteurVendorConfirm, "__children") or {}) do
+        if rawget(k, "__kind") == "FontString" then
+            local t = k:GetText()
+            if type(t) == "string" and t ~= "" then out[#out + 1] = t end
+        end
+    end
+    return table.concat(out, " | ")
+end
+
+--- Capture what the panel says in chat, the way block [14] does.
+local function captureChat()
+    local said = {}
+    override("print", function(...)
+        local p = {}
+        for i = 1, select("#", ...) do p[#p + 1] = tostring((select(i, ...))) end
+        said[#said + 1] = table.concat(p, " ")
+    end)
+    return said
+end
+
+local function saidLine(list, needle)
+    for _, line in ipairs(list) do
+        if has(line, needle) then return line end
+    end
 end
 
 -- ---------------------------------------------------------------------- RUN
@@ -826,6 +876,249 @@ local function run(files)
         check("[14] ...drops the row", rowFor(7001) == nil, #vendorRows())
         check("[14] ...and sells nothing", #sells == 0, #sells)
         _G.InCombatLockdown = nil
+    end
+
+    -- ============================= 15 SELL ALL: offer, confirm, verified run
+    -- QM-186. The bulk sale is TWO presses: the first never sells, it freezes
+    -- what it would sell and asks; the second is the consent and re-verifies
+    -- every stack against the bags and the vendor before each call.
+    do
+        local ns, contents = openVendor(files)
+        local said = captureChat()
+        local trigger = _G.FacteurVendorSellAll
+        local pop = _G.FacteurVendorConfirm
+        local p = panel()
+
+        check("[15] the panel carries a SELL ALL button",
+            trigger ~= nil and rawget(trigger, "__kind") == "Button",
+            trigger and rawget(trigger, "__kind") or "none")
+        local registered = {}
+        for _, b in ipairs(rawget(trigger, "__clicks") or {}) do registered[b] = true end
+        check("[15] ...that registers the left click (else the client never sends it)",
+            registered["LeftButtonUp"] == true,
+            table.concat(rawget(trigger, "__clicks") or {}, ","))
+
+        -- Geometry: the control lives INSIDE the footer band, on the panel's own
+        -- right inset, and the footer note's right bound is the button's box.
+        local pts = rawget(trigger, "__pts") or {}
+        local pa, size = pts[1] or {}, rawget(trigger, "__size") or {}
+        check("[15] ...on the footer's right edge, (EDGE + PAD) in from the border",
+            pa[1] == "BOTTOMRIGHT" and pa[2] == p and pa[3] == "BOTTOMRIGHT"
+            and pa[4] == -(1 + 10) and pa[5] == 2,
+            ("%s,%s,%s,%s,%s"):format(tostring(pa[1]), tostring(pa[2]), tostring(pa[3]),
+                tostring(pa[4]), tostring(pa[5])))
+        check("[15] ...no taller than the 22-unit footer band", size[2] == 18 and size[2] <= 22,
+            tostring(size[2]))
+        local hint, hintBound
+        for _, k in ipairs(rawget(p, "__children") or {}) do
+            if rawget(k, "__kind") == "FontString" and has(k:GetText(), "Click a row to sell") then
+                hint = k
+                -- FontStrings are not CreateFrame widgets: their points are the
+                -- strict stub's own records { pt, rel, rpt, x, y }.
+                for _, pt in ipairs(rawget(k, "__points") or {}) do
+                    if pt.pt == "RIGHT" and pt.rel == trigger then hintBound = true end
+                end
+            end
+        end
+        local panelW = (rawget(p, "__size") or {})[1] or 0
+        local avail = panelW - 2 * (1 + 10) - size[1] - 6
+        check("[15] ...and the footer note is bounded by it, so it cannot run under",
+            hint ~= nil and hintBound == true
+            and (hint:GetStringWidth() or 0) <= avail + 0.01,
+            hint and ("ink %.1f of %.1f UI"):format(hint:GetStringWidth() or 0, avail) or "no hint")
+
+        check("[15] the confirmation exists and starts hidden",
+            pop ~= nil and pop:IsShown() == false, pop and tostring(pop:IsShown()) or "none")
+        check("[15] ...on the DIALOG strata above the panel's header band (+10)",
+            rawget(pop, "__strata") == "DIALOG"
+            and pop:GetFrameLevel() > p:GetFrameLevel() + 10,
+            tostring(rawget(pop, "__strata")) .. " level " .. tostring(pop:GetFrameLevel()))
+        check("[15] ...and takes mouse input, or it could never be pressed",
+            rawget(pop, "__mouse") == true, tostring(rawget(pop, "__mouse")))
+
+        -- (a) the FIRST press sells nothing and names the offer.
+        local offered = pressButton(trigger)
+        check("[15] the first press opens the confirmation", offered == true and pop:IsShown() == true,
+            tostring(offered) .. " / " .. tostring(pop and pop:IsShown()))
+        check("[15] ...and sells NOTHING (zero UseContainerItem calls)", #sells == 0, #sells)
+        check("[15] ...naming the stacks and the pile's worth",
+            has(confirmTexts(), "Sell 4 stacks for ~6s 90c?"), confirmTexts())
+        check("[15] ...and the panel's own state says an offer is open",
+            ns.VendorPanel.Info().pending == 4 and ns.VendorPanel.Info().pendingValue == 690,
+            tostring(ns.VendorPanel.Info().pending))
+
+        -- (b) cancel: zero sales, the offer gone.
+        pressButton(confirmButton("CANCEL"))
+        check("[15] cancel sells nothing and closes the offer",
+            #sells == 0 and pop:IsShown() == false and ns.VendorPanel.Info().pending == nil,
+            ("sales=%d shown=%s pending=%s"):format(#sells, tostring(pop:IsShown()),
+                tostring(ns.VendorPanel.Info().pending)))
+        check("[15] ...and says so", saidLine(said, "Sell all cancelled - nothing was sold.") ~= nil,
+            table.concat(said, " | "))
+
+        -- (c) confirm: one API call per verified stack, the vendor slots only.
+        pressButton(trigger)
+        local completed = pressButton(confirmButton("CONFIRM"))
+        check("[15] confirm sells the offered stacks", completed == true and #sells == 4, #sells)
+        local pickups = 0
+        for _, s in ipairs(sells) do
+            if s.pickup then pickups = pickups + 1 end
+        end
+        check("[15] ...all through UseContainerItem, never a pickup", pickups == 0, pickups)
+        -- The slots SHIFT after each sale, so the sale names a different slot
+        -- each time; what must hold is one well-formed call per stack offered.
+        local badCall = 0
+        for _, s in ipairs(sells) do
+            if type(s.bag) ~= "number" or type(s.slot) ~= "number" then badCall = badCall + 1 end
+        end
+        check("[15] ...one well-formed call per offered stack, and no more",
+            badCall == 0 and #sells == 4, ("%d calls, %d malformed"):format(#sells, badCall))
+        check("[15] the non-vendor rows are untouched",
+            contents[0][1] == 2589 and contents[0][2] == 1234 and contents[1][1] == 4444,
+            table.concat(contents[0], ",") .. " | " .. table.concat(contents[1], ","))
+        local run = ns.VendorPanel.Info().lastSellAll or {}
+        check("[15] ...and the tally is what the vendor paid",
+            run.sold == 4 and run.value == 690 and run.skipped == 0 and run.stopped == nil,
+            ("sold=%s value=%s skipped=%s stopped=%s"):format(tostring(run.sold),
+                tostring(run.value), tostring(run.skipped), tostring(run.stopped)))
+        check("[15] ...and the chat line says exactly that",
+            saidLine(said, "Sold 4 stacks for 6s 90c.") ~= nil, table.concat(said, " | "))
+        check("[15] the confirmation closes on confirm", pop:IsShown() == false, tostring(pop:IsShown()))
+        fireEvent("BAG_UPDATE")
+        _G.RUN_TIMERS()
+        check("[15] the panel empties after the batch", ns.VendorPanel.Info().rows == 0
+            and #vendorRows() == 0, #vendorRows())
+
+        -- The bulk run is visible in /fac debug next to the single-sale lines.
+        local text = ns.Debug and ns.Debug.Build and ns.Debug.Build() or ""
+        check("[15] /fac debug carries the batch tally and why it stopped",
+            has(text, "sellAll: sold 4 of 4 worth 6s 90c") and has(text, "stopped=-"),
+            text)
+    end
+
+    -- ================= 16 SELL ALL: a stale offer is never a to-do list
+    -- The confirmation is a SNAPSHOT. Every one of these changes the world after
+    -- the offer was opened; the run must notice, stop, and report the exact
+    -- partial tally -- never sell what the snapshot said.
+    do
+        -- (a) a stack moved out of the bags after the offer.
+        local ns, contents, mf = openVendor(files)
+        local said = captureChat()
+        pressButton(_G.FacteurVendorSellAll)
+        table.remove(contents[1], 2)             -- one rag stack is gone
+        local completed = pressButton(confirmButton("CONFIRM"))
+        local run = ns.VendorPanel.Info().lastSellAll or {}
+        check("[16] a stack that moved is not sold (the offer said 4)", completed == false and #sells == 3,
+            ("%d sales, completed=%s"):format(#sells, tostring(completed)))
+        check("[16] ...the tally is the honest partial",
+            run.asked == 4 and run.sold == 3 and run.skipped == 1
+            and run.stopped == "no stack still verifies",
+            ("asked=%s sold=%s skipped=%s stopped=%s"):format(tostring(run.asked),
+                tostring(run.sold), tostring(run.skipped), tostring(run.stopped)))
+        check("[16] ...and the player is told both numbers",
+            saidLine(said, "Sold 3 of 4 stacks") ~= nil, table.concat(said, " | "))
+        check("[16] ...and the items that are not vendor rows are still there",
+            contents[0][1] == 2589 and contents[0][2] == 1234 and contents[1][1] == 4444,
+            table.concat(contents[0], ",") .. " | " .. table.concat(contents[1], ","))
+
+        -- (b) an item re-judged after the offer (a keep override).
+        ns = openVendor(files)
+        said = captureChat()
+        pressButton(_G.FacteurVendorSellAll)
+        ns.Judge:SetOverride(7001, "keep")
+        completed = pressButton(confirmButton("CONFIRM"))
+        run = ns.VendorPanel.Info().lastSellAll or {}
+        check("[16] a stack re-judged keep after the offer is not sold",
+            completed == false and #sells == 1 and run.sold == 1 and run.skipped == 3,
+            ("%d sales, sold=%s"):format(#sells, tostring(run.sold)))
+        check("[16] ...and the sale was the plate, not a rag",
+            sells[1] and sells[1].bag == 0 and sells[1].slot == 3,
+            sells[1] and (tostring(sells[1].bag) .. "/" .. tostring(sells[1].slot)))
+
+        -- (c) the merchant closed after the offer.
+        ns, contents, mf = openVendor(files)
+        said = captureChat()
+        pressButton(_G.FacteurVendorSellAll)
+        mf.shown = false
+        completed = pressButton(confirmButton("CONFIRM"))
+        run = ns.VendorPanel.Info().lastSellAll or {}
+        check("[16] a vendor closed after the offer sells nothing",
+            completed == false and #sells == 0 and run.stopped == "the vendor closed",
+            ("%d sales, stopped=%s"):format(#sells, tostring(run.stopped)))
+        check("[16] ...and says 0 of 4, not 'done'",
+            saidLine(said, "Sold 0 of 4 stacks") ~= nil, table.concat(said, " | "))
+
+        -- (d) the tab switched to BUYBACK after the offer.
+        ns, contents, mf = openVendor(files)
+        said = captureChat()
+        pressButton(_G.FacteurVendorSellAll)
+        mf.selectedTab = 2
+        completed = pressButton(confirmButton("CONFIRM"))
+        run = ns.VendorPanel.Info().lastSellAll or {}
+        check("[16] the buyback tab after the offer sells nothing",
+            completed == false and #sells == 0 and run.stopped == "the buyback tab",
+            ("%d sales, stopped=%s"):format(#sells, tostring(run.stopped)))
+
+        -- (e) combat started after the offer.
+        ns, contents, mf = openVendor(files)
+        pressButton(_G.FacteurVendorSellAll)
+        override("InCombatLockdown", function() return true end)
+        completed = pressButton(confirmButton("CONFIRM"))
+        run = ns.VendorPanel.Info().lastSellAll or {}
+        check("[16] combat after the offer sells nothing",
+            completed == false and #sells == 0 and run.stopped == "in combat",
+            ("%d sales, stopped=%s"):format(#sells, tostring(run.stopped)))
+        _G.InCombatLockdown = nil
+
+        -- (f) the cursor picked something up after the offer.
+        ns, contents, mf = openVendor(files)
+        pressButton(_G.FacteurVendorSellAll)
+        override("GetCursorInfo", function() return "item", nil end)
+        completed = pressButton(confirmButton("CONFIRM"))
+        run = ns.VendorPanel.Info().lastSellAll or {}
+        check("[16] a held cursor after the offer sells nothing",
+            completed == false and #sells == 0 and run.stopped == "cursor holding",
+            ("%d sales, stopped=%s"):format(#sells, tostring(run.stopped)))
+        _G.GetCursorInfo = nil
+    end
+
+    -- =================== 17 SELL ALL: one run per offer, and nothing to sell
+    do
+        -- (a) a second CONFIRM press cannot start a second run, even when the
+        -- bags grew after the first one: the offer is consumed before the loop.
+        local ns, contents = openVendor(files)
+        pressButton(_G.FacteurVendorSellAll)
+        table.insert(contents[0], 7001)          -- a fifth vendor stack appears
+        pressButton(confirmButton("CONFIRM"))
+        check("[17] the first confirm sells the four it offered", #sells == 4, #sells)
+        local again = pressButton(confirmButton("CONFIRM"))
+        check("[17] a second confirm on the same popup sells nothing",
+            again == false and #sells == 4, ("%d sales, returned %s"):format(#sells, tostring(again)))
+        check("[17] ...and the stack it did not offer is still in the bag",
+            rowFor(7001) ~= nil, #vendorRows())
+
+        -- (b) nothing eligible: the button refuses before any confirmation.
+        ns = openVendor(files, { bags = { [0] = { 2589, 1234 } } })
+        local said = captureChat()
+        local offered = pressButton(_G.FacteurVendorSellAll)
+        check("[17] with no vendor rows the press opens no confirmation",
+            offered == false and (_G.FacteurVendorConfirm == nil or _G.FacteurVendorConfirm:IsShown() == false),
+            tostring(offered))
+        check("[17] ...says there is nothing to sell, and sells nothing",
+            #sells == 0 and saidLine(said, "Nothing to sell.") ~= nil, table.concat(said, " | "))
+
+        -- (c) MERCHANT_CLOSED drops an open offer with the panel.
+        ns = openVendor(files)
+        pressButton(_G.FacteurVendorSellAll)
+        check("[17] the offer is up before the vendor closes",
+            _G.FacteurVendorConfirm:IsShown() == true)
+        _G.MerchantFrame.shown = false
+        fireEvent("MERCHANT_CLOSED")
+        check("[17] MERCHANT_CLOSED takes the confirmation down with the panel",
+            _G.FacteurVendorConfirm:IsShown() == false and ns.VendorPanel.Info().pending == nil,
+            tostring(_G.FacteurVendorConfirm:IsShown()))
+        check("[17] ...and the closed offer cannot sell afterwards",
+            pressButton(confirmButton("CONFIRM")) == false and #sells == 0, #sells)
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

@@ -950,6 +950,16 @@ local function VendorPanel()
     else
         lines[#lines + 1] = "lastKeep: none yet"
     end
+    -- QM-186: the confirmed bulk sale -- its tally, and why it stopped when it
+    -- did. `pending` is the offer on screen (nil = no confirmation open).
+    local batch = type(info.lastSellAll) == "table" and info.lastSellAll or nil
+    if batch then
+        lines[#lines + 1] = ("sellAll: sold %s of %s worth %s pending=%s stopped=%s"):format(
+            Floor(batch.sold), Floor(batch.asked), T(coin(batch.value)),
+            T(info.pending or "-"), T(batch.stopped or "-", 48))
+    else
+        lines[#lines + 1] = ("sellAll: none yet pending=%s"):format(T(info.pending or "-"))
+    end
     local parts = {}
     for _, d in ipairs(type(info.list) == "table" and info.list or {}) do
         parts[#parts + 1] = ("%s x%d"):format(T(d.name, 40), Floor(d.total))
