@@ -118,6 +118,15 @@ for i = 1, 60 do
 end
 
 local pickups = 0           -- C_Container.PickupContainerItem calls (a drag must make none)
+-- QM-204: a slot may be a bare item id, or a table `{ id, count, bound }` so one
+-- fixture can hold two stacks of the SAME id whose bind state or size differs
+-- (the bag plumbing answered "bound" from the ITEMS table, per item id, which
+-- cannot express a bound sibling next to an unbound stack).
+local function slotAt(contents, bag, slot)
+    local e = (contents[bag] or {})[slot]
+    if type(e) == "table" then return e.id, e.count, e.bound end
+    return e, nil, nil
+end
 local function installBags(contents)
     local function link(id)
         return ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, ITEMS[id].name)
@@ -125,15 +134,16 @@ local function installBags(contents)
     override("C_Container", {
         GetContainerNumSlots = function(bag) return #(contents[bag] or {}) end,
         GetContainerItemLink = function(bag, slot)
-            local id = (contents[bag] or {})[slot]
+            local id = slotAt(contents, bag, slot)
             return id and link(id) or nil
         end,
         GetContainerItemInfo = function(bag, slot)
-            local id = (contents[bag] or {})[slot]
+            local id, count, bound = slotAt(contents, bag, slot)
             if not id then return nil end
             local it = ITEMS[id]
-            return { itemID = id, stackCount = it.stack or 1, quality = it.q,
-                isBound = it.bind == 1, hasNoValue = it.sell == 0,
+            if bound == nil then bound = it.bind == 1 end
+            return { itemID = id, stackCount = count or it.stack or 1, quality = it.q,
+                isBound = bound == true, hasNoValue = it.sell == 0,
                 questID = (it.classID == 12) and 1 or nil }
         end,
         PickupContainerItem = function() pickups = pickups + 1 return nil end,
@@ -1548,6 +1558,51 @@ local function run(files)
         local labels = menuLabels(rowFor("Soulbound Bandage"))
         check("[9] a bound row with a floor: plain label (the mailbox refuses it)",
             hasLabel(labels, "Automatic again"), table.concat(labels, " | "))
+    end
+
+    do
+        -- (g) QM-204: a BOUND SIBLING STACK of the same item. The cap pass skips
+        -- the bound stack (SkipReason), so it is not "above the floor" and no
+        -- letter carries it. The two stacks do not group -- the mailbox rule
+        -- makes the bound one a keep row while the unbound one is a vendor row
+        -- until the player classifies it -- so the pin opens the menu on the
+        -- UNBOUND stack's own row (that is the row whose label the defect
+        -- inflated) and asks what it promises.
+        local ns = openWindow(files,
+            { [0] = { { id = 8544, count = 12 }, { id = 8544, count = 20, bound = true } } },
+            { bank = "Amelia" })
+        local meKey = ns.Orders.Key(ns.PlayerName())
+        ns.db.stock = { [meKey] = { ["8544"] = { hold = 20, toon = ns.PlayerName() } } }
+        local function stackRow(bound)
+            for _, r in ipairs(shownRows()) do
+                local e = rawget(r, "__entry")
+                if e and e.itemID == 8544 and (e.bound == true) == bound then return r end
+            end
+        end
+        check("[9] the mixed fixture shows both stacks as their own rows",
+            stackRow(true) ~= nil and stackRow(false) ~= nil, sectionKeys(ns))
+        check("[9] the player calls the bandage keep", ns.Judge:SetOverride(8544, "keep") == true)
+        local labels = menuLabels(stackRow(false))
+        check("[9] a bound sibling stack does not count toward the floor's mail",
+            hasLabel(labels, "Automatic again (floor 20, mail 0 above it)"),
+            table.concat(labels, " | "))
+        check("[9] ...and never promises the bound stack's 20 as mail",
+            hasLabel(labels, "Automatic again (floor 20, mail 12 above it)") == false,
+            table.concat(labels, " | "))
+    end
+    do
+        -- (h) the mirrored all-unbound case stays exactly what it was: the same
+        -- 12 + 20, both mailable, still promises the 12 above the floor.
+        local ns = openWindow(files,
+            { [0] = { { id = 8544, count = 12 }, { id = 8544, count = 20 } } },
+            { bank = "Amelia" })
+        local meKey = ns.Orders.Key(ns.PlayerName())
+        ns.db.stock = { [meKey] = { ["8544"] = { hold = 20, toon = ns.PlayerName() } } }
+        check("[9] the player calls the bandage keep", ns.Judge:SetOverride(8544, "keep") == true)
+        local labels = menuLabels(rowFor("Mageweave Bandage"))
+        check("[9] all-unbound 12 + 20 against floor 20 still promises mail 12",
+            hasLabel(labels, "Automatic again (floor 20, mail 12 above it)"),
+            table.concat(labels, " | "))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

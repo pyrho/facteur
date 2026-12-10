@@ -29,6 +29,14 @@ the bank alt itself, a soulbound row). The ux2 suite pins those labels:
                -> "[9] a vendor call with a floor keeps the plain label
                   (nothing mails)"
 
+QM-204 found the per-STACK half of the same promise: `held` summed EVERY row of
+the item, so a soulbound SIBLING stack inflated the mail the label named.
+
+  heldsibling  FloorNote's `held` drops SkipReason (the cap pass's own gate), so
+               the bound 20-stack counts toward the surplus again
+               -> "[9] a bound sibling stack does not count toward the floor's
+                  mail"
+
 Run:  python3 tools/harness/mutate-qm200.py
 CAUGHT   = a real `FAIL  <check name>` line naming the check above.
 SURVIVED = PASS lines and no FAIL naming it.
@@ -65,6 +73,13 @@ FLOORNOTE_OLD = """    local ov = PlayerOverride(type(entry) == "table" and entr
 
 FLOORNOTE_NEW = "    -- mutant: the label is built from (floor, held) alone again\n"
 
+# QM-204: the per-stack half of the note. Drop the pass's own skip gate from
+# `held` and a bound sibling stack is counted as surplus again.
+HELD_OLD = """        if type(e) == "table" and tonumber(e.itemID) == id
+            and not SkipReason(row, gateOwn, ov) then"""
+
+HELD_NEW = """        if type(e) == "table" and tonumber(e.itemID) == id then"""
+
 # (name, old, new, suite, the FAIL line that must name the behaviour)
 MUTANTS = [
     ("exempt", EXEMPT_OLD, EXEMPT_NEW, "mailmoney.lua",
@@ -73,6 +88,8 @@ MUTANTS = [
      "[54] ...the cap pass still leaves that row alone (it is a skipped row)"),
     ("floornote", FLOORNOTE_OLD, FLOORNOTE_NEW, "ux2.lua",
      "[9] a vendor call with a floor keeps the plain label"),
+    ("heldsibling", HELD_OLD, HELD_NEW, "ux2.lua",
+     "[9] a bound sibling stack does not count toward the floor's mail"),
 ]
 
 
