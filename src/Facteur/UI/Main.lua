@@ -1550,6 +1550,16 @@ OpenMenu = function(row)
     if not entry or not entry.itemID then return end
     if HideBulkMailMenu then HideBulkMailMenu() end
     local m = EnsureMenu()
+    -- Tooltips can live on TOOLTIP strata, which outranks the window no matter
+    -- how high a child frame's level is. Match that strata and raise this popup
+    -- above the live GameTooltip without changing the window or other popups.
+    m:SetFrameStrata("TOOLTIP")
+    local menuLevel = (frame:GetFrameLevel() or 1) + 30
+    if GameTooltip and GameTooltip.GetFrameLevel then
+        local tooltipLevel = GameTooltip:GetFrameLevel()
+        if tooltipLevel and tooltipLevel >= menuLevel then menuLevel = tooltipLevel + 1 end
+    end
+    m:SetFrameLevel(menuLevel)
     local options = {}
     local function add(label, fn) options[#options + 1] = { label = label, fn = fn } end
     local single = Name_of(entry)
@@ -1609,6 +1619,7 @@ OpenMenu = function(row)
 
     for i, opt in ipairs(options) do
         local r = MenuRow(i)
+        r:SetFrameLevel(menuLevel + i)
         r.label:SetText(opt.label)
         r:SetScript("OnClick", function()
             opt.fn()

@@ -856,9 +856,30 @@ local function run(files)
         ns.db.known["Zephyrine"] = true
         local win = _G.FacteurFrame
         -- Open the row menu and the keep prompt too: they are created lazily.
+        -- Give the competing tooltip an intentionally high level so this fails
+        -- unless the open menu explicitly wins the tooltip's draw order.
+        GameTooltip:SetFrameStrata("TOOLTIP")
+        GameTooltip:SetFrameLevel(500)
         local row = rowFor("Light Leather")
         row.__scripts.OnMouseUp(row, "RightButton")
         local m = _G.FacteurMenu
+        local menuRowsAboveTooltip = true
+        local visibleMenuRows = 0
+        for _, kid in ipairs(kids(m)) do
+            if kid.__kind == "Button" and kid:IsShown() then
+                visibleMenuRows = visibleMenuRows + 1
+                if (kid:GetFrameLevel() or 0) <= (GameTooltip:GetFrameLevel() or 0) then
+                    menuRowsAboveTooltip = false
+                end
+            end
+        end
+        check("[6] the open row menu draws above tooltip data",
+            m:GetFrameStrata() == "TOOLTIP"
+                and (m:GetFrameLevel() or 0) > (GameTooltip:GetFrameLevel() or 0)
+                and visibleMenuRows > 0 and menuRowsAboveTooltip,
+            tostring(m:GetFrameStrata()) .. " lvl " .. tostring(m:GetFrameLevel())
+                .. " vs tooltip " .. tostring(GameTooltip:GetFrameLevel())
+                .. "; visible rows " .. visibleMenuRows .. " above=" .. tostring(menuRowsAboveTooltip))
         local labels = {}
         local keepBtn
         for _, kid in ipairs(kids(m)) do
