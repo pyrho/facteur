@@ -355,10 +355,16 @@ local function run(files)
         -- eat the mouse, or clicks fall through to rows under it
         -- QM-177: every PAGE frame (a third one now exists) is skipped the same
         -- way, and so are its children.
+        -- QM-197: the RESIZE GRIP is skipped here too, because it is the one
+        -- control that must sit ABOVE a page (16 px in the window's corner; a
+        -- page is anchored to the window's own two edges and would otherwise eat
+        -- the corner). It is asserted separately, right below, so the rule did
+        -- not get weaker -- it got a named exception with its own check.
         local pages = { [settings()] = true, [_G.FacteurStock] = true }
+        local grip = _G.FacteurResizeGrip
         local maxOther = 0
         walk(win(), function(w)
-            if w ~= win() and not pages[w] then
+            if w ~= win() and not pages[w] and w ~= grip then
                 -- skip the pages' own descendants
                 local p, inPage = rawget(w, "__parent"), false
                 while p do
@@ -371,6 +377,9 @@ local function run(files)
         check("[3] the page sits above every other frame of the window (frame level)",
             level(settings()) > maxOther,
             ("settings=%d highest other=%d"):format(level(settings()), maxOther))
+        check("[3] QM-197: ...the resize grip excepted, and it sits ABOVE the page on purpose",
+            grip ~= nil and level(grip) > level(settings()),
+            ("grip=%s page=%s"):format(tostring(grip and level(grip)), tostring(level(settings()))))
         check("[3] ...and it is mouse-enabled, so a click on a page never reaches a row under it",
             rawget(settings(), "__mouse") == true)
         local ps = rawget(settings(), "__pts") or {}

@@ -96,7 +96,11 @@ local COLUMNS = {
     { key = "state", head1 = "STATE", line1 = "state", head2 = "PRICE", line2 = "price", w = 124 },
     { key = "act",   head1 = "ACTIONS", head2 = "COST", line2 = "cost", w = ACT_GROUP_W, right = true },
 }
-do
+-- QM-197: the table width is the PAGE's live width now (the window resizes), so
+-- the x values are recomputed by LayoutColumns from the same COLUMNS table the
+-- header and the rows both read. A load-time computation is what would let a
+-- header label slide off its column the moment the window grew.
+local function PlaceColumns()
     local cursor = 0
     for _, c in ipairs(COLUMNS) do
         if c.right then
@@ -106,7 +110,9 @@ do
             cursor = cursor + c.w + COL_GAP
         end
     end
+    return TABLE_W
 end
+PlaceColumns()
 -- The row's own field name per cell key: PaintRow and the suite address a cell
 -- by its column key, the row keeps the historical `fs<Name>` fields too.
 local CELLFS = {
@@ -658,11 +664,86 @@ local function LayoutHeader()
     S.bannerTop = hdr2Bottom + 2
 end
 
+--- QM-197: one cell, re-placed from the CURRENT COLUMNS entry. The creation
+--- rules live here as well, so a resize cannot leave a cell on the old x: line 1
+--- at the column's left edge (the name cell one pixel up, as MakeRow draws it),
+--- line 2 either under it or hung off the row's own RIGHT edge (the ACTIONS
+--- column, whose left edge is the drawn button group's).
+local function PlaceCell(row, c, key)
+    local fs = row.__cells and row.__cells[key]
+    if not fs then return end
+    fs:ClearAllPoints()
+    if key == c.line1 then
+        local y = (c.line1 == "name") and LINE1 or (LINE1 + 1)
+        fs:SetPoint("TOPLEFT", row, "TOPLEFT", c.x, y)
+    elseif c.right then
+        fs:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, LINE2)
+    else
+        fs:SetPoint("TOPLEFT", row, "TOPLEFT", c.x, LINE2)
+    end
+    fs:SetWidth(c.w)
+end
+
+--- QM-197: the page's ONE anchor table against the LIVE page width. Called at
+--- the top of every Draw (four columns: cheap) and again by Tabs.Resize, so the
+--- header labels and the pooled row cells are re-placed from the same numbers
+--- after the window grew. `S.actW` stays the drawn BUTTON GROUP's width, so the
+--- right column always starts on the ACTIONS word's edge.
+local function LayoutColumns()
+    local page = S.frame
+    local w = tonumber(S.relayoutW)
+    if not w then w = (page and type(page.GetWidth) == "function") and tonumber(page:GetWidth()) or nil end
+    if w and w > 0 then
+        local tableW = w - 2 * PAD
+        if tableW < 240 then tableW = 240 end
+        TABLE_W = tableW
+    end
+    PlaceColumns()
+    for _, list in ipairs({ S.headTier1 or {}, S.headTier2 or {} }) do
+        for _, h in ipairs(list) do
+            for _, c in ipairs(COLUMNS) do
+                if c.key == h.key then h.col, h.w, h.right = c.x, c.w, c.right end
+            end
+        end
+    end
+    local actW = S.actW or ACT_GROUP_W
+    for _, row in ipairs(S.pool or {}) do
+        for _, c in ipairs(COLUMNS) do
+            if c.line1 then PlaceCell(row, c, c.line1) end
+            if c.line2 then PlaceCell(row, c, c.line2) end
+            if c.key == "act" and row.fsCost then row.fsCost:SetWidth(actW) end
+        end
+    end
+    return TABLE_W
+end
+
+--- QM-197: the window resized (or the UI scale moved): re-derive the columns
+--- and the two page-wide lines, then redraw. Registered on the page as
+--- `__qmRelayout` at build, so Tabs.Resize can call it without knowing this
+--- module. The row/group anchors are on the page's own edges already.
+function UI.Relayout(page, width, height)
+    if not S.frame then return false end
+    -- `width` is Tabs' answer for the anchored page; a direct call falls back to
+    -- the page's own live width.
+    S.relayoutW = tonumber(width) or nil
+    LayoutColumns()
+    -- 360 / 560 are the text lines' own widths, not layout columns: the subtitle
+    -- shares its band with the top-right buttons, so it must NOT grow into them;
+    -- the banner and the empty line are body text and follow the table.
+    if S.banner then S.banner:SetWidth(math.max(560, TABLE_W)) end
+    if S.empty then S.empty:SetWidth(math.max(560, TABLE_W)) end
+    UI.Draw()
+    return true
+end
+
 --- Re-draw the page from the model. No second scan, no second ledger.
 function UI.Draw()
     local page = S.frame
     if not page then return 0 end
     S.draws = S.draws + 1
+    -- QM-197: the columns come from the page's LIVE width, so a draw after a
+    -- resize lands on the new x. Cheap (four entries) and idempotent.
+    LayoutColumns()
     -- QM-082: the page is `O.Page`'s ordered entries (each recipe group's header
     -- above its reagent rows, then every manual order). Plain manual orders give
     -- the same order and the same positions QM-080 drew; a group only adds a
@@ -984,7 +1065,7 @@ function UI.BuildPage(parent, width, height, pageLevel)
             S.headFs[c.line1 or c.key] = fs1
             ns.PaintText(fs1, Ink("textMuted"))
             if c.line1 then
-                S.headTier1[#S.headTier1 + 1] = { fs = fs1, col = c.x, w = c.w, right = c.right }
+                S.headTier1[#S.headTier1 + 1] = { fs = fs1, col = c.x, w = c.w, right = c.right, key = c.key }
             else
                 -- the action group's label names the buttons under it, so it is a
                 -- centred box exactly as wide as the group; LayoutHeader anchors
@@ -997,7 +1078,7 @@ function UI.BuildPage(parent, width, height, pageLevel)
         if c.head2 then
             local fs2 = FS(page, "GameFontNormalSmall", "meta", c.head2)
             S.headFs[c.line2 or c.key] = fs2
-            S.headTier2[#S.headTier2 + 1] = { fs = fs2, col = c.x, w = c.w, right = c.right }
+            S.headTier2[#S.headTier2 + 1] = { fs = fs2, col = c.x, w = c.w, right = c.right, key = c.key }
             ns.PaintText(fs2, Ink("textMuted"))
         end
     end
@@ -1046,10 +1127,19 @@ function UI.BuildPage(parent, width, height, pageLevel)
 
     -- QM-121: the character select's sizes are physical-px derivations, so a
     -- scale change re-paints the open select (Skin's own watcher has already
-    -- refreshed the scale and the fonts when this event fires).
+    -- refreshed the scale and the fonts when this event fires). QM-197: the
+    -- window resized or scaled, so the columns re-derive against the page's live
+    -- width as well.
     local toonScaleWatch = CreateFrame("Frame", nil, page)
     toonScaleWatch:RegisterEvent("UI_SCALE_CHANGED")
-    toonScaleWatch:SetScript("OnEvent", function() UI.ToonScaleChanged() end)
+    toonScaleWatch:SetScript("OnEvent", function()
+        UI.ToonScaleChanged()
+        UI.Relayout()
+    end)
+
+    -- QM-197: a FIELD on the page, so Tabs.Resize calls this page's relayout
+    -- without knowing which module built it.
+    page.__qmRelayout = function(p, w, h) return UI.Relayout(p, w, h) end
 
     UI.BuildAdd(page)
     UI.BuildCopy(page)
