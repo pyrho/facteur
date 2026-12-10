@@ -410,5 +410,25 @@ run from the repo. Nothing here touches the game install.
   position so another list is rewritten, a duplicate record per sync, the unresolved name written as
   `item:<id>`, the quantity expressed by repeating the name, a write with Auctionator absent), all
   caught by the named assertion.
+- `rules-diff.lua`: the DIFFERENTIAL (QM-202; replaces RUN, run it on its own or through its
+  wrapper): `node run.js <repo>/src/Facteur harness.lua rules-diff.lua`, or
+  `bash tools/harness/rules-diff.sh` to also WRITE the table (`scratch/rules-diff.txt` -- fengari
+  has no `io.open`, so the file is the wrapper's job) and to check the three registries and the
+  report's N. It drives BOTH deciders on the same rows: the old one exactly as `Judge:Verdicts`
+  builds a row (`Judge:Verdict` + `ApplyKeepCounts` over the item's rows), the new one through
+  `ns.Rules.Resolve` fed by an adapter that reads every input through the module that owns it
+  (floors `Orders.Row(...).hold`, override `db.overrides`, ledger `Mail:Sent`, sets
+  `Equip.SetName`, bags from the real `Scan:All`, bank/mail from Syndicator's own answer --
+  asserted to add up to `Synd.Held` -- and the automatic call from `Judge:Verdict` with the three
+  owners the resolver took neutralised). It compares the DECISION (route, moved, kept, mail
+  destination) and prints the words: the two deciders speak different dialects on purpose. The
+  corpus is `tools/harness/fixtures/qm202-corpus.lua`, handed over as `FIXTURES` (run.js reads
+  `<harness dir>/fixtures/`); every case DECLARES the class it must fall in (`agree` / `model` /
+  `qm200` / `split`) and the suite checks the observation against it, so a class that silently
+  stops differing fails by name. 20 cases, 40 checks, 0 unexplained.
+  `python tools/harness/mutate-rules-diff.py` proves it: 6 mutants (the comparison ignoring the
+  quantities, the adapter summing bank+mail into the bags, a forced-`keep` automatic call, the
+  ledger not hidden in the probe, Judge losing QM-200's annotation, and the resolver's `want`
+  off by one above the floor), all caught.
 - fengari runs 5.3, WoW runs 5.1: number formatting differs (`100` vs `100.0`), so UI text must
   not rely on `tostring(float)`.
