@@ -791,6 +791,10 @@ local function run(files)
                 .. " keep=" .. tostring(rows[1].keepCount)))
         check("[31] ...and the stack count comes from the bag, not the sent ledger",
             ns.db.sent[13931] ~= nil and ns.db.sent[13931].count == 40, "sent book missing")
+        local dump = ns.Debug.Build()
+        check("[31] ...and /fac debug's row line names the split and the destination",
+            has(dump, "mail 47x 13931 Nightfin Soup -> Amelia [Keep 20, mail 27 to Amelia]"),
+            dump:match("mail [^\n]*") or "<no row>")
 
         -- held exactly the floor: nothing to mail (the partner case of QM-193)
         rows = rowsFor(ns, { soup(20, 1) })
