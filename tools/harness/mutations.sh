@@ -190,17 +190,18 @@ SCRIPTS=(
     mutate-qm170.py
     mutate-qm172.py
     mutate-qm173.py
+    mutate-qm175.py
     mutate-qm176.py
     mutate-qm177.py
     mutate-qm179.py
-    mutate-qm181.py
-    mutate-qm175.py
     mutate-qm180.py
+    mutate-qm181.py
     mutate-qm182.py
     mutate-qm183.py
     mutate-qm184.py
     mutate-qm187.py
     mutate-qm188.py
+    mutate-qm192.py
     mutate-stock.py
     mutate-sellall.py
 )
