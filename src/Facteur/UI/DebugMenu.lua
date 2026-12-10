@@ -281,6 +281,23 @@ local function ActBankProbe()
     if state.status then state.status:SetText("bank probe - the line is in the box") end
 end
 
+--- QM-198: forget every parked side panel (AH / vendor / bank). A BUTTON, per
+--- the standing rule, and one call: ns.PanelPos owns both halves -- the saved
+--- account-wide table ("ah"/"vendor"/"bank" entries) and each live panel's
+--- session flags -- so this handler only says what the clear did.
+local function ActResetPanels()
+    local pp = ns.PanelPos
+    if type(pp) ~= "table" or type(pp.Clear) ~= "function"
+        or type(pp.Summary) ~= "function" then
+        return Report("the position module is not loaded (Core/Core.lua)")
+    end
+    local ok, saved, live, why = pcall(pp.Clear)
+    if not ok then return Report("the reset failed: " .. tostring(saved)) end
+    if saved == nil then return Report("the reset refused: " .. tostring(why or "no database")) end
+    if why then return Report("the reset refused: " .. tostring(why)) end
+    return Report(pp.Summary(saved, live))
+end
+
 local function MakeButton(parent, label, width, x, onClick, y)
     local btn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     btn:SetSize(width, ROW_H)
@@ -350,10 +367,10 @@ local function Build()
     -- QM-132: the posting probe (QM-175 removed the own-auction log's probe
     -- from the row between them; the slot stays empty).
     MakeButton(f, "Post probe", 96, PAD, ActPostProbe, -(HEAD_H + 6) - 3 * ROW_STEP)
-    -- QM-190: the bank probe, in the free row between them. One read-only line
-    -- that names the bank window on screen and the containers the client's own
-    -- enum answers -- the facts the gateway cannot see.
     MakeButton(f, "Bank probe", 96, PAD, ActBankProbe, -(HEAD_H + 6) - 2 * ROW_STEP)
+    -- QM-198: the parked side panels use the fourth action row, reserved by
+    -- ROWS/LIST_TOP, so the bank probe keeps its own click target.
+    MakeButton(f, "Reset panels", 118, PAD, ActResetPanels, -(HEAD_H + 6) - 4 * ROW_STEP)
 
     -- The list: a multi-line, read-only EditBox inside a scroll frame -- the
     -- same pair Logic/Debug.lua's copy window uses, proven on this client.

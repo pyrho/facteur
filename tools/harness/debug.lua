@@ -408,7 +408,7 @@ local function run(files)
         -- QM-175: "Posts probe" left with the own-auction log.
         -- QM-190: "Bank probe" is the bank panel's one read-only line.
         local HAND = { "Dump", "Mail", "Self-test", "Recorder: ",
-            "Post probe", "Bank probe", "Copy" }
+            "Post probe", "Bank probe", "Reset panels", "Copy" }
         local popped = ns.DebugMenu.Popup()
         local buttons = {}
         for _, child in ipairs(rawget(popped, "__children") or {}) do
@@ -444,6 +444,26 @@ local function run(files)
                 end
                 return true
             end)(), table.concat(said, " || "))
+
+        -- (b2) QM-198: the Reset panels button clears the account-wide parked
+        -- spots and says what it did in one line (a button, never a slash line).
+        _G.FacteurDB.panelPos = {
+            ah = { point = "TOPLEFT", x = 1, y = 2 },
+            vendor = { point = "BOTTOMRIGHT", x = -3, y = -4 },
+        }
+        local resetBtn
+        for _, child in ipairs(buttons) do
+            if tostring(child.__text or "") == "Reset panels" then resetBtn = child end
+        end
+        said = {}; capture()
+        if resetBtn and type(resetBtn.__scripts.OnClick) == "function" then
+            pcall(resetBtn.__scripts.OnClick, resetBtn)
+        end
+        ns.Print = realPrint
+        check("[8] the Reset panels button clears panelPos and names what it forgot",
+            resetBtn ~= nil and _G.FacteurDB.panelPos == nil
+                and #said == 1 and has(said[1], "forgot 2 saved panel positions"),
+            resetBtn and table.concat(said, " || ") or "no Reset panels button")
 
         -- (f) the ordinary (non-debug) ns.Print prefix is untouched.
         local printed = {}

@@ -131,6 +131,13 @@ local function instrument()
             t.SetSize = function(s, ww, hh) rawset(s, "__w", ww); rawset(s, "__h", hh) end
             return t
         end
+        -- QM-198: which frames accept a drag is part of the feature (the header
+        -- hit-area's own pair), so record it the way ahpanel.lua does.
+        w.RegisterForDrag = function(s, ...)
+            local list = rawget(s, "__drags") or {}
+            for i = 1, select("#", ...) do list[#list + 1] = tostring((select(i, ...))) end
+            rawset(s, "__drags", list)
+        end
         return w
     end)
 end
@@ -242,7 +249,9 @@ end
 
 --- A fresh addon + world: `n` vendor stacks, `scale` as the client's uiScale.
 --- `files` is FILES (run.js hands it in) with UI/Vendor.lua among them.
-local function openVendor(files, n, scale)
+--- QM-198: `saved` is the SAVED VARIABLES table the client restores on a
+--- /reload; nil = a fresh install (openVendor has already reset the world).
+local function openVendor(files, n, scale, saved)
     reset()
     frames = {}
     sells = {}
@@ -258,6 +267,7 @@ local function openVendor(files, n, scale)
     instrument()
     rect(_G.UIParent, 0, 0, 1920, 1080)
     fakeMerchant()
+    if saved ~= nil then _G.FacteurDB = saved end
     local ns = loadFresh(files)
     fireEvent("MERCHANT_SHOW")
     return ns
@@ -827,6 +837,114 @@ end
                     :format(rr and rr.h or -1, gRowH, hr and hr.bottom or -999,
                         rr and rr.bottom or -999, iconMid, labelMid, valueMid, labelMid))
         end
+    end
+
+    -- ================================================================== 12
+    -- QM-198: a parked vendor panel is remembered across /reload, on its OWN
+    -- key, with the same nearest-corner anchor the AH panel writes.
+    do
+        local function ptsOf(w) return rawget(w, "__pts") or {} end
+        local function anchorOf(w)
+            local first = ptsOf(w)[1]
+            if not first then return "" end
+            local parts = {}
+            for i = 1, #first do parts[i] = tostring(first[i]) end
+            return table.concat(parts, ",")
+        end
+        local function frameOf(w)
+            local first = ptsOf(w)[1]
+            return first and first[2] or nil
+        end
+        local function scriptOf(w, name)
+            return type(w) == "table" and rawget(w, "__scripts") and rawget(w, "__scripts")[name] or nil
+        end
+        local function has(text, needle)
+            return type(text) == "string" and text:find(needle, 1, true) ~= nil
+        end
+
+        -- (a) the body drag parks on the near corner AND saves that anchor.
+        local nsD = openVendor(files, 3, 0.5)
+        local pv = panel()
+        rawset(pv, "StopMovingOrSizing", function() end)      -- the strict stub has none
+        rect(pv, 60, 700, 300, 200)                          -- dropped at the top-left
+        local dragS, stopS = scriptOf(pv, "OnDragStart"), scriptOf(pv, "OnDragStop")
+        if dragS then pcall(dragS, pv) end
+        if stopS then pcall(stopS, pv) end
+        local savedV = _G.FacteurDB and _G.FacteurDB.panelPos and _G.FacteurDB.panelPos.vendor
+        check("[12] a body drag saves ONE corner anchor under panelPos.vendor",
+            type(savedV) == "table" and savedV.point == "TOPLEFT"
+                and savedV.x == 60 and savedV.y == -180,
+            savedV and ("%s,%s,%s"):format(tostring(savedV.point), tostring(savedV.x), tostring(savedV.y)))
+        check("[12] ...and it never writes the OTHER panel's key",
+            _G.FacteurDB.panelPos.ah == nil, tostring(_G.FacteurDB.panelPos.ah))
+        local infD = nsD.VendorPanel.Info()
+        check("[12] ...the live word says the drag owns the spot",
+            infD.moved == true and infD.anchored == "player" and infD.posFrom == "player",
+            tostring(infD.anchored) .. "/" .. tostring(infD.posFrom))
+        check("[12] ...and the panel is anchored by that ONE corner on UIParent",
+            has(anchorOf(pv), "TOPLEFT") and frameOf(pv) == _G.UIParent, anchorOf(pv))
+
+        -- (b) the HEADER drag saves too (its own hit-area, same call).
+        openVendor(files, 3, 0.5)
+        local ph = panel()
+        rawset(ph, "StopMovingOrSizing", function() end)
+        local hdrH
+        for _, ch in ipairs(rawget(ph, "__children") or {}) do
+            local dr = rawget(ch, "__drags") or {}
+            if scriptOf(ch, "OnDragStop") and dr[1] == "LeftButton" then hdrH = ch break end
+        end
+        check("[12] fixture: the panel has a header drag hit-area", hdrH ~= nil)
+        rect(ph, 1560, 300, 300, 200)                        -- dropped at the bottom-right
+        if hdrH then
+            local d, s = scriptOf(hdrH, "OnDragStart"), scriptOf(hdrH, "OnDragStop")
+            if d then pcall(d, hdrH) end
+            if s then pcall(s, hdrH) end
+        end
+        local savedH = _G.FacteurDB and _G.FacteurDB.panelPos and _G.FacteurDB.panelPos.vendor
+        check("[12] a HEADER drag saves the same shape (BOTTOMRIGHT, near corner)",
+            type(savedH) == "table" and savedH.point == "BOTTOMRIGHT"
+                and savedH.x == -60 and savedH.y == 300,
+            savedH and ("%s,%s,%s"):format(tostring(savedH.point), tostring(savedH.x), tostring(savedH.y)))
+        check("[12] ...and the panel follows the header drag's anchor",
+            has(anchorOf(ph), "BOTTOMRIGHT"), anchorOf(ph))
+
+        -- (c) /reload: the same saved table, a fresh chunk -- the panel opens on
+        -- the saved corner and never auto-places beside the merchant.
+        local savedDB = _G.FacteurDB
+        local nsR = openVendor(files, 3, 0.5, savedDB)
+        local pv2 = panel()
+        local infR = nsR.VendorPanel.Info()
+        check("[12] a /reload opens the vendor panel at the SAVED corner/offsets",
+            infR.moved == true and infR.anchored == "saved" and infR.posFrom == "saved"
+                and infR.posWhy == nil and has(anchorOf(pv2), "BOTTOMRIGHT,-60,300")
+                and frameOf(pv2) == _G.UIParent,
+            tostring(infR.anchored) .. " " .. anchorOf(pv2))
+        check("[12] ...so the auto-placer (which anchors to the merchant) never ran",
+            frameOf(pv2) ~= _G.MerchantFrame and infR.side == "RIGHT",
+            tostring(infR.side))
+        fireEvent("UI_SCALE_CHANGED")
+        check("[12] a uiScale change re-derives from the SAVED spot, not from auto-placement",
+            has(anchorOf(pv2), "BOTTOMRIGHT,-60,300") and frameOf(pv2) == _G.UIParent
+                and nsR.VendorPanel.Info().anchored == "saved", anchorOf(pv2))
+        local okDump, dump = pcall(nsR.Debug.Build, "vendor")
+        check("[12] ...and the vendor: dump says where the spot came from (pos=saved)",
+            okDump and type(dump) == "string" and has(dump, "pos=saved"),
+            okDump and dump or tostring(dump))
+
+        -- (d) a corrupt entry is a NO-OP with a named reason, never an error and
+        -- never an off-screen panel.
+        local nsC = openVendor(files, 3, 0.5, { panelPos = { vendor = { point = "NOWHERE", x = 1, y = 2 } } })
+        local infC = nsC.VendorPanel.Info()
+        check("[12] a corrupt corner fails closed to today's auto-placement",
+            infC.moved == false and infC.anchored == "merchant" and infC.posFrom == nil
+                and infC.posWhy == "saved entry has no usable corner",
+            tostring(infC.anchored) .. " " .. tostring(infC.posWhy))
+        local nsB = openVendor(files, 3, 0.5, { panelPos = { vendor = { point = "TOPLEFT", x = 0 / 0, y = 4 } } })
+        local infB = nsB.VendorPanel.Info()
+        check("[12] a NaN offset fails closed with its own reason",
+            infB.moved == false and infB.anchored == "merchant"
+                and infB.posWhy == "saved entry has no usable offsets",
+            tostring(infB.posWhy))
     end
 
     out(("== vendorpad.lua :: %d PASS / %d FAIL =="):format(passes, failures))
