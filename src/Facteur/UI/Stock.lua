@@ -40,6 +40,16 @@
 -- Physical-pixel text (Skin.TextPx), the live skin's palette and the QM-078
 -- padding rule (the inset is a POSITION on both edges, not only a width) are the
 -- same primitives UI/Orders.lua and UI/Vendor.lua use.
+--
+-- QM-188: a row answers a MOUSE-OVER with the rest of its story -- the full
+-- timing sentence (the chip's label, the two Midas numbers it read and the
+-- 0.8/1.2 rule behind them) and one line per character: what he holds of that
+-- item, his OWN floor, and (from Judge's own pass, never re-derived here) what
+-- he still needs of the everyone-floor. Hover, not a second line inside the
+-- row: the pool is 8 rows on a 490-tall page and a third row line does not fit
+-- without dropping a row or growing the page, both of which are pinned. The
+-- composer is pure (UI.RowTipLines) and the row's OnClick editor path is
+-- untouched -- a Button carries both scripts.
 
 local _, ns = ...
 
@@ -271,6 +281,32 @@ function UI.ChipText(fair, current)
     return t.label .. " " .. DOT .. " " .. detail, t.key
 end
 
+--- QM-188: the FULL timing sentence -- the chip's label, the two Midas numbers
+--- it read AND the rule behind them. The thresholds are printed from
+--- UI.DISCOUNT / UI.PREMIUM, so moving a constant moves this sentence; nothing
+--- here hardcodes 0.8 or 1.2 as text. `no data` says WHY: no Midas price at all,
+--- or which half of the pair is missing. There is still no other source.
+function UI.TimingSentence(fair, current)
+    local t = UI.Timing(fair, current)
+    local detail = UI.ChipDetail(fair, current)
+    if t.key == "nodata" then
+        local f, c = Num(fair), Num(current)
+        local hasF, hasC = f ~= nil and f > 0, c ~= nil and c > 0
+        if not hasF and not hasC then return "no data " .. DOT .. " no Midas price" end
+        if not hasF then return "no data " .. DOT .. " " .. detail .. " " .. DOT .. " fair missing" end
+        return "no data " .. DOT .. " " .. detail .. " " .. DOT .. " now missing"
+    end
+    local rule
+    if t.key == "up" then
+        rule = ("now < %g x fair"):format(UI.DISCOUNT)
+    elseif t.key == "wait" then
+        rule = ("now > %g x fair"):format(UI.PREMIUM)
+    else
+        rule = ("%g <= now / fair <= %g"):format(UI.DISCOUNT, UI.PREMIUM)
+    end
+    return t.label .. " " .. DOT .. " " .. detail .. " " .. DOT .. " rule: " .. rule
+end
+
 -- -------------------------------------------------------------------- the model
 
 --- Every character the selector may show: QM-121's roster (O.Toons -- the
@@ -364,6 +400,97 @@ function UI.Rows(toon)
             chip = chipKey, chipText = chipText,
         }
     end
+    return out
+end
+
+--- QM-188: what each SHORT toon still needs of itemID, from JUDGE's own pass
+--- (`StockPass().byID[id].roster` -- the same roster the LOW STOCK notice and the
+--- settings column read), keyed by lowercased name. The page never re-derives
+--- that arithmetic; when the item has no everyone-floor the pass has no entry and
+--- this answers {} (no "needs" on any line). A pass that cannot be read is the
+--- same empty answer: a hint may not invent a shortfall.
+function UI.RosterNeeds(itemID)
+    local out = {}
+    local id = tonumber(itemID)
+    local judge = ns.Judge
+    local get = type(judge) == "table" and rawget(judge, "Stock") or nil
+    if not id or type(get) ~= "function" then return out end
+    local ok, item = pcall(get, id)
+    local roster = ok and type(item) == "table" and item.roster or nil
+    for _, who in ipairs(type(roster) == "table" and roster or {}) do
+        local name = type(who) == "table" and who.name or nil
+        local need = type(who) == "table" and Num(who.need) or nil
+        if type(name) == "string" and name ~= "" and need and need > 0 then
+            out[name:lower()] = need
+        end
+    end
+    return out
+end
+
+--- QM-188: one line per character for THIS item -- what he holds (`Held`), his
+--- OWN STOCKS floor (`UI.Floor`) and, when Judge's pass names him short of the
+--- everyone-floor, what he still needs. `?` means "Syndicator cannot say", never
+--- 0. The playing toon's line rides on the ROW's own numbers (the same readers,
+--- so the line can never disagree with the columns above it) and is marked
+--- `selected`; the bank alt is appended and labelled `(bank)` -- it is the sink,
+--- never a stocked toon, but its stock is part of "what the account holds".
+function UI.WhoLines(rec)
+    local out = {}
+    local id = tonumber(type(rec) == "table" and rec.id)
+    if not id then return out end
+    local needs = UI.RosterNeeds(id)
+    local sel = S.selected
+    local bank = type(ns.Alts) == "table" and type(ns.Alts.Bank) == "function"
+        and ns.Alts:Bank() or nil
+    local function line(name, held, floor, isBank)
+        local text = tostring(name)
+        if isBank then text = text .. " (bank)" end
+        text = text .. " hold " .. (held ~= nil and tostring(held) or "?")
+        text = text .. " " .. DOT .. " floor " .. (floor and tostring(floor) or "-")
+        local need = needs[name:lower()]
+        if need then text = text .. " " .. DOT .. " needs " .. tostring(need) end
+        if not isBank and sel and ns.SameToon(name, sel) then
+            text = text .. " " .. DOT .. " selected"
+        end
+        out[#out + 1] = text
+    end
+    local listed = {}
+    -- S.toons is what Draw last resolved; a call before the first draw falls
+    -- back to the same reader (never a second roster rule).
+    local toons = #S.toons > 0 and S.toons or UI.Toons()
+    for _, t in ipairs(toons) do
+        local name = type(t) == "table" and t.name or t
+        if type(name) == "string" and name ~= "" then
+            listed[#listed + 1] = name
+            if sel and ns.SameToon(name, sel) then
+                line(name, rec.held, rec.floor, false)
+            else
+                line(name, Held(name, id), UI.Floor(name, id), false)
+            end
+        end
+    end
+    if type(bank) == "string" and bank ~= "" then
+        local seen = false
+        for _, name in ipairs(listed) do
+            if ns.SameToon(name, bank) then seen = true end
+        end
+        if not seen then line(bank, Held(bank, id), UI.Floor(bank, id), true) end
+    end
+    return out
+end
+
+--- QM-188: everything a hover shows, in order -- the item, the full timing
+--- sentence, a header for the columns below it, then one line per character.
+--- PURE: no frame, no GameTooltip, so the suite can assert the exact lines.
+function UI.RowTipLines(rec)
+    local out = {}
+    if type(rec) ~= "table" then return out end
+    local id = tonumber(rec.id)
+    if not id then return out end
+    out[#out + 1] = tostring(rec.name or ItemName(id))
+    out[#out + 1] = UI.TimingSentence(rec.fair, rec.current)
+    out[#out + 1] = "characters " .. DOT .. " hold " .. DOT .. " own floor"
+    for _, line in ipairs(UI.WhoLines(rec)) do out[#out + 1] = line end
     return out
 end
 
@@ -731,6 +858,22 @@ local function ChipInk(key)
     return Ink("textMuted")
 end
 
+--- QM-188: the row's hover. Composer first (pure), then the SAME GameTooltip
+--- pattern UI/Main.lua's row hints use: SetOwner on the row, one AddLine per
+--- line, Show. Nothing protected, nothing written -- and the row's OnClick
+--- editor path still fires on a click.
+function UI.RowEnter(row)
+    if not GameTooltip then return end
+    local lines = UI.RowTipLines(type(row) == "table" and row.__rec or nil)
+    if #lines == 0 then return end
+    GameTooltip:SetOwner(row, "ANCHOR_TOP")
+    GameTooltip:AddLine(lines[1], C.text[1], C.text[2], C.text[3])
+    for i = 2, #lines do
+        GameTooltip:AddLine(lines[i], ns.Shade(C.textDim))
+    end
+    GameTooltip:Show()
+end
+
 local function PaintRow(row, r)
     row.fsName:SetText(tostring(r.name or ""))
     row.fsHave:SetText(r.held ~= nil and ("have " .. tostring(r.held)) or "have ?")
@@ -755,6 +898,8 @@ local function PaintRow(row, r)
     -- jobs: selection, on-states, primary action) -- the value stays on the ramp
     ns.PaintText(row.fsFloor, Ink("textDim"))
     row.__id, row.__name = r.id, r.name
+    -- QM-188: the hover's source IS the record the columns were painted from
+    row.__rec = r
 end
 
 local function MakeRow(page, i)
@@ -786,6 +931,9 @@ local function MakeRow(page, i)
     row.fsNums:SetWidth(COLUMNS[1].w + COLUMNS[2].w + COLUMNS[3].w)
     row.fsNums:SetJustifyH("LEFT")
     row:SetScript("OnClick", function(self) UI.EditOpen({ id = self.__id, name = self.__name }) end)
+    -- QM-188: the hover adds information; the click still opens the editor.
+    row:SetScript("OnEnter", function(self) UI.RowEnter(self) end)
+    row:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
     row.__index = i
     return row
 end
@@ -873,7 +1021,8 @@ function UI.Draw()
     end
     if S.footer then
         S.footer:SetText("click a row to set his floor " .. DOT
-            .. " blank or REMOVE drops it from his list")
+            .. " hover for the timing rule and every character's stock " .. DOT
+            .. " blank or REMOVE drops it")
         ns.PaintText(S.footer, Ink("textMuted"))
     end
     return #rows
