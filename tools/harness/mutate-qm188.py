@@ -63,9 +63,11 @@ MK_BAD = (
     "        mk = mk or {}\n"
 )
 
-# QB: an unreadable holding becomes a fabricated 0.
-HELD_OK = "                line(name, Held(name, id), UI.Floor(name, id), false)\n"
-HELD_BAD = "                line(name, Held(name, id) or 0, UI.Floor(name, id), false)\n"
+# QB: an unreadable holding becomes a fabricated 0. QM-203 moved the printed
+# middle to the split, so the `hold <n|?>` fallback (the API could not answer at
+# all) is where this card's `?` now lives -- same check, same suite.
+HELD_OK = "            text = text .. \" hold \" .. (held ~= nil and tostring(held) or \"?\")\n"
+HELD_BAD = "            text = text .. \" hold \" .. tostring(held or 0)\n"
 
 # QC: the row keeps the hover but loses the click.
 CLICK_OK = "    row:SetScript(\"OnClick\", function(self) UI.EditOpen({ id = self.__id, name = self.__name }) end)\n"
