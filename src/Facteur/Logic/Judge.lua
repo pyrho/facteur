@@ -1368,8 +1368,10 @@ Judge.skipped = skipped
 
 --- The rule that puts this row off limits to the cap pass, or nil. QM-021's
 --- "a floor beats the player's MAIL override" exception went with the floor
---- model (QM-199): every player classification stands.
-local function SkipReason(row)
+--- model (QM-199): every ROUTE classification stands. QM-200: a `keep` call is
+--- a route too, not a quantity -- with the toon's own floor for the item it is
+--- capped like any other floored row (see `own` below).
+local function SkipReason(row, own, ov)
     local entry = type(row) == "table" and row.entry
     if type(entry) ~= "table" then return nil end
     -- QM-183: a set item's units never become surplus, spare stock or a floor's
@@ -1378,8 +1380,19 @@ local function SkipReason(row)
     if EquipSetName(entry.itemID) then return "equip" end
     if entry.bound == true then return "bound" end
     if row.questItem or entry.quest or entry.classID == QUEST then return "quest" end
-    local ov = PlayerOverride(entry)
-    if ov then return "override" end
+    ov = ov or PlayerOverride(entry)
+    if ov then
+        -- QM-200: the player's `keep` is a ROUTE veto ("never sell it or route it
+        -- away"); the toon's own STOCK floor is the QUANTITY. They answer
+        -- different questions, so with a floor for this item both apply and the
+        -- row is capped below instead of skipped. Every other override -- and a
+        -- `keep` with NO floor, which keeps the lot as it always did -- still
+        -- owns the row outright. `own` is the pass's own per-item floor table
+        -- (nil = no floor context, the answer the bank-sender pass asks for).
+        if not (ov.verdict == "keep" and own and own[tonumber(entry.itemID)]) then
+            return "override"
+        end
+    end
     return nil
 end
 
@@ -1410,6 +1423,15 @@ function Judge.SkipCount() return skipped.total end
 -- is in the bags).
 local ownPass = { rows = 0, units = 0, items = {}, why = nil }
 
+--- QM-200: ONE composer for a floor-capped row's sentence. `mine` is the
+--- player's own word, appended only where their `keep` call and the toon's
+--- floor both applied -- the row, Fill's chat line and /fac debug read this
+--- one string, so the same refusal can never be spelled two ways.
+local function CapSentence(text, mine)
+    if mine then return text .. " (you set keep)" end
+    return text
+end
+
 --- The own-floor cap's last pass, read by /fac debug (read-only).
 ---   rows   how many bag rows it mailed
 ---   units  how many units those rows carry
@@ -1417,6 +1439,39 @@ local ownPass = { rows = 0, units = 0, items = {}, why = nil }
 ---   why    the sentence for a read that failed closed (nil when it answered)
 function Judge.OwnFloorPass()
     return ownPass
+end
+
+--- QM-200: what a `keep` override leaves the toon's own floor to do, in the
+--- rule's own words -- "floor 20, mail 12 above it" -- or nil when the item has
+--- no floor (the override then keeps the lot and the menu entry is the plain
+--- label it always had). Read where the player SET the call, so the way out of
+--- it names the consequence. Same two sources as the cap pass: the toon's own
+--- STOCK row (ns.Orders.Row(me, id).hold, soft) and the LOCAL scan's stacks --
+--- never ns.db.sent, which says who sent what, not what is in the bags.
+function Judge.FloorNote(itemID)
+    local id = tonumber(itemID)
+    if not id then return nil end
+    local orders = type(ns.Orders) == "table" and ns.Orders or nil
+    local rowFor = type(orders) == "table" and orders.Row or nil
+    if type(rowFor) ~= "function" then return nil end
+    local floor
+    local ok, saved = pcall(rowFor, MyName(), id)
+    if ok and type(saved) == "table" then
+        local n = tonumber(saved.hold)
+        if n and n > 0 then floor = math.floor(n) end
+    end
+    if not floor then return nil end
+    local held = 0
+    local rows = type(Judge.last) == "table" and Judge.last.rows or nil
+    for _, row in ipairs(type(rows) == "table" and rows or {}) do
+        local e = type(row) == "table" and row.entry or nil
+        if type(e) == "table" and tonumber(e.itemID) == id then
+            held = held + (tonumber(e.count) or 1)
+        end
+    end
+    local mail = held - floor
+    if mail < 0 then mail = 0 end
+    return ("floor %d, mail %d above it"):format(floor, mail)
 end
 
 --- Rewrite the verdicts of a finished scan so the cap wins.
@@ -1493,6 +1548,10 @@ function Judge:ApplyKeepCounts(rows)
     if not bank then return end
     local me = preMe or MyName()
     local onBankAlt = bank ~= nil and ns.SameToon(bank, me)
+    -- QM-200: the floor table the skip gate may read. On the bank alt it stays
+    -- nil -- the sink keeps the lot, so lifting its `keep` override would only
+    -- rewrite a reason ("Keep N here (bank alt)") the sink does not honour.
+    local ownForCap = (not onBankAlt) and own or nil
 
     local seen = {}
     for _, row in ipairs(rows) do
@@ -1502,7 +1561,10 @@ function Judge:ApplyKeepCounts(rows)
         -- cap pass: their verdict, reason and destination stay exactly as
         -- Judge:Verdict wrote them. Nor do they count in `seen` -- a unit that
         -- cannot be mailed must not eat the quota the cap leaves here.
-        local blocked = SkipReason(row)
+        -- QM-200: the player's call is read ONCE here and handed to the gate,
+        -- which reads it again only when a caller did not have it.
+        local ov = PlayerOverride(row.entry)
+        local blocked = SkipReason(row, ownForCap, ov)
         if blocked then
             skipped[blocked] = (skipped[blocked] or 0) + 1
             skipped.total = skipped.total + 1
@@ -1543,21 +1605,23 @@ function Judge:ApplyKeepCounts(rows)
                 -- QM-194: a floor-capped row says where the surplus goes. The
                 -- keep-cap sentences stay exactly as they were.
                 local dest = capOwn and (" to " .. ShortName(bank)) or nil
+                -- QM-200: the row the player classified says so too, once.
+                local mine = capOwn and ov ~= nil
                 if already >= cap then
                     row.verdict, row.reason, row.to = "mail",
-                        (capOwn and ("Keep %d, mail %d%s"):format(cap, count, dest)
-                            or ("Keep %d, send the rest"):format(cap)), bank
+                        CapSentence(capOwn and ("Keep %d, mail %d%s"):format(cap, count, dest)
+                            or ("Keep %d, send the rest"):format(cap), mine), bank
                     row.sendCount, row.keepCount = count, nil
                 elseif already + count > cap then
                     local keepHere = cap - already
                     local send = count - keepHere
                     row.verdict, row.reason, row.to = "mail",
-                        (capOwn and ("Keep %d, mail %d%s"):format(cap, send, dest)
-                            or ("Keep %d, mail %d"):format(cap, send)), bank
+                        CapSentence(capOwn and ("Keep %d, mail %d%s"):format(cap, send, dest)
+                            or ("Keep %d, mail %d"):format(cap, send), mine), bank
                     row.sendCount, row.keepCount = send, keepHere
                 else
                     row.verdict, row.reason, row.to = "keep",
-                        ("Keep %d here"):format(cap), nil
+                        CapSentence(("Keep %d here"):format(cap), mine), nil
                     row.sendCount, row.keepCount = nil, nil
                 end
                 seen[id] = already + count

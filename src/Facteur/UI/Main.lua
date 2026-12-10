@@ -1496,7 +1496,13 @@ OpenMenu = function(row)
 
     local overrides = ns.db.overrides
     if type(overrides) == "table" and overrides[entry.itemID] then
-        add("Automatic again", function()
+        -- QM-200: where he set it, the consequence is visible. A `keep` call is a
+        -- route veto, not a quantity, so the toon's own floor still mails the
+        -- surplus above it -- and the entry that clears the call says what is
+        -- left for the floor to do ("floor 20, mail 12 above it"). No floor ->
+        -- the plain label it always had.
+        local note = type(Judge.FloorNote) == "function" and Judge.FloorNote(entry.itemID) or nil
+        add("Automatic again" .. (note and (" (" .. note .. ")") or ""), function()
             if InCombat() then return end
             Judge:ClearOverride(entry.itemID)
             HideMenu()
