@@ -215,6 +215,9 @@ SCRIPTS=(
     mutate-qm191.py
     mutate-qm198.py
     mutate-qm199.py
+    # QM-201: the pure resolver (Core/Rules.lua). M1 is the QM-200 defect
+    # itself, so the suite cannot go green with the veto eating the floor again.
+    mutate-qm201.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
