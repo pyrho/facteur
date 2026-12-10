@@ -1303,6 +1303,141 @@ local function run(files)
         check("[7] ...and the list now has one section", sectionKeys(ns) == "vendor=60", sectionKeys(ns))
     end
 
+    -- ============================================ 8 QM-191 header MINIMIZE
+    -- The header's "_" collapses the window to the ROUND MINIMAP BUTTON that
+    -- already ships (its left-click is ns.Main:Toggle()), so there is no second
+    -- always-on control. Pinned here: one builder for both header buttons (same
+    -- face, size, anchor row, press shift), disjoint rects, the collapse hides
+    -- the window AND its popups, the icon stays, the icon brings the window back
+    -- to the same working set, combat queues instead of hiding, and no ESC
+    -- entry is added (the client hides EVERY listed frame).
+    do
+        local ns = openWindow(files, eight(), ROLES, true)
+        local win = _G.FacteurFrame
+        local function headerButtons()
+            local close, min
+            for _, k in ipairs(kids(win)) do
+                if rawget(k, "__kind") == "Button" and rawget(k, "__glyph") then
+                    if rawget(k, "__glyph") == "X" then close = k
+                    elseif rawget(k, "__glyph") == "_" then min = k end
+                end
+            end
+            return close, min
+        end
+        local function glyphsOf(b)
+            local fs, texts = 0, {}
+            for _, k in ipairs(kids(b)) do
+                if rawget(k, "__kind") == "FontString" then
+                    fs = fs + 1
+                    texts[#texts + 1] = tostring(rawget(k, "__text"))
+                end
+            end
+            return fs, table.concat(texts, "|")
+        end
+        --- left/right edges resolved from the recorded TOPRIGHT anchor + size,
+        --- never from the literals the code used: an anchor is not a corner.
+        local function edges(b)
+            local p = (rawget(b, "__pts") or {})[1]
+            local sz = rawget(b, "__size")
+            if not (p and sz) then return nil end
+            local right = p[4]
+            return right - sz[1], right, p[1], p[5]
+        end
+
+        local close, min = headerButtons()
+        check("[8] the header carries the close X", close ~= nil)
+        local minCount = 0
+        for _, k in ipairs(kids(win)) do
+            if rawget(k, "__glyph") == "_" then minCount = minCount + 1 end
+        end
+        check("[8] ...and exactly one MINIMIZE '_' beside it", min ~= nil and minCount == 1, minCount)
+        if close and min then
+            local cf, ct = glyphsOf(close)
+            local mf, mt = glyphsOf(min)
+            check("[8] one glyph per control: the X carries one fontstring reading X",
+                cf == 1 and ct == "X", cf .. ":" .. ct)
+            check("[8] ...and MINIMIZE one reading '_' (never a second X or a ring)",
+                mf == 1 and mt == "_", mf .. ":" .. mt)
+            local csz, msz = rawget(close, "__size"), rawget(min, "__size")
+            check("[8] both header buttons are the close button's own size (24x24)",
+                csz and msz and csz[1] == 24 and csz[2] == 24 and msz[1] == 24 and msz[2] == 24,
+                msz and (tostring(msz[1]) .. "x" .. tostring(msz[2])))
+            local cl, cr, cp, cy = edges(close)
+            local ml, mr, mp, my = edges(min)
+            check("[8] both anchor TOPRIGHT on the window, on the same row",
+                cp == "TOPRIGHT" and mp == "TOPRIGHT" and cy == my,
+                ("%s/%s y %s/%s"):format(tostring(cp), tostring(mp), tostring(cy), tostring(my)))
+            check("[8] the two rects are DISJOINT (minimize ends left of the close)",
+                cl and ml and mr < cl,
+                ("min %s..%s close %s..%s"):format(tostring(ml), tostring(mr), tostring(cl), tostring(cr)))
+        end
+
+        local mm = ns.MinimapButton and ns.MinimapButton()
+        check("[8] the restore point is the SHIPPED minimap button (no second icon)",
+            mm ~= nil and mm:IsShown() == true)
+        local escOnly = (#_G.UISpecialFrames == 1 and _G.UISpecialFrames[1] == "FacteurFrame")
+        check("[8] UISpecialFrames still lists the window alone (no button, no icon)",
+            escOnly, table.concat(_G.UISpecialFrames, ","))
+
+        -- the working set a collapse must not lose: a selection, the row menu
+        -- and the minimum prompt open, the tab it is on
+        local rows = shownRows()
+        local row = rows[3]
+        local selID = tostring(idOf(row))
+        local tabBefore = ns.Tabs.Current()
+        clickRow(row)
+        row.__scripts.OnMouseUp(row, "RightButton")
+        ns.Main.OpenMinPrompt(row)
+        check("[8] (before minimizing: a row is selected, the menu and the min prompt are up)",
+            selSet(ns) == selID and _G.FacteurMenu ~= nil and _G.FacteurMenu:IsShown() == true
+            and _G.FacteurMinPrompt ~= nil and _G.FacteurMinPrompt:IsShown() == true,
+            selSet(ns))
+
+        local okMin, errMin = pcall(min.__scripts.OnClick, min)
+        check("[8] clicking MINIMIZE hides the window and does not throw",
+            okMin and win:IsShown() == false, errMin)
+        check("[8] ...it takes the row menu with it", _G.FacteurMenu:IsShown() == false)
+        check("[8] ...and the minimum prompt", _G.FacteurMinPrompt:IsShown() == false)
+        check("[8] ...and the bulk bar (no popup survives the collapse)",
+            ns.Main.bulkBar:IsShown() == false)
+        check("[8] the minimap icon is still there, still shown (nothing destroyed it)",
+            mm ~= nil and mm:IsShown() == true and rawget(mm, "__parent") == Minimap,
+            mm and tostring(rawget(mm, "__parent")))
+        local dbg = ns.Debug.Build()
+        check("[8] /fac debug tells 'collapsed' from 'the icon is gone' (main=hidden, minimap=yes)",
+            has(dbg, "main=hidden") and has(dbg, "minimap=yes") and has(dbg, "esc=1"),
+            dbg:match("frames[^\n]*"))
+
+        -- the icon's LEFT-click is the restore
+        mm.__scripts.OnClick(mm, "LeftButton")
+        check("[8] the icon's LEFT-click brings the window back", win:IsShown() == true)
+        check("[8] ...on the tab it was on", ns.Tabs.Current() == tabBefore, ns.Tabs.Current())
+        check("[8] ...with the selection intact (a collapse is not a close)",
+            selSet(ns) == selID, selSet(ns))
+        check("[8] ...and no popup re-opened by itself",
+            (_G.FacteurMenu == nil or _G.FacteurMenu:IsShown() == false)
+            and (_G.FacteurMinPrompt == nil or _G.FacteurMinPrompt:IsShown() == false))
+
+        -- the X is still a CLOSE: it forgets the selection. The two buttons do
+        -- different things -- that is why there are two.
+        close.__scripts.OnClick(close)
+        check("[8] the X still closes and clears the selection",
+            win:IsShown() == false and selSet(ns) == "", selSet(ns))
+
+        -- combat: the click queues, says so, and finishes on PLAYER_REGEN_ENABLED
+        capture()
+        win:Show()
+        setCombat(true)
+        min.__scripts.OnClick(min)
+        check("[8] in combat MINIMIZE queues instead of touching the frame", win:IsShown() == true)
+        check("[8] ...and says so in chat instead of doing nothing",
+            said("the window minimizes when combat ends") == 1, table.concat(chat, " / "))
+        setCombat(false)
+        check("[8] PLAYER_REGEN_ENABLED finishes the queued hide", win:IsShown() == false)
+        check("[8] ...and consumes the flag (nothing is left pending)",
+            ns.Main.minimizePending ~= true)
+    end
+
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
     if failures > 0 then error("ux2 failures: " .. failures) end
 end
