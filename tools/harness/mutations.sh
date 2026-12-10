@@ -199,6 +199,7 @@ SCRIPTS=(
     mutate-qm182.py
     mutate-qm183.py
     mutate-qm184.py
+    mutate-qm187.py
     mutate-stock.py
     mutate-sellall.py
 )
