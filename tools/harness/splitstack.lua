@@ -825,6 +825,50 @@ local function run(files)
     end
 
     reset()
+    do
+        -- QM-193 player rule: "Brinwen holds exactly 20". She holds 12, her floor
+        -- is 20, the bank alt has a 20-stack -> exactly 8 ride (a split), she
+        -- ENDS at 20. Not a whole 20-stack, and not 12+20.
+        local w = buildWorld({
+            [0] = { size = 8, family = 0, slots = { [1] = { id = 2589, count = 20 } } },
+        }, { splitDelay = 2 })
+        override("Syndicator", {
+            API = {
+                GetInventoryInfoByItemID = function()
+                    return { characters = { { character = "Brinwen Stonecursed",
+                        realmNormalized = "Realm", className = "PALADIN", race = "Human",
+                        sex = 2, bags = 12, bank = 0, mail = 0, equipped = 0,
+                        void = 0, auctions = 0 } }, guilds = {} }
+                end,
+                IsReady = function() return true end,
+            },
+        })
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Coppergate")
+        assert(ns.Orders.SetHold("Brinwen Stonecursed", 2589, 20))
+        ns.Judge:SetOverride(2589, "mail", "Brinwen Stonecursed")
+
+        local rows = ns.Judge:Verdicts()
+        check("[11] held 12 / floor 20: sendCount 8 off a 20-stack",
+            rows[1] and rows[1].sendCount == 8,
+            rows[1] and tostring(rows[1].sendCount))
+        check("[11] the row names the gate", rows[1].stockHint == "Brinwen has 12, floor 20 - send 8",
+            tostring(rows[1].stockHint))
+
+        ns.Main:Toggle()
+        ns.Main.FillMail()
+        w.pump()
+        check("[11] SplitContainerItem(0, 1, 8) called once",
+            #w.calls.split == 1 and w.calls.split[1][3] == 8, #w.calls.split)
+        check("[11] the bag keeps 12, unlocked",
+            w.bags[0].slots[1] and w.bags[0].slots[1].count == 12
+            and not w.bags[0].slots[1].locked,
+            w.bags[0].slots[1] and w.bags[0].slots[1].count)
+        check("[11] the recipient lands exactly on the floor: 8 on the mail",
+            select(4, _G.GetSendMailItem(1)) == 8, select(4, _G.GetSendMailItem(1)))
+    end
+
+    reset()
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
     if failures > 0 then error("splitstack harness failures: " .. failures) end
 end
