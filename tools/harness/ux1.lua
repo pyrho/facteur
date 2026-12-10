@@ -856,30 +856,54 @@ local function run(files)
         ns.db.known["Zephyrine"] = true
         local win = _G.FacteurFrame
         -- Open the row menu and the keep prompt too: they are created lazily.
-        -- Give the competing tooltip an intentionally high level so this fails
-        -- unless the open menu explicitly wins the tooltip's draw order.
-        GameTooltip:SetFrameStrata("TOOLTIP")
-        GameTooltip:SetFrameLevel(500)
+        -- Model two real window positions to prove the menu stays in the Facteur
+        -- window, left-aligned to the row, and moves above when below is short.
         local row = rowFor("Light Leather")
+        local winTop, winBottom, winLeft, winRight = 500, 0, 0, 620
+        local rowTop, rowBottom, rowLeft, rowRight = 300, 270, 14, 606
+        rawset(win, "GetTop", function() return winTop end)
+        rawset(win, "GetBottom", function() return winBottom end)
+        rawset(win, "GetLeft", function() return winLeft end)
+        rawset(win, "GetRight", function() return winRight end)
+        rawset(row, "GetTop", function() return rowTop end)
+        rawset(row, "GetBottom", function() return rowBottom end)
+        rawset(row, "GetLeft", function() return rowLeft end)
+        rawset(row, "GetRight", function() return rowRight end)
         row.__scripts.OnMouseUp(row, "RightButton")
         local m = _G.FacteurMenu
-        local menuRowsAboveTooltip = true
-        local visibleMenuRows = 0
-        for _, kid in ipairs(kids(m)) do
-            if kid.__kind == "Button" and kid:IsShown() then
-                visibleMenuRows = visibleMenuRows + 1
-                if (kid:GetFrameLevel() or 0) <= (GameTooltip:GetFrameLevel() or 0) then
-                    menuRowsAboveTooltip = false
-                end
+        local function menuPlacement(expectedPoint, expectedParent, expectedRelPoint, top, bottom)
+            local p = rawget(m, "__pts") and rawget(m, "__pts")[1]
+            local size = rawget(m, "__size")
+            local w, h = size and size[1] or 0, size and size[2] or 0
+            local aligned = p and p[1] == expectedPoint and p[2] == expectedParent
+                and p[3] == expectedRelPoint
+            local contained
+            if expectedParent == row and expectedPoint == "TOPLEFT" then
+                contained = bottom - 4 - h >= winBottom
+                    and rowLeft >= winLeft and rowLeft + w <= winRight
+            elseif expectedParent == row and expectedPoint == "BOTTOMLEFT" then
+                contained = top + 4 + h <= winTop
+                    and rowLeft >= winLeft and rowLeft + w <= winRight
+            elseif expectedParent == win and expectedPoint == "TOPLEFT" then
+                contained = winTop - h >= winBottom and (p[4] or 0) == rowLeft - winLeft
+                    and (p[4] or 0) + w <= winRight - winLeft
+            elseif expectedParent == win and expectedPoint == "BOTTOMLEFT" then
+                contained = bottom + h <= winTop and (p[4] or 0) == rowLeft - winLeft
+                    and (p[4] or 0) + w <= winRight - winLeft
             end
+            return aligned and contained, p and table.concat({ tostring(p[1]), tostring(p[3]),
+                tostring(p[4]), tostring(p[5]), "h=" .. tostring(h),
+                "row=" .. tostring(top) .. "/" .. tostring(bottom) }, ",")
         end
-        check("[6] the open row menu draws above tooltip data",
-            m:GetFrameStrata() == "TOOLTIP"
-                and (m:GetFrameLevel() or 0) > (GameTooltip:GetFrameLevel() or 0)
-                and visibleMenuRows > 0 and menuRowsAboveTooltip,
-            tostring(m:GetFrameStrata()) .. " lvl " .. tostring(m:GetFrameLevel())
-                .. " vs tooltip " .. tostring(GameTooltip:GetFrameLevel())
-                .. "; visible rows " .. visibleMenuRows .. " above=" .. tostring(menuRowsAboveTooltip))
+        local belowOK, belowDetail = menuPlacement("TOPLEFT", row, "BOTTOMLEFT", rowTop, rowBottom)
+        check("[6] row menu is left-aligned below the row when there is room and contained",
+            belowOK, belowDetail)
+        -- Near the lower edge, below lacks room but the upper side still fits.
+        rowTop, rowBottom = 260, 230
+        row.__scripts.OnMouseUp(row, "RightButton")
+        local aboveOK, aboveDetail = menuPlacement("BOTTOMLEFT", row, "TOPLEFT", rowTop, rowBottom)
+        check("[6] row menu flips above when below lacks room and remains contained",
+            aboveOK, aboveDetail)
         local labels = {}
         local keepBtn
         for _, kid in ipairs(kids(m)) do

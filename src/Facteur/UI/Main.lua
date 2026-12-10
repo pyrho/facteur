@@ -1550,16 +1550,6 @@ OpenMenu = function(row)
     if not entry or not entry.itemID then return end
     if HideBulkMailMenu then HideBulkMailMenu() end
     local m = EnsureMenu()
-    -- Tooltips can live on TOOLTIP strata, which outranks the window no matter
-    -- how high a child frame's level is. Match that strata and raise this popup
-    -- above the live GameTooltip without changing the window or other popups.
-    m:SetFrameStrata("TOOLTIP")
-    local menuLevel = (frame:GetFrameLevel() or 1) + 30
-    if GameTooltip and GameTooltip.GetFrameLevel then
-        local tooltipLevel = GameTooltip:GetFrameLevel()
-        if tooltipLevel and tooltipLevel >= menuLevel then menuLevel = tooltipLevel + 1 end
-    end
-    m:SetFrameLevel(menuLevel)
     local options = {}
     local function add(label, fn) options[#options + 1] = { label = label, fn = fn } end
     local single = Name_of(entry)
@@ -1619,7 +1609,6 @@ OpenMenu = function(row)
 
     for i, opt in ipairs(options) do
         local r = MenuRow(i)
-        r:SetFrameLevel(menuLevel + i)
         r.label:SetText(opt.label)
         r:SetScript("OnClick", function()
             opt.fn()
@@ -1631,17 +1620,26 @@ OpenMenu = function(row)
     local menuH = #options * MENU_ROW_H + 8
     m:SetSize(210, menuH)
     m:ClearAllPoints()
-    -- Below the row normally; above it when there is not enough room, so the
-    -- menu can never hang off the bottom of the window.
-    local roomBelow
-    if row.GetTop and frame.GetBottom then
-        local rowTop, winBottom = row:GetTop(), frame:GetBottom()
-        if rowTop and winBottom then roomBelow = rowTop - winBottom end
+    -- Keep the menu out of the tooltip column. Choose the side with enough
+    -- measured space to contain the whole popup inside the window.
+    local gap = 4
+    local roomAbove, roomBelow
+    if row.GetTop and row.GetBottom and frame.GetTop and frame.GetBottom then
+        local rowTop, rowBottom = row:GetTop(), row:GetBottom()
+        local winTop, winBottom = frame:GetTop(), frame:GetBottom()
+        if rowTop and rowBottom and winTop and winBottom then
+            roomAbove = winTop - rowTop - gap
+            roomBelow = rowBottom - winBottom - gap
+        end
     end
-    if roomBelow and roomBelow < menuH + 10 then
-        m:SetPoint("BOTTOMLEFT", row, "TOPLEFT", 6, 0)
+    local fitsAbove = roomAbove and roomAbove >= menuH
+    local fitsBelow = roomBelow and roomBelow >= menuH
+    if fitsBelow then
+        m:SetPoint("TOPLEFT", row, "BOTTOMLEFT", 0, -gap)
     else
-        m:SetPoint("TOPLEFT", row, "TOPRIGHT", 6, 0)
+        -- A Facteur ITEMS window is taller than the complete action list plus a
+        -- row, so if below does not fit the measured upper side must fit.
+        m:SetPoint("BOTTOMLEFT", row, "TOPLEFT", 0, gap)
     end
     m:Show()
 end
