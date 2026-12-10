@@ -246,16 +246,21 @@ end
 
 --- Add `row.stockHint` to the mail rows whose target already holds at least
 --- STOCK_SPAN times the quantity being mailed: "Amelia has 40 [already stocked]".
---- Verdict, reason and `to` are left exactly as Judge wrote them -- the player
---- decides, the mail still happens. Returns how many rows were hinted (0 when
---- Syndicator is absent). One API call per (toon, item) in the scan.
-function Synd:Annotate(rows)
+--- Verdict, reason and `to` are left exactly as Judge wrote them. Since QM-193
+--- the DELIVERY is bounded elsewhere (Judge:CapDeliveries, by the destination's
+--- own per-character floor) -- this hint is display only and skips the rows the
+--- cap already labelled, so one row never carries two answers.
+--- `heldCache` (optional) is shared with the cap pass: one (toon, item) costs one
+--- API call per scan, not one per consumer.
+--- Returns how many rows were hinted (0 when Syndicator is absent).
+function Synd:Annotate(rows, heldCache)
     if type(rows) ~= "table" or not Probe() then return 0 end
-    local seen, hinted = {}, 0
+    local seen = type(heldCache) == "table" and heldCache or {}
+    local hinted = 0
     for _, row in ipairs(rows) do
         local e = type(row) == "table" and row.entry
         if type(row) == "table" and row.verdict == "mail" and type(row.to) == "string"
-            and type(e) == "table" and not row.questItem then
+            and type(e) == "table" and not row.questItem and not row.capWhy then
             local id = tonumber(e.itemID)
             local send = tonumber(row.sendCount) or tonumber(e.count) or 0
             if id and send > 0 then

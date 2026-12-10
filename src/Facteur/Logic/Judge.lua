@@ -1248,10 +1248,16 @@ function Judge:Verdicts()
         rows[#rows + 1] = row
     end
     self:ApplyKeepCounts(rows)
-    -- Destination awareness (QM-012): how much the target already holds, as a
-    -- display hint only. Syndicator absent = no hint at all; the verdicts
-    -- themselves are never touched (ns.Synd.Annotate only sets row.stockHint).
-    if ns.Synd and ns.Synd.Annotate then ns.Synd:Annotate(rows) end
+    -- Destination awareness (QM-012) and the delivery budget (QM-193) share ONE
+    -- held cache, so a pass asks Syndicator once per (toon, item) no matter how
+    -- many stacks point at it. QM-193: the destination's own per-character floor
+    -- caps how much may still ride a mail row -- a hint alone sent 2x20 to a toon
+    -- holding 47 against a floor of 20.
+    local heldCache = {}
+    self:CapDeliveries(rows, heldCache)
+    -- Verdict and reason stay Judge's own; the hint pass only adds display text
+    -- (and now skips the rows the cap already labelled).
+    if ns.Synd and ns.Synd.Annotate then ns.Synd:Annotate(rows, heldCache) end
     -- Remember what was just judged: /fac debug reads this instead of
     -- rescanning (the dump must not touch the bags itself).
     Judge.last = { rows = rows, at = ns.Now(), layout = ns.Scan and ns.Scan.last }
@@ -2090,6 +2096,155 @@ function Judge:FirstDeliveryFrom(rows)
         if #byToon[to].items > 0 then return to, byToon[to].items end
     end
     return nil
+end
+
+--------------------------------------------------------------------------------
+-- QM-193: the delivery budget -- how many units a mail row may still attach.
+--
+-- A per-character floor (ns.db.stock[toon][item].hold, the STOCK page's own
+-- rule) says how many units a toon should HOLD. Once the destination already
+-- holds that many, a Fill must not attach more: the field report was the bank
+-- alt attaching 2x20 Nightfin Soup to Brinwen, who held 47 against a floor of
+-- 20. QM-012 computed that number for display (row.stockHint, "already
+-- stocked") and its contract said the delivery still happened. ApplyKeepCounts
+-- never caps a player-override row, so nothing bounded the delivery itself.
+--
+-- The player's `mail` override still chooses WHO; the destination's own floor
+-- chooses HOW MUCH ("one switch per DECISION"). A floor is item-level, so the
+-- budget is ONE number per (toon, item) consumed in row order, never per stack:
+-- two stacks, one floor.
+--
+-- The floor read is the destination's OWN per-character hold
+-- (ns.Orders.Row(to,id).hold). Never ns.db.minPerToon and never O.Hold's "*"
+-- fallback: those are the everyone-floor, and inventing one here would cap a
+-- mail the player asked for on a rule nobody set for that toon.
+--
+-- Nil is not zero: Syndicator absent, off, throwing or still warming up leaves
+-- `held` unknown, so nothing is capped (the override stands, as the player's
+-- soft-dependency rule requires) and the row says so instead of reading as a
+-- satisfied floor.
+
+--- The gate sentence a capped row carries. ONE composer: the row's hint, Fill's
+--- chat line and /fac debug all print what this returns, so one refusal can
+--- never be spelled two ways.
+---   held = nil  the floor is known, the destination's holdings are not
+---   send = 0    nothing rides on this row; `spent` = an earlier row of THIS
+---               fill used the budget up
+local function CapWord(name, floor, held, send, spent)
+    if held == nil then
+        return ("%s: floor %d, held unknown"):format(name, floor)
+    end
+    if send <= 0 then
+        if spent then
+            return ("%s has %d, floor %d - covered by this fill"):format(name, held, floor)
+        end
+        return ("%s has %d, floor %d - nothing to send"):format(name, held, floor)
+    end
+    return ("%s has %d, floor %d - send %d"):format(name, held, floor, send)
+end
+
+--- The sentences the last CapDeliveries pass refused or trimmed with, in row
+--- order. Read-only; Main.FillMail's chat line and /fac debug print them.
+local deliveryCaps = {}
+function Judge.DeliveryCaps()
+    return deliveryCaps
+end
+
+--- Cap every mail row's delivery at max(0, floor - held) for its (toon, item),
+--- consuming one budget in row order. Mutates only `sendCount`/`units`/`parts`
+--- (the delivery) plus the row's display hint (`stockHint`, `capWhy`): verdict,
+--- reason, `to` and the section order stay exactly as Judge wrote them, so a
+--- capped row is still drawn and never silently vanishes. A stack straddling
+--- the budget gets `sendCount < stackCount`, which Mail:Fill splits.
+--- `heldCache` is shared with ns.Synd:Annotate, so one (toon, item) costs one
+--- Syndicator call per pass. Returns how many rows the budget trimmed.
+function Judge:CapDeliveries(rows, heldCache)
+    deliveryCaps = {}
+    if type(rows) ~= "table" then return 0 end
+    local synd = type(ns.Synd) == "table" and ns.Synd or nil
+    local held = synd and synd.Held or nil
+    local orders = type(ns.Orders) == "table" and ns.Orders or nil
+    local rowFor = orders and orders.Row or nil
+    -- Both neighbours are SOFT: no floor store or no Syndicator means no budget,
+    -- never a broken scan and never a fabricated shortfall.
+    if type(held) ~= "function" or type(rowFor) ~= "function" then return 0 end
+    local seen = type(heldCache) == "table" and heldCache or {}
+    local budget, trimmed = {}, 0
+    for _, row in ipairs(rows) do
+        if type(row) == "table" and row.verdict == "mail" then
+            local e = type(row.entry) == "table" and row.entry or nil
+            local to = Judge.DeliveryTo(row)
+            local id = e and tonumber(e.itemID)
+            if to and id then
+                local key = to .. ":" .. id
+                local b = budget[key]
+                if b == nil then
+                    local floorDo = 0
+                    local okRow, saved = pcall(rowFor, to, id)
+                    if okRow and type(saved) == "table" then
+                        floorDo = math.floor(tonumber(saved.hold) or 0)
+                    end
+                    if floorDo > 0 then
+                        local h = seen[key]
+                        if h == nil then
+                            local okHeld, got = pcall(held, to, id)
+                            h = (okHeld and math.floor(tonumber(got) or -1)) or -1
+                            if h < 0 then h = false end
+                            seen[key] = h
+                        end
+                        b = { floor = floorDo, held = (h ~= false) and h or nil }
+                    end
+                    budget[key] = b or false
+                end
+                if b then
+                    local name = ShortName(to)
+                    local pieces, want = {}, 0
+                    if type(row.parts) == "table" and #row.parts > 0 then
+                        for _, part in ipairs(row.parts) do
+                            local n = type(part) == "table" and tonumber(part.count) or nil
+                            if n and n > 0 and type(part.entry) == "table" then
+                                pieces[#pieces + 1] = { entry = part.entry, count = n }
+                                want = want + n
+                            end
+                        end
+                    else
+                        want = tonumber(row.sendCount) or tonumber(e.count) or 1
+                        if want > 0 then pieces[1] = { entry = e, count = want } end
+                    end
+                    if b.held == nil then
+                        row.capWhy = CapWord(name, b.floor, nil, want)
+                        row.stockHint = row.capWhy
+                    elseif want > 0 then
+                        b.left = b.left or math.max(0, b.floor - b.held)
+                        local kept, take = {}, 0
+                        for _, piece in ipairs(pieces) do
+                            local n = piece.count
+                            if b.left < n then n = b.left end
+                            if n > 0 then
+                                kept[#kept + 1] = { entry = piece.entry, count = n }
+                                take = take + n
+                                b.left = b.left - n
+                                b.used = true
+                            end
+                        end
+                        if take < want then
+                            row.capWhy = CapWord(name, b.floor, b.held, take,
+                                take <= 0 and b.used)
+                            row.stockHint = row.capWhy
+                            deliveryCaps[#deliveryCaps + 1] = row.capWhy
+                            trimmed = trimmed + 1
+                            if type(row.parts) == "table" and #row.parts > 0 then
+                                row.parts = #kept > 0 and kept or nil
+                                row.units = take
+                            end
+                            row.sendCount = take
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return trimmed
 end
 
 --------------------------------------------------------------------------------

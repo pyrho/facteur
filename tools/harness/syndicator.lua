@@ -132,7 +132,8 @@ local function buildMailWorld(slots, chat)
     local bags = { [0] = { size = 8, slots = slots or {} }, [1] = { size = 4, slots = {} } }
     local timers, tick = {}, 0
     local cursor, attached = nil, {}
-    local ITEM = { [2589] = "Linen Cloth", [2770] = "Copper Ore", [765] = "Silverleaf" }
+    local ITEM = { [2589] = "Linen Cloth", [2770] = "Copper Ore", [765] = "Silverleaf",
+        [13931] = "Nightfin Soup" }
     local function link(id) return ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, ITEM[id] or "?") end
 
     override("GetTime", function() return 1000 + tick end)
@@ -521,6 +522,188 @@ local function run(files)
             if e.name == "Vaultbank" then seenBank = true end
         end
         check("[7] ...and the bank alt is not reported short", not seenBank)
+    end
+
+    -- ================================================================== 8
+    -- QM-193: the DESTINATION's own per-character floor caps the delivery.
+    -- Field report (live 71346, addon 0.29.32): the bank alt attached two 20x
+    -- Nightfin Soup stacks to Brinwen, who already held 47 against a STOCK floor
+    -- of 20, and chat said "2 attached ... (x40)". The hint knew; nothing capped.
+    reset()
+    do
+        local chat = {}
+        local calls = {}
+        plantSyndicator(function() return holds("Brinwen Stonecursed", 47, 0, 0) end,
+            { calls = calls })
+        local w = buildMailWorld(
+            { [1] = { id = 13931, count = 20 }, [2] = { id = 13931, count = 20 } }, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Amelia")
+        local held, key = ns.Orders.SetHold("Brinwen Stonecursed", 13931, 20)
+        check("[8] the destination's floor is the per-character hold", held == true and key == "brinwen",
+            tostring(held) .. "/" .. tostring(key))
+        ns.Judge:SetOverride(13931, "mail", "Brinwen Stonecursed")
+
+        local rows = ns.Judge:Verdicts()
+        check("[8] both stacks are still mail rows to Brinwen (never hidden)",
+            rows[1] and rows[2] and rows[1].verdict == "mail" and rows[2].verdict == "mail"
+            and rows[1].to == "Brinwen Stonecursed" and rows[2].to == "Brinwen Stonecursed"
+            and rows[1].reason == "You set this" and rows[2].reason == "You set this",
+            rows[1] and (tostring(rows[1].verdict) .. "/" .. tostring(rows[1].to)
+                .. "/" .. tostring(rows[1].reason)))
+        check("[8] the override still chooses WHO, the floor chooses HOW MUCH",
+            rows[1].sendCount == 0 and rows[2].sendCount == 0,
+            tostring(rows[1].sendCount) .. "/" .. tostring(rows[2].sendCount))
+        check("[8] the row names the gate that fired (held 47, floor 20)",
+            rows[1].stockHint == "Brinwen has 47, floor 20 - nothing to send",
+            tostring(rows[1].stockHint))
+        check("[8] one Syndicator call per (toon, item) for the whole pass",
+            #calls == 1, #calls)
+        local to, items = ns.Judge:FirstDeliveryFrom(rows)
+        check("[8] FirstDeliveryFrom attaches nothing", to == nil and items == nil,
+            tostring(to) .. "/" .. tostring(items))
+
+        ns.Main:Toggle()
+        OpenEverySection(ns)
+        local drawn = drawnRows()
+        local cappedRow = hintFor(drawn, "You set this", "Nightfin Soup")
+        check("[8] the row widget draws the gate sentence",
+            cappedRow and has(cappedRow.hint:GetText(), "Brinwen has 47, floor 20 - nothing to send"),
+            cappedRow and tostring(cappedRow.hint:GetText()))
+
+        ns.Main.FillMail()
+        w.pump()
+        check("[8] not one attachment reaches the mail page",
+            next(w.attached) == nil, tostring(next(w.attached)))
+        local said, claimed = false, false
+        for _, line in ipairs(chat) do
+            if has(line, "Brinwen has 47, floor 20 - nothing to send") then said = true end
+            if has(line, "attached for") then claimed = true end
+        end
+        check("[8] the chat names the gate, and never claims a fill",
+            said and not claimed, table.concat(chat, " | ") .. "")
+        local dbg = ns.Debug.Build("mail")
+        check("[8] /fac debug mail reports the cap as the reason",
+            has(dbg, "canFill=false reason=Brinwen has 47, floor 20 - nothing to send"), dbg)
+        check("[8] /fac debug rows prints the sentence after the reason",
+            has(dbg, "You set this Brinwen has 47, floor 20 - nothing to send"),
+            "no cap sentence in the verdicts section")
+    end
+
+    -- ================================================================== 9
+    -- QM-193: the budget is ONE number per (toon, item), spent in row order: a
+    -- toon that holds none gets exactly its floor (20) -- one full stack -- and
+    -- the second stack stays in the bags, said out loud. And the floor is never
+    -- derived from minPerToon or from the "*" account row: those are the
+    -- everyone-floor, a different model.
+    reset()
+    do
+        local chat = {}
+        local calls = {}
+        plantSyndicator(function() return holds("Brinwen Stonecursed", 0, 0, 0) end,
+            { calls = calls })
+        local w = buildMailWorld(
+            { [1] = { id = 13931, count = 20 }, [2] = { id = 13931, count = 20 } }, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Amelia")
+        -- The floor read is the per-character hold ONLY: fixture 8 sets no
+        -- everyone-floor at all and still caps, so a cap reading
+        -- ns.db.minPerToon could never satisfy it (mutant 2 pins that).
+        ns.Orders.SetHold("Brinwen Stonecursed", 13931, 20)
+        ns.Judge:SetOverride(13931, "mail", "Brinwen Stonecursed")
+
+        local rows = ns.Judge:Verdicts()
+        check("[9] the first stack carries its whole 20", rows[1].sendCount == nil,
+            tostring(rows[1].sendCount))
+        check("[9] the second stack is spent and says so",
+            rows[2].sendCount == 0
+            and rows[2].stockHint == "Brinwen has 0, floor 20 - covered by this fill",
+            tostring(rows[2].sendCount) .. "/" .. tostring(rows[2].stockHint))
+        local to, items = ns.Judge:FirstDeliveryFrom(rows)
+        check("[9] the fill carries exactly one 20-stack",
+            to == "Brinwen Stonecursed" and #items == 1 and items[1].count == 20
+            and items[1].split == false,
+            items and (tostring(#items) .. "x" .. tostring(items[1] and items[1].count)))
+
+        ns.Main:Toggle()
+        OpenEverySection(ns)
+        ns.Main.FillMail()
+        w.pump()
+        check("[9] exactly one stack lands on the mail page",
+            w.attached[1] and w.attached[1].count == 20 and w.attached[2] == nil,
+            tostring(w.attached[1] and w.attached[1].count) .. "/" .. tostring(w.attached[2]))
+        local covered = false
+        for _, line in ipairs(chat) do
+            if has(line, "Brinwen has 0, floor 20 - covered by this fill") then covered = true end
+        end
+        check("[9] the chat says what stayed behind and why", covered, table.concat(chat, " | "))
+        -- The 20 that stayed is still in the bags, unlocked.
+        check("[9] the second stack is untouched in the bags",
+            w.bags[0].slots[2] and w.bags[0].slots[2].count == 20
+            and not w.bags[0].slots[2].locked,
+            w.bags[0].slots[2] and tostring(w.bags[0].slots[2].count))
+    end
+
+    -- ================================================================== 10
+    -- QM-193: a SOFT neighbour. With Syndicator absent (or throwing) `held` is
+    -- UNKNOWN, not 0: nothing is capped, the player's override still mails, and
+    -- the row says which number is missing. Making Syndicator required would be
+    -- a silent refusal -- that is what the held-unknown mutant pins.
+    reset()
+    do
+        local chat = {}
+        local w = buildMailWorld(
+            { [1] = { id = 13931, count = 20 }, [2] = { id = 13931, count = 20 } }, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Amelia")
+        ns.Orders.SetHold("Brinwen Stonecursed", 13931, 20)
+        ns.Judge:SetOverride(13931, "mail", "Brinwen Stonecursed")
+
+        local rows = ns.Judge:Verdicts()
+        check("[10] no Syndicator: nothing is capped (the override stands)",
+            rows[1].sendCount == nil and rows[2].sendCount == nil,
+            tostring(rows[1].sendCount) .. "/" .. tostring(rows[2].sendCount))
+        check("[10] the row says which number is missing",
+            rows[1].stockHint == "Brinwen: floor 20, held unknown",
+            tostring(rows[1].stockHint))
+        local to, items = ns.Judge:FirstDeliveryFrom(rows)
+        check("[10] both stacks still ride", to == "Brinwen Stonecursed" and #items == 2,
+            items and tostring(#items))
+        ns.Main:Toggle()
+        OpenEverySection(ns)
+        ns.Main.FillMail()
+        w.pump()
+        check("[10] the mail page got both stacks",
+            w.attached[1] and w.attached[2] and w.attached[1].count == 20
+            and w.attached[2].count == 20,
+            tostring(w.attached[1] and w.attached[1].count) .. "/"
+                .. tostring(w.attached[2] and w.attached[2].count))
+        local labelled = 0
+        for _, row in ipairs(rows) do
+            if row.stockHint == "Brinwen: floor 20, held unknown" then labelled = labelled + 1 end
+        end
+        check("[10] every row carries the unknown label", #rows == 2 and labelled == 2, labelled)
+    end
+
+    -- ================================================================== 11
+    -- QM-193: Syndicator throwing is the same answer as absent -- no cap, no
+    -- error, labelled. (A hint subsystem must never break a scan.)
+    reset()
+    do
+        local chat = {}
+        plantSyndicator(function() return nil end, { throws = true })
+        buildMailWorld({ [1] = { id = 13931, count = 20 } }, chat)
+        local ns = loadFresh(files)
+        ns.Alts:Set("bank", "Amelia")
+        ns.Orders.SetHold("Brinwen Stonecursed", 13931, 20)
+        ns.Judge:SetOverride(13931, "mail", "Brinwen Stonecursed")
+        local rows = ns.Judge:Verdicts()
+        check("[11] a throwing Syndicator mails as today, labelled",
+            rows[1].sendCount == nil
+            and rows[1].stockHint == "Brinwen: floor 20, held unknown",
+            tostring(rows[1].sendCount) .. "/" .. tostring(rows[1].stockHint))
+        check("[11] ...and records no ns.Call error",
+            ns.CallStats().errors == 0, ns.CallStats().errors)
     end
 
     out(("\n%d passed, %d failed"):format(passes, failures))
