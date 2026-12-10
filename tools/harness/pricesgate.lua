@@ -463,25 +463,26 @@ do
 end
 
 -- ====================================================================== 8
--- THE FLOOR OUTRANKS THE ROUTE. A trade good with a keep minimum is KEPT, even
--- though this card says every reagent goes to the AH: "Everyone needs 20" is
--- the player's own earlier instruction and it wins (the floor pass runs after
--- the verdict). Mutant (c) routes it to the AH and must fail here.
+-- QM-199: THE RETIRED FLOOR NO LONGER OUTRANKS THE ROUTE. This block used to
+-- prove a keep minimum beat the reagent route ("Everyone needs 20" won). The
+-- account-wide floor is retired, so an OLD save that still carries the key must
+-- change nothing: every reagent goes to the AH exactly as the card says.
 do
     reset()
     buildWorld({ KIT })
     local ns = loadFresh(files)
     ns.Alts:Set("bank", BANK)
-    ns.Judge:SetMinimum(KIT, 20)
+    ns.db.minPerToon = { [KIT] = 20 }
     local rows = ns.Judge:Verdicts()
     local kit = rowFor(rows, KIT)
-    check("[8] a reagent with a keep minimum -> keep, not auction",
-        kit.verdict == "keep", tostring(kit.verdict) .. "/" .. tostring(kit.reason))
-    check("[8] ...reason \"Everyone needs 20\"",
-        kit.reason == "Everyone needs 20", tostring(kit.reason))
-    check("[8] ...and the floor leaves no mail row behind",
-        kit.to == nil, tostring(kit.to))
-    ns.Judge:SetMinimum(KIT, 0)
+    check("[8] an old floor leaves the reagent on the AH route",
+        kit.verdict == "auction", tostring(kit.verdict) .. "/" .. tostring(kit.reason))
+    check("[8] ...and no reason says \"Everyone needs\"",
+        not has(tostring(kit.reason), "Everyone needs"), tostring(kit.reason))
+    check("[8] ...and no FLOOR is read for it",
+        kit.keepCount == nil and kit.floor == nil,
+        tostring(kit.keepCount) .. "/" .. tostring(kit.floor))
+    ns.db.minPerToon = nil
 end
 
 -- ====================================================================== 9

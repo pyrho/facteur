@@ -587,12 +587,16 @@ local function run(files)
             lrow ~= nil and okHover == true and tips[1] == "Linen Cloth"
             and tips[2] == ns.StockUI.TimingSentence(310, 245),
             table.concat(tips, " / "))
-        check("[5] ...then one line per character: hold, his OWN floor, needs, selected",
+        check("[5] ...then one line per character: hold, his OWN floor, selected",
             #tips == 7 and tips[3] == ("characters %s hold %s own floor"):format(DOT, DOT)
             and has(table.concat(tips, "\n"), "\nNocturne hold 20 " .. DOT .. " floor -")
             and has(table.concat(tips, "\n"), "\nAmelia hold 25 " .. DOT .. " floor -")
+            -- QM-199: no `needs` segment -- the everyone-floor it came from is
+            -- retired, and UI.RosterNeeds degrades to no entry (never invents one).
             and has(table.concat(tips, "\n"), "\nBrinwen hold 12 " .. DOT .. " floor 20 "
-                .. DOT .. " needs 8 " .. DOT .. " selected")
+                .. DOT .. " selected")
+            and not has(table.concat(tips, "\n"), "\nBrinwen hold 12 " .. DOT .. " floor 20 "
+                .. DOT .. " needs")
             and has(table.concat(tips, "\n"), "\nCoppegate (bank) hold 40 " .. DOT .. " floor -"),
             table.concat(tips, " / "))
         check("[5] ...and the hover did not cost the row its OnClick editor path",
@@ -681,6 +685,11 @@ local function run(files)
             held = { Nocturne = { [2589] = 20 }, Brinwen = { [2589] = 12 },
                 Amelia = { [2589] = 25 } },
             known = { Nocturne = true, Brinwen = true, Amelia = true },
+            -- QM-199: the shortfall is the PER-TOON book: Brinwen wants 15 and
+            -- holds 12 -> 3 to buy. The old `minPerToon` key below is the save's
+            -- leftover and is NOT read (a 20 there would answer 8, not 3).
+            stock = { brinwen = { ["2589"] = { hold = 15, toon = "Brinwen" } } },
+            minPerToon = { [2589] = 20 },
         })
         ns.Main:Toggle()
         ns.Tabs.Select("stock")
@@ -735,7 +744,21 @@ local function run(files)
         check("[8] ...per toon: floors, shortfall and the four chip tallies",
             has(first, "Brinwen floors=3 short=2 units=25 up=0 wait=1 normal=1 nodata=1"),
             tostring(first:match("ui toons[^\n]*")))
-        check("[8] ...and the dump is byte-identical twice", first == second)
+        check("[8] ...and the dump is byte-identical twice", first == second,
+            (function()
+                local function lines(t)
+                    local out2 = {}
+                    for l in (t .. "\n"):gmatch("([^\n]*)\n") do out2[#out2 + 1] = l end
+                    return out2
+                end
+                local a, b = lines(first), lines(second)
+                for i = 1, math.max(#a, #b) do
+                    if a[i] ~= b[i] then
+                        return "line " .. i .. ": " .. tostring(a[i]) .. " VS " .. tostring(b[i])
+                    end
+                end
+                return "length " .. #first .. " vs " .. #second
+            end)())
     end
 
     -- ================================================= [9] geometry
@@ -822,8 +845,8 @@ local function run(files)
                     :format(DOT, DOT, DOT)
                 and has(join, "\nNocturne hold 20 " .. DOT .. " floor -")
                 and has(join, "\nAmelia hold 25 " .. DOT .. " floor -")
-                and has(join, "\nBrinwen hold 12 " .. DOT .. " floor 20 " .. DOT
-                    .. " needs 8 " .. DOT .. " selected")
+                and has(join, "\nBrinwen hold 12 " .. DOT .. " floor 20 " .. DOT .. " selected")
+                and not has(join, "\nBrinwen hold 12 " .. DOT .. " floor 20 " .. DOT .. " needs")
                 and has(join, "\nCoppegate (bank) hold 40 " .. DOT .. " floor -"),
                 join)
             -- the hover added words, not layout: the pool keeps 8 rows of

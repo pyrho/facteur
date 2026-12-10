@@ -690,8 +690,11 @@ local function run(files)
         check("[10] DeliveryTo refuses a bank row that names a toon", named == nil, tostring(named))
         check("[10] ...and one with no to at all",
             ns.Judge.DeliveryTo({ verdict = "bank", entry = entry }) == nil)
-        local fillLine = ns.Judge:FillLine({ { verdict = "bank", to = BANK, entry = entry } })
-        check("[10] ...so Fill has nothing to carry", fillLine == nil, tostring(fillLine))
+        -- QM-199: the floor pass that used to answer Fill here is retired with
+        -- the account-wide floor; the delivery gate above is the whole answer now.
+        check("[10] ...and the retired floor fill helper is gone, not shadowed",
+            ns.Judge.FillLine == nil and ns.Judge.ApplyFloors == nil,
+            tostring(ns.Judge.FillLine) .. "/" .. tostring(ns.Judge.ApplyFloors))
 
         -- A soulbound item never becomes a bank row (spec §6); the gate names the
         -- item's own word (KEEP is bindType 1 -> BoP, block [3]'s pin).
@@ -801,8 +804,10 @@ local function run(files)
         local ns = boot(files, { [0] = { SET_A, PLAIN_A, PLAIN_B } })
         ns.Judge.SetBankFlag(true)
         ns.Judge:SetOverride(PLAIN_A, "bank")
-        -- an everyone-floor on the banked item must not re-route it
+        -- QM-199: an old save's account-wide floor is unread, and a per-toon
+        -- HOLD on the banked item must not re-route the player's bank call either.
         ns.db.minPerToon = { [PLAIN_A] = 20 }
+        ns.db.stock = { demetrius = { [tostring(PLAIN_A)] = { hold = 20, toon = ME } } }
         ns.Judge:Verdicts()
         local row = rowsFor(ns.Judge.last.rows, PLAIN_A)[1]
         check("[12] a floor never overwrites a bank call",

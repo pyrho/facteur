@@ -16,10 +16,12 @@
 -- replicate scan does not (C_AuctionHouse.GetReplicateItemInfo has no auction id
 -- in its returns), so it can price an item but never identify a lot to buy.
 --
--- The shortfall is NOT re-derived here: Judge.Stock(itemID) already answers
--- `missing = max(0, demand - routable)` from the QM-020a roster and the QM-129
--- routable surplus, i.e. the player's own arithmetic (7 wanted, 5 in the bank's
--- spare stock -> 2). One rule, one place.
+-- The shortfall is NOT re-derived here: Judge.Demand already answers every
+-- (toon, item) whose per-character STOCK floor is not met, with that toon's
+-- holdings, i.e. the player's own arithmetic (7 wanted, 5 already held -> 2).
+-- One rule, one place. QM-199: this used to be Judge.StockPass's account-wide
+-- "Everyone needs" floor; that model is retired and the per-toon book is the
+-- only floor left.
 --
 -- Feature flag: none. Nothing here spends money, so it is safe to load always;
 -- the UI card decides whether a Buy control is drawn.
@@ -211,7 +213,8 @@ end
 
 -- --------------------------------------------------------------------- the floor
 
---- The bank alt's name, by the same rule Judge.StockPass uses (ns.Alts:Bank()).
+--- The bank alt's name, by the same rule the rest of the addon uses
+--- (ns.Alts:Bank()).
 local function BankName()
     local alts = ns.Alts
     if type(alts) ~= "table" or type(alts.Bank) ~= "function" then return nil end
@@ -224,78 +227,75 @@ end
 --- already route, and the bank alt's holding (carried for /fac debug and for the
 --- WINDOW's own sentence, never added to the answer).
 ---
---- QM-156: no bank credit is invented here. QM-146 added the bank alt's holding
---- back into `routable` as `bankHeld - RoutableShare(bankHeld, floor)` -- which is
---- exactly the part Judge.RoutableShare had DECLINED, the reserve at or below the
---- item floor. A bank alt holding its own floor's worth of an item therefore
---- answered "buy 0" while Judge -- i.e. the LOW STOCK notice the player reads --
---- still said the account was short: the two surfaces disagreed on every item the
---- bank alt stocks. The bank alt IS a holder in Judge's routable sum (Synd.Names
---- carries it; QM-096 only keeps it off the SHORT roster, the one place it is
---- excluded), so its surplus above the floor is already counted. `want` is
---- therefore Judge's own `missing`: one rule, one place. The player's example
---- still holds, phrased honestly -- "the bank has 5 SPARE of the 7 wanted" is
---- 25 held of a floor of 20, and answers 2.
-local function Quotient(itemID)
+--- QM-199: the facts behind B.Shortfall, from the ONE demand pass
+--- (`Judge.Demand`, the per-toon STOCK floors, QM-196's model). Floors are per
+--- CHARACTER now, so one item's row carries:
+---   floor   the biggest per-toon hold asked for (what the row is drawn against)
+---   demand  the sum of the holds (units the toons want in total)
+---   held    the sum of what those toons already hold
+---   want    the sum of each toon's own gap -- the units to BUY
+---   toons   one { name, floor, held, gap } per toon that asks for it
+---   A short 3 + B short 4, one of them holding 5 of its 4 -> 3 wanted.
+--- nil + why when nobody wants it, or when Syndicator cannot say what SOME toon
+--- holds: "unknown" is never 0, and buying against a number nobody could read is
+--- how gold disappears.
+local function Quotient(dem, itemID)
     local id = tonumber(itemID)
     if not id then return nil, "no item" end
     local judge = ns.Judge
-    if type(judge) ~= "table" or type(judge.Stock) ~= "function"
-        or type(judge.Minimum) ~= "function" then
-        return nil, "the floor pass is not loaded"
+    if type(judge) ~= "table" or type(judge.Demand) ~= "function" then
+        return nil, "the demand pass is not loaded"
     end
-    local floor = Num(judge:Minimum(id))
-    if not floor or floor <= 0 then return nil, "no floor is set for it" end
-    local ok, stock = pcall(judge.Stock, id)
-    if not ok or type(stock) ~= "table" then
-        -- Judge.Stock answers nil for a floored item Syndicator cannot read:
-        -- "off" and "warming up" are the same unknown, and neither is 0.
-        return nil, "Syndicator cannot say who is short (off or still warming up)"
+    if dem == nil then
+        local ok, got = pcall(judge.Demand)
+        if not ok or type(got) ~= "table" then return nil, "the demand pass threw" end
+        dem = got
     end
-    local demand = Num(stock.demand) or 0
-    local routable = Num(stock.routable) or 0
-    local bank = BankName()
-    local bankHeld, bankShare = nil, 0
-    local synd = ns.Synd
-    if bank and type(synd) == "table" and type(synd.Held) == "function" then
-        local okHeld, held = pcall(synd.Held, bank, id)
-        if okHeld and Num(held) then
-            bankHeld = Num(held)
-            if type(judge.RoutableShare) == "function" then
-                bankShare = judge.RoutableShare(bankHeld, floor)
-            end
+    local list = type(dem.byItem) == "table" and dem.byItem[id] or nil
+    if type(list) ~= "table" or #list == 0 then
+        return nil, "no floor is set for it"
+    end
+    local floor, demand, held, want, blind = 0, 0, 0, 0, 0
+    local toons = {}
+    for _, d in ipairs(list) do
+        local f = tonumber(d.floor) or 0
+        if f > floor then floor = f end
+        demand = demand + f
+        if d.held == nil then
+            blind = blind + 1
+        else
+            local h = tonumber(d.held) or 0
+            held = held + h
+            want = want + math.max(0, f - h)
         end
+        toons[#toons + 1] = { name = d.toon, floor = f, held = d.held, gap = d.gap }
     end
-    local want = demand - routable
-    if want < 0 then want = 0 end
-    return {
-        id = id, floor = floor, demand = demand, routable = routable,
-        want = math.floor(want), bank = bank, bankHeld = bankHeld,
-        bankShare = bankShare, judgeMissing = Num(stock.missing) or 0,
-        onHand = Num(stock.onHand) or 0, low = demand > routable,
-        roster = type(stock.roster) == "table" and stock.roster or {},
-    }
+    if blind > 0 then
+        -- One unreadable toon makes the whole row "cannot say": the units it
+        -- needs are unknown, so the number the BUY press would act on is a guess.
+        return nil, "Syndicator cannot say how much a toon holds (off or still warming up)"
+    end
+    return { id = id, floor = floor, demand = demand, held = held,
+        want = math.floor(want), low = want > 0, toons = toons }
 end
 
---- How many units the account's floors are SHORT of `itemID` -- what the buy
---- button would need to purchase. This is Judge's own `missing` (demand minus the
---- units the fill route can actually send), so the number the LOW STOCK notice
---- prints and the number the buy surface acts on cannot disagree (QM-156).
----   A short 3 + B short 4 = 7 wanted, 5 of it SPARE in the bank -> 2 to buy.
----   The bank holding its floor's worth -> the whole 7. Judge's own number.
---- Returns number|nil, why. nil = "cannot say" (no floor set, or Syndicator is
---- off), which is never the same answer as 0.
+--- How many units the account's per-toon floors are SHORT of `itemID` -- what
+--- the buy button would need to purchase. Judge.Demand's own gaps, summed, so
+--- the number the BUY rows act on and the number /fac debug prints cannot
+--- disagree.
+--- Returns number|nil, why. nil = "cannot say" (no floor set for it, or
+--- Syndicator is off), which is never the same answer as 0.
 function B.Shortfall(itemID)
-    local q, why = Quotient(itemID)
+    local q, why = Quotient(nil, itemID)
     if not q then return nil, why end
     return q.want
 end
 
---- The whole quotient behind B.Shortfall, for /fac debug: the roster of short
---- toons, the demand, the routable stock, the bank alt's holding. nil + why when
---- it cannot be answered. READ-ONLY: every reader here is a read.
+--- The whole quotient behind B.Shortfall, for /fac debug: the per-toon holds,
+--- the demand and the gaps. nil + why when it cannot be answered. READ-ONLY:
+--- every reader here is a read.
 function B.Detail(itemID)
-    local q, why = Quotient(itemID)
+    local q, why = Quotient(nil, itemID)
     if not q then return nil, why end
     return q
 end
@@ -593,41 +593,41 @@ end
 --- The sentence of the last refusal (nil before the first). Read-only.
 function B.Last() return S.last end
 
---- EVERY item the account's floors are short of right now -- the buy surface's
---- ONE list, whatever the market can price (QM-156). One row per floored item the
---- floors are short of, in the floors' own order:
----   { id, floor, want, demand, routable, bankHeld, roster, line, why }
---- `want` is Judge's `missing` (the units to buy). `line` is the recorder's newest
---- market line for it, or nil. `why` is the gate sentence that would refuse the
---- purchase today and is nil when nothing stands in the way -- an item the market
---- cannot price is LISTED with that sentence, never dropped (QM-053's naming
---- rule); the row's BUY press is what turns the sentence into a refusal.
+--- EVERY item the account's per-toon floors are short of right now -- the buy
+--- surface's ONE list, whatever the market can price (QM-156). One row per item
+--- some toon wants, in the demand's own order:
+---   { id, floor, want, demand, held, toons, line, why }
+--- `want` is the summed gap (the units to buy), `toons` the per-character
+--- breakdown the row can hover. `line` is the recorder's newest market line for
+--- it, or nil. `why` is the gate sentence that would refuse the purchase today
+--- and is nil when nothing stands in the way -- an item the market cannot price
+--- is LISTED with that sentence, never dropped (QM-053's naming rule); the row's
+--- BUY press is what turns the sentence into a refusal.
 --- READ-ONLY and idempotent: it quotes nothing (B.Quote is the reader that moves
 --- the session counters), so a Dump can print it twice byte-identically.
 function B.List()
     local out = {}
     local judge = ns.Judge
-    if type(judge) ~= "table" or type(judge.StockPass) ~= "function" then
+    if type(judge) ~= "table" or type(judge.Demand) ~= "function" then
         return out, nil
     end
-    local ok, pass = pcall(judge.StockPass)
-    if not ok or type(pass) ~= "table" or type(pass.items) ~= "table" then
-        return out, type(pass) == "table" and pass or nil
+    local ok, dem = pcall(judge.Demand)
+    if not ok or type(dem) ~= "table" or type(dem.order) ~= "table" then
+        return out, type(dem) == "table" and dem or nil
     end
-    for i = 1, #pass.items do
-        local it = pass.items[i]
-        local q = Quotient(it.id)
-        if q and (q.low or q.want > 0) then
+    for i = 1, #dem.order do
+        local q = Quotient(dem, dem.order[i])
+        if q and q.want > 0 then
             local line, lineWhy = B.MarketLine(q.id)
             out[#out + 1] = {
                 id = q.id, floor = q.floor, want = q.want, demand = q.demand,
-                routable = q.routable, bankHeld = q.bankHeld, roster = q.roster,
+                held = q.held, toons = q.toons,
                 line = line and type(line) == "table" and line or nil,
-                why = (q.want > 0 and not line) and lineWhy or nil,
+                why = (not line) and lineWhy or nil,
             }
         end
     end
-    return out, pass
+    return out, dem
 end
 
 --- Everything /fac debug says about the buy logic, as data. READ-ONLY and
@@ -642,8 +642,8 @@ function B.Status()
     local rows, pass = B.List()
     out.rows = rows
     out.short = #rows
-    if type(pass) == "table" and Num(pass.unknown) and pass.unknown > 0 then
-        out.unknown = pass.unknown
+    if type(pass) == "table" and type(pass.unknown) == "table" and #pass.unknown > 0 then
+        out.unknown = #pass.unknown
     end
     return out
 end

@@ -723,14 +723,16 @@ local function run(files)
         ns.Alts:Set("enchanter", ENCH)
         plantProbe(ns, 2, 7, 31, 999999)     -- a DE number a trade good must ignore
         plantProbe(ns, 1, 12, 1, 999999)     -- ...and a quest item
-        ns.Judge:SetMinimum(A_UNBOUND, 5)
+        -- QM-199: the account-wide floor is retired; an old save's key must
+        -- not outrank the disenchant route any more.
+        ns.db.minPerToon = { [A_UNBOUND] = 5 }
 
         local rows = ns.Judge:Verdicts()
         local floored = rowFor(rows, A_UNBOUND)
-        check("[8] the FLOOR wins over the disenchant route",
-            floored and floored.verdict == "keep" and floored.reason == "Everyone needs 5",
+        check("[8] an old floor no longer outranks the disenchant route",
+            floored and not has(tostring(floored.reason), "Everyone needs"),
             floored and (tostring(floored.verdict) .. "/" .. tostring(floored.reason)))
-        check("[8] ...and carries no destination", floored and floored.to == nil)
+        check("[8] ...and no floor field rides the row", floored and floored.floor == nil)
 
         local trade = rowFor(rows, A_TRADE)
         check("[8] a trade good is never disenchanted, even with a DE number",

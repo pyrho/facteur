@@ -33,7 +33,7 @@ local MAX_VERDICTS = 40
 local MAX_OVERRIDES = 10
 local MAX_PREV_ERRORS = 4
 local MAX_MISSING_SHOWN = 8
-local MAX_MINIMUMS = 6
+local MAX_DEMAND_ITEMS = 6               -- ids the `stock` line names in full
 local MAX_SHORT = 4
 local MAX_DE_ITEMS = 8
 
@@ -236,121 +236,64 @@ local function Keep()
     return { line }
 end
 
---- QM-020a: the per-item floors -- how many are set, and for each one the
---- toons still short of it. READ-ONLY: ns.Synd.Short only reads Syndicator's
---- API (and its own answer is looked up under Quiet, so the counters this dump
---- prints do not move).
-local function Minimums(ctx)
-    local floors = type(Db().minPerToon) == "table" and Db().minPerToon or {}
-    local list = {}
-    for id, n in pairs(floors) do
-        local key, num = tonumber(id), tonumber(n)
-        if key and num and num > 0 then list[#list + 1] = { id = key, n = Floor(num) } end
-    end
-    table.sort(list, function(a, b)
-        if a.n == b.n then return a.id < b.id end
-        return a.n > b.n
-    end)
-
-    --- The item's name: the last scan's row, else the item cache, else its id.
-    local function label(id)
-        for _, row in ipairs(ctx.rows or {}) do
-            local e = type(row) == "table" and row.entry
-            if type(e) == "table" and tonumber(e.itemID) == id then return ItemName(e) end
-        end
-        local name = Try({ "C_Item.GetItemInfo", "GetItemInfo" }, id)
-        if type(name) == "string" and name ~= "" then return name end
-        return "item " .. tostring(id)
-    end
-
-    local parts = {}
-    -- QM-101: one FloorStatus read per floored item (the same fact the row hint
-    -- and the Settings column read). A floor every row of which is off limits
-    -- cannot act: it prints `(blocked: <why>)` instead of a short roster, and
-    -- the header counts them.
-    local blocked = 0
-    for _, rec in ipairs(list) do
-        if ns.Judge and type(ns.Judge.FloorStatus) == "function" then
-            local ok, st = Quiet(ns.Judge.FloorStatus, rec.id)
-            if ok and type(st) == "table" then
-                rec.status = st
-                if st.blocked then blocked = blocked + 1 end
-            end
-        end
-    end
-    for i = 1, math.min(#list, MAX_MINIMUMS) do
-        local rec = list[i]
-        local tail = "short ?"
-        if type(rec.status) == "table" and rec.status.blocked then
-            tail = ("(blocked: %s)"):format(T(rec.status.blocked, 30))
-        elseif ns.Synd and type(ns.Synd.Short) == "function" then
-            local ok, result, why = Quiet(ns.Synd.Short, rec.id, rec.n)
-            if not ok or type(result) ~= "table" then
-                tail = "short " .. T(why or "?", 30)
-            elseif #result == 0 then
-                tail = "short nobody"
-            else
-                local who = {}
-                for j = 1, math.min(#result, MAX_SHORT) do
-                    local s = result[j]
-                    if type(s) == "table" then
-                        who[#who + 1] = ("%s +%d"):format(T(s.name, 30), Floor(s.short))
-                    end
-                end
-                tail = "short " .. (#who > 0 and table.concat(who, ", ") or "nobody")
-            end
-        end
-        parts[#parts + 1] = ("%s x%d: %s"):format(T(label(rec.id), 40), rec.n, tail)
-    end
-    --- QM-020e: how many rows the last floor/cap pass left alone (soulbound,
-    --- quest item, player-set). A counter read, never a row walk.
-    local skipped = 0
-    if ns.Judge and type(ns.Judge.SkipCount) == "function" then
-        local ok, n = Quiet(ns.Judge.SkipCount)
-        if ok and tonumber(n) then skipped = tonumber(n) end
-    end
-    -- QM-101: `blocked=N` (floored ITEMS whose every row is off limits) -- only
-    -- when there is at least one, so a bag with no floors keeps today's line.
-    local blockedTail = blocked > 0 and ("  blocked=%d"):format(blocked) or ""
-    return { ("%d set (%s)  skipped=%d%s"):format(#list,
-            #parts > 0 and table.concat(parts, "; ") or "none", skipped, blockedTail) },
-        ("%d set"):format(#list)
-end
-
---- QM-098: is the whole account short of what the floors ask for? One line, read
---- from the SAME pass the window's LOW STOCK notice and the settings column
---- read (ns.Judge.StockPass) -- nothing is re-derived here, and it runs under
---- Quiet so the dump moves no counter. "unknown" means Syndicator could not
---- answer; it is never printed as "0 short".
----   2 low (2318 -34, 2592 -8)            ids and the units each is short by
----   2 low (2318 -34) unknown=1           ...and one floor nobody could answer
----   unknown (syndicator off, 3 floored)  no floor could be answered at all
----   none low
-local function StockPassLine()
+--- QM-199: the account's per-toon STOCK demand -- every (toon, item) whose own
+--- book carries a `hold` and whose holdings are below it -- read under Quiet
+--- from the SAME reader the BUY list and the bank alt's mail pass use
+--- (ns.Judge.Demand), so the dump, the AH panel and the STOCK page cannot
+--- disagree. This replaces QM-098's floor-pass line: the account-wide "Everyone
+--- needs" floor it reported is retired, the per-toon book is what is left.
+---   2 short (2589 -7, 2593 -3)          ids and the units each is short by
+---   1 short (2318 -20) unknown=1        ...and one pair nobody could read
+---   unknown (syndicator off, 3 wanted)  no pair could be read at all
+---   none short
+--- `skipped=N` is the cap pass's counter (soulbound / quest / player-set rows it
+--- left alone), which used to ride the retired `minimums` line.
+local function DemandLine()
     local judge = ns.Judge
-    if type(judge) ~= "table" or type(judge.StockPass) ~= "function" then
+    if type(judge) ~= "table" or type(judge.Demand) ~= "function" then
         return { "unknown (judge missing)" }, "unknown"
     end
-    local ok, pass = Quiet(judge.StockPass)
-    if not ok or type(pass) ~= "table" then
+    local ok, dem = Quiet(judge.Demand)
+    if not ok or type(dem) ~= "table" then
         return { "unknown (unreadable)" }, "unknown"
     end
-    local total, unknown, low = Floor(pass.total), Floor(pass.unknown), Floor(pass.low)
-    if total > 0 and unknown >= total then
-        return { ("unknown (%s, %d floored)"):format(T(pass.why or "syndicator off", 30), total) },
-            "unknown"
-    end
-    local tail = unknown > 0 and (" unknown=%d"):format(unknown) or ""
-    if low < 1 then return { "none low" .. tail }, "none low" end
-    local cells = {}
-    for _, item in ipairs(type(pass.items) == "table" and pass.items or {}) do
-        if type(item) == "table" and item.low and #cells < MAX_MINIMUMS then
-            cells[#cells + 1] = ("%d -%d"):format(Floor(item.id), Floor(item.missing))
+    local list = type(dem.list) == "table" and dem.list or {}
+    local total = #list
+    local unknown = type(dem.unknown) == "table" and #dem.unknown or 0
+    -- One number per ITEM id: the toons wanting it summed.
+    local byID, order = {}, {}
+    for _, d in ipairs(list) do
+        local id = tonumber(d.itemID)
+        if id then
+            local rec = byID[id]
+            if not rec then rec = { units = 0 }; byID[id] = rec; order[#order + 1] = id end
+            rec.units = rec.units + (tonumber(d.gap) or 0)
         end
     end
-    local more = low > #cells and (" +%d"):format(low - #cells) or ""
-    return { ("%d low (%s%s)%s"):format(low, table.concat(cells, ", "), more, tail) },
-        ("%d low"):format(low)
+    local cells, low, missing = {}, 0, 0
+    for _, id in ipairs(order) do
+        local units = byID[id].units
+        if units > 0 then
+            low = low + 1
+            missing = missing + units
+            if #cells < MAX_DEMAND_ITEMS then cells[#cells + 1] = ("%d -%d"):format(id, units) end
+        end
+    end
+    local skipped = 0
+    if type(judge.SkipCount) == "function" then
+        local okN, n = Quiet(judge.SkipCount)
+        if okN and tonumber(n) then skipped = tonumber(n) end
+    end
+    local tailSkipped = ("  skipped=%d"):format(Floor(skipped))
+    if total > 0 and unknown >= total then
+        return { ("unknown (%s, %d wanted)%s"):format(T(dem.why or "syndicator off", 30),
+            total, tailSkipped) }, "unknown"
+    end
+    local tail = unknown > 0 and ((" unknown=%d"):format(unknown)) or ""
+    if low < 1 then return { "none short" .. tail .. tailSkipped }, "none short" end
+    local more = low > #cells and ((" +%d"):format(low - #cells)) or ""
+    return { ("%d short (%s%s)%s%s"):format(low, table.concat(cells, ", "), more,
+        tail, tailSkipped) }, ("%d short"):format(low)
 end
 
 --- QM-194: the own-floor cap's last pass, one continuation line under the
@@ -412,7 +355,7 @@ end
 ---   normal=1 nodata=1 . ...
 --- READ-ONLY: UI.StockUI.DebugLines builds nothing and draws nothing.
 local function Stock()
-    local lines, chat = StockPassLine()
+    local lines, chat = DemandLine()
     local ui = ns.StockUI
     if type(ui) == "table" and type(ui.DebugLines) == "function" then
         local okLines, extra = Quiet(ui.DebugLines)
@@ -719,27 +662,6 @@ local function NextMailTarget(ctx)
     return type(to) == "string" and to or nil
 end
 
---- QM-101: rows exist but the floor cannot act on them -- Fill's reason must
---- name the blocker, not say "nothing to mail" as if the bags were empty. Reads
---- Judge.FloorStatus (the same fact the row hint and the Settings column read).
-local function BlockedFloorWhy()
-    local judge = ns.Judge
-    if type(judge) ~= "table" or type(judge.FloorStatus) ~= "function" then return nil end
-    local floors = type(ns.db) == "table" and type(ns.db.minPerToon) == "table"
-        and ns.db.minPerToon or {}
-    local kinds = {}
-    for id in pairs(floors) do
-        local ok, st = Quiet(judge.FloorStatus, id)
-        if ok and type(st) == "table" and st.blocked then kinds[st.blocked] = true end
-    end
-    local names = {}
-    for _, kind in ipairs({ "override", "bound", "quest" }) do
-        if kinds[kind] then names[#names + 1] = kind end
-    end
-    if #names == 0 then return nil end
-    return "ok, but the floor is blocked (" .. table.concat(names, ", ") .. ")"
-end
-
 --- QM-193: the delivery cap's own sentence for the last scan, when the
 --- destination's per-character floor is what emptied the mail pile. Read under
 --- Quiet so asking never moves the ns.Call counters this dump reports.
@@ -763,8 +685,8 @@ local function Mail(ctx)
             can, why = canFill, reason
             if can and not to then
                 -- QM-193: the destination's own floor emptied the pile -- name
-                -- that gate before the floor-blocked / generic answers.
-                can, why = false, CappedWhy() or BlockedFloorWhy()
+                -- that gate before the generic answer.
+                can, why = false, CappedWhy()
                     or "ok, but the last scan has nothing to mail"
             end
             if can then why = "ok" end
@@ -1470,16 +1392,21 @@ local SECTIONS = {
     { "equip", EquipLine },
     { "bank", BankLine },
     { "bankpanel", BankPanelLine },
-    { "keep", Keep }, { "minimums", Minimums }, { "stock", Stock }, { "scan", Scan }, { "verdicts", Verdicts }, { "de", DisenchantNumbers }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
+    { "keep", Keep }, { "stock", Stock }, { "scan", Scan }, { "verdicts", Verdicts }, { "de", DisenchantNumbers }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
     { "resize", ResizeLine },
     { "header", HeaderMark },
     { "orders", OrdersLine },
+    -- QM-199: the buy section reads MARKET PRICES (each short row's current
+    -- line), and a price read lands in the same per-item tally the `prices`
+    -- section prints. Printing `prices` first made two dumps of one second
+    -- differ (the second build showed the buy pass's own reads). Buy first, so
+    -- the tally `prices` prints is the one the dump has already finished moving.
+    { "buy", BuyLine },
     { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "ahpanel", AuctionPanel }, { "money", Money },
     { "gold", GoldRetired },
     { "market", MarketLine },
     { "posts", PostsLine },
     { "posting", PostingLine },
-    { "buy", BuyLine },
     { "itemindex", ItemIndexLine },
     { "tooltip", TooltipState }, { "frames", Frames }, { "overrides", Overrides }, { "errors", Errors },
 }
@@ -1632,7 +1559,7 @@ local function Join(dump)
 end
 
 --- The dump as one multi-line string. Never throws; section order is fixed:
---- client, player, zone, roles, keep, minimums, stock, scan, verdicts, sections,
+--- client, player, zone, roles, keep, stock, scan, verdicts, sections,
 --- header, prices, mail, vendor, ahpanel, money, gold, frames,
 --- overrides, errors.
 function Debug.Build(arg)

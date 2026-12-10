@@ -219,10 +219,20 @@ local function withArrows()
     end)
 end
 
+--- The per-toon storage key the addon itself uses (`Orders.Key`: the first word,
+--- lowercased). The harness seeds `db.stock` the way the game would save it.
+local function ns_OrderKey(name)
+    if type(name) ~= "string" then return nil end
+    local first = name:match("^%s*([^%s%-]+)")
+    if not first or first == "" then return nil end
+    return first:lower()
+end
+
 --- One world. `opts`:
 ---   flag      ns.db.flags.orders before the load (nil = off)
 ---   bank      the bank alt's name (default Coppegate)
----   minPerToon today's minimums (Judge's table)
+---   holds     per-toon floors, written as ns.db.stock rows (QM-199: the floor
+---             model; `{ Brinwen = { [itemID] = hold } }`)
 ---   stock     ns.db.stock rows (the order book)
 ---   counts    ns.db.counts readings
 ---   price     a per-item unit price table, stubbed through ns.Prices.Unit
@@ -286,6 +296,24 @@ local function world(files, opts)
     end
 
     local db = { flags = opts.flag and { orders = true } or nil }
+    -- QM-199: the floor model is the PER-TOON book (`db.stock`), never the
+    -- retired account-wide `db.minPerToon`. `opts.holds` writes it:
+    --   holds = { Brinwen = { [itemID] = hold, ... }, Demetrius = {...} }
+    if opts.holds then
+        db.stock = db.stock or {}
+        for toon, book in pairs(opts.holds) do
+            local key = ns_OrderKey(toon)
+            if key then
+                local store = db.stock[key]
+                if type(store) ~= "table" then store = {}; db.stock[key] = store end
+                for id, hold in pairs(book) do
+                    store[tostring(id)] = { hold = hold, toon = toon, at = 1000 }
+                end
+            end
+        end
+    end
+    -- QM-199: an OLD SAVE still carries `db.minPerToon`. The addon reads none of
+    -- it; a fixture that proves the keys are ignored writes them verbatim here.
     if opts.minPerToon then db.minPerToon = opts.minPerToon end
     if opts.stock then db.stock = opts.stock end
     if opts.counts then db.counts = opts.counts end
@@ -434,6 +462,11 @@ local function run(files)
     end
 
     -- ============================================== [3] the migration
+    -- QM-199: the account-wide floor model is retired, so the migration seeds
+    -- NOTHING from `db.minPerToon`. What is pinned here is the retirement: the
+    -- version stamp still lands, an old save's keys stay where they are (unread),
+    -- no "*" row is invented, an existing "*" row is never rewritten, and the
+    -- item behaviour is byte-identical before and after.
     do
         local floors = { [CLOTH] = 20, [2770] = 5 }
         local ns = world(files, { flag = true, minPerToon = floors })
@@ -453,25 +486,27 @@ local function run(files)
         local after = summary()
         check("[3] the migration leaves item behaviour byte-identical",
             before == after, before:sub(1, 60) .. " vs " .. after:sub(1, 60))
-        check("[3] today's minimums are the hold, verbatim",
-            ns.db.stock["*"][tostring(CLOTH)].hold == 20
-            and ns.db.stock["*"]["2770"].hold == 5,
-            tostring(ns.db.stock["*"][tostring(CLOTH)].hold))
-        check("[3] ...and `order` starts nil",
-            ns.db.stock["*"][tostring(CLOTH)].order == nil)
-        check("[3] Judge's own table is untouched",
-            ns.db.minPerToon[CLOTH] == 20 and ns.db.minPerToon[2770] == 5)
+        check("[3] ...and seeds NO account row from the retired floor",
+            type(ns.db.stock) ~= "table" or ns.db.stock["*"] == nil,
+            type(ns.db.stock) == "table" and tostring(ns.db.stock["*"]) or "-")
+        check("[3] ...while the old minPerToon keys stay in the save, unread",
+            ns.db.minPerToon[CLOTH] == 20 and ns.db.minPerToon[2770] == 5,
+            tostring(ns.db.minPerToon[CLOTH]))
+        check("[3] ...and the version stamp is written",
+            ns.db.stockVersion == 1, tostring(ns.db.stockVersion))
         local seeded = ns.Orders.Migrate()
         check("[3] a second migration seeds nothing (idempotent)", seeded == 0, seeded)
-        -- a hold the player edited is never rewritten
-        ns.db.stock["*"][tostring(CLOTH)].hold = 99
+        -- an account row the player already has is never rewritten
+        ns.db.stock = { ["*"] = { [tostring(CLOTH)] = { hold = 99 } } }
         ns.db.stockVersion = nil
         ns.Orders.Migrate()
-        check("[3] a player-edited hold survives a re-run",
+        check("[3] an existing account row survives a re-run untouched",
             ns.db.stock["*"][tostring(CLOTH)].hold == 99,
             tostring(ns.db.stock["*"][tostring(CLOTH)].hold))
-        check("[3] ...and the account floor is still Judge's own number",
-            ns.Judge:Minimum(CLOTH) == 20, tostring(ns.Judge:Minimum(CLOTH)))
+        check("[3] ...and Judge offers no Minimum to disagree with it",
+            ns.Judge.Minimum == nil and ns.Judge.SetMinimum == nil
+                and ns.Judge.ClearMinimum == nil,
+            tostring(ns.Judge.Minimum) .. "/" .. tostring(ns.Judge.SetMinimum))
     end
 
     -- ================================================= [4] stack maths
@@ -1629,17 +1664,18 @@ local function run(files)
             return table.concat(out, " / ")
         end
         local ns = world(files, { flag = true,
-            minPerToon = { [BANDAGE] = 20, [2589] = 5, [2770] = 10 },
+            holds = { Brinwen = { [BANDAGE] = 20, [2589] = 5, [2770] = 10 },
+                Demetrius = { [BANDAGE] = 20, [2589] = 5, [2770] = 10 } },
             items = ITEMS,
             synd = { chars = CHARS, rows = rowsHolding(HELD) } })
         ns.Main:Toggle()
         ns.Tabs.Select("orders")
-        local pass = ns.Judge.StockPass()
+        -- QM-199: the shortfall queries are the PER-TOON demand pass now (the
+        -- retired account-wide floor pass is gone); the AH panel reads Buy.List.
+        local shortList = ns.Buy.List()
         local info = ns.OrdersUI.Info()
         check("[17] the floor/shortfall queries still answer (the AH panel reads them)",
-            pass.low == 3 and type(pass.items) == "table" and #pass.items > 0,
-            ("low=%s items=%s"):format(tostring(pass.low),
-                tostring(type(pass.items) == "table" and #pass.items or -1)))
+            #shortList == 3, ("items=%d"):format(#shortList))
         check("[17] the suggested model is GONE, not merely hidden",
             ns.Orders.Suggest == nil, tostring(ns.Orders.Suggest))
         check("[17] a real shortfall draws NO suggested row",
@@ -1661,7 +1697,8 @@ local function run(files)
         info = ns.OrdersUI.Info()
         local shortRows = playerRows(info)
         local nsQ = world(files, { flag = true,
-            minPerToon = { [BANDAGE] = 20, [2589] = 5, [2770] = 10 },
+            holds = { Brinwen = { [BANDAGE] = 20, [2589] = 5, [2770] = 10 },
+                Demetrius = { [BANDAGE] = 20, [2589] = 5, [2770] = 10 } },
             items = ITEMS,
             synd = { chars = CHARS, rows = function()
                 return { person("Brinwen", 0), person("Demetrius", 16),
@@ -1815,7 +1852,7 @@ local function run(files)
                 held[it.id] = it.held
             end
             return {
-                minPerToon = floors,
+                holds = { Brinwen = floors, Demetrius = floors },
                 items = items,
                 synd = {
                     chars = { "Brinwen-Test", "Demetrius-Test" },
@@ -1978,20 +2015,17 @@ local function run(files)
                     -- the bank alt holds 10 arrows, so the arrow row is `ready`
                     counts = { coppegate = { [tostring(ARROW)] = { count = 10, at = 1000 } } } }
                 if withShort then
-                    -- QM-148: the floors are set AFTER the tab exists and nothing
-                    -- is routable, so a REAL shortfall exists while the page draws
-                    -- it nowhere -- the mode exists to prove the retired block
-                    -- changes no geometry (QM-140's header/rows are the same in
-                    -- both modes).
+                    -- QM-199: the floors are the PER-TOON book now, seeded in the
+                    -- fixture (`db.stock`), and nothing is routable -- so a REAL
+                    -- shortfall exists while the page draws it nowhere: the mode
+                    -- exists to prove the retired block changes no geometry
+                    -- (QM-140's header/rows are the same in both modes).
                     local extra = shortOpts()
-                    opts.items, opts.synd = extra.items, extra.synd
+                    opts.items, opts.synd, opts.holds = extra.items, extra.synd, extra.holds
                 end
                 local ns = world(files, opts)
                 ns.Main:Toggle()
                 ns.Tabs.Select("orders")
-                if withShort then
-                    for _, it in ipairs(SHORT3) do ns.Judge:SetMinimum(it.id, it.floor) end
-                end
                 for i = 1, nRows do newOrder(ns, "Nocturne", ARROW + i - 1, 10) end
                 -- the fixture makes the page tall enough that 8 rows fit, so the
                 -- header/row geometry is measurable in every mode.
@@ -2019,10 +2053,9 @@ local function run(files)
         -- shortfall is present so the retired block is proven absent at 0.64 too.
         local extraS = shortOpts()
         local nsS = world(files, { flag = true, scale = 0.64,
-            items = extraS.items, synd = extraS.synd })
+            items = extraS.items, synd = extraS.synd, holds = extraS.holds })
         nsS.Main:Toggle()
         nsS.Tabs.Select("orders")
-        for _, it in ipairs(SHORT3) do nsS.Judge:SetMinimum(it.id, it.floor) end
         for i = 1, 3 do newOrder(nsS, "Nocturne", ARROW + i - 1, 10) end
         nsS.OrdersUI.Draw()
         layoutChecks(nsS, "@0.64 3 rows + shortfall", 3, true)

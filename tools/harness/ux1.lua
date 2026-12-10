@@ -906,7 +906,10 @@ local function run(files)
         check("[6] row menu is left-aligned below the row when there is room and contained",
             belowOK, belowDetail)
         -- Near the lower edge, below lacks room but the upper side still fits.
-        rowTop, rowBottom = 260, 230
+        -- QM-199: the menu lost its `Everyone needs` entry, so it is SHORTER
+        -- (measured 206): the row has to sit lower before "below" runs out of
+        -- window. 200/170 puts 170 - 4 - 206 below the window's bottom.
+        rowTop, rowBottom = 200, 170
         row.__scripts.OnMouseUp(row, "RightButton")
         local aboveOK, aboveDetail = menuPlacement("BOTTOMLEFT", row, "TOPLEFT", rowTop, rowBottom)
         check("[6] row menu flips above when below lacks room and remains contained",
@@ -924,6 +927,8 @@ local function run(files)
             has(joined, "Keep it") and has(joined, "Keep N here...") and has(joined, "Mail to Coppergate (bank)")
             and has(joined, "Mail to Zephyrine") and has(joined, "Sell on the AH") and has(joined, "Vendor it")
             and has(joined, "Leave it"), joined)
+        check("[6] ...and no longer offers the retired everyone-floor entry",
+            not has(joined, "Everyone needs"), joined)
         if keepBtn then keepBtn:Click() end
         check("[6] 'Keep N here...' still opens its prompt", _G.FacteurKeepPrompt
             and _G.FacteurKeepPrompt:IsShown() == true)
@@ -1575,7 +1580,8 @@ local function run(files)
             local tag = sc[2]
             scaleCvar = tag
             local ns = openWindow(files, LONGNAME, ROLES, false)
-            ns.Judge:SetMinimum(765, 20)          -- "everyone needs 20" is the hint line
+            -- QM-199: the row hint was the everyone-floor sentence; that model is
+            -- retired, so no floor is set here and no hint may appear.
             ns.Main.Refresh()
             _G.OpenEverySection(ns)
             lastNs = ns
@@ -1583,7 +1589,7 @@ local function run(files)
             local rows = shownRows()
 
             -- names, reasons, hints: measured against the box the anchors draw
-            local nameBad, reasonBad, hintBad, hintN = {}, {}, {}, 0
+            local nameBad, reasonBad, hintBad, hintN, floorHint = {}, {}, {}, 0, 0
             local labelBox, reasonBox
             for _, row in ipairs(rows) do
                 local rowR, lr, rr = rectOf(row), rectOf(row.label), rectOf(row.reason)
@@ -1603,9 +1609,13 @@ local function run(files)
                 end
                 if rawget(row.hint, "__shown") and plain(text(row.hint)) ~= "" then
                     hintN = hintN + 1
+                    local hp = plain(text(row.hint))
+                    if hp:find("everyone", 1, true) or hp:find("needs", 1, true) then
+                        floorHint = floorHint + 1
+                    end
                     local hr = rectOf(row.hint)
                     if not (hr and rowR and hr.t <= rowR.t + EPS and hr.b >= rowR.b - EPS) then
-                        hintBad[#hintBad + 1] = ("%q hint %s row %s"):format(plain(text(row.hint)), fmt(hr), fmt(rowR))
+                        hintBad[#hintBad + 1] = ("%q hint %s row %s"):format(hp, fmt(hr), fmt(rowR))
                     end
                 end
             end
@@ -1620,9 +1630,10 @@ local function run(files)
             check(("[17] at %s every reason fits its column or ends in ..."):format(tag),
                 #rows > 0 and #reasonBad == 0,
                 #rows .. " rows :: " .. table.concat(reasonBad, " | "))
-            check(("[17] at %s the hint line sits inside the row it belongs to"):format(tag),
-                hintN > 0 and #hintBad == 0,
-                hintN .. " hints, rowH " .. tostring(rowH) .. " :: " .. table.concat(hintBad, " | "))
+            check(("[17] at %s every hint stays inside its row and names no retired floor"):format(tag),
+                #hintBad == 0 and floorHint == 0,
+                hintN .. " hints, rowH " .. tostring(rowH) .. ", floor hints " .. tostring(floorHint)
+                    .. " :: " .. table.concat(hintBad, " | "))
 
             -- the reason, the chip and the icon (with its quality border) sit on the
             -- NAME line's centre (the label is the top of the centred two-line

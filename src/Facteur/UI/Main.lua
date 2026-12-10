@@ -1424,8 +1424,6 @@ OpenKeepPrompt = function(row)
         keepPrompt:Hide()
     end
 
-    -- QM-020c: one popup at a time -- both sit beside the same row.
-    if Main.minPrompt then Main.minPrompt:Hide() end
     keepPrompt.__entry = entry
     local current = Judge:KeepCount(entry.itemID) or tonumber(entry.count) or 1
     keepPrompt.box:SetText(tostring(current))
@@ -1434,166 +1432,6 @@ OpenKeepPrompt = function(row)
     keepPrompt:Show()
     keepPrompt.box:SetFocus()
     keepPrompt.box:HighlightText()
-end
-
--- ----------------------------------------------- QM-020c: "everyone needs"
--- The per-item floor's prompt (Judge:SetMinimum / Minimum / ClearMinimum). All
--- of it hangs on Main, not on new chunk locals: this file's chunk is close to
--- the 200-locals cap and every extra local is one more upvalue candidate.
--- Like the keep prompt it is NOT in UISpecialFrames (CloseSpecialWindows would
--- hide the window with it); the window's OnHide closes it.
-
---- Enter / the Set button: store, clear or refuse what is in the box.
---- Blank (or 0) clears; anything that is not a whole number is refused with a
---- chat line and the prompt stays open so the player can fix it.
-function Main.ApplyMinPrompt()
-    local p = Main.minPrompt
-    if not p then return end
-    local target = p.__entry
-    if not target or not target.itemID then p:Hide() return end
-    local text = tostring(p.box:GetText() or "")
-    text = text:gsub("^%s+", "")
-    text = text:gsub("%s+$", "")
-    local name = Name_of(target)
-    if text == "" then
-        Judge:ClearMinimum(target.itemID)
-        ns.Print(("minimum cleared for %s"):format(name))
-    elseif text:match("^%d+$") then
-        local ok = Judge:SetMinimum(target.itemID, text)
-        if not ok then
-            ns.Print(("couldn't save a minimum for %s"):format(name))
-            return
-        end
-        local n = Judge:Minimum(target.itemID)
-        if n then
-            ns.Print(("everyone needs %d of %s"):format(n, name))
-        else
-            ns.Print(("minimum cleared for %s"):format(name))
-        end
-    else
-        ns.Print(("couldn't read \"%s\" - type a whole number (blank clears it)"):format(text))
-        return
-    end
-    p:Hide()
-    HideMenu()
-    if Main.Refresh then Main.Refresh() end
-end
-
-function Main.BuildMinPrompt()
-    local p = CreateFrame("Frame", "FacteurMinPrompt", frame, "BackdropTemplate")
-    p:SetSize(236, 104)
-    p:SetFrameLevel((frame:GetFrameLevel() or 1) + 40)
-    p:EnableMouse(true)
-    p:SetBackdrop({
-        bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        tile = true, tileSize = 8, edgeSize = 12,
-        insets = { left = 3, right = 3, top = 3, bottom = 3 },
-    })
-    p:SetBackdropColor(0, 0, 0, 0.96)
-
-    local label = Main.Px(ns.FontString(p, nil, "OVERLAY", "GameFontNormalSmall"), "body")
-    label:SetPoint("TOPLEFT", 10, -10)
-    label:SetText("Everyone needs at least how many?")
-
-    local hint = Main.Px(ns.FontString(p, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
-    hint:SetPoint("TOPLEFT", 10, -26)
-    hint:SetText("every character should hold this many")
-    ns.PaintText(hint, C.textMuted)
-
-    local box = CreateFrame("EditBox", "FacteurMinCountBox", p, "InputBoxTemplate")
-    box:SetSize(70, 20)
-    box:SetPoint("TOPLEFT", 10, -46)
-    box:SetAutoFocus(false)
-    box:SetMaxLetters(4)
-    p.box = box
-
-    local setBtn = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
-    setBtn:SetSize(70, 20)
-    setBtn:SetPoint("BOTTOMRIGHT", -84, 10)
-    setBtn:SetText("Set")
-    ns.Eui.Button(setBtn)        -- QM-036: square -- see OpenKeepPrompt's note
-    local clearBtn = CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
-    clearBtn:SetSize(78, 20)
-    clearBtn:SetPoint("BOTTOMRIGHT", -6, 10)
-    clearBtn:SetText("No minimum")
-    ns.Eui.Button(clearBtn)
-
-    setBtn:SetScript("OnClick", Main.ApplyMinPrompt)
-    clearBtn:SetScript("OnClick", function()
-        box:SetText("")
-        Main.ApplyMinPrompt()
-    end)
-    box:SetScript("OnEnterPressed", Main.ApplyMinPrompt)
-    box:SetScript("OnEscapePressed", function() p:Hide() end)
-    p:Hide()
-    return p
-end
-
---- Row menu -> "Everyone needs at least...": open the prompt for that row's item.
-function Main.OpenMinPrompt(row)
-    local entry = row and row.__entry
-    if not entry or not entry.itemID then return end
-    if not Main.minPrompt then Main.minPrompt = Main.BuildMinPrompt() end
-    local p = Main.minPrompt
-    if keepPrompt then keepPrompt:Hide() end
-    p.__entry = entry
-    local current = Judge:Minimum(entry.itemID)
-    p.box:SetText(current and tostring(current) or "")
-    p:ClearAllPoints()
-    p:SetPoint("TOPLEFT", row, "TOPRIGHT", 6, -24)
-    p:Show()
-    p.box:SetFocus()
-    p.box:HighlightText()
-end
-
---- The row hint for an item with a floor: "everyone needs 20", then
---- " . short: Amelia, Brinwen" when Syndicator can say who is below it. QM-101:
---- when EVERY row of the item is off limits to the floor pass (your own keep,
---- soulbound, a quest item) the hint says which blocker holds it instead of
---- naming toons Fill will never serve. Both answers come from
---- Judge.FloorStatus -- nothing is re-derived here. nil when the item has no
---- floor (the caller keeps its own hint). Hint only: it never changes the
---- verdict or its reason.
-local BlockWords = {
-    override = "your keep holds it",
-    -- QM-106: there is deliberately NO `bound` key. The word for a bound item is
-    -- the ITEM's (BoP vs Soulbound), so Judge.BindWord is the only thing that may
-    -- choose it; Judge.FloorStatus carries the answer here as `blockedWord`.
-    -- A static spelling here would be a second composition point for one fact.
-    quest = "a quest item",
-    -- QM-183: a floored item that is also in an equipment set is off limits to
-    -- the floor pass, so its hint says why instead of naming toons Fill will
-    -- never serve.
-    equip = "it is in an equipment set",
-}
-
-function Main.FloorHint(itemID)
-    local status = type(Judge.FloorStatus) == "function" and Judge.FloorStatus(itemID) or nil
-    local n = type(status) == "table" and status.floor or Judge:Minimum(itemID)
-    if not n then return nil end
-    local text = ("everyone needs %d"):format(n)
-    -- QM-101: a blocked floor is not a shortfall -- no names, no counts of
-    -- people who will not be served.
-    if type(status) == "table" and status.blocked then
-        -- QM-106: print the word the pass recorded (Judge.BindWord's answer for a
-        -- bound item); the table covers the blockers that have no per-item word.
-        local word = status.blockedWord or BlockWords[status.blocked]
-            or tostring(status.blocked)
-        return text .. " " .. DOT .. " " .. word
-    end
-    local list = type(status) == "table" and status.short or nil
-    if type(list) == "table" and #list > 0 then
-        local names = {}
-        for i = 1, math.min(#list, 3) do
-            local who = tostring(list[i].name or "")
-            if #who > 10 then who = who:match("^(%S+)") or who end
-            names[i] = Truncate(who, 10)
-        end
-        text = text .. " " .. DOT .. " short: " .. table.concat(names, ", ")
-        if #list > 3 then text = text .. " +" .. (#list - 3) end
-    end
-    return text
 end
 
 OpenMenu = function(row)
@@ -1620,7 +1458,6 @@ OpenMenu = function(row)
         end)
     end
     add("Keep N here...", function() OpenKeepPrompt(row) end)
-    add("Everyone needs at least...", function() Main.OpenMinPrompt(row) end)
 
     -- QM-031: the "Mail to..." choices are the same candidate list the bulk
     -- menu offers -- the bank alt plus the names the player has used. With the
@@ -1753,13 +1590,12 @@ function Main.ClearSelection()
 end
 
 --- QM-098: where everything that sits ABOVE the footer starts, measured up from
---- the window's bottom edge: the footer's height plus the LOW STOCK strip's
---- (`Main.lowH`, 0 while the strip is hidden). The hint line, the list, the bulk
---- bar and every build-time anchor ask this ONE function, so they can never
---- disagree about how tall the footer band currently is. Hangs off Main: the
---- chunk is at the 200-locals edge.
+--- the window's bottom edge. It was FOOT_H plus the LOW STOCK strip's height;
+--- QM-199 retired the strip with the floor model it reported, so the band is the
+--- footer again. The ONE function stays: the hint line, the list, the bulk bar
+--- and every build-time anchor ask it, so they cannot disagree.
 function Main.Lift()
-    return FOOT_H + (tonumber(Main.lowH) or 0)
+    return FOOT_H
 end
 
 local function ApplyBottomAnchors(bulkShown)
@@ -1781,156 +1617,15 @@ local function ApplyBottomAnchors(bulkShown)
     end
 end
 
---- QM-098: the bulk bar's two anchors, from Main.Lift(). It used to sit at a
---- constant FOOT_H; with the LOW STOCK strip between it and the footer its
---- bottom edge moves with the strip, so it is re-anchored here (build time and
---- every time the strip's height changes).
+--- QM-098: the bulk bar's two anchors, from Main.Lift() -- build time and after
+--- any layout move, so the bar and the list below it can never disagree about
+--- how tall the footer band is.
 function Main.AnchorBulk()
     if not (frame and bulkBar) then return end
     local px = Pixel(frame)
     bulkBar:ClearAllPoints()
     bulkBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", px, Main.Lift())
     bulkBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -px, Main.Lift())
-end
-
---- QM-098: the notice's sentence, built ONCE from the stock pass, here and
---- nowhere else: "LOW STOCK . 2 items . 42 short". `pass.low` is the number of
---- ITEMS that are low, `pass.missing` the UNITS they are short by. nil when
---- nothing is low (or there is no pass): no text, no strip.
-function Main.LowStockText(pass)
-    local low = type(pass) == "table" and tonumber(pass.low) or 0
-    if low < 1 then return nil end
-    return ("LOW STOCK %s %d %s %s %d short"):format(DOT, low,
-        low == 1 and "item" or "items", DOT, tonumber(pass.missing) or 0)
-end
-
---- QM-098: the strip's height from its own content -- a pad of four physical
---- pixels, the meta-size line box (Skin.TextBox, the helper the rest of the
---- window sizes boxes with: it adds the outline's pixel a side for an outlined
---- face and rounds the line up to a whole UI unit), a pad. Never a literal, and
---- asked again on every Render, because a UI scale change rewrites the string's
---- size. Without UI/Skin.lua: the 7 px line at the live scale, plus the 2.
-function Main.LowStockHeight(fs)
-    local skin = ns.Skin
-    local role = type(skin) == "table" and type(skin.PX) == "table" and tonumber(skin.PX.meta) or nil
-    local box
-    if type(skin) == "table" and type(skin.TextBox) == "function" then
-        local ok, n = pcall(skin.TextBox, fs, role or 7)
-        box = ok and tonumber(n) or nil
-    end
-    box = box or (math.ceil(7 / Main.Scale()) + 2)
-    local pad = Main.PhysPx(4)
-    return pad + box + pad
-end
-
---- QM-187: a string that is safe to CONCATENATE into a tooltip line. 16001 can
---- answer SECRET strings (type() says string, joining one throws), so the guard
---- is asked before any line is composed; nil means "not printable, use the id".
-local function TipSafe(text)
-    if type(text) ~= "string" or text == "" then return nil end
-    local secret = rawget(_G, "issecretvalue")
-    if type(secret) == "function" then
-        local ok, yes = pcall(secret, text)
-        if ok and yes then return nil end
-    end
-    return text
-end
-
---- QM-187: one floored item's name. The client's own cache is the source, read
---- through ns.Call so an API this client does not have answers nil instead of
---- throwing; a cold id -- or a secret name -- falls back to "item <id>", which
---- the player can still search for. Never blocks: the next hover reads again.
-local function LowTipName(id)
-    local name = ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, id)
-    if type(name) ~= "string" or name == "" then
-        name = ns.Call({ "C_Item.GetItemNameByID" }, id)
-    end
-    return TipSafe(name) or ("item " .. tostring(math.floor(tonumber(id) or 0)))
-end
-
---- QM-187: how many low items the notice's hover details in full before it
---- says "+N more". Named so the tail and the suite read one number.
-Main.LOW_TIP_ITEMS = 8
-
---- QM-187: the lines the LOW STOCK notice's hover draws, composed from the SAME
---- pass its sentence was built from -- the strip's OnEnter hands in the pass
---- `SyncLowStock` saved for that draw, so the head can never disagree with
---- "N items, M short". No Judge call and no arithmetic: every number is a field
---- of the pass. nil when there is no pass or nothing is low -- exactly the
---- states in which the strip is hidden and cannot be hovered.
-function Main.LowStockLines(pass)
-    if type(pass) ~= "table" then return nil end
-    local head = Main.LowStockText(pass)
-    if not head then return nil end
-    local lines = { head }
-    local cap = tonumber(Main.LOW_TIP_ITEMS) or 8
-    local shown, more = 0, 0
-    for _, item in ipairs(type(pass.items) == "table" and pass.items or {}) do
-        if type(item) == "table" and item.low then
-            if shown >= cap then
-                more = more + 1
-            else
-                shown = shown + 1
-                lines[#lines + 1] = ("%s %s floor %d %s on hand %d %s %d routable %s %d missing")
-                    :format(LowTipName(item.id), DOT, tonumber(item.floor) or 0, DOT,
-                        tonumber(item.onHand) or 0, DOT, tonumber(item.routable) or 0,
-                        DOT, tonumber(item.missing) or 0)
-                local need = {}
-                for _, who in ipairs(type(item.roster) == "table" and item.roster or {}) do
-                    local n = tonumber(type(who) == "table" and who.need) or 0
-                    if n >= 1 then
-                        need[#need + 1] = (TipSafe(who.name) or "?") .. " +" .. tostring(math.floor(n))
-                    end
-                end
-                if #need > 0 then lines[#lines + 1] = "needs " .. table.concat(need, ", ") end
-            end
-        end
-    end
-    if more > 0 then
-        lines[#lines + 1] = ("+%d more low %s"):format(more, more == 1 and "item" or "items")
-    end
-    local unknown = tonumber(pass.unknown) or 0
-    if unknown > 0 then
-        lines[#lines + 1] = ("unknown %s %d floored %s (%s)"):format(DOT, unknown,
-            unknown == 1 and "item" or "items", tostring(pass.why or "no data"))
-    end
-    return lines
-end
-
---- QM-098: draw (or hide) the LOW STOCK strip for the pass Judge answers NOW,
---- and move everything above the footer by the strip's height. Returns the text
---- shown (or nil) and the pass, so Render can put both on its layout record. The
---- strip is a notice: no mouse, no scripts. Judge missing, or its pass throwing,
---- disables this one line and nothing else.
-function Main.SyncLowStock()
-    local strip, fs = Main.lowStrip, Main.lowText
-    if not (frame and strip and fs) then return nil, nil end
-    local pass
-    if Judge and type(Judge.StockPass) == "function" then
-        local ok, got = pcall(Judge.StockPass)
-        if ok and type(got) == "table" then pass = got end
-    end
-    local text = Main.LowStockText(pass)
-    -- QM-187: the pass this draw's SENTENCE was built from, kept for the strip's
-    -- hover, so a tooltip can never quote numbers the visible line does not say.
-    -- nil while there is nothing to show: the strip is hidden, so nothing hovers.
-    Main.lowPass = text and pass or nil
-    local h = 0
-    if text then
-        fs:SetText(text)
-        h = Main.LowStockHeight(fs)
-        strip:SetHeight(h)
-        strip:Show()
-    else
-        fs:SetText("")
-        strip:Hide()
-    end
-    if h ~= (tonumber(Main.lowH) or 0) then
-        Main.lowH = h
-        Main.AnchorBulk()
-        ApplyBottomAnchors(bulkBar and bulkBar:IsShown() and true or false)
-    end
-    return text, pass
 end
 
 local function SyncBulkButtons()
@@ -2584,13 +2279,10 @@ local function FillRow(widget, r, isMuted)
     -- QM-016: a disenchant number the route could not use says so here.
     local hint = type(r.stockHint) == "string" and r.stockHint
         or (type(r.deHint) == "string" and r.deHint or "")
-    -- QM-020c: an item with a floor says so ("everyone needs 20 . short: A, B")
-    -- in place of the other hints; the reason column is never touched. The
-    -- Judge's own `floorHint` (QM-020b: "nobody checked: syndicator off" /
-    -- "everyone has N - surplus to the bank") is the more specific line on the
-    -- rows it is set on, so it wins over Main.FloorHint's generic one.
-    hint = (type(r.floorHint) == "string" and r.floorHint ~= "" and r.floorHint)
-        or Main.FloorHint(e.itemID) or hint
+    -- QM-199: the account-wide floor's row hint ("everyone needs 20 . short:
+    -- A, B") is retired with the floor. What is left is the scan's own hint
+    -- (`stockHint` / `deHint`, read above) and the group tail below.
+
     -- QM-017: a grouped row says how its total was built ("240 total in 6
     -- stacks"), after any hint the scan produced.
     if g and (tonumber(g.stacks) or 0) > 1 then
@@ -2974,11 +2666,6 @@ Render = function()
     -- exactly what the footer says.
     info.footNote = mailButton and rawget(mailButton, "note") and mailButton.note:GetText() or nil
     info.mailEnabled = mailButton and mailButton:IsEnabled() and true or false
-    -- QM-098: the LOW STOCK notice above the footer, drawn from the pass Judge
-    -- answers now. `lowStock` is the sentence on screen (nil = no strip) and
-    -- `stock` the pass behind it, so /fac debug and a suite read the window's
-    -- own answer without walking frames.
-    info.lowStock, info.stock = Main.SyncLowStock()
     -- QM-018: headers are pooled, so the drop outline has to be re-asked for on
     -- every draw (a header redrawn while an item was on the cursor keeps it).
     Main.SyncDropTargets()
@@ -3048,9 +2735,9 @@ Main.Refresh = Refresh
 
 --- What the last Render drew: { sections = { {key, verdict, label, to, count,
 --- collapsed, mixedAuction} }, rowsShown, matched, filter, muted, summary, empty,
---- mailButton, footNote, mailEnabled, lowStock, stock }. nil until the window has
---- drawn once. QM-098: `lowStock` is the LOW STOCK sentence the strip shows (nil
---- when it is hidden), `stock` the Judge.StockPass table it was built from.
+--- mailButton, footNote, mailEnabled }. nil until the window has drawn once.
+--- QM-199: `lowStock`/`stock` are gone with the LOW STOCK strip and the floor
+--- pass behind it.
 --- QM-091: `mixedAuction` is the count of those rows whose OWN verdict is
 --- "auction" -- on a regular toon the Mail section the bank-alt rule feeds
 --- carries them, and /fac debug proves they stayed auction rows.
@@ -3623,7 +3310,6 @@ function Main:Build()
         end
         Main.minimizePending = false
         if keepPrompt then keepPrompt:Hide() end
-        if Main.minPrompt then Main.minPrompt:Hide() end
         if filterBox then filterBox:ClearFocus() end
         -- The drop backstop must not remember across a close: a stale `seen` plus
         -- an empty cursor applied a verdict for an item that was never dropped the
@@ -3678,7 +3364,6 @@ function Main.BuildInput()
         local typing = kbFocus ~= nil
             or (filterBox and filterBox.HasFocus and filterBox:HasFocus())
             or (keepPrompt and keepPrompt:IsShown())
-            or (Main.minPrompt and Main.minPrompt:IsShown())
         local mine = (key == "A" or key == "a") and CtrlDown()
             and not ShiftDown() and not AltDown() and not typing
         if self.SetPropagateKeyboardInput and not InCombat() then
@@ -4326,53 +4011,6 @@ function Main.BuildFooter(px)
     note:SetText("")
     rawset(mailButton, "note", note)
 
-    Main.BuildLowStrip(footer, px)
-end
-
---- QM-098: the LOW STOCK notice. Its own frame on the footer's TOP edge, in the
---- footer's colour with its own 1px top divider, so the player sees ONE taller
---- band while the footer keeps its height and its children exactly where they
---- were (a suite pins the note's two anchors and the buttons). Height is set by
---- Main.SyncLowStock from the text it holds; hidden until there is something to
---- say. QM-187: it answers a HOVER with the per-item detail behind its sentence,
---- so the mouse is on -- but it is still a notice, not a control: OnEnter and
---- OnLeave only, no click, no drag, nothing protected.
-function Main.BuildLowStrip(footer, px)
-    local strip = CreateFrame("Frame", nil, frame)
-    strip:SetPoint("BOTTOMLEFT", footer, "TOPLEFT", 0, 0)
-    strip:SetPoint("BOTTOMRIGHT", footer, "TOPRIGHT", 0, 0)
-    strip:SetHeight(1)
-    if strip.EnableMouse then strip:EnableMouse(true) end
-    strip:SetScript("OnEnter", function(self)
-        if not GameTooltip then return end
-        local lines = Main.LowStockLines(Main.lowPass)
-        if not lines then return end
-        GameTooltip:SetOwner(self, "ANCHOR_TOP")
-        for _, line in ipairs(lines) do
-            GameTooltip:AddLine(line, ns.Shade(C.textDim))
-        end
-        GameTooltip:Show()
-    end)
-    strip:SetScript("OnLeave", function()
-        if GameTooltip then GameTooltip:Hide() end
-    end)
-
-    local bg = Solid(strip, "BACKGROUND", -5, C.footer)
-    bg:SetAllPoints(strip)
-    local div = Solid(strip, "BORDER", 6, C.border)
-    div:SetPoint("TOPLEFT", strip, "TOPLEFT", 0, 0)
-    div:SetPoint("TOPRIGHT", strip, "TOPRIGHT", 0, 0)
-    div:SetHeight(px)
-
-    local fs = Main.Px(ns.FontString(strip, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
-    fs:SetPoint("LEFT", strip, "LEFT", 16, 0)
-    fs:SetPoint("RIGHT", strip, "RIGHT", -16, 0)
-    fs:SetJustifyH("LEFT")
-    fs:SetWordWrap(false)
-    ns.PaintText(fs, ns.Ink("warn"))
-    fs:SetText("")
-    strip:Hide()
-    Main.lowStrip, Main.lowText = strip, fs
 end
 
 -- /fac test : run the addon against the live game and report PASS/FAIL to

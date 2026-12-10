@@ -658,8 +658,10 @@ local function run(files)
             row and (tostring(row.verdict) .. " / " .. tostring(row.reason)))
     end
 
-    -- [7] floor + sender-bank: the floor keeps its N, and the surplus that would
-    -- have gone to the bank alt STAYS HERE. Before/after on the same bags.
+    -- [7] QM-199: an old save's account-wide floor (`db.minPerToon`) is NOT read
+    -- any more. The item used to keep its N here and mail only the surplus; the
+    -- retired key changes nothing now, so the whole stack routes as it does with
+    -- no floor at all, and the sent-record half of the old rule still holds.
     world()
     do
         local w = mailPage()
@@ -679,18 +681,23 @@ local function run(files)
         local rows = rowsFor(ns, { cloth(26) })
         local mailed = 0
         for _, r in ipairs(rows) do if r.to == "Amelia" then mailed = mailed + (r.sendCount or 0) end end
-        check("[17] before: without a record the floor's surplus goes to the bank alt (the bug)",
-            mailed == 6, dump(rows))
+        check("[17] an old minPerToon floor keeps NOTHING here: the 26 route to the bank alt",
+            mailed == 26, dump(rows))
+        local floorWord = false
+        for _, r in ipairs(rows) do
+            if has(tostring(r.reason), "Everyone needs") then floorWord = true end
+        end
+        check("[17] ...and no row says `Everyone needs 20` any more", floorWord == false, dump(rows))
         ns.db.sent = { [51001] = { to = "Brinwen", from = "Amelia", at = epoch, count = 6 } }
         rows = rowsFor(ns, { cloth(26) })
-        local row = rows[1]
         mailed = 0
         for _, r in ipairs(rows) do if r.to == "Amelia" then mailed = mailed + (r.sendCount or 0) end end
         check("[17] after: nothing is mailed to the sender", mailed == 0 and #rows == 1, dump(rows))
-        check("[17] ...the floor keeps its N and the surplus stays here",
-            row and row.verdict == "keep" and has(tostring(row.reason), "Everyone needs 20"), dump(rows))
+        local row = rows[1]
+        check("[17] ...the remaining stack keeps its verdict with no sender sentence",
+            row and row.verdict == "keep", dump(rows))
         check("[17] ...and the reason names the sender",
-            row and has(tostring(row.reason), "sent here by Amelia"), row and tostring(row.reason))
+            row and has(tostring(row.reason), "Sent here by Amelia"), row and tostring(row.reason))
         check("[17] ...with no destination anywhere", row and row.to == nil
             and ns.Judge.DeliveryTo(row) == nil)
     end
@@ -839,7 +846,8 @@ local function run(files)
         ns.Judge:SetOverride(13931, nil)
     end
 
-    -- [30c] "Everyone needs" is a DIFFERENT model and still wins.
+    -- [30c] QM-199: an old save's "Everyone needs" floor is IGNORED, and the
+    -- per-toon book's own hold is the answer that draws.
     world()
     do
         local w = mailPage()
@@ -850,9 +858,12 @@ local function run(files)
         ns.db.stock = { brinwen = { ["13931"] = { hold = 20 } } }
         ns.db.minPerToon = { [13931] = 20 }
         local rows = rowsFor(ns, { soup(47, 1) })
-        check("[35] an every-one floor on the same item still wins with its own sentence",
-            rows[1] and tonumber(rows[1].floor) == 20
-            and has(tostring(rows[1].reason), "Everyone needs 20"), snap(rows))
+        check("[35] the retired everyone-floor does not answer: the per-toon hold does",
+            rows[1] and tonumber(rows[1].keepCount) == 20 and tonumber(rows[1].sendCount) == 27
+            and not has(tostring(rows[1].reason), "Everyone needs")
+            and has(tostring(rows[1].reason), "Keep 20, mail 27 to Amelia"),
+            (snap(rows) .. " keep=" .. tostring(rows[1] and rows[1].keepCount)
+                .. " send=" .. tostring(rows[1] and rows[1].sendCount)))
     end
 
     -- [30d] the soft dependency: Orders absent, throwing, or answering a shape
@@ -1750,7 +1761,8 @@ local function run(files)
         ns.Judge:ClearOverride(16971)
     end
 
-    -- [43] an everyone-floor on the same item keeps its own answer.
+    -- [43] QM-199: an old everyone-floor on the same item is IGNORED -- the
+    -- per-toon book answers, and nothing says "Everyone needs".
     world()
     do
         local w = mailPage()
@@ -1762,9 +1774,9 @@ local function run(files)
         ns.db.stock = brinwenBook()
         ns.db.minPerToon = { [16971] = 20 }
         local rows = rowsFor(ns, { clam(20, 1), clam(20, 2) })
-        check("[51] everyone-needs wins where both exist",
-            #mailRows(rows) == 0
-            and has(tostring(rows[1] and rows[1].reason), "Everyone needs 20"), snap(rows))
+        check("[51] the retired everyone-floor is ignored where the per-toon book answers",
+            #mailRows(rows) == 1
+            and not has(tostring(rows[1] and rows[1].reason), "Everyone needs"), snap(rows))
     end
 
     -- [44] on any other toon this pass sends NOTHING: the same number there is
