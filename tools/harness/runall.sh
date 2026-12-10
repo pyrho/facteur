@@ -47,6 +47,15 @@ printf '%s\n' "$pc" | grep -E '^(FAIL|INVALID|SURVIVED|APPLY FAILED|MUTANTS )' |
 echo "== prunecheck.sh :: ok=$(printf '%s\n' "$pc" | grep -c '^PASS') fail=$(printf '%s\n' "$pc" | grep -c '^FAIL') exit=$prc =="
 [ "$prc" = 0 ] || bad=1
 
+# QM-207: the release gate's own words. qa-release.sh --fast used to run 58 of 110 scripts and
+# print a plain GO; the pin runs the real gate against stub harness steps and asserts the verdict
+# names its selection and the report lands on every path (~11 s, no sweep, no push).
+echo "== selftest-qa-release.sh (the gate says how much it did NOT run) =="
+qr="$(bash "$HERE/selftest-qa-release.sh" 2>&1)"; qrc=$?
+printf '%s\n' "$qr" | grep -E '^FAIL' | head -10
+echo "== selftest-qa-release.sh :: $(printf '%s\n' "$qr" | tail -1) exit=$qrc =="
+[ "$qrc" = 0 ] || bad=1
+
 # QM-086: the toc's ## Version: and Core.lua's ns.version are one number; the
 # pair and the 0.12.0 floor are checked here, and mutate-versionpair.py below
 # proves the rule goes red for a one-sided bump. toccheck.sh used to be a
