@@ -57,6 +57,21 @@ run from the repo. Nothing here touches the game install.
   0.27.0's `Logic/Transfers.lua` -- were deleted with the reason in `notes/thinking/QM-086.md`), and
   each converted to this dialect. Nothing is counted-and-skipped any more; `note:` is 0.
   `MUTATIONS_SCRIPTS="..."` narrows the sweep for local iteration and the last line says so.
+- `qa-release.sh` + `selftest-qa-release.sh` (bash, QM-207): the release gate and its pin.
+  `qa-release.sh [--fast REF] [--publish]` runs ensure-tooling, countall, compile51, toccheck and the
+  sweep, writes `<prefix>.md`, and exits 0 only when that file exists and its LAST line is a
+  `VERDICT:` line (an early exit records `VERDICT: NO-GO the gate exited N before reaching a
+  verdict`). The verdict names the sweep it actually ran: `-- sweep: full tier, M of M scripts` or
+  ` -- sweep: fast tier, N of M scripts selected by REF`, with the fast sentence
+  `GO (FAST TIER — K scripts NOT run)` in front -- a subset can never read as a whole inventory, and
+  a full run that swept fewer than the inventory NO-GOs. The report also carries the last
+  whole-inventory sweep (`scratch/last-full-sweep.stamp`, written by any run that covered every
+  script) with its age, and -- on a fast run -- the exact sentence `notes/<version>-release.md` must
+  carry. `--publish` is the only way it pushes (branch + tags + main ff); the block used to sit after
+  an `exit 0` and never ran. `--fixture DIR` is the self-test seam: the pin swaps in stub harness
+  scripts, runs the REAL `mutations.sh --changed REF` for the selection numbers, and asserts 17
+  checks on the four verdict paths (full GO, fast GO, gate-red NO-GO, sweep-red NO-GO) in ~11 s with
+  no sweep and no push.
 - `harness.lua`: strict WoW API stub + module wiring/routing checks.
 - **A file that throws at LOAD (QM-085).** Every loader in this folder goes through `LoadFile()` in
   `harness.lua`. A throwing file is named once -- `LOAD error: <file>: <why>` -- the remaining files
