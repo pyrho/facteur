@@ -876,7 +876,7 @@ local function run(files)
             local size = rawget(m, "__size")
             local w, h = size and size[1] or 0, size and size[2] or 0
             local aligned = p and p[1] == expectedPoint and p[2] == expectedParent
-                and p[3] == expectedRelPoint
+                and p[3] == expectedRelPoint and p[4] == 0
             local contained
             if expectedParent == row and expectedPoint == "TOPLEFT" then
                 contained = bottom - 4 - h >= winBottom
