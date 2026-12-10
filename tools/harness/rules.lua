@@ -284,6 +284,12 @@ local function run(files)
         end
         check("[3] auction / disenchant / bank each act on the surplus with their own sentence",
             named == 3, named)
+
+        -- `to` is the MAIL destination only: the auction's poster is the caller's
+        -- own state.bank, so the answer must not name a second destination
+        local sold = solve({ bags = 32, floor = 20, override = "auction" })
+        check("[3] a local route names no mail destination (the poster is state.bank)",
+            sold.to == nil and sold.direction == nil, show(sold))
     end
 
     -- ================================================== [4] the bank alt

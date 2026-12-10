@@ -20,6 +20,15 @@
 --   4. then   the surplus above `want` is the ONLY quantity a route touches.
 --             First match wins: short -> demand/keep, surplus -> the route.
 --
+-- `sentBy` is the QM-100 ledger and it owns ONE thing: a letter is never
+-- bounced straight back, so it suppresses the MAIL route. It never outranks a
+-- route the player named (vendor / auction / disenchant / bank), and with a
+-- floor in force the floor owns the quantity, so only the surplus returns.
+--
+-- Sentences: `Keep 20` / `Keep 20, mail 12 to Amelia` / `Keep 0, send the rest`
+-- / `Sent here by Amelia` / `Vendor 32` / `Keep 20, vendor 12` /
+-- `Keep 32 (no bank alt)` / `Keep 5, short 15`.
+--
 -- Pure: no frame, no event, no timer, no client call, no `ns.db` read or write,
 -- no global. The caller assembles `state`; this file answers from that table
 -- alone, so it can be loaded and driven with nothing but Lua.
@@ -41,6 +50,11 @@
 --     { route, qty, to, want, have, why,               -- the answer
 --       direction, gap, surplus, gate, floor,           -- why it is that answer
 --       sentBy, atBank, inMail, demand, itemID }        -- carried, never summed
+--
+-- `to` is the MAIL destination and nothing else. A local route (vendor /
+-- auction / disenchant / bank) answers to = nil even when the surplus will be
+-- posted by the bank alt, because the posting toon is the caller's own
+-- `state.bank` -- the resolver does not get to name a second destination.
 --
 -- NOT WIRED (QM-201 is additive): nothing in Logic/ or UI/ reads ns.Rules yet.
 -- Model + sentences for the player: notes/model-v2.md.
@@ -64,6 +78,15 @@ local LOCAL_ONLY = { keep = true, vendor = true, disenchant = true }
 
 -- What a handling route's sentence calls its action.
 local VERB = { vendor = "vendor", auction = "sell", disenchant = "disenchant", bank = "bank" }
+
+--- The capitalised verb a handling route's SENTENCE opens with ("Vendor 32").
+--- One verb family, one spelling: the gate branch and the surplus ladder both
+--- come through here, so a gated row cannot read "vendor 32" next to "Vendor 32".
+local function VerbWord(route)
+    local v = VERB[route]
+    if type(v) ~= "string" or v == "" then return "" end
+    return v:sub(1, 1):upper() .. v:sub(2)
+end
 
 local EMPTY = {}
 
@@ -150,7 +173,10 @@ function Rules.Resolve(state, itemID)
     }
 
     -- The bank alt is where the surplus lands: keep the lot, no mail, no demand.
+    -- A sink has nothing short and nothing to send, so it echoes no demand row
+    -- even when the caller supplied one.
     if sink then
+        result.demand = nil
         result.why = ("Keep %d here (bank alt)"):format(have)
         return result
     end
@@ -187,7 +213,7 @@ function Rules.Resolve(state, itemID)
         local word = gate == "bound" and "Bound" or "Conjured"
         if LOCAL_ONLY[route] and route ~= "keep" then
             result.route, result.qty, result.to = route, have, nil
-            result.why = ("%s %d"):format(VERB[route], have)
+            result.why = ("%s %d"):format(VerbWord(route), have)
         else
             result.route, result.qty, result.to = "keep", 0, nil
             result.why = word
@@ -215,10 +241,14 @@ function Rules.Resolve(state, itemID)
         return result
     end
 
-    -- (b) the QM-100 ledger: the bank mailed this item here. With no floor in
-    -- force the units stay (never bounce a letter back); with a floor the floor
-    -- owns the quantity and only the surplus above it may return (QM-194).
-    if want == 0 and sentBy and dest and SameName(sentBy, dest) then
+    -- (b) the QM-100 ledger: the bank mailed this item here, so a letter is never
+    -- bounced straight back. It suppresses the MAIL route and nothing else --
+    -- `sentBy` is a fact about postage, not a fifth owner of the route: a route
+    -- the player named (vendor / auction / disenchant / bank) still wins, exactly
+    -- as Logic/Judge.lua asks the override first and reads the ledger after it.
+    -- With a floor in force the floor owns the quantity and only the surplus
+    -- above it may return (QM-194).
+    if want == 0 and route == "mail" and sentBy and dest and SameName(sentBy, dest) then
         result.route, result.qty, result.to = "keep", 0, nil
         result.sentBy = sentBy
         result.why = "Sent here by " .. Short(sentBy)
@@ -234,9 +264,11 @@ function Rules.Resolve(state, itemID)
     end
     if route == "mail" or route == "keep" then
         if not dest then
-            -- nothing to mail to: hold, and say so (never invent a destination)
+            -- nothing to mail to: hold, and say so (never invent a destination).
+            -- The number printed is what the toon KEEPS: the floor when one is in
+            -- force, the whole stack when none is ("Keep 32", never "Keep 0").
             result.route, result.qty = "keep", 0
-            result.why = ("Keep %d (no bank alt)"):format(want)
+            result.why = ("Keep %d (no bank alt)"):format(want > 0 and want or have)
             return result
         end
         result.route, result.qty, result.to, result.direction = "mail", result.surplus, dest, "out"
@@ -252,6 +284,6 @@ function Rules.Resolve(state, itemID)
     result.route, result.qty, result.to = route, result.surplus, nil
     result.why = want > 0
         and ("Keep %d, %s %d"):format(want, verb, result.surplus)
-        or ("%s %d"):format(verb:sub(1, 1):upper() .. verb:sub(2), result.surplus)
+        or ("%s %d"):format(VerbWord(route), result.surplus)
     return result
 end
