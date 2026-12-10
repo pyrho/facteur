@@ -62,7 +62,10 @@ on the surplus only. Never on the whole stack, never on the number you keep.
   never faked as a send. Filling that shortfall from the bank or another toon is
   the next card's job.
 - The bank mailed this item here → with no floor it stays (a letter is never
-  bounced straight back); with a floor the floor wins and only the extra returns.
+  bounced straight back). This is the one thing the sent-ledger owns: it stops a
+  letter going home again. It does not overrule a route you named — if you said
+  "vendor" on something the bank sent you, it is vendored — and it never decides
+  a quantity: with a floor in force the floor wins and only the extra returns.
 
 ## The four sentences you will see
 
@@ -75,7 +78,10 @@ on the surplus only. Never on the whole stack, never on the number you keep.
 
 Named routes keep the same shape with their own word: `Keep 20, vendor 12`,
 `Keep 20, sell 12`, `Keep 20, disenchant 12`, `Keep 20, bank 12`. A short toon
-reads `Keep 5, short 15`.
+reads `Keep 5, short 15`. With no bank alt set — or no bank alt on that item —
+a row that cannot send says how much it **keeps**: `Keep 20 (no bank alt)`, and
+`Keep 32 (no bank alt)` when no floor is set either. The number is always what
+stays in your bags, never a zero standing in for "nothing was mailed".
 
 ## What is retired
 

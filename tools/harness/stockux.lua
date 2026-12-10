@@ -190,6 +190,13 @@ local function world(files, opts)
         end,
         GetInventoryInfoByItemID = function(itemID)
             local id = tonumber(itemID)
+            -- QM-203: how many times the page asked, per item -- a hover must
+            -- cost ONE call (the answer already carries every character).
+            if opts.count then
+                opts.count.n = (opts.count.n or 0) + 1
+                opts.count.items = opts.count.items or {}
+                opts.count.items[id] = (opts.count.items[id] or 0) + 1
+            end
             -- QM-188: a fixture can make ONE item unreadable (README: "don't
             -- know" is a real state, and `?` must not become 0).
             if opts.throwOn and opts.throwOn[id] then
@@ -197,8 +204,15 @@ local function world(files, opts)
             end
             local rows = {}
             for _, n in ipairs(chars) do
+                -- QM-203: `records` hands the API's real per-item shape
+                -- (bags/bank/mail) so a fixture can split 32/1/0, or leave a
+                -- field out to mean "the API did not answer for it".
+                local rec = opts.records and opts.records[n] and opts.records[n][id]
                 local count = held[n] and held[n][id]
-                if count then
+                if type(rec) == "table" then
+                    rows[#rows + 1] = { character = n, bags = rec.bags,
+                        bank = rec.bank, mail = rec.mail }
+                elseif count then
                     -- the API's per-item record names the character WITHOUT the
                     -- realm (`character`), while GetAllCharacters is "Name-Realm"
                     rows[#rows + 1] = { character = n, bags = count,
@@ -587,15 +601,17 @@ local function run(files)
             lrow ~= nil and okHover == true and tips[1] == "Linen Cloth"
             and tips[2] == ns.StockUI.TimingSentence(310, 245),
             table.concat(tips, " / "))
-        check("[5] ...then one line per character: hold, his OWN floor, selected",
+        check("[5] ...then one line per character: the split, his OWN floor, selected",
             #tips == 7 and tips[3] == ("characters %s hold %s own floor"):format(DOT, DOT)
-            and has(table.concat(tips, "\n"), "\nNocturne hold 20 " .. DOT .. " floor -")
-            and has(table.concat(tips, "\n"), "\nAmelia hold 25 " .. DOT .. " floor -")
+            and has(table.concat(tips, "\n"), "\nNocturne bags 20 " .. DOT .. " bank 0 "
+                .. DOT .. " mail 0 " .. DOT .. " floor -")
+            and has(table.concat(tips, "\n"), "\nAmelia bags 25 " .. DOT .. " bank 0 "
+                .. DOT .. " mail 0 " .. DOT .. " floor -")
             -- QM-199: no `needs` segment -- the everyone-floor it came from is
             -- retired, and UI.RosterNeeds degrades to no entry (never invents one).
-            and has(table.concat(tips, "\n"), "\nBrinwen hold 12 " .. DOT .. " floor 20 "
-                .. DOT .. " selected")
-            and not has(table.concat(tips, "\n"), "\nBrinwen hold 12 " .. DOT .. " floor 20 "
+            and has(table.concat(tips, "\n"), "\nBrinwen bags 12 " .. DOT .. " bank 0 "
+                .. DOT .. " mail 0 " .. DOT .. " floor 20 " .. DOT .. " selected")
+            and not has(table.concat(tips, "\n"), "\nBrinwen bags 12 " .. DOT .. " floor 20 "
                 .. DOT .. " needs")
             and has(table.concat(tips, "\n"), "\nCoppegate (bank) hold 40 " .. DOT .. " floor -"),
             table.concat(tips, " / "))
@@ -843,10 +859,13 @@ local function run(files)
                 okHover == true and #tips == 7
                 and tips[2] == ("stock up %s now 2s 45c %s fair 3s 10c %s rule: now < 0.8 x fair")
                     :format(DOT, DOT, DOT)
-                and has(join, "\nNocturne hold 20 " .. DOT .. " floor -")
-                and has(join, "\nAmelia hold 25 " .. DOT .. " floor -")
-                and has(join, "\nBrinwen hold 12 " .. DOT .. " floor 20 " .. DOT .. " selected")
-                and not has(join, "\nBrinwen hold 12 " .. DOT .. " floor 20 " .. DOT .. " needs")
+                and has(join, "\nNocturne bags 20 " .. DOT .. " bank 0 " .. DOT .. " mail 0 "
+                    .. DOT .. " floor -")
+                and has(join, "\nAmelia bags 25 " .. DOT .. " bank 0 " .. DOT .. " mail 0 "
+                    .. DOT .. " floor -")
+                and has(join, "\nBrinwen bags 12 " .. DOT .. " bank 0 " .. DOT .. " mail 0 "
+                    .. DOT .. " floor 20 " .. DOT .. " selected")
+                and not has(join, "\nBrinwen bags 12 " .. DOT .. " floor 20 " .. DOT .. " needs")
                 and has(join, "\nCoppegate (bank) hold 40 " .. DOT .. " floor -"),
                 join)
             -- the hover added words, not layout: the pool keeps 8 rows of
@@ -950,10 +969,13 @@ local function run(files)
             ("held=%s short=%s drawn=%s"):format(tostring(map[2589] and map[2589].held),
                 tostring(map[2589] and map[2589].short), tostring(heldShort)))
         local join = table.concat(hoverTip(row), "\n")
-        check("[13] ...and every character's line says `hold 0`, never `hold ?`",
-            has(join, "\nBrinwen hold 0 " .. DOT .. " floor 20 " .. DOT .. " selected")
-            and has(join, "\nNocturne hold 0 " .. DOT .. " floor -")
-            and has(join, "\nAmelia hold 20 " .. DOT .. " floor -")
+        check("[13] ...and every character's line says 0 in every field, never `?`",
+            has(join, "\nBrinwen bags 0 " .. DOT .. " bank 0 " .. DOT .. " mail 0 "
+                .. DOT .. " floor 20 " .. DOT .. " selected")
+            and has(join, "\nNocturne bags 0 " .. DOT .. " bank 0 " .. DOT .. " mail 0 "
+                .. DOT .. " floor -")
+            and has(join, "\nAmelia bags 20 " .. DOT .. " bank 0 " .. DOT .. " mail 0 "
+                .. DOT .. " floor -")
             and has(join, "\nCoppegate (bank) hold 0 " .. DOT .. " floor -")
             and not has(join, "hold ?"), join)
         local dump = ns.Debug.Build()
@@ -976,6 +998,82 @@ local function run(files)
             has(bjoin, "\nBrinwen hold ? " .. DOT .. " floor 20 " .. DOT .. " selected")
             and has(bjoin, "\nCoppegate (bank) hold ? " .. DOT .. " floor -")
             and not has(bjoin, "hold 0"), bjoin)
+    end
+
+    -- ================================================= [14] QM-203 the split
+    -- The field report (2026-12-10): the STOCK hover said one number, 33, while
+    -- only 32 of Brinwen's units were in his BAGS and the surplus mail moves bag
+    -- units only -- the bank's 1 and the mail pile's 0 were inside the sum, so a
+    -- correct behaviour looked like a bug. The line now prints the three fields
+    -- separately and NEVER their sum, per field `?` when the API did not answer.
+    do
+        local DOTL = DOT
+        local records = {
+            Nocturne = { [2589] = { bags = 20, bank = 0, mail = 0 } },
+            Brinwen = { [2589] = { bags = 32, bank = 1, mail = 0 } },
+            -- Amelia: the API answered for bags and bank, and never for mail
+            Amelia = { [2589] = { bags = 25, bank = 3 } },
+            -- the bank alt's own numbers, for the line that keeps `hold N`
+            Coppegate = { [2589] = { bags = 7, bank = 900, mail = 0 } },
+        }
+        local count = { n = 0, items = {} }
+        local ns = world(files, { count = count, records = records, floors = false,
+            stock = { brinwen = { ["2589"] = { hold = 20 } } } })
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        ns.StockUI.Select("Brinwen")
+        local row = findButton(page(), function(w) return rawget(w, "__id") == 2589 end)
+        -- drawing the rows above asked the API too: the hover starts from zero
+        count.n, count.items = 0, {}
+        local tips = hoverTip(row)
+        local join = table.concat(tips, "\n")
+        local function lineOf(who)
+            for _, one in ipairs(tips) do
+                if type(one) == "string" and one:sub(1, #who + 1) == who .. " " then
+                    return one
+                end
+            end
+            return nil
+        end
+        local brinwen, amelia, coppegate = lineOf("Brinwen"), lineOf("Amelia"), lineOf("Coppegate")
+        check("[14] the hover's bags field is the bag count (32)", has(brinwen, "bags 32"), tostring(brinwen))
+        check("[14] ...its bank field is the bank (1)", has(brinwen, " bank 1 "), tostring(brinwen))
+        check("[14] ...its mail field is the mail pile (0)", has(brinwen, " mail 0 "), tostring(brinwen))
+        check("[14] ...so Brinwen's line is the split, in the page's own DOT style",
+            brinwen == ("Brinwen bags 32 %s bank 1 %s mail 0 %s floor 20 %s selected")
+                :format(DOTL, DOTL, DOTL, DOTL), tostring(brinwen))
+        check("[14] ...and the three are never summed into one number",
+            not has(join, "33") and not has(brinwen, "hold"), join)
+        check("[14] an unanswered field prints `?` for that field ONLY (Amelia: mail)",
+            amelia == ("Amelia bags 25 %s bank 3 %s mail ? %s floor -")
+                :format(DOTL, DOTL, DOTL), tostring(amelia))
+        check("[14] ...and the numbers it DID read are still on the line",
+            has(amelia, "bags 25") and has(amelia, " bank 3 "), tostring(amelia))
+        check("[14] the bank alt's line keeps its single `hold N` (bags 7 + bank 900 + mail 0)",
+            coppegate == ("Coppegate (bank) hold 907 %s floor -"):format(DOTL),
+            tostring(coppegate))
+        check("[14] ONE GetInventoryInfoByItemID call answers the whole hover",
+            count.n == 1 and count.items[2589] == 1 and count.items[2589] ~= 4,
+            ("calls=%s for 2589=%s"):format(tostring(count.n), tostring(count.items[2589])))
+        hoverTip(row)
+        check("[14] ...and a second hover asks again exactly once (never per toon)",
+            count.n == 2 and count.items[2589] == 2,
+            ("calls=%s for 2589=%s"):format(tostring(count.n), tostring(count.items[2589])))
+
+        -- The blind world: no answer at all -> today's line, byte for byte.
+        local blind = world(files, { records = records, floors = false,
+            throwOn = { [2589] = true },
+            stock = { brinwen = { ["2589"] = { hold = 20 } } } })
+        blind.Main:Toggle()
+        blind.Tabs.Select("stock")
+        blind.StockUI.Select("Brinwen")
+        local brow = findButton(page(), function(w) return rawget(w, "__id") == 2589 end)
+        local btips = hoverTip(brow)
+        local bjoin = table.concat(btips, "\n")
+        check("[14] no answer at all falls back to today's line byte for byte",
+            has(bjoin, "\nBrinwen hold ? " .. DOTL .. " floor 20 " .. DOTL .. " selected")
+            and has(bjoin, "\nCoppegate (bank) hold ? " .. DOTL .. " floor -")
+            and not has(bjoin, "bags"), bjoin)
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

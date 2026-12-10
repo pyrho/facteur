@@ -215,6 +215,84 @@ local function Held(toon, itemID)
     return nil
 end
 
+-- ------------------------------------------------------- QM-203: the split
+--
+-- The hover line used to print ONE number, `hold 33`: Synd.Held's bags + bank +
+-- mail sum. The player read it as "in my bags", and asked why the surplus of 32
+-- bag units was not being mailed off -- the mail rule moves BAG units only
+-- (Judge:ApplyKeepCounts reads the local bag scan), so a correct behaviour wore
+-- the face of a bug. One number hid three facts; the line now prints the three.
+--
+-- ONE call answers for EVERY character at once, so this cache is keyed by ITEM
+-- and cleared at the start of each hover pass: a tooltip costs one call, never
+-- one per toon and never one per field, and nothing here runs from OnUpdate.
+local ANSWERS = {}
+
+local function Answer(itemID)
+    local id = tonumber(itemID)
+    if not id then return nil end
+    local cached = ANSWERS[id]
+    if cached ~= nil then return cached or nil end
+    -- ns.Silent + ns.PCall: the same guard Logic/Syndicator.lua asks with, so a
+    -- broken or absent neighbour is a missing hint -- no error frame, no counter
+    -- moved in /fac debug.
+    local ok, called, info = ns.Silent(ns.PCall,
+        "Syndicator.API.GetInventoryInfoByItemID", id, false, false)
+    if not ok or not called or type(info) ~= "table" then
+        ANSWERS[id] = false          -- answered "cannot say": do not re-ask
+        return nil
+    end
+    ANSWERS[id] = info
+    return info
+end
+
+local SPLIT_FIELDS = { "bags", "bank", "mail" }
+
+--- QM-203: bags / bank / mail of ONE character inside ONE answer, per field.
+---   * the answer is not an answer (no `characters` table) -> nil, and the line
+---     falls back to its old `hold <n|?>` shape;
+---   * no record for this name -> 0 / 0 / 0: QM-195, a real zero is a number;
+---   * a record whose field carries no number (or a secret) -> nil for THAT
+---     field only, printed `?`. A later record cannot un-know it.
+local function Split(info, toon)
+    if type(info) ~= "table" or type(info.characters) ~= "table" then return nil end
+    if type(toon) ~= "string" or toon == "" then return nil end
+    local parts, lost = { bags = 0, bank = 0, mail = 0 }, {}
+    for _, held in ipairs(info.characters) do
+        if type(held) == "table" and ns.SameToon(held.character, toon) then
+            for _, field in ipairs(SPLIT_FIELDS) do
+                local n = Num(held[field])
+                if lost[field] then
+                    -- already "did not answer": nothing later can fill it in
+                elseif n then
+                    parts[field] = parts[field] + n
+                else
+                    lost[field] = true
+                    parts[field] = nil
+                end
+            end
+        end
+    end
+    return parts
+end
+
+--- A number the split read, or `?` when the API did not answer for that field.
+local function Show(part) return part ~= nil and tostring(part) or "?" end
+
+--- The bank alt's line keeps today's single `hold N`: bags + bank + mail, the
+--- arithmetic Logic/Syndicator's HeldFrom answers with. `?` only when a field
+--- went unanswered -- a sum missing a term is not a measurement.
+local function Sum(parts)
+    if type(parts) ~= "table" then return nil end
+    local total = 0
+    for _, field in ipairs(SPLIT_FIELDS) do
+        local n = parts[field]
+        if n == nil then return nil end
+        total = total + n
+    end
+    return total
+end
+
 -- ------------------------------------------------------------- the timing chip
 
 --- The MidasAPI global, only when it says it is ready (false before
@@ -443,18 +521,36 @@ end
 --- so the line can never disagree with the columns above it) and is marked
 --- `selected`; the bank alt is appended and labelled `(bank)` -- it is the sink,
 --- never a stocked toon, but its stock is part of "what the account holds".
+---
+--- QM-203: the middle of the line is the SPLIT, not the sum -- `bags 32 . bank 1
+--- . mail 0` -- because the surplus mail moves BAG units while `hold` counted
+--- all three. The floor tail, `needs` and `selected` are unchanged, and the
+--- bank alt keeps its single `hold N` (it is the sink; the number the player
+--- asks about there is the account's, not a bag count). A line whose answer the
+--- API could not give at all falls back to today's `hold <n|?>` byte for byte.
 function UI.WhoLines(rec)
     local out = {}
     local id = tonumber(type(rec) == "table" and rec.id)
     if not id then return out end
+    -- QM-203: a hover pass starts here, so here is where the answer cache ends.
+    -- One GetInventoryInfoByItemID per item, asked once, reused by every line.
+    for item in pairs(ANSWERS) do ANSWERS[item] = nil end
+    local answer = Answer(id)
     local needs = UI.RosterNeeds(id)
     local sel = S.selected
     local bank = type(ns.Alts) == "table" and type(ns.Alts.Bank) == "function"
         and ns.Alts:Bank() or nil
-    local function line(name, held, floor, isBank)
+    local function line(name, parts, held, floor, isBank)
         local text = tostring(name)
         if isBank then text = text .. " (bank)" end
-        text = text .. " hold " .. (held ~= nil and tostring(held) or "?")
+        if parts then
+            text = text .. " bags " .. Show(parts.bags)
+                .. " " .. DOT .. " bank " .. Show(parts.bank)
+                .. " " .. DOT .. " mail " .. Show(parts.mail)
+        else
+            -- no answer at all: today's line, byte for byte
+            text = text .. " hold " .. (held ~= nil and tostring(held) or "?")
+        end
         text = text .. " " .. DOT .. " floor " .. (floor and tostring(floor) or "-")
         local need = needs[name:lower()]
         if need then text = text .. " " .. DOT .. " needs " .. tostring(need) end
@@ -471,11 +567,13 @@ function UI.WhoLines(rec)
         local name = type(t) == "table" and t.name or t
         if type(name) == "string" and name ~= "" then
             listed[#listed + 1] = name
-            if sel and ns.SameToon(name, sel) then
-                line(name, rec.held, rec.floor, false)
-            else
-                line(name, Held(name, id), UI.Floor(name, id), false)
-            end
+            local isSel = sel and ns.SameToon(name, sel)
+            local parts = Split(answer, name)
+            -- `Held` is only read when there is no answer to split: same call
+            -- count as before in the blind world, zero extra in the normal one.
+            local held = not parts and (isSel and rec.held or Held(name, id)) or nil
+            local floor = isSel and rec.floor or UI.Floor(name, id)
+            line(name, parts, held, floor, false)
         end
     end
     if type(bank) == "string" and bank ~= "" then
@@ -483,7 +581,12 @@ function UI.WhoLines(rec)
         for _, name in ipairs(listed) do
             if ns.SameToon(name, bank) then seen = true end
         end
-        if not seen then line(bank, Held(bank, id), UI.Floor(bank, id), true) end
+        if not seen then
+            local parts = Split(answer, bank)
+            local held
+            if parts then held = Sum(parts) else held = Held(bank, id) end
+            line(bank, nil, held, UI.Floor(bank, id), true)
+        end
     end
     return out
 end
