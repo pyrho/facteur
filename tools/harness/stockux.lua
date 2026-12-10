@@ -11,9 +11,13 @@
 --        time; the bank alt is refused by name; < / > step and wrap.
 --   [3]  (b) the rows + a floor edit through the PLAYER path (row click ->
 --        editor -> SET): it writes the EXISTING per-character rule and the
---        shortfall re-queries (pinned before/after).
---   [4]  (c) clearing the per-toon floor falls back to the everyone-floor; an
---        item with no everyone-floor leaves the list.
+--        shortfall re-queries (pinned before/after). Only HIS OWN floors are
+--        rows: an everyone-floor alone draws nothing (pinned here).
+--   [4]  (c) clearing his rule REMOVES the row -- there is no everyone-floor
+--        fallback -- and the everyone-floor setting itself is untouched.
+--   [4b] the editor's REMOVE chip through the PLAYER path: his hold goes, the
+--        row goes even when everyone needs the item too, and the order/recipe
+--        fields plus the other toon's rule survive.
 --   [5]  (d) the timing chip: all four states from the Midas numbers, the two
 --        boundaries, and "no data" even when Auctionator has a price.
 --   [6]  (e) a 0-floor item is addable through the + ITEM search, and removable.
@@ -349,31 +353,34 @@ local function run(files)
         ns.Tabs.Select("stock")
         ns.StockUI.Select("Brinwen")
         local map = drawn(ns)
-        check("[3] one row per floored item, with his stock, his floor and the shortfall",
-            map[2589] and map[2589].floor == 20 and map[2589].held == 12
-            and map[2589].short == 8 and map[2589].override == false
-            and map[2770] and map[2770].floor == 20 and map[2770].short == 15
-            and map[2770].override == true
-            and map[765] and map[765].short == 0
+        check("[3] one row per item HE keeps a floor of, with his stock and the shortfall",
+            map[2770] and map[2770].floor == 20 and map[2770].held == 5
+            and map[2770].short == 15 and map[2770].override == true
+            and map[765] and map[765].floor == 20 and map[765].short == 0
             and map[2318] and map[2318].short == 10,
-            ("2589=%s/%s/%s 2770=%s 765=%s 2318=%s"):format(
-                tostring(map[2589] and map[2589].held), tostring(map[2589] and map[2589].floor),
-                tostring(map[2589] and map[2589].short),
-                tostring(map[2770] and map[2770].short),
+            ("2770=%s/%s 765=%s 2318=%s"):format(
+                tostring(map[2770] and map[2770].held), tostring(map[2770] and map[2770].floor),
                 tostring(map[765] and map[765].short),
                 tostring(map[2318] and map[2318].short)))
+        check("[3] an everyone-floor alone is NOT a row (2589 needs 20 for everyone, he keeps 12)",
+            map[2589] == nil and ns.db.minPerToon[2589] == 20
+            and #ns.StockUI.FlooredIDs("Brinwen") == 3,
+            ("row=%s minPerToon=%s ids=%d"):format(type(map[2589]),
+                tostring(ns.db.minPerToon[2589]), #ns.StockUI.FlooredIDs("Brinwen")))
         check("[3] the row says his stock and the shortfall on screen",
-            findText(page(), "have 12") ~= nil and findText(page(), "+8") ~= nil,
-            tostring(findText(page(), "have 12") or "none") .. " / "
-            .. tostring(findText(page(), "+8") or "none"))
+            findText(page(), "have 5") ~= nil and findText(page(), "+15") ~= nil,
+            tostring(findText(page(), "have 5") or "none") .. " / "
+            .. tostring(findText(page(), "+15") or "none"))
         -- the PLAYER path: click the row, type a floor, press SET
-        local row = findButton(page(), function(w) return rawget(w, "__id") == 2589 end)
+        local row = findButton(page(), function(w) return rawget(w, "__id") == 2770 end)
         check("[3] clicking his item's row opens the editor", row ~= nil
             and select(1, click(row)) == true and _G.FacteurStockEdit:IsShown() == true)
         local edit = _G.FacteurStockEdit
+        check("[3] ...with HIS own floor in the box", edit.box:GetText() == "20",
+            tostring(edit.box:GetText()))
         edit.box:SetText("30")
         ns.StockUI.EditSubmit()
-        local stored = ns.db.stock.brinwen and ns.db.stock.brinwen["2589"]
+        local stored = ns.db.stock.brinwen and ns.db.stock.brinwen["2770"]
         check("[3] a per-toon edit writes the EXISTING per-character rule",
             type(stored) == "table" and stored.hold == 30
             and ns.db.minPerToon[2589] == 20,
@@ -381,9 +388,9 @@ local function run(files)
                 type(stored) == "table" and tostring(stored.hold) or type(stored),
                 tostring(ns.db.minPerToon[2589])))
         local after = drawn(ns)
-        check("[3] ...and the shortfall re-queries in place (30 - 12 = +18, not +8)",
-            after[2589] and after[2589].short == 18 and after[2589].override == true,
-            tostring(after[2589] and after[2589].short))
+        check("[3] ...and the shortfall re-queries in place (30 - 5 = +25, not +15)",
+            after[2770] and after[2770].short == 25 and after[2770].override == true,
+            tostring(after[2770] and after[2770].short))
     end
 
     -- ================================================= [4] (c) clearing
@@ -392,33 +399,90 @@ local function run(files)
         ns.Main:Toggle()
         ns.Tabs.Select("stock")
         ns.StockUI.Select("Brinwen")
-        ns.StockUI.SetFloor("Brinwen", 2589, 35)
+        ns.StockUI.SetFloor("Brinwen", 2770, 35)
         local before = drawn(ns)
-        check("[4] the override is his own row in the existing store (35)",
-            ns.db.stock.brinwen["2589"].hold == 35 and before[2589].short == 23,
-            tostring(ns.db.stock.brinwen["2589"].hold))
-        ns.StockUI.ClearFloor("Brinwen", 2589)
-        local after = drawn(ns)
-        check("[4] clearing the per-toon floor falls back to the everyone-floor",
-            after[2589] and after[2589].floor == 20 and after[2589].override == false
-            and after[2589].short == 8 and ns.db.stock.brinwen["2589"] == nil,
-            ("floor=%s override=%s short=%s row=%s"):format(
-                tostring(after[2589] and after[2589].floor),
-                tostring(after[2589] and after[2589].override),
-                tostring(after[2589] and after[2589].short),
-                type(ns.db.stock.brinwen["2589"])))
-        -- an item with NO everyone-floor leaves the list entirely
+        check("[4] his own rule is the row's floor (35 -> +30 short)",
+            ns.db.stock.brinwen["2770"].hold == 35 and before[2770].short == 30,
+            tostring(ns.db.stock.brinwen["2770"].hold))
         ns.StockUI.ClearFloor("Brinwen", 2770)
-        check("[4] an item with no everyone-floor drops off his list when cleared",
-            drawn(ns)[2770] == nil and ns.db.stock.brinwen["2770"] == nil,
-            tostring(ns.db.stock.brinwen["2770"]))
-        check("[4] ...the everyone-floored item is still there for everyone",
-            drawn(ns)[2589] ~= nil and #ns.StockUI.FlooredIDs("Amelia") == 1)
+        local after = drawn(ns)
+        check("[4] clearing his rule REMOVES the row -- there is no everyone-floor fallback",
+            after[2770] == nil and ns.db.stock.brinwen["2770"] == nil,
+            ("row=%s saved=%s"):format(type(after[2770]), type(ns.db.stock.brinwen["2770"])))
+        check("[4] ...the everyone-floor is untouched and floors nobody a STOCKS row",
+            ns.db.minPerToon[2589] == 20 and after[2589] == nil
+            and #ns.StockUI.FlooredIDs("Amelia") == 0,
+            ("minPerToon=%s row=%s amelia ids=%d"):format(tostring(ns.db.minPerToon[2589]),
+                type(after[2589]), #ns.StockUI.FlooredIDs("Amelia")))
+        check("[4] ...and his other rows are still there",
+            after[765] ~= nil and after[2318] ~= nil)
+    end
+
+    -- ================================================= [4b] REMOVE, the button
+    do
+        -- both he and "everyone" want 20 of 2770; his row also carries an order
+        -- and a recipe link, and another toon keeps his own rule for it.
+        local ns = world(files, {
+            minPerToon = { [2589] = 20, [2770] = 20 },
+            stock = {
+                brinwen = {
+                    ["2770"] = { hold = 20, order = 5, recipe = "item:12345" },
+                    ["765"] = { hold = 20 },
+                },
+                amelia = { ["2770"] = { hold = 7 } },
+            },
+        })
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        ns.StockUI.Select("Brinwen")
+        local map = drawn(ns)
+        check("[4b] the item he floors is a row; an everyone-only item is not",
+            map[2770] ~= nil and map[2770].floor == 20 and map[2589] == nil,
+            ("2770=%s floor=%s 2589=%s"):format(type(map[2770]),
+                tostring(map[2770] and map[2770].floor), type(map[2589])))
+        local row = findButton(page(), function(w) return rawget(w, "__id") == 2770 end)
+        check("[4b] clicking his row opens the editor",
+            row ~= nil and select(1, click(row)) == true
+            and _G.FacteurStockEdit:IsShown() == true)
+        local edit = _G.FacteurStockEdit
+        local remove = byLabel(edit, "REMOVE")
+        check("[4b] the editor carries a discoverable REMOVE that names its scope",
+            remove ~= nil and findText(edit, "REMOVE drops HIS floor") ~= nil,
+            tostring(remove and "REMOVE" or "no REMOVE chip"))
+        -- the PLAYER path: the REMOVE chip
+        check("[4b] REMOVE clears HIS floor and closes the editor",
+            select(1, click(remove)) == true and edit:IsShown() ~= true)
+        local saved = ns.db.stock.brinwen["2770"]
+        check("[4b] ...his personal hold is gone, the order and recipe fields survive",
+            type(saved) == "table" and saved.hold == nil and saved.order == 5
+            and saved.recipe == "item:12345",
+            ("hold=%s order=%s recipe=%s"):format(tostring(saved and saved.hold),
+                tostring(saved and saved.order), tostring(saved and saved.recipe)))
+        check("[4b] ...the row is gone even though everyone needs 20 of it",
+            drawn(ns)[2770] == nil and ns.db.minPerToon[2770] == 20,
+            ("row=%s minPerToon=%s"):format(type(drawn(ns)[2770]),
+                tostring(ns.db.minPerToon[2770])))
+        ns.StockUI.Draw()
+        check("[4b] ...and it does not come back on the next draw",
+            drawn(ns)[2770] == nil, type(drawn(ns)[2770]))
+        check("[4b] ...the other toon's rule and the everyone-floor are untouched",
+            ns.db.stock.amelia["2770"].hold == 7 and ns.db.minPerToon[2589] == 20,
+            ("amelia=%s everyone(2589)=%s"):format(
+                tostring(ns.db.stock.amelia["2770"].hold), tostring(ns.db.minPerToon[2589])))
+        check("[4b] ...his other row is still there, and the page says what it did",
+            drawn(ns)[765] ~= nil and chat[#chat] ~= nil
+            and has(chat[#chat], "removed") and has(chat[#chat], "Brinwen")
+            and has(chat[#chat], "Everyone needs stays in SETTINGS"),
+            tostring(chat[#chat]))
     end
 
     -- ================================================= [5] (d) the chip
     do
-        local ns = world(files)
+        -- every one of the four states needs a row, and a row is HIS floor
+        local ns = world(files, { stock = { brinwen = {
+            ["2589"] = { hold = 20 }, ["2770"] = { hold = 20 },
+            ["765"] = { hold = 20 }, ["2318"] = { hold = 20 },
+        } } })
         local T = ns.StockUI.Timing
         local function key(f, c) return T(f, c).key end
         check("[5] the chip reads Midas's two numbers: all four states",
@@ -456,7 +520,8 @@ local function run(files)
     do
         -- Auctionator KNOWS Linen Cloth; the chip still refuses to quote it,
         -- because a chip is Midas's opinion or nothing.
-        local ns = world(files, { midas = false, auctionator = { prices = { ["2589"] = 500 } } })
+        local ns = world(files, { midas = false, auctionator = { prices = { ["2589"] = 500 } },
+            stock = { brinwen = { ["2589"] = { hold = 20 } } } })
         ns.Main:Toggle()
         ns.Tabs.Select("stock")
         ns.StockUI.Select("Brinwen")
@@ -574,7 +639,7 @@ local function run(files)
             labels == 1 and has(first, "ui toons=3 selected=Brinwen"),
             tostring(labels) .. " " .. tostring(first:match("ui toons[^\n]*")))
         check("[8] ...per toon: floors, shortfall and the four chip tallies",
-            has(first, "Brinwen floors=4 short=3 units=33 up=1 wait=1 normal=1 nodata=1"),
+            has(first, "Brinwen floors=3 short=2 units=25 up=0 wait=1 normal=1 nodata=1"),
             tostring(first:match("ui toons[^\n]*")))
         check("[8] ...and the dump is byte-identical twice", first == second)
     end
@@ -607,16 +672,16 @@ local function run(files)
         check("[9] ...and contained by the page", ok, why)
         local set = byLabel(edit, "SET")
         local keep = byLabel(edit, "KEEP 12") or byLabel(edit, "KEEP ?")
-        local everyone = byLabel(edit, "EVERYONE")
-        local rects = { rectOf(set), rectOf(keep), rectOf(everyone) }
+        local remove = byLabel(edit, "REMOVE")
+        local rects = { rectOf(set), rectOf(keep), rectOf(remove) }
         local crossing
         for i = 1, #rects do
             for j = i + 1, #rects do
                 if overlaps(rects[i], rects[j]) then crossing = ("%d/%d"):format(i, j) end
             end
         end
-        check("[9] the editor's SET / KEEP / EVERYONE chips do not overlap",
-            set and keep and everyone and crossing == nil, crossing)
+        check("[9] the editor's SET / KEEP / REMOVE chips do not overlap",
+            set and keep and remove and crossing == nil, crossing)
         local overrun
         for i = 1, 8 do
             local row = ns.StockUI.Frame() and findButton(pg, function(w)
