@@ -51,6 +51,11 @@ local accountBox, toonBox, goldTitle = nil, nil, nil
 -- 620x560 window (Tabs.PAGE_W x Tabs.PAGE_H = 618x497); every offset below is
 -- measured from the PAGE's top-left, not the window's.
 local FRAME_W, FRAME_H = 618, 497
+-- QM-197: the page's LIVE size. FRAME_W/FRAME_H stay the DEFAULT (the 620x560
+-- window's page); the window resizes, so the two layout reads that ask "is there
+-- room left" and "where does the gold column's bottom row stand" use this, set
+-- at build from Tabs' argument and re-stated by the page's own relayout hook.
+local LIVE_W, LIVE_H = FRAME_W, FRAME_H
 local FOOT_H = 64                    -- footer band behind the bottom button row
 -- QM-031: one box (the bank alt). QM-092/QM-093: a second role -- the enchanter
 -- -- appears from Professions.ROLES, so the page asks two questions now.
@@ -205,7 +210,7 @@ local function ShowList(box, role, label, rowY)
     l:ClearAllPoints()
     -- rowY is the distance from the window's top to this box's top edge; flip
     -- the list above the box when it would spill past the bottom edge.
-    if rowY + 24 + 2 + h <= FRAME_H - 40 then
+    if rowY + 24 + 2 + h <= LIVE_H - 40 then
         l:SetPoint("TOPLEFT", box, "BOTTOMLEFT", 0, -2)
     else
         l:SetPoint("BOTTOMLEFT", box, "TOPLEFT", 0, 2)
@@ -1263,12 +1268,16 @@ end
 --- once by Tabs.Install. The page is an opaque, mouse-enabled frame: it hides the
 --- bag list under it and eats the clicks aimed at it. No close button, no drag
 --- handlers, no Escape handling -- the window owns all three.
-function Settings.BuildPage(parent, _, _, pageLevel)
+function Settings.BuildPage(parent, width, height, pageLevel)
     if frame then return frame end
     local window = parent
+    -- QM-197: Tabs hands the PAGE's live size; FRAME_W/FRAME_H remain the
+    -- default (a build that never resizes asks for exactly 618x497).
+    LIVE_W = tonumber(width) or FRAME_W
+    LIVE_H = tonumber(height) or FRAME_H
     frame = CreateFrame("Frame", "FacteurSettings", parent)
     if pageLevel then frame:SetFrameLevel(pageLevel) end   -- before the children exist
-    frame:SetSize(FRAME_W, FRAME_H)
+    frame:SetSize(LIVE_W, LIVE_H)
     frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 1, -62)
     frame:EnableMouse(true)
 
@@ -1314,6 +1323,32 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     help:SetText("Click a box: the list shows toons you have used here (or type any name). "
         .. "Down/Up cycles, Tab or a click fills it, Enter saves, Esc cancels.")
     ns.PaintText(help, ns.Ink("textDim"))
+
+    -- QM-197: the page is anchored to the window's own two edges (Tabs), so it
+    -- stretches with a resize; the two columns are a fixed split and do not
+    -- reflow. What DOES move is everything measured off the page's own box: the
+    -- help line's width and the gold column's bottom row (the Orders switch),
+    -- which is anchored from the TOP and would otherwise float mid-page on a
+    -- taller window. Registered as a field for Tabs.Resize.
+    frame.__qmRelayout = function(page, width, height)
+        local w = tonumber(width) or 0
+        local h = tonumber(height) or 0
+        local liveW = (type(page.GetWidth) == "function" and tonumber(page:GetWidth())) or nil
+        local liveH = (type(page.GetHeight) == "function" and tonumber(page:GetHeight())) or nil
+        if liveW and liveW > 0 then w = liveW end
+        if liveH and liveH > 0 then h = liveH end
+        if w <= 0 then w = LIVE_W end
+        if h <= 0 then h = LIVE_H end
+        LIVE_W, LIVE_H = w, h
+        help:SetWidth(w - 40)
+        -- the Orders switch is "bottom of the gold column": keep it there
+        local sw = rawget(_G, "FacteurOrdersToggle")
+        if type(sw) == "table" and type(sw.ClearAllPoints) == "function" then
+            sw:ClearAllPoints()
+            sw:SetPoint("TOPLEFT", COL_G, -(h - FOOT_H - 37))
+        end
+        return true
+    end
 
     -- One page, two columns: who-is-who on the left, gold on the right (QM-014).
     Hairline(frame, COL_G - 12, -40, FOOT_H + 4)
@@ -1447,9 +1482,10 @@ function Settings.BuildPage(parent, _, _, pageLevel)
     -- 282), so the whole left band down to the footer belongs to the floors list.
     BuildTooltipSwitch(goldNextTop)
     -- QM-080: the Orders tab's switch, bottom of the gold column. QM-109: derived
-    -- from the footer (497 - 64 - 37 = 396, where it has always stood), no longer
-    -- from the floors block, which does not own that band any more.
-    BuildOrdersSwitch(FRAME_H - FOOT_H - 37)
+    -- from the footer (LIVE_H - 64 - 37 = 396 at the default, where it has always
+    -- stood), no longer from the floors block, which does not own that band any
+    -- more. QM-197: LIVE_H, so a taller window keeps it on the footer.
+    BuildOrdersSwitch(LIVE_H - FOOT_H - 37)
     -- QM-132: the posting group, in the one free band of the gold column: the
     -- item-tooltip switch's hint ends at 312, the Orders switch starts at 396.
     BuildPostingGroup(322)

@@ -1432,12 +1432,33 @@ local function BankPanelLine()
         B(info.shown), T(info.store), T(info.retrieve))
 end
 
+--- QM-197: the RESIZE answer -- the live window size, the floor/ceiling the
+--- addon stated to the client, whether SetResizeBounds was accepted, whether the
+--- grip exists, and the last clamp that fired. One line, so "it will not resize"
+--- names which of the four refused. Read-only: it never resizes or redraws.
+local function ResizeLine()
+    local main = ns.Main
+    local info = type(main) == "table" and type(main.resizeInfo) == "table" and main.resizeInfo or nil
+    if not info then return { "(no Main module - the window is not built)" }, "no Main module" end
+    local line = ("window %sx%s min %sx%s max %sx%s"):format(
+        Floor(info.w), Floor(info.h), Floor(info.minW), Floor(info.minH),
+        Floor(info.maxW), Floor(info.maxH))
+    line = line .. (", resizable=%s bounds=%s grip=%s drags=%d layouts=%d"):format(
+        info.resizable and "yes" or "no", info.bounds and "yes" or "no",
+        (type(main.grip) == "table") and "yes" or "no", Floor(info.drags), Floor(info.layouts))
+    if type(info.clamped) == "string" and info.clamped ~= "" then
+        line = line .. (", clamped=%s"):format(T(info.clamped, 24))
+    end
+    return { line }, line
+end
+
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
     { "equip", EquipLine },
     { "bank", BankLine },
     { "bankpanel", BankPanelLine },
     { "keep", Keep }, { "minimums", Minimums }, { "stock", Stock }, { "scan", Scan }, { "verdicts", Verdicts }, { "de", DisenchantNumbers }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
+    { "resize", ResizeLine },
     { "header", HeaderMark },
     { "orders", OrdersLine },
     { "prices", Prices }, { "mail", Mail }, { "vendor", VendorPanel }, { "ahpanel", AuctionPanel }, { "money", Money },

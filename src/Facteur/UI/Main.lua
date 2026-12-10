@@ -69,8 +69,11 @@ if ns.Skin and ns.Skin.T then
     for k, v in pairs(ns.Skin.T) do C[k] = v end
 end
 
--- Fixed size on purpose: the scroll maths below is width-dependent, so the
--- window is not resizable.
+-- QM-197: the window is RESIZABLE from one grip in the bottom-right corner.
+-- These two numbers are the MINIMUM *and* the default size, stated in UI units
+-- -- the same units SetSize/SetResizeBounds take -- so the floor is 620x560 at
+-- every uiScale (a floor stated in device pixels would shrink to 396x358 at the
+-- player's 0.64). Everything else is derived from the LIVE frame in Main.Relayout.
 local WIN_W, WIN_H = 620, 560
 local HEAD_H = 38
 -- QM-064: the header badge is stated in PHYSICAL pixels (16), never as a 16
@@ -90,7 +93,7 @@ local BULK_H = 34                   -- bulk action bar above the footer
 local FOOT_H = 56
 local ROW_H = 30                    -- QM-017: the name line plus its subtext
 local HEAD_ROW_H = 28               -- section header rows
-local CONTENT_W = 592               -- scroll frame minus slim scrollbar gutter
+local GUTTER = 28                   -- QM-197: the scroll's own insets: 8 left + 20 right
 local REASON_W = 200
 local CHIP_W, CHIP_H = 44, 18
 -- QM-095: the name column's width, derived from the row's own columns so the box
@@ -98,7 +101,15 @@ local CHIP_W, CHIP_H = 44, 18
 -- puts the icon at LEFT 9 and 16 wide and the label at icon.RIGHT + 8, so the
 -- label starts at 9 + 16 + 8 = 33; then 8 (gap) - 200 (reason) - 8 (gap) - 44
 -- (chip) - 10 (the chip's right inset): 592 - 33 - 8 - 200 - 8 - 44 - 10 = 289.
-local LABEL_W = CONTENT_W - 33 - 8 - REASON_W - 8 - CHIP_W - 10   -- 289
+--
+-- QM-197: ONE derivation, filled by Main.Relayout from the LIVE frame. `L` is
+-- the only place a layout number exists: every row, header, label and page reads
+-- it, and no path may re-derive 620 / 592 / 289 (the constants that stay are the
+-- MINIMUM size, REASON_W and CHIP_W -- the reason column keeps its width and the
+-- name column absorbs the slack). The load-time values are the default window's,
+-- so a build that never resizes draws exactly what 0.29.32 drew.
+local L = { w = WIN_W, h = WIN_H, content = WIN_W - GUTTER, label = 0 }
+L.label = L.content - 33 - 8 - REASON_W - 8 - CHIP_W - 10
 -- QM-017 margin pass (Polestar Hairline's "room round it"): lists are spaced,
 -- not packed. Between two rows, between a header's accent rule and its first
 -- row, and between one section's last row and the next header.
@@ -660,10 +671,12 @@ local function RowAt(i)
     end
     -- QM-095: the pool outlives a uiScale change, so the height and the two-line
     -- block are laid out on EVERY call. The label is the TOP of the block and
-    -- carries the same width the fit measures against (LABEL_W); the hint hangs
-    -- under it. 33 = icon LEFT 9 + 16 wide + 8, as LABEL_W's comment says.
+    -- carries the same width the fit measures against (L.label); the hint hangs
+    -- under it. 33 = icon LEFT 9 + 16 wide + 8, as L.label's comment says.
+    -- QM-197: the two widths come from the ONE derived table, so a resized window
+    -- widens the name column on the next draw instead of keeping 592/289.
     local rowH, labelBox, lineGap, _, topPad = Main.RowBox()
-    row:SetSize(CONTENT_W, rowH)
+    row:SetSize(L.content, rowH)
     -- QM-095: the chip and the reason ride the NAME line, not the row's middle
     -- -- the label is the top of the centred two-line block, so the row's
     -- centre is (topPad + labelBox/2) above it. The reason hangs off the chip.
@@ -677,10 +690,10 @@ local function RowAt(i)
     row.icon:ClearAllPoints()
     row.icon:SetPoint("LEFT", row, "LEFT", 9, rowH / 2 - topPad - labelBox / 2)
     row.label:ClearAllPoints()
-    row.label:SetWidth(LABEL_W)
+    row.label:SetWidth(L.label)
     row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 33, -topPad)
     row.hint:ClearAllPoints()
-    row.hint:SetWidth(LABEL_W)
+    row.hint:SetWidth(L.label)
     row.hint:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -lineGap)
     return row
 end
@@ -691,7 +704,7 @@ local function HeaderAt(i)
     local h = headerPool[i]
     if not h then
         h = CreateFrame("Button", nil, content)
-        h:SetSize(CONTENT_W, HEAD_ROW_H)
+        h:SetSize(L.content, HEAD_ROW_H)
         h.__isSectionHeader = true
 
         local bg = Solid(h, "BACKGROUND", -3, C.panelAlt)
@@ -2563,7 +2576,7 @@ local function FillRow(widget, r, isMuted)
     local name = Truncate(Name_of(e), 38)
     local suffix = (count > 1) and (" x" .. count) or ""
     local suffixW = TextWidth(widget.label, suffix) or 0
-    widget.label:SetText(Fit(widget.label, name, LABEL_W - suffixW)
+    widget.label:SetText(Fit(widget.label, name, L.label - suffixW)
         .. ((suffix ~= "") and (" |cffa2a5a9x" .. count .. "|r") or ""))
     widget.reason:SetText(Fit(widget.reason, Truncate(tostring(r.reason or ""), 36), REASON_W))
     -- QM-012: the destination hint, if the last scan produced one. Never part
@@ -2587,7 +2600,7 @@ local function FillRow(widget, r, isMuted)
     -- QM-095: the COMPLETE hint is fitted once, at the end. The old
     -- Truncate(hint, 46) put its "..." before the group tail was appended, in
     -- the middle of the line.
-    hint = Fit(widget.hint, hint, LABEL_W)
+    hint = Fit(widget.hint, hint, L.label)
     widget.__hint = hint ~= "" and hint or nil
     if hint ~= "" then
         widget.hint:SetText(hint)
@@ -3318,6 +3331,210 @@ local function StyleScrollBar(sf)
     end
 end
 
+-- --------------------------------------------------------------- QM-197: resize
+-- The window is resizable from ONE grip (bottom-right). Everything a resize
+-- changes is derived here and NOWHERE else: `L` is the layout table every row,
+-- header, label and page reads, and `resizeInfo` is the one line /fac debug
+-- prints so a player report ("it did not resize") has an answer.
+--
+-- Session-only by design: a resize is display state like `collapsed` or the
+-- selected tab, so it resets on /reload and never enters SavedVariables (the
+-- card's v1 default; persisting it would need a per-character key and a place
+-- in the DB migration).
+local resizeInfo = {
+    resizable = false, bounds = false,
+    minW = WIN_W, minH = WIN_H, maxW = WIN_W, maxH = WIN_H,
+    w = WIN_W, h = WIN_H, scale = 1,
+    clamped = nil, drags = 0, layouts = 0,
+}
+Main.resizeInfo = resizeInfo
+
+-- The grip's own size in PHYSICAL pixels: one control, the same 16 px corner at
+-- 0.64 / 0.7 / 1.0 (a UI-unit draw would be 10 px of nothing at 0.64).
+local GRIP_PHYS = 16
+local relayoutGen, sizingGuard = 0, false
+
+--- The screen ceiling, in UI units. FacteurFrame is a child of UIParent, so
+--- UIParent's own width/height are the SAME units SetSize/SetResizeBounds take
+--- (no device-pixel arithmetic anywhere) and they re-derive when the UI scale
+--- changes. The floor is this addon's minimum, never the screen's.
+function Main.Bounds()
+    local w, h
+    local parent = (frame and type(frame.GetParent) == "function" and frame:GetParent())
+        or rawget(_G, "UIParent")
+    if parent and type(parent.GetWidth) == "function" then
+        local okW, pw = pcall(parent.GetWidth, parent)
+        local okH, ph = pcall(parent.GetHeight, parent)
+        w = okW and tonumber(pw) or nil
+        h = okH and tonumber(ph) or nil
+    end
+    local margin = 2 * 8                       -- 8 UI units of air on each side
+    local maxW = (w and w > 0) and math.floor(w - margin) or WIN_W
+    local maxH = (h and h > 0) and math.floor(h - margin) or WIN_H
+    if maxW < WIN_W then maxW = WIN_W end
+    if maxH < WIN_H then maxH = WIN_H end
+    return WIN_W, WIN_H, maxW, maxH
+end
+
+--- Re-state the client's own resize bounds: floor = the default size, roof =
+--- what fits the screen now. `SetResizeBounds` is the Camelot client's call
+--- (SimpleFrameAPI); a build that ever lacks it leaves `bounds=false` here and
+--- the OnSizeChanged clamp below is still the floor -- never a silent no-op.
+function Main.ApplyBounds()
+    local minW, minH, maxW, maxH = Main.Bounds()
+    resizeInfo.minW, resizeInfo.minH = minW, minH
+    resizeInfo.maxW, resizeInfo.maxH = maxW, maxH
+    if frame and type(frame.SetResizeBounds) == "function" then
+        local ok = pcall(frame.SetResizeBounds, frame, minW, minH, maxW, maxH)
+        resizeInfo.bounds = ok and true or false
+    else
+        resizeInfo.bounds = false
+    end
+    return minW, minH, maxW, maxH
+end
+
+--- ONE derivation, applied to every width this file owns, then handed to the
+--- pages and redrawn. A wider window grows the CONTENT area (scroll child, rows,
+--- headers, name column), never a gap: the reason column and the chip keep
+--- their widths. A taller window needs nothing here -- the scroll viewport is
+--- anchored to the frame's bottom, so it shows more rows by itself.
+function Main.ApplyLayout()
+    if not frame then return end
+    local w = tonumber(frame:GetWidth()) or WIN_W
+    local h = tonumber(frame:GetHeight()) or WIN_H
+    if w < WIN_W then w = WIN_W end
+    if h < WIN_H then h = WIN_H end
+    L.w, L.h = w, h
+    L.content = w - GUTTER
+    L.label = L.content - 33 - 8 - REASON_W - 8 - CHIP_W - 10
+    resizeInfo.w, resizeInfo.h = w, h
+    resizeInfo.scale = Main.Scale()
+    resizeInfo.layouts = resizeInfo.layouts + 1
+    if content then content:SetWidth(L.content) end
+    if emptyFS then emptyFS:SetWidth(L.content - 60) end
+    -- The pools take their widths on the next draw (RowAt/HeaderAt), but the
+    -- pass can land between two draws: set both numbers now, so no row keeps the
+    -- old box even for one frame.
+    for i = 1, #rowPool do
+        local r = rowPool[i]
+        r:SetWidth(L.content)
+        if r.label then r.label:SetWidth(L.label) end
+        if r.hint then r.hint:SetWidth(L.label) end
+    end
+    for i = 1, #headerPool do headerPool[i]:SetWidth(L.content) end
+    -- The pages are anchored to the frame's two edges (Tabs), so they follow by
+    -- themselves; what they must re-derive is their own COLUMN table.
+    if ns.Tabs and type(ns.Tabs.Resize) == "function" then
+        pcall(ns.Tabs.Resize, frame, L)
+    end
+    Main.ApplyBounds()
+    Render()
+end
+
+--- Coalesce the layout pass: an engine drag fires OnSizeChanged once per step,
+--- and a full Render (which re-analyses the judged list) is not a per-pixel
+--- job. A newer resize invalidates the pending pass, so a reload cannot stack
+--- tickers and the last size always wins. `now` = apply synchronously (a drag
+--- end, a scale change) instead of on the next tick.
+function Main.Relayout(now)
+    relayoutGen = relayoutGen + 1
+    local gen = relayoutGen
+    local function apply()
+        if gen ~= relayoutGen then return end
+        Main.ApplyLayout()
+    end
+    local timer = rawget(_G, "C_Timer")
+    if now or type(timer) ~= "table" or type(timer.After) ~= "function" then
+        apply()
+        return
+    end
+    timer.After(0.05, apply)
+end
+
+--- OnSizeChanged: the floor is applied HERE as well as through the client's own
+--- bounds, because "never below 620x560" must hold on a build whose
+--- SetResizeBounds call is refused (that is the named reason /fac debug carries).
+function Main.OnSize(_, w, h)
+    if not frame then return end
+    local cw = tonumber(w) or tonumber(frame:GetWidth()) or L.w
+    local ch = tonumber(h) or tonumber(frame:GetHeight()) or L.h
+    local fw, fh = cw, ch
+    if fw < WIN_W then fw = WIN_W end
+    if fh < WIN_H then fh = WIN_H end
+    if fw ~= cw or fh ~= ch then
+        resizeInfo.clamped = ("min %dx%d"):format(WIN_W, WIN_H)
+        if not sizingGuard then
+            sizingGuard = true
+            pcall(frame.SetSize, frame, fw, fh)
+            sizingGuard = false
+        end
+    end
+    Main.Relayout(false)
+end
+
+--- The window's own display events, on one frame with a handler table (the
+--- house rule: one event frame, no OnUpdate poll -- both of these fire).
+function Main.OnDisplayEvent(event)
+    if event == "UI_SCALE_CHANGED" then
+        -- Every physical-pixel size is Skin's to re-state; the WINDOW's numbers
+        -- (the screen ceiling, the derived widths) are this file's, so the whole
+        -- layout re-derives on the spot.
+        Main.ApplyBounds()
+        Main.Relayout(true)
+    end
+end
+
+--- The grab corner: its own Button, created LAST so it outranks the pages
+--- (which sit at Tabs.PAGE_LEVEL). The title band's drag stays MOVE; this is the
+--- only SIZING handle in the window. One glyph: three hairlines stepping out of
+--- the corner, painted from the border token.
+function Main.BuildGrip(px)
+    if not frame then return nil end
+    px = tonumber(px) or Pixel(frame)
+    local size = Main.PhysPx(GRIP_PHYS)
+    local level = (tonumber(frame.GetFrameLevel and frame:GetFrameLevel()) or 1)
+    local pageLevel = tonumber(ns.Tabs and ns.Tabs.PAGE_LEVEL) or 0
+    local grip = CreateFrame("Button", "FacteurResizeGrip", frame)
+    grip:SetSize(size, size)
+    grip:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -px, px)
+    grip:SetFrameLevel(level + pageLevel + 1)
+    grip:EnableMouse(true)
+    grip:RegisterForDrag("LeftButton")
+    grip:SetScript("OnDragStart", function()
+        if InCombat() then
+            -- Named, never silent: the player pressed the grip and nothing moved.
+            ns.Print("resize: refused in combat - the window cannot be sized there")
+            return
+        end
+        resizeInfo.drags = resizeInfo.drags + 1
+        local ok = pcall(frame.StartSizing, frame, "BOTTOMRIGHT")
+        if not ok then
+            ns.Print("resize: the client refused StartSizing - the window keeps its size")
+        end
+    end)
+    grip:SetScript("OnDragStop", function()
+        pcall(frame.StopMovingOrSizing, frame)
+        -- Immediate: the drag is over, so the last size is the one to draw.
+        Main.Relayout(true)
+    end)
+    -- The glyph: three hairlines, longest at the bottom, stepping into the
+    -- corner. Whole PHYSICAL pixels, one token -- a 45-degree SetRotation on a
+    -- 1 px hairline is filtered to mush at this size (QM-061's rule).
+    local ink = (C.borderControl) or { 1, 1, 1, 0.30 }
+    for i = 1, 3 do
+        local len = Main.PhysPx(GRIP_PHYS - 2 - (i - 1) * 4)
+        local line = Solid(grip, "OVERLAY", 1, ink)
+        line:SetPoint("BOTTOMRIGHT", grip, "BOTTOMRIGHT", -px, px + Main.PhysPx((i - 1) * 5))
+        line:SetSize(len, px)
+        rawset(line, "__name", "FacteurResizeGripLine" .. i)
+    end
+    grip:SetScript("OnEnter", function(self)
+        self:SetAlpha(1)
+    end)
+    Main.grip = grip
+    return grip
+end
+
 -- The build. Frames are created once and reused.
 function Main:Build()
     if frame then return frame end
@@ -3332,6 +3549,25 @@ function Main:Build()
     frame:RegisterForDrag("LeftButton")
     frame:SetScript("OnDragStart", function(self) self:StartMoving() end)
     frame:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+
+    -- QM-197: the window is RESIZABLE, from the grip built at the end of this
+    -- function and from nothing else. `SetResizable`/`SetResizeBounds` are the
+    -- Camelot client's (SimpleFrameAPI, verified in the API dump); the floor is
+    -- this addon's 620x560 and the roof is the screen at the live UI scale.
+    if type(frame.SetResizable) == "function" then
+        local ok = pcall(frame.SetResizable, frame, true)
+        resizeInfo.resizable = ok and true or false
+    end
+    Main.ApplyBounds()
+    -- The engine fires this on a grip drag (every step) AND on any SetSize; it
+    -- clamps to the floor and schedules ONE coalesced layout pass.
+    frame:SetScript("OnSizeChanged", function(_, w, h) Main.OnSize(nil, w, h) end)
+    -- ONE events frame for the window's own display events (house rule: one
+    -- frame + a handler table, never an OnUpdate poll).
+    local events = CreateFrame("Frame", "FacteurDisplayEvents", frame)
+    events:RegisterEvent("UI_SCALE_CHANGED")
+    events:SetScript("OnEvent", function(_, event) Main.OnDisplayEvent(event) end)
+    Main.displayEvents = events
 
     local px = Pixel(frame)
     local bg = Solid(frame, "BACKGROUND", -7, C.bg)
@@ -3417,6 +3653,10 @@ function Main:Build()
     -- raised above everything the list built (and the window's OnShow / OnHide,
     -- set above, are the ones Tabs wraps).
     ns.Tabs.Install(frame, HEAD_H)
+
+    -- QM-197: LAST, so the grip outranks every page Tabs just built (a page is
+    -- anchored to the frame's own two edges and would otherwise eat the corner).
+    Main.BuildGrip(px)
 
     frame:Hide()
     ns.EscClose("FacteurFrame")
@@ -3811,14 +4051,14 @@ function Main.BuildList()
     end)
 
     content = CreateFrame("Frame", "FacteurScrollContent", scroll)
-    content:SetSize(CONTENT_W, 100)
+    content:SetSize(L.content, 100)
     scroll:SetScrollChild(content)
     pcall(StyleScrollBar, scroll)
 
     -- Empty states live in the content area (Render writes them).
     emptyFS = Main.Px(ns.FontString(content, "FacteurEmpty", "OVERLAY", "GameFontNormal"), "header")
     emptyFS:SetPoint("TOP", content, "TOP", 0, -36)
-    emptyFS:SetWidth(CONTENT_W - 60)
+    emptyFS:SetWidth(L.content - 60)
     emptyFS:SetJustifyH("CENTER")
     ns.PaintText(emptyFS, C.textDim)
     Shadow(emptyFS)

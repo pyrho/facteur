@@ -212,7 +212,14 @@ local function instrument()
         end
         w.SetAlpha = function(s, a) rawset(s, "__alpha", a) end
         w.GetAlpha = function(s) return rawget(s, "__alpha") or 1 end
-        w.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
+        -- QM-197: record the size AND run the stub's own handler, so the frame
+        -- keeps __w/__h (GetWidth answers the new size) and OnSizeChanged fires
+        -- exactly as the client fires it -- the resize block drives that path.
+        local stubSetSize = w.SetSize
+        w.SetSize = function(s, ww, hh)
+            rawset(s, "__size", { ww, hh })
+            stubSetSize(s, ww, hh)
+        end
         w.SetHeight = function(s, hh) rawset(s, "__h", hh) end
         -- QM-037: the CTA's ink and the ghost's text are pinned by colour, so a
         -- fontstring's SetTextColor is recorded the way a texture's vertex
@@ -1713,6 +1720,256 @@ local function run(files)
             pick ~= nil and head2 ~= nil and after == before - pick.count,
             ("%s: rows %d -> %d (section had %d), header shown %s"):format(
                 tostring(pick and pick.key), before, after, pick and pick.count or -1, tostring(head2 ~= nil)))
+    end
+
+    -- ==================================== 18 QM-197: the window is resizable
+    -- Drives the PLAYER path, not a module: the grip's own OnDragStart/OnDragStop
+    -- and the client's OnSizeChanged. The grip's drag is the engine's own
+    -- StartSizing; the suite simulates the engine's step by setting a size, which
+    -- is exactly what the client then reports through OnSizeChanged.
+    do
+        local EPS = 1e-6
+        local function near(a, b) return a ~= nil and b ~= nil and math.abs(a - b) < EPS end
+        -- the client runs its C_Timer callbacks; the stub queues them, so the
+        -- suite drains the queue exactly as the frame would
+        local function settle()
+            if type(_G.RUN_TIMERS) == "function" then _G.RUN_TIMERS(50) end
+        end
+        local ns = openWindow(files, EIGHT, ROLES, false)
+        local win = _G.FacteurFrame
+        local grip = _G.FacteurResizeGrip
+        check("[18] the window is resizable and states its floor", win and win:IsResizable() == true
+            and (rawget(win, "__resizeBounds") or {})[1] == 620
+            and (rawget(win, "__resizeBounds") or {})[2] == 560,
+            win and ("resizable=%s bounds=%s"):format(tostring(win:IsResizable()),
+                table.concat(rawget(win, "__resizeBounds") or {}, "x")))
+        check("[18] the grip is a real control in the window's bottom-right corner", grip ~= nil
+            and rawget(grip, "__parent") == win
+            and (rawget(grip, "__pts") or {})[1]
+            and (rawget(grip, "__pts") or {})[1][1] == "BOTTOMRIGHT"
+            and (rawget(grip, "__pts") or {})[1][2] == win,
+            grip and tostring((rawget(grip, "__pts") or {})[1] and (rawget(grip, "__pts") or {})[1][1]))
+        check("[18] the grip is drawn in PHYSICAL pixels (16) at this scale", grip ~= nil
+            and near((rawget(grip, "__size") or {})[1] or 0, 16 / ns.Main.Scale()),
+            grip and tostring((rawget(grip, "__size") or {})[1]))
+
+        -- the drag: StartSizing("BOTTOMRIGHT") on the engine, StopMovingOrSizing on release
+        if grip then
+            grip.__scripts.OnDragStart(grip)
+            check("[18] a grip drag starts SIZING the window from its bottom-right corner",
+                type(rawget(win, "__sizing")) == "table" and rawget(win, "__sizing").point == "BOTTOMRIGHT",
+                tostring(type(rawget(win, "__sizing"))))
+            -- the engine's step: the window is now bigger, and it says so (OnSizeChanged)
+            win:SetSize(820, 700, win)
+            settle()
+            local ri = ns.Main.resizeInfo
+            check("[18] a larger size is accepted (no clamp) and the layout follows",
+                near(ri.w, 820) and near(ri.h, 700) and ri.clamped == nil,
+                ("w=%s h=%s clamped=%s"):format(tostring(ri.w), tostring(ri.h), tostring(ri.clamped)))
+            -- every derived width, from the ONE table the draw reads
+            local content = _G.FacteurScrollContent
+            check("[18] the scroll content is the window less its 28px gutter (820 - 28)",
+                near(tonumber(content and content:GetWidth()) or 0, 820 - 28),
+                tostring(content and content:GetWidth()))
+            local row = rowFor("Tattered Rag")
+            check("[18] a row is as wide as the content area (820 - 28)",
+                row ~= nil and near(tonumber(row:GetWidth()) or 0, 792),
+                tostring(row and row:GetWidth()))
+            check("[18] ...and the name column grew with it (792 - 33 - 8 - 200 - 8 - 44 - 10)",
+                row ~= nil and near((rawget(row.label, "__w") or 0), 489),
+                row and tostring(rawget(row.label, "__w")))
+            check("[18] the reason column keeps its own 200 (a wider window grows the CONTENT, not the gaps)",
+                row ~= nil and near((rawget(row.reason, "__w") or 0), 200),
+                row and tostring(rawget(row.reason, "__w")))
+            -- a taller window shows more rows: the scroll viewport is anchored to
+            -- the frame's bottom, so its height grows by exactly the delta
+            local pts = rawget(_G.FacteurScrollFrame, "__pts") or {}
+            local topPt, bottomPt = pts[1], pts[2]
+            check("[18] a taller window grows the scroll viewport (its bottom is the window's bottom)",
+                topPt and bottomPt and topPt[1] == "TOPLEFT" and bottomPt[1] == "BOTTOMRIGHT",
+                tostring(topPt and topPt[1]) .. "/" .. tostring(bottomPt and bottomPt[1]))
+            -- the grip's release: the engine stops and the last size is applied
+            grip.__scripts.OnDragStop(grip)
+            check("[18] releasing the grip stops the sizing", rawget(win, "__sizingStopped") == true)
+
+            -- a PAGE follows the frame: the STOCK tab re-derives its column table
+            -- from the PAGE's own live width (the page is the window less its
+            -- 2 px outline, so 618 - 24 at the default and 818 - 24 after the
+            -- resize) -- the hook Tabs.Resize calls, not a module function the
+            -- player never runs. The default side is MEASURED at 620, never the
+            -- value left over from the 820 above.
+            local stock = ns.StockUI
+            local function stockTableW()
+                return stock and type(stock.TableWidth) == "function" and stock.TableWidth() or nil
+            end
+            ns.Tabs.Select("stock")
+            win:SetSize(620, 560, win)
+            settle()
+            local w620 = stockTableW()
+            win:SetSize(820, 700, win)
+            settle()
+            local w820 = stockTableW()
+            check("[18] a page re-derives its ONE column table on a resize ((620-2)-24 -> (820-2)-24)",
+                near(w620, 594) and near(w820, 794),
+                tostring(w620) .. " -> " .. tostring(w820))
+
+            -- no zig-zag tiers: at 620, 700 and 900 the ONE column table is inset
+            -- by the same PAD on both edges (left inset == right inset), the
+            -- columns never overlap, and the right column ends exactly on the
+            -- table's right edge. Every number is compared against the PAGE's
+            -- live width, never against the table's own answer twice, so a
+            -- hardcoded TABLE_W fails here as well.
+            local tiers, tierBad = {}, {}
+            if stock and type(stock.Columns) == "function" and type(stock.Insets) == "function" then
+                for _, winW in ipairs({ 620, 700, 900 }) do
+                    win:SetSize(winW, 620, win)
+                    settle()
+                    local pad, tableW, pageW = stock.Insets()
+                    local cols = stock.Columns()
+                    local overlap
+                    for i = 2, #cols do
+                        local prev = cols[i - 1]
+                        if prev.x + prev.w > cols[i].x + 0.001 then
+                            overlap = prev.key .. "/" .. cols[i].key
+                        end
+                    end
+                    local last = cols[#cols]
+                    local ok = near(pageW - tableW, 2 * pad) and overlap == nil
+                        and near(last.x + last.w, tableW)
+                    tiers[#tiers + 1] = ("%d: table=%s page=%s inset=%s%s%s"):format(
+                        winW, tostring(tableW), tostring(pageW),
+                        tostring(near(pageW - tableW, 2 * pad)),
+                        overlap and (" overlap=" .. overlap) or "",
+                        near(last.x + last.w, tableW) and "" or " right!=table")
+                    if not ok then tierBad[#tierBad + 1] = winW end
+                end
+            else
+                tierBad[#tierBad + 1] = "no Columns()/Insets() reader"
+            end
+            check("[18] the column table keeps ONE set of tiers at 620 / 700 / 900 (no zig-zag)",
+                #tierBad == 0, table.concat(tiers, " | ") .. " bad=" .. tostring(tierBad[1]))
+
+            -- the same at 0.64 happens at the END of this block: Skin caches the
+            -- scale per LOAD, so the only honest 0.64 run re-opens the window
+            -- (the pattern this suite's own scale blocks use).
+            ns.Tabs.Select("items")
+            win:SetSize(620, 560, win)
+            settle()
+        end
+
+        -- the SETTINGS page follows a taller window too: it takes Tabs' live
+        -- size, and the gold column's bottom row (the Orders switch) is re-placed
+        -- off the footer instead of staying at the default 396.
+        win:SetSize(820, 700, win)
+        settle()
+        ns.Tabs.Select("settings")
+        settle()
+        local settingsPage = _G.FacteurSettings
+        local sw = _G.FacteurOrdersToggle
+        local pageH = settingsPage and tonumber(settingsPage:GetHeight())
+        local swPt = sw and (rawget(sw, "__pts") or {})
+        local swLast = swPt and swPt[#swPt]
+        local swY = swLast and swLast[#swLast]     -- the y is the last argument of the LAST SetPoint
+        check("[18] the SETTINGS page follows a taller window (its bottom row rides the footer)",
+            pageH ~= nil and near(pageH, 700 - 38 - 24 - 1)
+            and swY ~= nil and near(swY, -((pageH or 0) - 64 - 37)),
+            ("pageH=%s switchY=%s"):format(tostring(pageH), tostring(swY)))
+        ns.Tabs.Select("items")
+        win:SetSize(620, 560, win)
+        settle()
+
+        -- the floor: a drag below the minimum is clamped, with a named reason
+        win:SetSize(400, 300, win)
+        settle()
+        local ri2 = ns.Main.resizeInfo
+        local sz = rawget(win, "__size") or {}
+        check("[18] dragging below the floor clamps to exactly 620x560",
+            near(sz[1], 620) and near(sz[2], 560), tostring(sz[1]) .. "x" .. tostring(sz[2]))
+        check("[18] ...and the clamp states its reason (never a silent no-op)",
+            ri2.clamped == "min 620x560" and near(ri2.w, 620) and near(ri2.h, 560), tostring(ri2.clamped))
+        local rowBack = rowFor("Tattered Rag")
+            check("[18] ...and every width came back to the default (content 592, row 592, label 289)",
+                near(tonumber(_G.FacteurScrollContent and _G.FacteurScrollContent:GetWidth()) or 0, 592)
+                and rowBack ~= nil and near(tonumber(rowBack:GetWidth()) or 0, 592)
+                and near(rawget(rowBack.label, "__w") or 0, 289),
+                tostring(_G.FacteurScrollContent and _G.FacteurScrollContent:GetWidth()) .. " :: "
+                .. tostring(rowBack and rawget(rowBack.label, "__w")))
+
+        -- the ceiling: what fits the screen in UI units, from UIParent's own rect
+        check("[18] the ceiling is the screen, not a literal (UIParent 1280x720 less 8 each side)",
+            near(ri2.maxW, 1280 - 16) and near(ri2.maxH, 720 - 16),
+            ("max=%sx%s"):format(tostring(ri2.maxW), tostring(ri2.maxH)))
+        local oldW, oldH = _G.UIParent.__w, _G.UIParent.__h
+        _G.UIParent:SetSize(900, 600, _G.UIParent)
+        win:SetSize(900, 600, win)
+        settle()
+        local ri3 = ns.Main.resizeInfo
+        check("[18] a smaller screen re-derives the ceiling (900x600 less 8 each side)",
+            near(ri3.maxW, 900 - 16) and near(ri3.maxH, 600 - 16),
+            ("max=%sx%s"):format(tostring(ri3.maxW), tostring(ri3.maxH)))
+        _G.UIParent:SetSize(oldW, oldH, _G.UIParent)
+        win:SetSize(620, 560, win)
+        settle()
+
+        -- UI_SCALE_CHANGED re-derives (the event, never a poll)
+        local events = _G.FacteurDisplayEvents
+        check("[18] the window owns a UI_SCALE_CHANGED handler frame", events ~= nil
+            and type(events.__scripts.OnEvent) == "function")
+        check("[18] the window SUBSCRIBES to UI_SCALE_CHANGED (an event, never an OnUpdate poll)",
+            events ~= nil and (rawget(events, "__events") or {}).UI_SCALE_CHANGED == true
+            and rawget(events, "__scripts").OnUpdate == nil
+            and rawget(win, "__scripts").OnUpdate == nil,
+            ("registered=%s eventsOnUpdate=%s windowOnUpdate=%s"):format(
+                tostring(events and (rawget(events, "__events") or {}).UI_SCALE_CHANGED),
+                tostring(events and rawget(events, "__scripts").OnUpdate ~= nil),
+                tostring(rawget(win, "__scripts").OnUpdate ~= nil)))
+        if events and events.__scripts.OnEvent then
+            local beforeLayouts = ns.Main.resizeInfo.layouts
+            scaleCvar = "0.64"
+            pcall(events.__scripts.OnEvent, events, "UI_SCALE_CHANGED")
+            scaleCvar = nil
+            check("[18] UI_SCALE_CHANGED re-runs the layout (a scale change is a layout change)",
+                ns.Main.resizeInfo.layouts > beforeLayouts,
+                tostring(beforeLayouts) .. " -> " .. tostring(ns.Main.resizeInfo.layouts))
+        end
+
+        -- the grip must never take the MOVE drag: the window's own drag is untouched
+        check("[18] the grip is a separate frame from the window (it cannot steal the MOVE drag)",
+            ns.Main.grip ~= nil and ns.Main.grip ~= win
+            and type(rawget(win, "__scripts").OnDragStart) == "function")
+        win.__scripts.OnDragStart(win)
+        check("[18] ...and the window body's drag calls StartMoving (never StartSizing)",
+            rawget(win, "__moving") == true, tostring(rawget(win, "__moving")))
+        win.__scripts.OnDragStop(win)
+
+        -- /fac debug carries the answer
+        local dump = ns.Debug.Build()
+        check("[18] /fac debug states the size, the floor, the ceiling and the grip",
+            has(dump, "window 620x560 min 620x560 max 1264x704")
+            and has(dump, "resizable=yes bounds=yes grip=yes"),
+            tostring(dump:match("resize     : [^\n]*")))
+
+        -- the SAME layout at the player's 0.64: Skin caches the scale per LOAD,
+        -- so the honest run re-opens the window at that scale (the pattern this
+        -- suite's own scale blocks use) and resizes it there. The window's own
+        -- numbers are UI units, so the table/inset pair must come back the same.
+        scaleCvar = "0.64"
+        local ns64 = openWindow(files, EIGHT, ROLES, false)
+        local win64 = _G.FacteurFrame
+        local stock64 = ns64.StockUI
+        win64:SetSize(820, 700, win64)
+        settle()
+        ns64.Tabs.Select("stock")
+        settle()
+        local pad64, table64, page64 = stock64.Insets()
+        check("[18] at 0.64 a resize still leaves the table inset by PAD on both edges",
+            near(page64 - table64, 2 * pad64) and near(table64, 794) and near(pad64, 12),
+            ("table=%s page=%s pad=%s scale=%s"):format(tostring(table64),
+                tostring(page64), tostring(pad64), tostring(ns64.Main.Scale())))
+        check("[18] at 0.64 the grip is still 16 PHYSICAL pixels (25 UI units)",
+            near((rawget(_G.FacteurResizeGrip, "__size") or {})[1] or 0, 16 / ns64.Main.Scale()),
+            tostring((rawget(_G.FacteurResizeGrip, "__size") or {})[1]))
+        scaleCvar = nil
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

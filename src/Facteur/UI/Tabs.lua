@@ -61,9 +61,11 @@ local function TabKeys()
     return keys
 end
 
--- Geometry. The window is 620x560 and not resizable (Main's scroll maths is
--- width-dependent); the pages fill what is left under the title band (HEAD_H = 38,
--- passed by Main) and the bar, inside the one-pixel outline.
+-- Geometry. The window's MINIMUM/default is 620x560 and QM-197 made it
+-- resizable, so the numbers below are the DEFAULT page size (a page is anchored
+-- to the frame's own two edges and therefore follows a resize); the pages fill
+-- what is left under the title band (HEAD_H = 38, passed by Main) and the bar,
+-- inside the one-pixel outline.
 Tabs.H = 24                  -- the tab bar
 Tabs.WIN_W, Tabs.WIN_H = 620, 560
 Tabs.HEAD_H = 38
@@ -336,4 +338,37 @@ function Tabs.Install(frame, headH)
 
     Apply("items")
     return frame
+end
+
+--- QM-197: the window was RESIZED (or the UI scale moved). The pages are
+--- anchored to the frame's own two edges, so they already have the new size --
+--- what each page must re-derive is its OWN column table (a header label whose
+--- x came from a load-time TABLE_W slides while its rows stay put: the zig-zag
+--- the QM-149 rule exists to prevent). A page that has no columns registers no
+--- hook and is left alone.
+function Tabs.Resize(frame, L)
+    if not frame or S.frame ~= frame then return 0 end
+    local w = tonumber(L and L.w) or tonumber(frame:GetWidth()) or Tabs.PAGE_W
+    local h = tonumber(L and L.h) or tonumber(frame:GetHeight()) or Tabs.WIN_H
+    Tabs.PAGE_W, Tabs.PAGE_H = w - 2, h - Tabs.HEAD_H - Tabs.H - 1
+    local moved = 0
+    for key, page in pairs(S.pages) do
+        if type(page) == "table" then
+            -- the one-pixel outline inset Install used, restated: a page must
+            -- never be left at a stale SetSize after the edges moved. In the
+            -- client two-edge anchors already size the page; stating the number
+            -- as well is what lets a suite (and any future page that is NOT
+            -- anchored on both edges) read the same width the layout used.
+            if type(page.SetSize) == "function" then
+                pcall(page.SetSize, page, Tabs.PAGE_W, Tabs.PAGE_H)
+            end
+            local hook = rawget(page, "__qmRelayout")
+            if type(hook) == "function" then
+                local ok = pcall(hook, page, Tabs.PAGE_W, Tabs.PAGE_H)
+                if ok then moved = moved + 1 end
+            end
+        end
+    end
+    S.resizes = (S.resizes or 0) + 1
+    return moved
 end

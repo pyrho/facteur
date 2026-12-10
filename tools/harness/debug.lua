@@ -153,7 +153,7 @@ local SECTION_HEADERS = {
     -- QM-190: the bank SIDE PANEL's own line, right after the `bank` category.
     "client     :", "player     :", "zone       :", "roles      :", "equip      :", "bank       :",
     "bankpanel  :", "keep       :",
-    "minimums   :", "stock      :", "scan       :", "verdicts   :", "de         :", "wear       :", "upgrade    :", "sections   :", "header     :", "orders     :", "prices     :", "mail       :",
+    "minimums   :", "stock      :", "scan       :", "verdicts   :", "de         :", "wear       :", "upgrade    :", "sections   :", "resize     :", "header     :", "orders     :", "prices     :", "mail       :",
     "vendor     :", "ahpanel    :", "money      :", "gold       :", "market     :", "posts      :", "posting    :", "buy        :", "itemindex  :", "tooltip    :",
     "frames     :", "overrides  :", "errors     :",
 }

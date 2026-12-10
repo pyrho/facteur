@@ -66,7 +66,14 @@ M("SetPoint", "SetAllPoints", "ClearAllPoints", "SetSize", "SetWidth", "SetHeigh
     -- GetStringWidth() on 16001 (wow_api_search flavor forever, both -> uiUnit),
     -- so the addon may MEASURE the string it is about to draw instead of
     -- guessing a size. The stub answers them from the metric model below.
-    "SetSpacing", "GetStringHeight", "GetStringWidth")
+    "SetSpacing", "GetStringHeight", "GetStringWidth",
+    -- QM-197: the resize surface. Every name below is on the Camelot client
+    -- (crates/wowlua-api/data/camelot.api.json.gz, SimpleFrameAPI -- the same
+    -- system that carries SetClampedToScreen/SetMovable/StartMoving, which this
+    -- stub already models): SetResizable, IsResizable, SetResizeBounds,
+    -- GetResizeBounds, StartSizing, StopMovingOrSizing.
+    "SetResizable", "IsResizable", "SetResizeBounds", "GetResizeBounds",
+    "StartSizing", "StartMoving", "StopMovingOrSizing")
 
 -- ---------------------------------------------------------------- fonts
 -- QM-033: what a template's fontstring carries, from Blizzard's own shipped
@@ -157,6 +164,61 @@ local function NewWidget(kind, name, parent)
             end
         end
         if key == "IsShown" or key == "IsVisible" then return function(s) return s.__shown end end
+        -- QM-197: the resize surface. The stub RECORDS the call shape and
+        -- answers the two readings a suite needs (is it resizable, what bounds
+        -- were stated). It does NOT move the frame: the engine's drag is the
+        -- engine's, and the addon's own OnSizeChanged clamp is what a suite
+        -- drives by setting a size.
+        if key == "SetResizable" then
+            return function(s, v) rawset(s, "__resizable", v and true or false) end
+        end
+        if key == "IsResizable" then return function(s) return rawget(s, "__resizable") == true end end
+        if key == "SetResizeBounds" then
+            return function(s, minW, minH, maxW, maxH)
+                rawset(s, "__resizeBounds", { tonumber(minW) or 0, tonumber(minH) or 0,
+                    tonumber(maxW), tonumber(maxH) })
+            end
+        end
+        if key == "GetResizeBounds" then
+            return function(s)
+                local b = rawget(s, "__resizeBounds") or {}
+                return b[1] or 0, b[2] or 0, b[3], b[4]
+            end
+        end
+        if key == "StartSizing" then
+            return function(s, point, fromMouse)
+                -- a non-resizable frame refuses, exactly as the client does
+                if rawget(s, "__resizable") ~= true then return false end
+                rawset(s, "__sizing", { point = point or "BOTTOMRIGHT", fromMouse = fromMouse })
+                return true
+            end
+        end
+        if key == "StartMoving" then
+            return function(s) rawset(s, "__moving", true) return true end
+        end
+        -- QM-197: the event surface, RECORDED (the client has RegisterEvent; a
+        -- suite must be able to ask "is this a subscription or a poll").
+        if key == "RegisterEvent" then
+            return function(s, ev)
+                local t = rawget(s, "__events")
+                if not t then t = {}; rawset(s, "__events", t) end
+                t[ev] = true
+            end
+        end
+        if key == "UnregisterEvent" then
+            return function(s, ev)
+                local t = rawget(s, "__events")
+                if t then t[ev] = nil end
+            end
+        end
+        if key == "StopMovingOrSizing" then
+            return function(s)
+                local was = rawget(s, "__sizing")
+                rawset(s, "__sizingStopped", was and true or false)
+                rawset(s, "__sizing", false)
+                rawset(s, "__moving", false)
+            end
+        end
         -- QM-049: SetShown(shown) IS on 16001 and Blizzard's own shipped Lua uses
         -- it (Blizzard_AccountStore/Blizzard_AccountStore.lua:53,
         -- Blizzard_AccountStoreCardTemplates.lua:141). The strict stub used to
@@ -257,7 +319,16 @@ local function NewWidget(kind, name, parent)
         -- addon gets today; a frame that was never sized answers nil, exactly
         -- as before (Vendor.lua's "no geometry yet" path depends on it).
         if key == "SetSize" then
-            return function(s, ww, hh) rawset(s, "__w", ww); rawset(s, "__h", hh) end
+            return function(s, ww, hh)
+                rawset(s, "__w", ww)
+                rawset(s, "__h", hh)
+                -- QM-197: the client fires OnSizeChanged for a SetSize AND for
+                -- every step of a user resize. Modelling it here is what lets a
+                -- suite drive the REAL event path (SetSize -> clamp -> relayout)
+                -- instead of calling a module function the player never calls.
+                local cb = rawget(s, "__scripts").OnSizeChanged
+                if cb then pcall(cb, s, ww, hh) end
+            end
         end
         if key == "SetWidth" then return function(s, ww) rawset(s, "__w", ww) end end
         if key == "SetHeight" then return function(s, hh) rawset(s, "__h", hh) end end
@@ -357,6 +428,12 @@ _G.CreateFrame = function(kind, name, parent, template)
     return w
 end
 _G.UIParent = NewWidget("Frame", "UIParent")
+-- QM-197: a SCREEN to fit the window into. On the client UIParent's own rect IS
+-- the screen in UI units (Main.Bounds reads its width/height for the resize
+-- ceiling); without a size here the ceiling would collapse onto the 620x560
+-- floor and no suite could tell a real resize from a refused one.
+_G.STUB_SCREEN_W, _G.STUB_SCREEN_H = 1280, 720
+_G.UIParent:SetSize(_G.STUB_SCREEN_W, _G.STUB_SCREEN_H)
 _G.GameFontNormal = "GameFontNormal"
 _G.GetBuildInfo = function() return "1.60.1", "16001", "Nov 20 2026", 16001 end
 

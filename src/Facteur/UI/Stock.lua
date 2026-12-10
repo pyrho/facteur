@@ -77,6 +77,12 @@ local LINE2 = -20
 -- the rows, so a label cannot drift off the values under it. `x` is derived
 -- from the running cursor except the last column, which hangs off the table's
 -- RIGHT edge.
+--
+-- QM-197: TABLE_W is no longer a load-time 594 -- the window resizes, so the
+-- table width comes from the PAGE's live width through PlaceColumns(), and the
+-- column x values are recomputed from it on every layout (build, resize, scale
+-- change). A header that kept the old x while its rows moved is exactly the
+-- zig-zag QM-149 forbids.
 local TABLE_W = 618 - PAD * 2
 local COLUMNS = {
     { key = "name",  head = "ITEM",   w = 250 },
@@ -85,7 +91,8 @@ local COLUMNS = {
     { key = "short", head = "SHORT",  w = 56 },
     { key = "chip",  head = "TIMING", w = 124, right = true },
 }
-do
+local function PlaceColumns(width)
+    TABLE_W = math.max(240, tonumber(width) or TABLE_W)
     local cursor = 0
     for _, c in ipairs(COLUMNS) do
         if c.right then
@@ -95,7 +102,9 @@ do
             cursor = cursor + c.w + 6
         end
     end
+    return TABLE_W
 end
+PlaceColumns(TABLE_W)
 
 local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
 local DOT = "\194\183"             -- U+00B7 middle dot, written as an escape
@@ -909,6 +918,9 @@ local function MakeRow(page, i)
     row.ground:SetAllPoints(row)
     row.hl = Solid(row, "HIGHLIGHT", 0, C.hover)
     row.hl:SetAllPoints(row)
+    -- QM-197: every cell is kept by its column key, so a resize can re-place it
+    -- from the SAME anchor table the header reads (never a second copy).
+    row.__cells = {}
     local function cell(key)
         local c
         for _, col in ipairs(COLUMNS) do if col.key == key then c = col end end
@@ -916,6 +928,7 @@ local function MakeRow(page, i)
         fs:SetPoint("TOPLEFT", row, "TOPLEFT", c.x, LINE1)
         fs:SetWidth(c.w)
         fs:SetJustifyH(c.right and "RIGHT" or "LEFT")
+        row.__cells[key] = fs
         return fs
     end
     row.fsName = cell("name")
@@ -1307,19 +1320,95 @@ function UI.BuildPage(parent, width, height, pageLevel)
     S.edit = BuildEdit(page)
     S.add = BuildAdd(page)
 
+    -- QM-197: the window owns the resize; this page re-derives its columns when
+    -- it is told the frame moved. A FIELD on the page, so Tabs.Resize can call
+    -- it without knowing which module built the page.
+    page.__qmRelayout = function(p, w, h) return UI.Relayout(p, w, h) end
+
     -- a scale change re-states every physical-pixel string (Skin's own watcher
-    -- has already refreshed the scale and fonts when this fires)
+    -- has already refreshed the scale and fonts when this fires) AND moves the
+    -- page's own size under the anchored frame, so the columns follow it.
     local watch = CreateFrame("Frame", nil, page)
     watch:RegisterEvent("UI_SCALE_CHANGED")
-    watch:SetScript("OnEvent", function() UI.Draw() end)
+    watch:SetScript("OnEvent", function() UI.Relayout() end)
 
     UI.Draw()
     return page
 end
 
+--- QM-197: the window RESIZED (or the UI scale moved), so the page re-derives
+--- its ONE column table from its OWN live width and re-places every reader of
+--- it -- header labels, pooled row cells, the two bottom lines -- then redraws.
+--- The rows themselves are anchored to the page's two edges (Place), so their
+--- width follows without a second number.
+function UI.Relayout(page, width, height)
+    local f = S.frame
+    if not f then return false end
+    -- `width` is Tabs' answer for the anchored page (the truth of a two-edge
+    -- anchor); the page's own GetWidth is the fallback for a direct call.
+    local w = tonumber(width) or 0
+    if w <= 0 then
+        local live = (type(f.GetWidth) == "function" and tonumber(f:GetWidth())) or nil
+        if live and live > 0 then w = live end
+    end
+    if w <= 0 then w = TABLE_W + 2 * PAD end
+    local tableW = w - 2 * PAD
+    if tableW < 240 then tableW = 240 end
+    PlaceColumns(tableW)
+    for _, c in ipairs(COLUMNS) do
+        local head = S.heads and S.heads[c.key]
+        if head then
+            head:ClearAllPoints()
+            head:SetPoint("TOPLEFT", f, "TOPLEFT", PAD + c.x, -(S.rowsTop - 14))
+            head:SetWidth(c.w)
+        end
+    end
+    for i = 1, #(S.pool or {}) do
+        local row = S.pool[i]
+        row:SetWidth(TABLE_W)
+        for _, c in ipairs(COLUMNS) do
+            local fs = row.__cells and row.__cells[c.key]
+            if fs then
+                fs:ClearAllPoints()
+                fs:SetPoint("TOPLEFT", row, "TOPLEFT", c.x, LINE1)
+                fs:SetWidth(c.w)
+            end
+        end
+        if row.fsNums then
+            row.fsNums:SetWidth(COLUMNS[1].w + COLUMNS[2].w + COLUMNS[3].w)
+        end
+    end
+    if S.empty then S.empty:SetWidth(TABLE_W) end
+    if S.buy then S.buy:SetWidth(TABLE_W) end
+    if S.footer then S.footer:SetWidth(TABLE_W) end
+    UI.Draw()
+    return true
+end
+
 --- The page frame (for the suite and for a /fac debug reader). Never builds.
 function UI.Frame() return S.frame end
 
+--- QM-197: where the ONE column table sits right now (the page's live width less
+--- its padding). Read-only, for the resize suite and /fac debug.
+function UI.TableWidth() return TABLE_W end
+
+--- QM-197: read-only geometry of the ONE column table as it is drawn right now:
+--- the columns' own x/width (relative to the table's left edge), the table's
+--- inset and the PAGE's live width. Read-only -- it builds, selects and draws
+--- nothing, so a /fac debug read never moves what it prints.
+function UI.Columns()
+    local out = {}
+    for _, c in ipairs(COLUMNS) do
+        out[#out + 1] = { key = c.key, x = c.x, w = c.w, right = c.right }
+    end
+    return out
+end
+
+function UI.Insets()
+    local f = S.frame
+    local page = (f and type(f.GetWidth) == "function") and tonumber(f:GetWidth()) or nil
+    return PAD, TABLE_W, page
+end
 -- ------------------------------------------------------------------- readers
 
 --- Read-only state for /fac debug and the suite. Never builds, selects or draws.
