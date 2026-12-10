@@ -688,6 +688,9 @@ function Judge.DeliveryTo(row)
     -- before the item joined a set (a stale row keeps its old verdict until the
     -- next scan, and the panels read rows, not the judge).
     if entry and EquipSetName(entry.itemID) then return nil end
+    -- QM-189: BANK is not a delivery. It carries no `to` in any state, so a
+    -- bank row (or a stale record that names one) never reaches Fill or a panel
+    -- -- the whitelist below is the gate, and it is asked for every row.
     local verdict = row.verdict
     if verdict ~= "mail" and verdict ~= "auction" and verdict ~= "disenchant" then return nil end
     local to = row.to
@@ -928,6 +931,37 @@ local function EquipReason(entry, setName)
 end
 Judge.EquipReason = EquipReason
 
+--------------------------------------------------------------------------------
+-- QM-189: the BANK category's one feature switch -- ns.db.flags.bank, absent =
+-- OFF (the Orders/recorder shape). ONE reader for every consumer: this module's
+-- verdict and override gates, UI/Main.lua's chip cycle and QM-190's panel all
+-- ask here, and none of them reads db.flags.bank itself. Read from the saved
+-- table on every call so a switch flipped in Settings cannot go stale.
+local function BankOn()
+    local db = ns.db
+    local flags = type(db) == "table" and db.flags
+    return type(flags) == "table" and flags.bank == true
+end
+Judge.BankOn = BankOn
+
+--- QM-189: the one sentence a bank call on a bound item carries -- the write
+--- gate (SetOverride) and the read guard (VerdictOf) both print THIS, so the
+--- chat refusal and the row can never spell the same gate two ways.
+local function BankBoundWhy(entry)
+    return BindWord(entry) .. " - a bank row stages stock for another toon"
+end
+
+--- Flip the bank switch (QM-190's Settings button is the only caller). Kept
+--- beside the reader so there is one key and one shape, never a second copy.
+--- Returns the new state; false when there is no saved table yet.
+function Judge.SetBankFlag(on)
+    local db = ns.db
+    if type(db) ~= "table" then return false end
+    if type(db.flags) ~= "table" then db.flags = {} end
+    db.flags.bank = on and true or nil
+    return BankOn()
+end
+
 --- The single verdict for one slot. QM-054 renamed this to VerdictOf: the
 --- public Judge:Verdict below wraps it with the "can't use" note.
 local function VerdictOf(self, entry)
@@ -942,6 +976,10 @@ local function VerdictOf(self, entry)
     end
     -- The player's own call beats everything: right-click a row and set it.
     local ov = PlayerOverride(entry)
+    -- QM-189: a `bank` call is the feature's own verdict and dies with the
+    -- feature. With the switch off the saved call reads as no call at all -- a
+    -- row (or a panel) can never carry a category the player turned off.
+    if ov and ov.verdict == "bank" and not BankOn() then ov = nil end
     if ov then
         -- QM-103: the mailbox is the boundary. A bound item can never leave this
         -- toon, so a saved mail/auction override -- or a DE one with a mail
@@ -951,6 +989,11 @@ local function VerdictOf(self, entry)
             or (ov.verdict == "disenchant" and ov.to ~= nil
                 and not ns.SameToon(ov.to, MyName()))) then
             return "keep", BindWord(entry) .. " - the mailbox refuses it"
+        end
+        -- QM-189: a bank call saved before this gate existed is inert on a bound
+        -- item too -- the same rule SetOverride refuses at write time.
+        if entry.bound and ov.verdict == "bank" then
+            return "keep", BankBoundWhy(entry)
         end
         if ov.verdict == "mail" then
             local to = ov.to
@@ -972,6 +1015,10 @@ local function VerdictOf(self, entry)
             if type(to) == "string" and ns.SameToon(to, MyName()) then to = nil end
             return "disenchant", "You set this", to
         end
+        -- QM-189: BANK is a call with NO destination, always -- a stale record
+        -- that names a `to` cannot turn the row into a mail. DeliveryTo refuses
+        -- the verdict outright; this is the write side of the same rule.
+        if ov.verdict == "bank" then return "bank", "You set this", nil end
         return ov.verdict, "You set this"
     end
     -- QM-100: never send back. The bank alt mailed this item here, so it stays:
@@ -2284,8 +2331,13 @@ function Judge:SetOverride(itemID, verdict, to)
     if setName then return false, "it is in equipment set " .. setName end
     if verdict ~= "keep" and verdict ~= "mail" and verdict ~= "look"
         and verdict ~= "auction" and verdict ~= "vendor"
-        and verdict ~= "disenchant" then
+        and verdict ~= "disenchant" and verdict ~= "bank" then
         return false, "unknown verdict"
+    end
+    -- QM-189: a bank call is refused while the category is switched off -- the
+    -- chip cannot reach it, so a written call would be a row nobody can undo.
+    if verdict == "bank" and not BankOn() then
+        return false, "the bank category is off"
     end
     if verdict == "mail" then
         if type(to) ~= "string" or to == "" then return false, "no toon to mail to" end
@@ -2307,6 +2359,12 @@ function Judge:SetOverride(itemID, verdict, to)
     if entry and entry.bound and (verdict == "mail" or verdict == "auction"
         or (verdict == "disenchant" and to ~= nil)) then
         return false, BindWord(entry) .. " - the mailbox refuses it"
+    end
+    -- QM-189: ...and a bound item never becomes a bank row either (spec §6):
+    -- the category stages stock another toon will use, and a soulbound item can
+    -- never get there. Same sentence the read guard prints.
+    if entry and entry.bound and verdict == "bank" then
+        return false, BankBoundWhy(entry)
     end
     if type(ns.db.overrides) ~= "table" then ns.db.overrides = {} end
     ns.db.overrides[itemID] = {

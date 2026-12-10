@@ -396,7 +396,8 @@ end
 
 -- QM-183: `equip` leads the list because it leads the window's sections; a
 -- verdict missing here is reported as an "extra" the dump cannot place.
-local VERDICT_ORDER = { "equip", "keep", "disenchant", "mail", "auction", "vendor", "look" }
+-- QM-189: `bank` follows keep, the window's own order.
+local VERDICT_ORDER = { "equip", "keep", "bank", "disenchant", "mail", "auction", "vendor", "look" }
 
 --- QM-092: the disenchant numbers behind the last scan, one line per item: the
 --- estimate, the source that answered, the item's AH net and vendor price and
@@ -1327,9 +1328,22 @@ local function EquipLine()
     return { line }, line
 end
 
+--- QM-189: the BANK category's one line. `bank: off` while the feature flag is
+--- off (so a "where is the chip" report is answered by the paste); otherwise the
+--- verdict plus the one structural fact a bug report needs: it has no
+--- destination. READ-ONLY -- it asks the same reader the verdict does.
+local function BankLine()
+    local judge = ns.Judge
+    local on = type(judge) == "table" and type(judge.BankOn) == "function"
+        and judge.BankOn() or false
+    if not on then return { "off" }, "off" end
+    return { "on  (verdict=bank, no destination)" }, "on"
+end
+
 local SECTIONS = {
     { "client", Client }, { "player", Player }, { "zone", Zone }, { "roles", Roles },
     { "equip", EquipLine },
+    { "bank", BankLine },
     { "keep", Keep }, { "minimums", Minimums }, { "stock", Stock }, { "scan", Scan }, { "verdicts", Verdicts }, { "de", DisenchantNumbers }, { "wear", Wear }, { "upgrade", UpgradeTally }, { "sections", Sections },
     { "header", HeaderMark },
     { "orders", OrdersLine },

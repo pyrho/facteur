@@ -133,6 +133,11 @@ local COLOR = {
     -- not use. Its nearest neighbour is auction at 123 RGB units, the same
     -- distance the DE violet was picked at: far enough to read as its own chip.
     equip   = "ff4d9dff",
+    -- QM-189: BANK is coral red -- the one hue with room left. Its nearest of the
+    -- seven is look at 122 RGB units (mail 156, keep 190, vendor 138); every
+    -- copper/brown candidate measured 93-116 from mail or the two greys, so the
+    -- warm "vault" hue could not be told from them.
+    bank    = "ffe05050",
     vendor  = "ffa2a5a9",
     look    = "ff7a7d82",
 }
@@ -142,6 +147,7 @@ local TAG = {
     auction = "AH",
     disenchant = "DE",
     equip   = "EQUIP",
+    bank    = "BANK",
     vendor  = "VEND",
     look    = "LOOK",
 }
@@ -155,7 +161,7 @@ end
 --- QM-093: the long word a tooltip line uses when the chip's abbreviation would
 --- read as a code ("DE - Disenchant here: ..." says nothing a player can parse).
 --- Falls back to the chip's own tag, so a verdict added later is never blank.
-local WORD = { disenchant = "Disenchant", equip = "Equip" }
+local WORD = { disenchant = "Disenchant", equip = "Equip", bank = "Bank" }
 function Main.VerdictWord(verdict)
     return WORD[verdict] or Main.VerdictTag(verdict)
 end
@@ -171,10 +177,30 @@ local DASH = "\226\128\148"         -- U+2014 em dash
 Main.DOT = DOT
 
 -- The order a chip click walks, and the section names the list uses.
-local CYCLE = { "keep", "mail", "auction", "disenchant", "vendor", "look" }
+local CYCLE = { "keep", "bank", "mail", "auction", "disenchant", "vendor", "look" }
+-- QM-189: a switched-off category draws NO chip and is no stop on the cycle, so
+-- the list a consumer walks is the one the flag implies. Precomputed (never
+-- built per draw) and returned SHARED -- every reader only iterates it.
+local CYCLE_NO_BANK = {}
+for _, v in ipairs(CYCLE) do
+    if v ~= "bank" then CYCLE_NO_BANK[#CYCLE_NO_BANK + 1] = v end
+end
+--- QM-189: the bank switch, asked through Judge's one reader (never db.flags
+--- itself), so a flag flipped in Settings is live on the next click.
+local function BankOn()
+    local judge = ns.Judge or Judge
+    return type(judge) == "table" and type(judge.BankOn) == "function"
+        and judge.BankOn() or false
+end
+--- The chips this build draws and the cycle a click walks: CYCLE while the
+--- category is on, today's six while it is off (flag off = 0.29.32's window).
+local function CycleList()
+    if BankOn() then return CYCLE end
+    return CYCLE_NO_BANK
+end
 local SECTION_LABEL = {
     keep = "Keep", auction = "Auction house", disenchant = "Disenchant",
-    equip = "Equip",
+    equip = "Equip", bank = "Bank",
     vendor = "Vendor", look = "Look",
     muted = "Muted",
 }
@@ -778,15 +804,19 @@ Main.DisenchantTarget = DisenchantTarget
 --- backwards. MAIL is skipped (and said so once) when no toon can receive.
 --- nil = nowhere.
 function Main.NextVerdict(entry, current, backwards)
+    -- QM-189: the walked list is the flag's own (CycleList), so a switched-off
+    -- BANK is never a stop and `current = "bank"` with the flag off just starts
+    -- the walk from the top -- exactly today's behaviour.
+    local list = CycleList()
     local at
-    for i, v in ipairs(CYCLE) do
+    for i, v in ipairs(list) do
         if v == current then at = i end
     end
-    at = at or #CYCLE                   -- unknown: the first forward click lands on keep
+    at = at or #list                   -- unknown: the first forward click lands on keep
     local step = backwards and -1 or 1
-    for _ = 1, #CYCLE - 1 do
-        at = ((at - 1 + step) % #CYCLE) + 1
-        local v = CYCLE[at]
+    for _ = 1, #list - 1 do
+        at = ((at - 1 + step) % #list) + 1
+        local v = list[at]
         if v == "mail" then
             local to = MailTargetFor(type(entry) == "table" and entry or {})
             if to then return "mail", to end
@@ -840,7 +870,7 @@ Main.MailCandidates = MailCandidates
 --- ("12 items -> mail to Coppergate"). Returns how many items took the verdict.
 --- `singleLabel` keeps the one-item line the chip always printed ("Linen -> AH").
 local DEST_WORD = { keep = "keep", auction = "AH", disenchant = "disenchant",
-    vendor = "vendor", look = "look" }
+    bank = "bank", vendor = "vendor", look = "look" }
 function ns.ApplyVerdict(itemIDs, verdict, to, singleLabel)
     if type(itemIDs) ~= "table" or #itemIDs == 0 then return 0 end
     local judge = ns.Judge or Judge
@@ -1051,8 +1081,8 @@ local function Analyze(rows)
     local d = { rows = rows, total = #rows, value = 0,
         -- QM-183: `equip` is a key here or the first set item aborts the whole
         -- Build (counts[v] + 1 on a nil). Order mirrors the draw: equip first.
-        counts = { equip = 0, keep = 0, mail = 0, auction = 0, disenchant = 0,
-            vendor = 0, look = 0, muted = 0 } }
+        counts = { equip = 0, keep = 0, bank = 0, mail = 0, auction = 0,
+            disenchant = 0, vendor = 0, look = 0, muted = 0 } }
     -- 0.19.5: a muted verdict's rows are drawn under "Muted", so they count under
     -- "Muted" and not under their own verdict, and they are not mail targets. The
     -- summary bar, the mail button, the section badges and the list all read this
@@ -1107,6 +1137,12 @@ local function SummaryText(d)
         out[#out + 1] = ("equip %d"):format(d.counts.equip)
     end
     out[#out + 1] = ("keep %d"):format(d.counts.keep)
+    -- QM-189: the BANK pile sits beside KEEP (both are "stays with the account,
+    -- acted on here") and prints only when it has rows -- the DE token's rule, so
+    -- a bag with no bank rows reads exactly as before.
+    if (d.counts.bank or 0) > 0 then
+        out[#out + 1] = ("bank %d"):format(d.counts.bank)
+    end
     out[#out + 1] = mail
     out[#out + 1] = ("AH %d"):format(d.counts.auction)
     -- QM-093: the DE pile gets its own token, right beside AH, and only when it
@@ -1191,7 +1227,9 @@ local function BuildSections(d)
     -- must never act on, so it is the row of headers he reads before anything
     -- else; `equip` never carries a destination, so it can never be routed into
     -- a mail:<toon> section (DeliveryTo refuses it).
-    local seq = { "equip", "keep" }
+    -- QM-189: BANK follows Keep -- a local action like it, and it never carries a
+    -- destination, so it can never be filed under a mail:<toon> header either.
+    local seq = { "equip", "keep", "bank" }
     for _, to in ipairs(d.targets) do seq[#seq + 1] = "mail:" .. to end
     -- QM-093: the local Disenchant pile sits where the AH pile does -- after the
     -- outgoing mail, before Vendor (it is loot you act on here, not a sale).
@@ -1559,6 +1597,15 @@ OpenMenu = function(row)
         HideMenu()
         ns.ApplyVerdict({ entry.itemID }, "keep", nil, single)
     end)
+    -- QM-189: the bank category, reachable without walking the chip cycle, and
+    -- only while its switch is on -- the chip is not drawn either when it is off.
+    if BankOn() then
+        add("Bank it", function()
+            if InCombat() then return end
+            HideMenu()
+            ns.ApplyVerdict({ entry.itemID }, "bank", nil, single)
+        end)
+    end
     add("Keep N here...", function() OpenKeepPrompt(row) end)
     add("Everyone needs at least...", function() Main.OpenMinPrompt(row) end)
 
@@ -2872,7 +2919,7 @@ Render = function()
         end
     end
     info.rowsShown = nRows
-    for _, v in ipairs(CYCLE) do
+    for _, v in ipairs(CycleList()) do
         if mutedVerdict[v] then info.muted[#info.muted + 1] = v end
     end
 
@@ -3659,7 +3706,7 @@ function Main.BuildFilterRow(px)
     filterBox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
 
     local function PaintFilterChips()
-        for _, v in ipairs(CYCLE) do
+        for _, v in ipairs(CycleList()) do
             local chip = filterChips[v]
             if chip then
                 chip:SetAlpha(mutedVerdict[v] and 0.35 or 1)
@@ -3670,7 +3717,7 @@ function Main.BuildFilterRow(px)
         end
     end
     local prev
-    for _, v in ipairs(CYCLE) do
+    for _, v in ipairs(CycleList()) do
         local chip = MakeChip(frame, "Button")
         if prev then
             chip:SetPoint("LEFT", prev, "RIGHT", 4, 0)
