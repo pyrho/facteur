@@ -522,11 +522,18 @@ local function run(files)
             local shape = case.model or "qty"
             local okShape
             if shape == "qty" then
+                -- old moves the whole stack; new keeps the floor and moves
+                -- exactly the surplus. Every number is pinned, not just
+                -- "differs from old's": a resolver that answers 21 or 13 is a
+                -- different behaviour, not a declared one.
                 okShape = decisionSame == false and old.route == new.route
-                    and old.moved ~= new.moved
+                    and new.want == case.floor
+                    and new.moved == new.have - new.want
+                    and old.moved == new.have
             elseif shape == "short" then
                 okShape = old.route == "keep" and new.route == "demand"
                     and old.moved == new.moved and old.kept == new.kept
+                    and new.want == case.floor and new.moved == 0 and new.have == old.kept
             elseif shape == "ledger" then
                 okShape = old.route == "keep" and new.route ~= "keep"
                     and old.moved == 0 and new.moved > 0
@@ -535,6 +542,7 @@ local function run(files)
                 -- the route the automatic call named.
                 okShape = old.moved == new.moved and old.kept == new.kept
                     and old.route == "mail" and new.route ~= "mail" and new.moved > 0
+                    and new.want == case.floor and new.moved == new.have - new.want
             end
             if okShape then
                 label, kind = "DIFF", "model"

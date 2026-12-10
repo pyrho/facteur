@@ -27,6 +27,9 @@ mutated suite cannot be driven by the live harness).
   QE  Judge's row loses QM-200's "(you set keep)" annotation -> the wording
       class's evidence is gone ->
       "[5] expected wording class 'qm200': ... cases AGREE with the declared wording"
+  QF  the resolver's `want` is one above the floor -> the differential must pin
+      the NUMBER, not just "some number other than the old one" ->
+      "[5] expected class 'model': ... cases DIFF as declared"
 
 Run:  python3 tools/harness/mutate-rules-diff.py [tag ...]
 CAUGHT / SURVIVED / INVALID mean what they mean in every other mutate script.
@@ -80,6 +83,12 @@ ANNOTATION_BAD = """local function CapSentence(text, mine)
     return text
 end"""
 
+# QF: the resolver keeps one unit more than its floor (src/Core, not the
+# harness). The differential must notice the NUMBER moved, not merely that the
+# answer differs from the old whole-stack move.
+WANT_OK = """    local want = (sink or gate ~= nil) and 0 or (floor or 0)"""
+WANT_BAD = """    local want = (sink or gate ~= nil) and 0 or ((floor or 0) + ((floor or 0) > 0 and 1 or 0))"""
+
 MUTANTS = [
     ("QA", "the comparison ignores the moved and kept quantities",
      "rules-diff.lua", [(DECISION_OK, DECISION_BAD)],
@@ -96,6 +105,9 @@ MUTANTS = [
     ("QE", "Judge's row loses QM-200's (you set keep) annotation",
      "Judge.lua", [(ANNOTATION_OK, ANNOTATION_BAD)],
      "[5] expected wording class 'qm200'"),
+    ("QF", "the resolver's want is one above the floor",
+     "Core/Rules.lua", [(WANT_OK, WANT_BAD)],
+     "[5] expected class 'model'"),
 ]
 
 # The fixture dir travels with the harness copy: run.js resolves fixtures/ next
@@ -118,7 +130,7 @@ def apply(root, rel, pairs, suite_level):
     if suite_level:
         path = os.path.join(root, "harness", rel)
     else:
-        path = os.path.join(root, "src", "Logic", rel)
+        path = os.path.join(root, "src", rel if rel.startswith("Core/") else "Logic/" + rel)
     with open(path, encoding="utf-8", newline="") as fh:
         text = fh.read()
     for old, new in pairs:

@@ -425,9 +425,10 @@ run from the repo. Nothing here touches the game install.
   corpus is `tools/harness/fixtures/qm202-corpus.lua`, handed over as `FIXTURES` (run.js reads
   `<harness dir>/fixtures/`); every case DECLARES the class it must fall in (`agree` / `model` /
   `qm200` / `split`) and the suite checks the observation against it, so a class that silently
-  stops differing fails by name. 18 cases, 37 checks, 0 unexplained.
-  `python tools/harness/mutate-rules-diff.py` proves it: 5 mutants (the comparison ignoring the
+  stops differing fails by name. 20 cases, 40 checks, 0 unexplained.
+  `python tools/harness/mutate-rules-diff.py` proves it: 6 mutants (the comparison ignoring the
   quantities, the adapter summing bank+mail into the bags, a forced-`keep` automatic call, the
-  ledger not hidden in the probe, and Judge losing QM-200's annotation), all caught.
+  ledger not hidden in the probe, Judge losing QM-200's annotation, and the resolver's `want`
+  off by one above the floor), all caught.
 - fengari runs 5.3, WoW runs 5.1: number formatting differs (`100` vs `100.0`), so UI text must
   not rely on `tostring(float)`.
