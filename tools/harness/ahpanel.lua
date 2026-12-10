@@ -276,18 +276,24 @@ local function plantPrices()
     override("Auctionator", InstallAuctionator({ prices = { ["2589"] = 300, ["2770"] = 1500 } }))
 end
 
+--- The widget surface the real frame has: `IsShown` and friends come from the
+--- frame's METATABLE on 16001, never from an own field. A stub that stores them
+--- as own fields certifies a `rawget` that finds nothing in game (QM-192: the
+--- BUY handoff refused every press with "state is unavailable").
+local FRAME_METHODS = {
+    IsShown = function(self) return rawget(self, "shown") and true or false end,
+}
+
 --- A stand-in for Blizzard's lazy AuctionHouseFrame: a plain table with the
---- rectangle the panel measures and IsShown.
+--- rectangle the panel measures, `shown` state, and its methods inherited.
 local function fakeAH(spec)
     spec = spec or {}
-    local f = { shown = spec.shown ~= false }
-    f.IsShown = function(self) return rawget(self, "shown") and true or false end
+    local f = setmetatable({ shown = spec.shown ~= false }, { __index = FRAME_METHODS })
     if not spec.noRect then rect(f, spec.l or 100, spec.b or 200, spec.w or 800, spec.h or 600) end
     -- QM-182: the client's OWN buy dialog, a field of its auction frame. The
     -- press asks it whether the client is waiting for the player.
     if spec.dialog then
-        local dlg = { shown = spec.dialog == "open" }
-        dlg.IsShown = function(self) return rawget(self, "shown") and true or false end
+        local dlg = setmetatable({ shown = spec.dialog == "open" }, { __index = FRAME_METHODS })
         f.BuyDialog = dlg
     end
     override("AuctionHouseFrame", f)
@@ -1886,7 +1892,12 @@ local function run(files)
                 ah.TriggerEvent = function(_, event, qty)
                     if event == "CommoditiesQuantitySelectionChanged" then AH13.quantity = qty end
                 end
-                ah.IsShown = function() return true end
+                -- QM-192: the window is up. `IsShown` is deliberately NOT set
+                -- here: the frame inherits it from its metatable (fakeAH's
+                -- FRAME_METHODS), exactly as 16001's real frame does. Storing it
+                -- as an own field is what made a `rawget` staging check pass in
+                -- the fake and fail on the player's client.
+                ah.shown = true
             end
             override("AuctionHouseFrame", ah)
             override("AuctionHouseFrameDisplayMode", { Buy = "buy" })
@@ -2167,6 +2178,36 @@ local function run(files)
                 tostring(AH13.itemKey and AH13.itemKey.itemID), tostring(ns.AuctionPanel.Info().lastBuy and ns.AuctionPanel.Info().lastBuy.why)))
         check("[13] (c2) row directs player to select exact auction and review whole-stack price",
             hasFeedback(rows[1], "select exact auction"), nativeFeedback(rows[1]))
+
+        -- (c3) the frame's own surface: IsShown is INHERITED, never an own field
+        -- (QM-192: a `rawget` for it answers nil on the live client, so every
+        -- press refused with "the Blizzard auction house state is unavailable").
+        ns = world({ commodity = { [ITEM] = { { 11, 1, 100 }, { 12, 5, 200 } } }, purse = 10000 })
+        rows = shortRows()
+        check("[13] (c3) fixture: the AH frame inherits IsShown from its metatable",
+            type(AH13.frame) == "table" and rawget(AH13.frame, "IsShown") == nil
+                and type(AH13.frame.IsShown) == "function"
+                and AH13.frame:IsShown() == true,
+            ("own=%s indexed=%s"):format(tostring(rawget(AH13.frame, "IsShown")),
+                tostring(type(AH13.frame.IsShown))))
+        pressed = press(rows[1])
+        check("[13] (c3) the BUY staging resolves that inherited IsShown and stages",
+            pressed == true and AH13.mode == "commodity_buy" and noPurchases()
+                and ns.AuctionPanel.Info().bought == 0,
+            ("res=%s mode=%s why=%s"):format(tostring(pressed), tostring(AH13.mode),
+                tostring(ns.AuctionPanel.Info().lastBuy and ns.AuctionPanel.Info().lastBuy.why)))
+        -- A frame whose metatable does not supply IsShown at all: Facteur cannot
+        -- tell whether the window is open, so the press refuses honestly (the
+        -- pre-flight's own sentence) and stages nothing.
+        override("AuctionHouseFrame", setmetatable({ shown = true }, {}))
+        rows = shortRows()
+        pressed = press(rows[1])
+        local bareWhy = ns.AuctionPanel.Info().lastBuy and ns.AuctionPanel.Info().lastBuy.why
+        check("[13] (c3) a frame with no IsShown anywhere still refuses honestly",
+            pressed == false and bareWhy == "cannot tell whether the auction house is open"
+                and noPurchases() and ns.AuctionPanel.Info().bought == 0,
+            ("res=%s why=%s"):format(tostring(pressed), tostring(bareWhy)))
+        override("AuctionHouseFrame", AH13.frame)
 
         -- (d) a partial market: buy what exists, say what is still short ------
         ns = world({ commodity = { [ITEM] = { { 31, 1, 120 } } }, purse = 10000 })  -- one unit only

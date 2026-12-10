@@ -1740,7 +1740,11 @@ end
 local function StageBuyResult(itemID, plan)
     local ahf = AuctionFrame()
     if type(ahf) ~= "table" then return false, "the Blizzard auction house frame is not loaded" end
-    local shownFn = rawget(ahf, "IsShown")
+    -- QM-192: IsShown is resolved by NORMAL indexing, exactly as AHOpen() above
+    -- does. On 16001 the widget methods come from the frame's metatable, so a
+    -- rawget here found nothing on every live press and refused the handoff
+    -- with "the Blizzard auction house state is unavailable".
+    local shownFn = ahf.IsShown
     if type(shownFn) ~= "function" then return false, "the Blizzard auction house state is unavailable" end
     local okShown, shown = pcall(shownFn, ahf)
     if not okShown or not shown then return false, "open the Blizzard auction house first" end
