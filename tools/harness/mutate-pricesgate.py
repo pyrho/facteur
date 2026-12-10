@@ -14,10 +14,22 @@ can regress:
   M3      MIN_NET is ignored, so every priced item is "worth the AH"
   M4      thin_margin and under_floor are collapsed into ONE sentence
   M5  (b) an unquoted reagent parks in `look` again
-  M6  (c) the AH route bypasses a keep minimum (the floor loses)
+  M6  (c) the AH route bypasses a keep minimum -- RETIRED BY QM-205, see below
   M7  (d) a refused reagent is vendored because the vendor pays more
   M8  (e) the "reagent, posting anyway" clause is dropped from the reason
   M9  (f) EVERYTHING is treated as a reagent (the potion is swept in)
+
+RETIRED BY QM-205 (2026-12-10). M6 ("the AH route bypasses a keep minimum, the
+floor loses") patched `Judge:Verdict`'s `local floor = id and floors and ...`
+and expected "[8] a reagent with a keep minimum -> keep, not auction". Both are
+gone: QM-199 (fa39480) retired the account-wide floor, so there is no `floors`
+local left in Logic/Judge.lua, and pricesgate block [8] now asserts the INVERSE
+rule -- "an old floor leaves the reagent on the AH route", "no reason says
+Everyone needs", "no FLOOR is read for it". The mutant cannot express the retired
+rule any more; the surviving rule is pinned by that [8] block itself. NOTE the
+cost: [8] is now a suite check with no mutant behind it, and it is the exact
+guard that would catch the floor creeping back into the reagent route -- a
+follow-up card should re-pin it against the current auction path.
 
 Each mutant copies src/Facteur into scratch/qm-mut/pricesgate-<n>, changes ONE
 thing, and runs pricesgate.lua (the suite that owns the promise). A mutant
@@ -86,12 +98,6 @@ MUTANTS = [
      '        return "look", "No AH price yet", nil, hint   -- MUTANT M5\n',
      "[1] Mageweave Cloth 1x, no quote -> auction",
      "QM-079 undone for the no-quote half: an unpriced reagent sits in Look"),
-    ("M6 (c) the AH route bypasses a keep minimum", JUDGE,
-     '        local floor = id and floors and tonumber(floors[id]) or nil\n',
-     '        local floor = id and floors and tonumber(floors[id]) or nil\n'
-     '        if row.verdict == "auction" then floor = nil end   -- MUTANT M6: route beats floor\n',
-     "[8] a reagent with a keep minimum -> keep, not auction",
-     "the floor stops outranking the AH route: a floored reagent is mailed"),
     ("M7 (d) a refused reagent is vendored for the vendor's copper", JUDGE,
      '        if vendor > 0 and not tradeGood then\n',
      '        if vendor > 0 then   -- MUTANT M7: the vendor takes the reagent\n',

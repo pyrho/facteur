@@ -19,7 +19,7 @@ each has a named check below (all in tools/harness/mailmoney.lua):
   second    a second stock table is written beside `ns.db.stock`
             -> "[30] ...no second stock book is written (one model, one table)"
   skipguard bound / quest / equipment-set / override rows stop being skipped
-            -> "[34] bound / quest / equipment-set / override rows keep ..."
+            -> "[34] bound / quest / equipment-set / route-override rows keep ..."
   autofill  the pass attaches a mail itself instead of staging rows
             -> "[30] ...the scan itself mails nothing (one click, one fill)"
 
@@ -79,7 +79,11 @@ MUTANTS = [
     ("second", SECOND_OLD, SECOND_NEW,
      "[30] ...no second stock book is written (one model, one table)"),
     ("skipguard", SKIPGUARD_OLD, SKIPGUARD_NEW,
-     "[34] bound / quest / equipment-set / override rows keep their verdict"),
+     # QM-205: QM-200 reworded this label ("override rows" -> "route-override
+     # rows") when the keep call stopped being a blanket veto. The guard is
+     # intact and still fails here; only the expected string was stale, which
+     # reads as SURVIVED. Never relax the check -- track the label.
+     "[34] bound / quest / equipment-set / route-override rows keep their verdict"),
     ("autofill", AUTOFILL_OLD, AUTOFILL_NEW,
      "[30] ...the scan itself mails nothing (one click, one fill)"),
     ("required", REQUIRED_OLD, REQUIRED_NEW,

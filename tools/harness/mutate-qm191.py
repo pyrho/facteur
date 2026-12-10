@@ -32,7 +32,7 @@ CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
 SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = the suite never ran (no PASS/FAIL), or a pattern is not in the file
            EXACTLY ONCE. An unappliable mutant is a RED, never a skip.
--- anchors: UI/Main.lua: Main.HeaderButton, Main.Minimize, Main.BuildHeader, Main.BuildMinPrompt, ClearSelection
+-- anchors: UI/Main.lua: Main.HeaderButton, Main.Minimize, Main.BuildHeader, ClearSelection
 -- suite:   ux2.lua
 """
 import os
@@ -112,9 +112,12 @@ MUTANTS = [
     ("MB", "the new button is registered in UISpecialFrames",
      MAIN, [(FRAME_OK, FRAME_BAD), (ESC_OK, ESC_BAD)], "ux2.lua",
      "UISpecialFrames still lists the window alone"),
-    ("MC", "a popup nobody hides survives the collapse",
-     MAIN, [(PROMPT_OK, PROMPT_BAD), (PROMPT_HIDE_OK, PROMPT_HIDE_BAD)], "ux2.lua",
-     "and the minimum prompt"),
+    # QM-205 RETIRED MC ("a popup nobody hides survives the collapse"): it patched
+    # `Main.BuildMinPrompt`'s CreateFrame and `if Main.minPrompt then ...` -- the
+    # minimum prompt was deleted by QM-199 (fa39480), and ux2 block [8] now
+    # asserts the OPPOSITE ("the retired minimum prompt is not even a frame any
+    # more"). A mutant that recreates the prompt would be the only way to break
+    # that, and the code to make it a child of the window no longer exists.
     ("MD", "combat hides without the lockdown guard",
      MAIN, [(GUARD_OK, GUARD_BAD)], "ux2.lua",
      "in combat MINIMIZE queues instead of touching the frame"),
