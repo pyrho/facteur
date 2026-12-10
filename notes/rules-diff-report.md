@@ -8,8 +8,8 @@ overrides, ledger and stock. The table below is the whole run — 20 cases seede
 from your `/fac debug` of Brinwen (44 hunter, bank alt Amelia Bankerson) plus the
 arrangements the card asked for.
 
-**Result: 20 cases. 12 agree (8 identical, 4 differ only in wording). 8 differ in
-the decision. 0 differences that no rule explains.**
+**Result: 20 cases. 12 agree in the decision (1 word-for-word identical, 11 differ
+only in wording). 8 differ in the decision. 0 differences that no rule explains.**
 
 One caveat that decides how rows 19–20 read: **this tree already carries QM-200**
 (the fix you approved today). If the 0.29.33 on your PC is older than that, the
@@ -46,10 +46,14 @@ here they are** (one line each, then what they mean in game):
 Bold rows are the 8 places where the **decision** changes. Rows 12, 13 and 16
 change only the route word (`keep` → `demand`): both sides keep the same units,
 but the new row marks the toon as *short* of its floor instead of claiming the
-floor is met. The other 12 are the classes that **must** agree — bound, quest,
-equipment set, bank alt, a `keep` with no floor, a plain item with no floor and
-no override, `Sent here by` with no floor, and an item held exactly at its floor
-— and they do, 8/8 classes, 8/8 cases, on every run.
+floor is met. The other 12 rows agree in the decision — the 8 classes that
+**must** agree (bound, quest, equipment set, bank alt, a `keep` with no floor, a
+plain item with no floor and no override, `Sent here by` with no floor, and an
+item held exactly at its floor), plus the 2 split rows and the 2 QM-200 rows,
+which agree by declaration. They do agree, 8/8 classes and 8/8 cases, on every
+run. Only case 2 is word-for-word the same as the old row; the other 11 say the
+same thing in a different dialect (see the last section). That is the suite's
+`identical=1 wording-only=11` in its TOTALS line.
 
 ## What the 8 places mean in game
 

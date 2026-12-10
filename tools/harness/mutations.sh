@@ -28,6 +28,8 @@
 # naming the code its mutants patch. The sweep greps each symbol first, so a
 # rewrite that moves the code reads as `ANCHOR MISSING -- script :: file: symbol`
 # instead of a pile of APPLY FAILED lines. Cheap to read; cheaper than a diff.
+# A mutant that patches the HARNESS itself anchors `tools/harness/<file>`; those
+# resolve against $HARNESS (the tree being swept), not $SRC -- QM-202.
 #
 # Dialects: the canonical final line is
 #       caught=N survived=M invalid=K of T
@@ -309,8 +311,23 @@ check_anchors() {
         file="${line%%:*}"
         syms="${line#*:}"
         file="$(printf '%s' "$file" | tr -d ' \t')"
-        if [ ! -f "$SRC/$file" ]; then
-            printf 'FAIL  ANCHOR MISSING  %s :: %s (no such file under src/Facteur)\n' "$script" "$file"
+        # QM-202: a mutant may patch the HARNESS itself (a suite's own comparison
+        # is worth mutating: an anchor on tools/harness/*.lua catches drift in the
+        # differ, not only in src/). Those anchors are written repo-relative and
+        # resolve against $HARNESS -- the same tree this sweep runs; everything
+        # else stays under $SRC, exactly as before.
+        base="$SRC"
+        rel="$file"
+        where="src/Facteur"
+        case "$file" in
+            tools/harness/*)
+                base="$HARNESS"
+                rel="${file#tools/harness/}"
+                where="tools/harness"
+                ;;
+        esac
+        if [ ! -f "$base/$rel" ]; then
+            printf 'FAIL  ANCHOR MISSING  %s :: %s (no such file under %s)\n' "$script" "$file" "$where"
             bad=1
             continue
         fi
@@ -323,7 +340,7 @@ check_anchors() {
             # PaintActionBorderX must read as ANCHOR MISSING, not as a hit. Dots
             # are escaped so `GoldGraph.Scale` cannot match `GoldGraphXScale`.
             pat="$(printf '%s' "$sym" | sed 's/[.]/\\./g')"
-            if ! grep -qE "\\b${pat}\\b" "$SRC/$file"; then
+            if ! grep -qE "\\b${pat}\\b" "$base/$rel"; then
                 printf 'FAIL  ANCHOR MISSING  %s :: %s: %s (the symbol the mutants patch is gone)\n' \
                     "$script" "$file" "$sym"
                 bad=1

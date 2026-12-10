@@ -512,8 +512,12 @@ local function run(files)
         local label, whyLabel, kind
         if case.expect == "agree" then
             if decisionSame then
+                -- A must-agree row whose SENTENCE still differs is counted as
+                -- wording-only, not as identical: the TOTALS line says how many
+                -- rows are word-for-word the same, and only case 2 is. The
+                -- class tally below counts both kinds as an agreement.
                 label, kind = "AGREE", "agree"
-                if not wordsSame then whyLabel = "words differ" end
+                if not wordsSame then kind = "words"; whyLabel = "words differ" end
             else
                 label, kind, whyLabel = "DIFF", "unexplained", "UNEXPLAINED -- no class explains this"
                 tally.unexplained = tally.unexplained + 1
