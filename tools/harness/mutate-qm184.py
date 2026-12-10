@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""QM-184: prove native AH staging, visible feedback, and no purchase calls."""
+"""QM-184: prove native AH staging, visible feedback, and no purchase calls.
+
+QM-205: this script shipped with NO anchors header, so the sweep's anchor guard
+skipped it on every run since it was registered -- it has never proven anything
+in a release gate. The three literals it patches are all still in
+UI/Auction.lua's BUY handoff, so the header is the whole fix.
+
+-- anchors: UI/Auction.lua: StageBuyResult, rowText, plan.units
+-- suite:   ahpanel.lua
+"""
 import os, shutil, subprocess, tempfile
 
 REPO = os.environ.get("QM_REPO", os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
