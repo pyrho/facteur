@@ -21,6 +21,12 @@ suite that owns the shared list (Logic/Auctionator.lua + its UI/Orders.lua face)
   E  the "is Auctionator here?" guard removed, so the sync writes (and creates)
      a saved table for an addon that is not installed -- mutant (e).
         -> must FAIL: [5] the sync wrote nothing
+  F  QM-212: the removal-when-the-feature-is-OFF branch skipped, so a stale
+     `Facteur orders` record outlives Orders -- mutant (f).
+        -> must FAIL: [13] with Orders OFF the sync REMOVES our record
+  G  QM-212: the `names pending` guard removed, so a sync with nothing nameable
+     goes on to the write path and DELETES the record already there -- mutant (g).
+        -> must FAIL: [16] a pending name writes NOTHING (no partial write)
 
 Run:  python tools/harness/mutate-orders-auctionator.py
 CAUGHT   = the run printed the ASSERTION the mutant was aimed at.
@@ -56,7 +62,14 @@ PENDING = ('            elseif not name then\n'
 
 NAME_ADD = "                names[#names + 1] = name"
 
-GUARD = "    if not A.Installed() then"
+GUARD = ("    if not A.Installed() then\n"
+         "        -- nothing is written and no table is created:")
+
+# QM-212: the off branch's removal, and the guard that keeps a pending-only
+# sync out of the write path (which would delete the record already there).
+REMOVE_OFF = "        local removed = RemoveOurs()"
+
+PENDING_GUARD = "    if distinct > 0 and #names == 0 then"
 
 MUTANTS = [
     ("A-other-list-rewritten", [
@@ -83,8 +96,14 @@ MUTANTS = [
          "                end"),
     ], "[1] two DISTINCT items, one entry each (three orders)"),
     ("E-writes-without-auctionator", [
-        (A, GUARD, "    if false then"),
+        (A, GUARD, "    if false then\n        -- nothing is written and no table is created:"),
     ], "[5] the sync wrote nothing"),
+    ("F-stale-list-survives-off", [
+        (A, REMOVE_OFF, "        local removed = false and RemoveOurs()"),
+    ], "[13] with Orders OFF the sync REMOVES our record"),
+    ("G-writes-while-names-pending", [
+        (A, PENDING_GUARD, "    if false and distinct > 0 and #names == 0 then"),
+    ], "[16] a pending name writes NOTHING (no partial write)"),
 ]
 
 

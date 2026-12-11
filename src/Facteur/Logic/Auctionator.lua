@@ -22,7 +22,11 @@
 --     that will not match is worse than a missing row): it is reported as
 --     `name pending` and the sync retries on GET_ITEM_INFO_RECEIVED;
 --   * items no longer ordered are removed; when NO order is open the record is
---     removed entirely.
+--     removed entirely, and so is a record left over from a run where Orders
+--     was switched OFF (the list is TEMPORARY: it does not outlive the feature).
+--     QM-212: the press is what the player reads as "make my list" -- the click
+--     refreshes it and says so; the Ctrl+C box is only the fallback for a table
+--     write that could not take.
 --
 -- Every other list is the player's: never renamed, never deleted, never
 -- reordered. The record we own is found by exact name and updated in place.
@@ -31,8 +35,9 @@
 -- update, or a hand-edited save), the sync writes NOTHING and says why. It
 -- never guesses at a field and never half-writes a list.
 --
--- Feature flag: ns.db.flags.orders (QM-080). While it is off nothing here runs
--- and nothing is written -- Sync returns before it reads the table.
+-- Feature flag: ns.db.flags.orders (QM-080). While it is off nothing is
+-- written; QM-212 added the ONE exception -- our own record is REMOVED, so a
+-- list created while the feature was on cannot sit in Auctionator forever.
 --
 -- Also here: the copyable batch string (`Facteur orders^item 1^item 2`), which
 -- is exactly Auctionator.Shopping.Lists.BatchImportFromString's format
@@ -235,14 +240,46 @@ local function Notify()
     return ok and true or false
 end
 
+--- QM-212: delete OUR record -- the exact `A.NAME`, shape-checked -- and
+--- nothing else. Used when the feature is OFF, so the list cannot outlive it.
+--- Returns true when a record was removed. Never creates the table and never
+--- guesses: no Auctionator, no table, or a shape this build does not understand
+--- all mean "touch nothing" (the same fail-closed rule as the write path).
+local function RemoveOurs()
+    if not A.Installed() then return false end
+    local lists = rawget(_G, "AUCTIONATOR_SHOPPING_LISTS")
+    if type(lists) ~= "table" then return false end
+    if not Shape(lists) then return false end
+    local removed = false
+    for i = #lists, 1, -1 do
+        if lists[i].name == A.NAME then
+            table.remove(lists, i)
+            removed = true
+        end
+    end
+    return removed
+end
+
 --- Bring `Facteur orders` in line with the open orders. Idempotent: a second
 --- run with the same orders leaves the saved table byte-identical.
 --- Returns { wrote, count, pending, distinct, why }.
 function A.Sync(now)
     local orders = ns.Orders
     if type(orders) ~= "table" or type(orders.On) ~= "function" or not orders.On() then
+        -- QM-212: the list is TEMPORARY. Off means gone -- this used to return
+        -- before the table was read at all, so the last `Facteur orders` record
+        -- sat in Auctionator forever after the feature was switched off.
+        local removed = RemoveOurs()
+        if removed then
+            S.removed = S.removed + 1
+            if Notify() then S.notified = S.notified + 1 end
+        end
         S.why = "orders off"
-        return { wrote = false, why = S.why, count = 0, pending = 0, distinct = 0 }
+        S.last = {
+            wrote = false, why = S.why, count = 0, pending = 0, distinct = 0,
+            removed = removed,
+        }
+        return S.last
     end
     local names, pending, distinct = A.Wanted()
     S.pending, S.pendingSet = pending, {}
@@ -343,12 +380,37 @@ function A.State()
     }
 end
 
---- The button's label. `AUCTIONATOR · <n> items`, plus the honest note when a
---- name is still pending, and the disabled sentence when Auctionator is absent.
+--- QM-212: the `/fac debug` list line -- what the SAVED table holds right now,
+--- not what the model wants. `list="Facteur orders" present=N items` / `absent` /
+--- `unreadable (<why>)`, plus `(orders off)` while the flag is off, so a stale
+--- list is visible instead of inferred. READ-ONLY: it never writes or fixes.
+function A.DebugLine()
+    local head = 'list="' .. A.NAME .. '" '
+    if not A.Installed() then return head .. "absent (Auctionator not installed)" end
+    local lists = rawget(_G, "AUCTIONATOR_SHOPPING_LISTS")
+    if lists == nil then return head .. "absent" end
+    local shapeOk, shapeWhy = Shape(lists)
+    if not shapeOk then return head .. "unreadable (" .. tostring(shapeWhy) .. ")" end
+    local rec
+    for i = 1, #lists do
+        if lists[i].name == A.NAME then rec = lists[i] break end
+    end
+    if not rec then return head .. "absent" end
+    local count = #rec.items
+    local text = head .. ("present=%d item%s"):format(count, count == 1 and "" or "s")
+    local orders = ns.Orders
+    if type(orders) ~= "table" or type(orders.On) ~= "function" or not orders.On() then
+        text = text .. " (orders off)"
+    end
+    return text
+end
+
+--- The button's label: it names the LIST it writes (QM-212), not the clipboard,
+--- and adds the honest note when a name is still pending or Auctionator is absent.
 function A.Label()
     local state = A.State()
     if not state.installed then return "Auctionator not installed" end
-    local text = ("AUCTIONATOR \194\183 %d item%s"):format(state.count,
+    local text = ("FACTEUR ORDERS \194\183 %d item%s"):format(state.count,
         state.count == 1 and "" or "s")
     if state.pending > 0 then
         text = text .. (" \194\183 %d name pending"):format(state.pending)
@@ -356,10 +418,10 @@ function A.Label()
     return text
 end
 
---- The line under the button -- the card's honesty sentence, in ONE place.
+--- The tooltip's honesty sentence -- the card's wording, in ONE place.
 --- (The em dash is written escaped so the file stays ASCII, like the `\194\183`
 --- separator above.)
-A.TIP = "Auctionator lists carry item names only \226\128\148 the counts stay here."
+A.TIP = "What it holds: one name per open order (no counts, no prices)."
 
 -- --------------------------------------------------------------- the events
 

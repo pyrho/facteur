@@ -248,12 +248,17 @@ end
 local function labelOf(w)
     return w.label and w.label.GetText and w.label:GetText()
 end
+--- QM-212: the button names the LIST now (`FACTEUR ORDERS · N items`), so the
+--- lookup matches that label -- and the absent case's own sentence -- not the
+--- word "auctionator" it used to start with.
 local function aucButton(ns)
     local page = ns.OrdersUI.Frame()
     if not page then return nil end
     return findButton(page, function(w)
         local t = labelOf(w)
-        return type(t) == "string" and t:lower():sub(1, 11) == "auctionator"
+        if type(t) ~= "string" then return false end
+        return t:find("ACTEUR ORDERS", 1, true) ~= nil
+            or t:lower():find("auctionator not installed", 1, true) ~= nil
     end)
 end
 
@@ -473,16 +478,28 @@ local function run(files)
             rawget(_G, "AUCTIONATOR_SHOPPING_LISTS") == nil)
 
         local info = ns.OrdersUI.Info()
-        check("[5] the button is DISABLED", info.aucEnabled == false, tostring(info.aucEnabled))
-        check("[5] ...and says 'Auctionator not installed'",
+        check("[5] the button says 'Auctionator not installed'",
             info.auc == "Auctionator not installed", tostring(info.auc))
+        -- QM-212: it stays PRESSABLE -- the press is the copy fallback now
+        check("[5] ...and stays pressable (the press has the batch string to give)",
+            info.aucEnabled == true, tostring(info.aucEnabled))
 
-        -- the player's click on the disabled button does nothing at all
+        -- QM-212: a press with Auctionator absent is the COPY FALLBACK -- nothing
+        -- is written, the box carries the batch string, and the chat line names
+        -- the module's own reason.
+        local said = #chat
         local btn = aucButton(ns)
         local clicked = btn and pcall(btn.Click, btn)
-        check("[5] clicking the disabled button is a no-op",
-            clicked and _G.AUCTIONATOR_SHOPPING_LISTS == nil and #clipped == 0,
-            tostring(#clipped))
+        local ui = ns.OrdersUI.Info()
+        check("[5] clicking with Auctionator absent falls back to the copy box",
+            clicked and ui.copy == true and ui.copyText == "Facteur orders^Sharp Arrow",
+            tostring(clicked) .. " :: copy=" .. tostring(ui.copy)
+                .. " text=" .. tostring(ui.copyText))
+        check("[5] ...and the chat line carries the module's reason",
+            #chat > said and has(chat[#chat], "Auctionator not installed"), tostring(chat[#chat]))
+        check("[5] ...and still nothing was written and no table created",
+            rawget(_G, "AUCTIONATOR_SHOPPING_LISTS") == nil)
+        check("[5] ...and the clipboard was never called", #clipped == 0, tostring(#clipped))
         check("[5] the missing-api count did not move",
             ns.CallStats().missing == missingBefore,
             ns.CallStats().missing .. " vs " .. missingBefore)
@@ -506,14 +523,16 @@ local function run(files)
             Joined(items) == Joined(Items(_G.AUCTIONATOR_SHOPPING_LISTS)),
             Joined(items))
 
-        -- the player path: the header button SHOWS it selected (2026-12-05: the real client refused the
-        -- addon's CopyToClipboard -- ADDON_ACTION_FORBIDDEN -- so the player presses Ctrl+C)
+        -- QM-212: the press makes the LIST and says so; the batch-string box is
+        -- the FALLBACK. The box itself is still the manual path, so it is opened
+        -- here directly -- every box guarantee the old card pinned stays pinned.
         local btn = aucButton(ns)
-        check("[6] the AUCTIONATOR button exists", type(btn) == "table")
-        local okClick, errClick = pcall(btn.Click, btn)
+        check("[6] the button exists", type(btn) == "table")
+        local okOpen = ns.OrdersUI.CopyOpen(text)
         local info = ns.OrdersUI.Info()
-        check("[6] clicking it opens the copy popup", okClick and info.copy == true,
-            tostring(errClick) .. " :: copy=" .. tostring(info.copy))
+        check("[6] the copy box opens with the batch string",
+            okOpen == true and info.copy == true,
+            tostring(okOpen) .. " :: copy=" .. tostring(info.copy))
         check("[6] ...holding exactly the batch string", info.copyText == text, tostring(info.copyText))
         local focused, highlighted
         walk(ns.OrdersUI.Frame(), function(w)
@@ -524,13 +543,13 @@ local function run(files)
         check("[6] ...focused, with THAT text selected (Ctrl+C takes it)",
             focused == true and highlighted == text, tostring(focused) .. " :: " .. tostring(highlighted))
         check("[6] ...and the restricted clipboard call is NEVER made", #clipped == 0, tostring(#clipped))
-        check("[6] ...and the chat line says it is selected for Ctrl+C, not that it copied",
-            has(chat[#chat], "Ctrl+C") and not has(chat[#chat], "copied"), chat[#chat])
 
         -- a refusing client changes nothing: the call is not made, so there is nothing to refuse
+        -- (and the press is the list refresh now, QM-212 -- it never touches the clipboard)
         override("CopyToClipboard", function() error("ADDON_ACTION_FORBIDDEN", 0) end)
         local okAgain = pcall(btn.Click, btn)
-        check("[6] ...a clipboard that THROWS cannot break the click either", okAgain and ns.OrdersUI.Info().copy == true)
+        check("[6] ...a clipboard that THROWS cannot break the press either",
+            okAgain and #clipped == 0, tostring(okAgain) .. " :: " .. tostring(#clipped))
 
         -- typing into the box puts the list back, selected: it is a text to take, not a field to edit
         local boxW
@@ -549,7 +568,7 @@ local function run(files)
         -- closing it, and the + ORDER popup taking the corner, both clear the copy popup
         ns.OrdersUI.CopyClose()
         check("[6] ...CLOSE hides it", ns.OrdersUI.Info().copy == false)
-        pcall(btn.Click, btn)
+        ns.OrdersUI.CopyOpen(text)
         ns.OrdersUI.AddOpen()
         check("[6] ...opening + ORDER closes it (they share the corner)",
             ns.OrdersUI.Info().copy == false and ns.OrdersUI.Info().add == true)
@@ -570,15 +589,15 @@ local function run(files)
         end
 
         -- nothing open (LAST in this block: it cancels the orders the checks above read): no popup,
-        -- and the honest sentence -- not "copied", not a clipboard excuse
+        -- and the honest sentence -- QM-212: the list was REMOVED, not "copied"
         for _, r in ipairs({ { "Nocturne", ARROW }, { "Nocturne", CLOTH } }) do
             pcall(ns.Orders.Cancel, r[1], r[2])
         end
         local before = #chat
         pcall(btn.Click, btn)
         check("[6] ...with no open order there is no popup", ns.OrdersUI.Info().copy == false)
-        check("[6] ...and it says so",
-            #chat > before and has(chat[#chat], "no open orders"), tostring(chat[#chat]))
+        check("[6] ...and it says there is nothing to buy",
+            #chat > before and has(chat[#chat], "nothing to buy"), tostring(chat[#chat]))
     end
 
     -- ==================== [7] acceptance 7: a name the client cannot answer
@@ -672,15 +691,27 @@ local function run(files)
         order(ns, "Nocturne", CLOTH, 10)
         ns.OrdersUI.Draw()
         local ui = ns.OrdersUI.Info()
-        check("[10] the button reads 'AUCTIONATOR · 2 items'",
-            ui.auc == "AUCTIONATOR \194\183 2 items", ui.auc)
+        check("[10] the button names the LIST it writes",
+            ui.auc == "FACTEUR ORDERS \194\183 2 items", ui.auc)
         check("[10] ...and is enabled", ui.aucEnabled == true, tostring(ui.aucEnabled))
         check("[10] the honesty sentence names the limit",
-            has(ns.ShopList.TIP, "names only") and has(ns.ShopList.TIP, "counts stay here"),
+            has(ns.ShopList.TIP, "one name per open order")
+                and has(ns.ShopList.TIP, "no counts") and has(ns.ShopList.TIP, "no prices"),
             ns.ShopList.TIP)
         local btn = aucButton(ns)
+        local tipLines = {}
+        override("GameTooltip.AddLine", function(_, text)
+            tipLines[#tipLines + 1] = tostring(text)
+        end)
         check("[10] the tooltip draws without error",
             btn and ns.OrdersUI.AuctionatorTip(btn) == true)
+        -- QM-212: the tooltip says a click MAKES the list, not that it copies
+        local joined = table.concat(tipLines, " | ")
+        check("[10] the tooltip names the list, what it holds and what a click does",
+            has(joined, "Facteur orders") and has(joined, "one name per open order")
+                and has(joined, "Click: create or refresh it in Auctionator"),
+            joined)
+        check("[10] ...and says nothing about Ctrl+C", not has(joined, "Ctrl+C"), joined)
 
         -- Auctionator's open Shopping tab refreshes off its EventBus
         local bus = _G.__bus
@@ -699,8 +730,237 @@ local function run(files)
         ns.Orders.Cancel("Nocturne", CLOTH)
         ns.OrdersUI.Draw()
         check("[10] a cancel drops the count on the next draw",
-            ns.OrdersUI.Info().auc == "AUCTIONATOR \194\183 1 item",
+            ns.OrdersUI.Info().auc == "FACTEUR ORDERS \194\183 1 item",
             ns.OrdersUI.Info().auc)
+    end
+
+    -- ==================== [11] QM-212: the press CREATES the list and says so
+    -- The copy box is the FALLBACK now: with a table write that takes, the press
+    -- leaves one chat line naming the list, the count and where to find it.
+    do
+        local ns = world(files, { flag = true, auc = true, exists = true, lists = fixtureLists() })
+        ns.Main:Toggle()
+        ns.Tabs.Select("orders")
+        -- the three orders go STRAIGHT into the save: no Add()/Edit() wrapper may
+        -- refresh the list first, or the press would prove nothing
+        ns.db.stock = {
+            nocturne = {
+                [tostring(ARROW)] = { order = 50, toon = "Nocturne" },
+                [tostring(CLOTH)] = { order = 10, toon = "Nocturne" },
+            },
+            coppegate = {
+                [tostring(HERB)] = { order = 100, toon = "Coppegate" },
+            },
+        }
+        check("[11] no 'Facteur orders' record exists before the press",
+            CountOurs(_G.AUCTIONATOR_SHOPPING_LISTS) == 0,
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS))
+        local btn = aucButton(ns)
+        check("[11] the button exists", type(btn) == "table")
+        local said = #chat
+        local ok = pcall(btn.Click, btn)
+        local lists = _G.AUCTIONATOR_SHOPPING_LISTS
+        check("[11] the press creates EXACTLY ONE record named 'Facteur orders'",
+            ok and CountOurs(lists) == 1,
+            tostring(ok) .. " :: " .. tostring(CountOurs(lists)))
+        check("[11] ...holding the three names, sorted",
+            Joined(Items(lists)) == "Linen Cloth^Sharp Arrow^Silverleaf", Joined(Items(lists)))
+        check("[11] ...in Auctionator's sorted position, before the player's lists",
+            type(lists) == "table" and lists[1] and lists[1].name == "Facteur orders",
+            type(lists) == "table" and lists[1] and lists[1].name)
+        local mine = Serialize(lists)
+        local others = mine:gsub("Facteur orders{[^}]*}%[[^%]]*%][^|]*|", "", 1)
+        check("[11] ...and the player's two lists are byte-identical",
+            others == Serialize(fixtureLists()), others)
+        check("[11] the chat line says the list was refreshed and reports 3",
+            #chat > said
+                and has(chat[#chat], 'Auctionator list "Facteur orders" refreshed - 3 item(s)')
+                and has(chat[#chat], "Auctionator > Buy > Facteur orders"),
+            tostring(chat[#chat]))
+        check("[11] ...and NO copy box was opened", ns.OrdersUI.Info().copy == false)
+        check("[11] ...and the clipboard was never called", #clipped == 0, tostring(#clipped))
+
+        -- [12] the second press: idempotent, same sentence, still no box
+        local once = Serialize(_G.AUCTIONATOR_SHOPPING_LISTS)
+        local said2 = #chat
+        local ok2 = pcall(btn.Click, btn)
+        check("[12] a second press leaves the saved table byte-identical",
+            ok2 and Serialize(_G.AUCTIONATOR_SHOPPING_LISTS) == once,
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS))
+        check("[12] ...still reports 3", #chat > said2
+            and has(chat[#chat], "refreshed - 3 item(s)"), tostring(chat[#chat]))
+        check("[12] ...and still shows no copy box", ns.OrdersUI.Info().copy == false)
+        check("[12] ...and the clipboard is still never called", #clipped == 0, tostring(#clipped))
+    end
+
+    -- ================ [13] QM-212: with Orders OFF the record does not survive
+    do
+        local theirs = {
+            { name = "Facteur orders", items = { "Sharp Arrow", "Linen Cloth" }, isTemporary = false },
+            { name = "My mats", items = { "Silverleaf", "Copper Ore" }, isTemporary = false },
+            { name = "Zeta", items = { "Linen Cloth" }, isTemporary = false },
+        }
+        local before = Serialize({ theirs[2], theirs[3] })
+        local ns = world(files, { flag = nil, auc = true, exists = true, lists = theirs })
+        check("[13] the stale record is in the saved table before the sync",
+            CountOurs(_G.AUCTIONATOR_SHOPPING_LISTS) == 1,
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS))
+        check("[13] ...and /fac debug shows it while the flag is off",
+            has(ns.ShopList.DebugLine(), 'present=2 items (orders off)'),
+            ns.ShopList.DebugLine())
+        local report = ns.ShopList.Sync()
+        local lists = _G.AUCTIONATOR_SHOPPING_LISTS
+        check("[13] with Orders OFF the sync REMOVES our record",
+            CountOurs(lists) == 0, Serialize(lists))
+        check("[13] ...S.last.why names it",
+            report and report.why == "orders off", report and report.why)
+        check("[13] ...and S.last says it removed one",
+            report and report.removed == true, report and tostring(report.removed))
+        check("[13] ...and the player's two lists are untouched, byte-identical",
+            Serialize(lists) == before, Serialize(lists))
+        check("[13] ...and Auctionator was told (EventBus fired for our list)",
+            _G.__bus and #_G.__bus.fired >= 1 and _G.__bus.fired[1].arg == "Facteur orders",
+            _G.__bus and #_G.__bus.fired)
+        -- a second sync is a no-op: nothing to remove, still "orders off"
+        local again = ns.ShopList.Sync()
+        check("[13] ...a second sync finds nothing to remove",
+            again and again.removed == false and again.why == "orders off",
+            again and tostring(again.removed))
+        check("[13] ...and the table did not move", Serialize(lists) == before, Serialize(lists))
+    end
+
+    -- ===================== [14] QM-212: zero open orders -> nothing to buy
+    do
+        local ns = world(files, { flag = true, auc = true, exists = true, lists = fixtureLists() })
+        ns.Main:Toggle()
+        ns.Tabs.Select("orders")
+        local btn = aucButton(ns)
+        local said = #chat
+        local ok = pcall(btn.Click, btn)
+        check("[14] with no open order no record is written",
+            ok and CountOurs(_G.AUCTIONATOR_SHOPPING_LISTS) == 0,
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS))
+        check("[14] ...the press says there is nothing to buy",
+            #chat > said and has(chat[#chat], "nothing to buy")
+                and has(chat[#chat], "list was removed"),
+            tostring(chat[#chat]))
+        check("[14] ...and shows no copy box", ns.OrdersUI.Info().copy == false)
+        check("[14] ...and the clipboard was never called", #clipped == 0, tostring(#clipped))
+
+        -- a stale record and no orders: the press takes it away too
+        local stale = {
+            { name = "Facteur orders", items = { "Sharp Arrow" }, isTemporary = false },
+            { name = "Zeta", items = { "Linen Cloth" }, isTemporary = false },
+        }
+        local ns2 = world(files, { flag = true, auc = true, exists = true, lists = stale })
+        ns2.Main:Toggle()
+        ns2.Tabs.Select("orders")
+        local btn2 = aucButton(ns2)
+        local said2 = #chat
+        pcall(btn2.Click, btn2)
+        check("[14] ...and a stale record is gone after the press",
+            CountOurs(_G.AUCTIONATOR_SHOPPING_LISTS) == 0,
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS))
+        check("[14] ...saying the same thing",
+            #chat > said2 and has(chat[#chat], "nothing to buy"), tostring(chat[#chat]))
+    end
+
+    -- ============ [16] QM-212: an unanswerable name writes nothing (pending)
+    do
+        local lists = {
+            { name = "Facteur orders", items = { "Sharp Arrow" }, isTemporary = false },
+            { name = "My mats", items = { "Silverleaf" }, isTemporary = false },
+        }
+        local before = Serialize(lists)
+        local ns = world(files, { flag = true, auc = true, exists = true, lists = lists })
+        -- the pending order goes into the save BEFORE anything reads it: the bag
+        -- scan a Toggle() runs is itself a sync, and a sync with no order open
+        -- correctly removes a record (that is [14], not this case)
+        ns.db.stock = { nocturne = { [tostring(UNKNOWN)] = { order = 3, toon = "Nocturne" } } }
+        ns.Main:Toggle()
+        ns.Tabs.Select("orders")
+        local btn = aucButton(ns)
+        local said = #chat
+        local ok = pcall(btn.Click, btn)
+        check("[16] a pending name writes NOTHING (no partial write)",
+            ok and Serialize(_G.AUCTIONATOR_SHOPPING_LISTS) == before,
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS))
+        check("[16] ...the record already there is left exactly as it was",
+            Joined(Items(_G.AUCTIONATOR_SHOPPING_LISTS)) == "Sharp Arrow",
+            Joined(Items(_G.AUCTIONATOR_SHOPPING_LISTS)))
+        check("[16] ...the chat line carries the module reason 'names pending'",
+            #chat > said and has(chat[#chat], "names pending"), tostring(chat[#chat]))
+        check("[16] ...the press went down the copy fallback",
+            #chat > said and has(chat[#chat], "could not write the Auctionator list"),
+            tostring(chat[#chat]))
+        check("[16] ...and no empty box was forced open", ns.OrdersUI.Info().copy == false)
+        check("[16] ...and the clipboard was never called", #clipped == 0, tostring(#clipped))
+    end
+
+    -- ================= [17] QM-212: the clipboard is NEVER called
+    -- world() installs a recording CopyToClipboard (`clipped`); a press in every
+    -- outcome -- written, nothing to buy, feature off, Auctionator absent -- must
+    -- leave it empty. The real client refuses the call (ADDON_ACTION_FORBIDDEN).
+    do
+        local calls = 0
+        local function press(opts, setup)
+            local ns = world(files, opts)
+            ns.Main:Toggle()
+            pcall(function() ns.Tabs.Select("orders") end)
+            if setup then setup(ns) end
+            local btn = aucButton(ns)
+            if btn then pcall(btn.Click, btn) end
+            calls = calls + #clipped
+        end
+        press({ flag = true, auc = true, exists = true, lists = fixtureLists() }, function(ns)
+            ns.db.stock = { nocturne = { [tostring(ARROW)] = { order = 5, toon = "Nocturne" } } }
+        end)
+        press({ flag = true, auc = true, exists = true, lists = fixtureLists() })   -- nothing to buy
+        press({ flag = true, auc = true, exists = true, lists = fixtureLists() }, function(ns)
+            ns.db.flags.orders = nil                                              -- feature off
+        end)
+        press({ flag = true, lists = nil }, function(ns)                          -- Auctionator absent
+            ns.db.stock = { nocturne = { [tostring(ARROW)] = { order = 5, toon = "Nocturne" } } }
+        end)
+        check("[17] the clipboard spy recorded ZERO calls across every press", calls == 0,
+            tostring(calls))
+    end
+
+    -- ================ [18] QM-212: /fac debug names the list state
+    do
+        local function debugText(ns)
+            local ok, dump = pcall(ns.Debug.Build)
+            return ok and type(dump) == "string" and dump or ""
+        end
+
+        local ns = world(files, { flag = true, auc = true, exists = true, lists = fixtureLists() })
+        ns.Main:Toggle()
+        order(ns, "Nocturne", ARROW, 500)
+        order(ns, "Nocturne", CLOTH, 10)
+        local text = debugText(ns)
+        check('[18] present: list="Facteur orders" present=2 items',
+            has(text, 'list="Facteur orders" present=2 items'), text:match('list="[^"\n]*'))
+
+        local ns2 = world(files, { flag = true, auc = true, exists = true, lists = fixtureLists() })
+        ns2.Main:Toggle()
+        text = debugText(ns2)
+        check('[18] absent: list="Facteur orders" absent',
+            has(text, 'list="Facteur orders" absent'), text:match('list="[^"\n]*'))
+
+        local weird = { { name = "Weird", items = "not a list" } }
+        local ns3 = world(files, { flag = true, auc = true, exists = true, lists = weird })
+        ns3.Main:Toggle()
+        text = debugText(ns3)
+        check("[18] refusal: the shape reason is named",
+            has(text, 'list="Facteur orders" unreadable (record #1 is not { name, items })'),
+            text:match('list="[^"\n]*'))
+
+        local ns4 = world(files, { flag = true, lists = nil })
+        ns4.Main:Toggle()
+        text = debugText(ns4)
+        check("[18] not installed: absent (Auctionator not installed)",
+            has(text, 'list="Facteur orders" absent (Auctionator not installed)'),
+            text:match('list="[^"\n]*'))
     end
 
     print(("\norders-auctionator: %d passed, %d failed"):format(passes, failures))
