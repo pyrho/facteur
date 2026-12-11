@@ -824,16 +824,34 @@ do
         tostring(row.verdict) .. "/" .. tostring(row.reason))
 end
 
-do   -- the same world WITH a 4000c quick-sell: the gate moves to 80s and refuses
-    reset()
+do   -- the same world WITH a 4000c quick-sell. QM-208 (the player's 2026-12-11
+     -- rule) SUPERSEDES QM-172's verdict on this row: 57s is at/above the 50s
+     -- high-value bar, and the AH nets 57s against a 40s quick-sell, so the ratio
+     -- no longer applies and the item goes to the auction. It is not a loss.
+     reset()
     suffixWorld()
     InstallMidas({ fair = { [tostring(SUFFIX_ITEM)] = 6000 },
         quick = { [tostring(SUFFIX_ITEM)] = 4000 } })
     local ns = loadFresh(files)
     local row = rowsFor(ns.Judge:Verdicts(), SUFFIX_ITEM)[1] or {}
-    check("[14] a quick-sell above the vendor is the gate's yardstick: vendor, and it says so",
+    check("[14] QM-208: 57s net vs a 40s quick-sell -> auction (above the bar, no loss)",
+        row.verdict == "auction" and row.reason == "AH 57s 0c (60s 0c ea)",
+        tostring(row.verdict) .. "/" .. tostring(row.reason))
+end
+
+do   -- QM-208: the quick-sell yardstick still decides BELOW the 50s bar. fair 5100
+     -- -> net 48s 45c (under 5000); quick 2500 -> the bar is 2x quick = 50s, so the
+     -- row vendors and the sentence names the quick-sell it lost to (QM-172's
+     -- promise, re-pinned inside the band where the ratio still applies).
+    reset()
+    suffixWorld()
+    InstallMidas({ fair = { [tostring(SUFFIX_ITEM)] = 5100 },
+        quick = { [tostring(SUFFIX_ITEM)] = 2500 } })
+    local ns = loadFresh(files)
+    local row = rowsFor(ns.Judge:Verdicts(), SUFFIX_ITEM)[1] or {}
+    check("[14] under 50s, the quick-sell is still the yardstick: vendor, and it says so",
         row.verdict == "vendor"
-            and row.reason == "Vendor 23s 94c (AH nets 57s 0c - under 2x quick-sell (80s))",
+            and row.reason == "Vendor 23s 94c (AH nets 48s 45c - under 2x quick-sell (50s))",
         tostring(row.verdict) .. "/" .. tostring(row.reason))
 end
 
