@@ -108,7 +108,9 @@ run from the repo. Nothing here touches the game install.
   `node run.js <repo>/src/Facteur harness.lua mailmoney.lua`. It models the Send Mail page from
   Forever's Blizzard source (`MoneyInputFrame_*`, the Send Money / C.O.D. radios, and `pressSend()`, a
   transliteration of `SendMailButtonMixin:OnClick`), so it reports what Send would mail, not what the
-  addon believes it set.
+  addon believes it set. Block [29] (QM-159) drives the conjured refusal at the Fill gate; blocks
+  [60]-[62] (QM-210) drive it at the DECISION (`Scan -> Verdict -> ApplyKeepCounts` plus a real Fill
+  of a mixed pile) and assert the gate counter stayed 0 -- nothing was attempted.
 - `ux1.lua`: the grouped window (QM-008; replaces RUN, run it on its own):
   `node run.js <repo>/src/Facteur harness.lua ux1.lua`. Every scenario loads the addon into a fresh
   namespace over a fake bag world, then wraps `CreateFrame` so the strict stub's blind spots can be read:

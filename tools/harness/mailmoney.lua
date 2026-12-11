@@ -1971,6 +1971,170 @@ local function run(files)
             ns.Debug.Build():match("own floors[^\n]*") or "<no line>")
     end
 
+    -- ================================================================ 15
+    -- QM-210: the player's rule reaches the DECISION. QM-159 refused a conjured
+    -- stack inside Mail:Fill -- AFTER the row already said "mail 12 to Amelia"
+    -- and the Send Mail page was opened. This block drives the production pass
+    -- (Scan -> Verdict -> ApplyKeepCounts) and pins that nothing upstream builds
+    -- that row at all: the verdict is keep, the cap pass skips it (and /fac
+    -- debug counts it), no delivery is ever staged, an override cannot write one
+    -- -- and the Fill gate's counter stays 0, which is the proof nothing was
+    -- ATTEMPTED (a gate that fires would mean the row was built after all).
+    local PLAIN_LINK = "|cffffffff|Hitem:5351::::::::10:::::|h[Spring Water]|h|r"
+    -- A sell price and a stack above a floor ON PURPOSE: without the rule this
+    -- fixture is vendor (or the floor's surplus), so a `keep` can only come from
+    -- QM-210 and the control below proves the price rule still answers.
+    local function conjWater(count, slot)
+        return { itemID = 5350, count = count or 32, link = WATER_LINK,
+            name = "Conjured Spring Water", classID = 0, subclassID = 0,
+            quality = 1, sellPrice = 25, bag = 0, slot = slot or 1 }
+    end
+    local function plainWater(count, slot)
+        return { itemID = 5351, count = count or 32, link = PLAIN_LINK,
+            name = "Spring Water", classID = 0, subclassID = 0,
+            quality = 1, sellPrice = 25, bag = 0, slot = slot or 1 }
+    end
+
+    -- (1) bags 32, floor 20: today that is a "mail 12 to Amelia" surplus row.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.db.stock = { brinwen = { ["5350"] = { hold = 20, toon = "Brinwen" } } }
+        local rows = rowsFor(ns, { conjWater(32) })
+        local row = rows[1]
+        check("[60] a conjured stack over its floor is KEEP, never a surplus mail row",
+            row and row.verdict == "keep" and row.reason == ns.Judge.CONJURED_KEEP_WHY,
+            snap(rows))
+        check("[60] ...the row carries no sendCount and no destination",
+            row and row.sendCount == nil and row.keepCount == nil and row.to == nil,
+            snap(rows))
+        check("[60] ...the cap pass counts it as `conjured`, nothing else",
+            ns.Judge.SkipCount() == 1 and ns.Judge.skipped.conjured == 1
+            and ns.Judge.skipped.bound == 0 and ns.Judge.skipped.override == 0,
+            ("total=%s conjured=%s bound=%s")
+                :format(tostring(ns.Judge.SkipCount()), tostring(ns.Judge.skipped.conjured),
+                    tostring(ns.Judge.skipped.bound)))
+        check("[60] .../fac debug's skipped= counts the row (proof nothing was attempted)",
+            has(ns.Debug.Build(), "skipped=1"), ns.Debug.Build():match("skipped=%d+") or "<no line>")
+        check("[60] ...and no delivery is staged for it", ns.Judge:FirstDeliveryFrom(rows) == nil)
+        -- the SECOND lock: a row judged before this rule existed (or a stale
+        -- panel) carries verdict mail + a destination -- it still gets no delivery.
+        local stale = { verdict = "mail", to = "Amelia", entry = conjWater(5), sendCount = 5 }
+        check("[60] a stale mail row on a conjured stack has no delivery",
+            ns.Judge.DeliveryTo(stale) == nil, tostring(ns.Judge.DeliveryTo(stale)))
+        check("[60] ...and FirstDeliveryFrom stages nothing for it",
+            ns.Judge:FirstDeliveryFrom({ stale }) == nil)
+        -- the WRITE gate: mail / auction / a targeted disenchant all attach a
+        -- letter, and each is refused with the sentence the row shows.
+        local before = ns.Judge:OverrideCount()
+        local okM, whyM = ns.Judge:SetOverride(5350, "mail", "Amelia")
+        check("[60] a mail override on a conjured item is refused with the row's sentence",
+            okM == false and whyM == ns.Judge.CONJURED_KEEP_WHY,
+            tostring(okM) .. " / " .. tostring(whyM))
+        local okA, whyA = ns.Judge:SetOverride(5350, "auction")
+        local okD, whyD = ns.Judge:SetOverride(5350, "disenchant", "Amelia")
+        check("[60] ...auction and a targeted disenchant are refused too",
+            okA == false and whyA == ns.Judge.CONJURED_KEEP_WHY
+            and okD == false and whyD == ns.Judge.CONJURED_KEEP_WHY,
+            tostring(okA) .. "/" .. tostring(whyA) .. " " .. tostring(okD) .. "/" .. tostring(whyD))
+        check("[60] ...and nothing was written to the save",
+            ns.Judge:OverrideCount() == before
+            and (type(ns.db.overrides) ~= "table" or type(ns.db.overrides[5350]) ~= "table"),
+            tostring(ns.Judge:OverrideCount()) .. " / " .. type(ns.db.overrides and ns.db.overrides[5350]))
+        -- keep / vendor are never letters: they stay writable (the card's scope)
+        check("[60] ...while a keep call is still accepted",
+            ns.Judge:SetOverride(5350, "keep") == true)
+        ns.Judge:ClearOverride(5350)
+        out("      [60] chat: " .. table.concat(chat, " | "))
+    end
+
+    -- (2) no floor, no override: still keep -- and the CONTROL proves the rule
+    -- is what answered (the same fixture renamed routes by price instead).
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.db.stock = nil
+        local rows = rowsFor(ns, { conjWater(32) })
+        check("[61] with no floor at all a conjured stack is still keep (never vendor)",
+            rows[1] and rows[1].verdict == "keep"
+            and rows[1].reason == ns.Judge.CONJURED_KEEP_WHY, snap(rows))
+        rows = rowsFor(ns, { plainWater(32) })
+        check("[61] control: the same stack renamed routes by price, not keep",
+            rows[1] and rows[1].verdict ~= "keep" and rows[1].verdict ~= "mail", snap(rows))
+        -- (3) ...and over the SAME floor the control still mails exactly as today
+        ns.db.stock = { brinwen = { ["5351"] = { hold = 20, toon = "Brinwen" } } }
+        rows = rowsFor(ns, { plainWater(32) })
+        check("[61] control over floor 20: `Spring Water` mails 12 to Amelia as today",
+            rows[1] and rows[1].verdict == "mail" and rows[1].sendCount == 12
+            and rows[1].to == "Amelia", snap(rows))
+        check("[61] ...and the cap pass counted no conjured skip for it",
+            ns.Judge.SkipCount() == 0 and ns.Judge.skipped.conjured == 0,
+            tostring(ns.Judge.skipped.conjured))
+        -- (4) an unreadable name is NOT proof: the client's GetItemInfo answers
+        -- nil and the row routes as it does today (never refuse on a guess).
+        override("C_Item", { GetItemInfo = function() return nil end })
+        ns.db.stock = { brinwen = { ["99001"] = { hold = 20, toon = "Brinwen" } } }
+        local cold = { itemID = 99001, count = 32, classID = 0, sellPrice = 25, bag = 0, slot = 1 }
+        rows = rowsFor(ns, { cold })
+        check("[61] an unreadable name is not proof: the row mails 12 as today",
+            rows[1] and rows[1].verdict == "mail" and rows[1].sendCount == 12, snap(rows))
+        check("[61] ...and IsConjured answered nil for it", ns.Mail:IsConjured(cold) == nil,
+            tostring(ns.Mail:IsConjured(cold)))
+        out("      [61] chat: " .. table.concat(chat, " | "))
+    end
+
+    -- (5) the whole point: a FULL Fill of a mixed pile that contains a conjured
+    -- stack never reaches QM-159's gate. The counter staying 0 is the assertion
+    -- that says "not attempted" -- the Fill carried the normal stack and nothing
+    -- in that attempt ever met a conjured item.
+    world()
+    do
+        local w = conjWorld()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Nocturne"
+        ns.Synd.Short = function() return {} end
+        -- the water is 5 held against a floor of 1: TODAY that is a 4-unit
+        -- surplus mail row off bag slot 1, i.e. it would ride the Fill.
+        ns.db.stock = { nocturne = { ["5350"] = { hold = 1, toon = "Nocturne" } } }
+        local rows = rowsFor(ns, { conjWater(5, 1), linen(5, 2) })
+        local to, items = ns.Judge:FirstDeliveryFrom(rows)
+        local stagedIDs = {}
+        for _, it in ipairs(type(items) == "table" and items or {}) do
+            stagedIDs[#stagedIDs + 1] = tostring(it.itemID) .. "x" .. tostring(it.count)
+        end
+        check("[62] the mixed pile stages ONLY the linen for Amelia",
+            to == "Amelia" and #(items or {}) == 1 and items[1].itemID == 2589,
+            tostring(to) .. " / " .. table.concat(stagedIDs, ","))
+        local okFill = ns.Mail:Fill({ to = to, items = items })
+        w.pump()
+        check("[62] the Fill carries the normal stack",
+            okFill == true and #w.letter == 1 and w.letter[1].id == 2589,
+            tostring(okFill) .. " / " .. #w.letter)
+        check("[62] ...and the conjured counter stayed 0: the row never reached the gate",
+            ns.Mail.conjuredRefused == nil, tostring(ns.Mail.conjuredRefused))
+        check("[62] ...nothing printed a conjured refusal", not chatHas("conjured"),
+            table.concat(chat, " | "))
+        check("[62] ...the conjured stack is still in its bag slot", w.bags[0].slots[1] ~= nil,
+            tostring(w.bags[0].slots[1]))
+        -- The mail block is only drawn for the `mail` argument (WantsMail), the
+        -- demand/skipped line only in the full dump: read each once.
+        local dump, mailText = ns.Debug.Build(), ns.Debug.Build("mail")
+        check("[62] /fac debug: refusedConjured=0 this session AND skipped= counts the row",
+            has(mailText, "refusedConjured=0 this session") and has(dump, "skipped=1"),
+            (mailText:match("conjured%s*: ([^\n]*)") or "<none>")
+            .. " | " .. (dump:match("skipped=%d+") or "<none>"))
+        out("      [62] chat: " .. table.concat(chat, " | "))
+    end
+
     _G.print = realPrint
     reset()
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
