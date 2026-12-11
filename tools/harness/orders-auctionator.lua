@@ -40,6 +40,15 @@
 --  [17] acceptance 7: a recording CopyToClipboard stays empty across every press.
 --  [18] acceptance 8: /fac debug prints list="Facteur orders" present/absent/why.
 --
+-- QM-216 (the Auctionator list holds ORDERS only; a keep floor is not an order):
+--  [19] acceptance 1: a floor-only row (hold, no order) -> nothing written,
+--       Wanted() names 0 and distinct 0, the button reads 0 items.
+--  [20] acceptance 2: a real order beside the floor IS written, distinct 1.
+--  [21] acceptance 3: a floor row with in-transit units only -> still not written.
+--  [22] acceptance 4: 2 orders + 3 floors -> exactly 2 names, sorted, "2 items".
+--  [23] acceptance 5: cancelled and filled orders are excluded (unchanged, pinned).
+--  [24] acceptance 6: an unanswerable order -> "names pending", no partial write.
+--
 -- Mutants this suite is written to kill (tools/harness/mutate-orders-auctionator.py):
 --   A  the sync deletes or edits ANOTHER list (the record is found by position,
 --      not by our name)
@@ -47,6 +56,7 @@
 --   C  the unresolved item written as `item:<id>` (a name that cannot match)
 --   D  quantity expressed by repeating the name (five identical rows to buy)
 --   E  an error (or a write) when Auctionator is missing
+--   H  QM-216: Deficits reads `state = "all"` again, so a keep floor leaks in
 
 unpack = unpack or table.unpack
 
@@ -979,6 +989,144 @@ local function run(files)
             has(text, 'list="Facteur orders" absent (Auctionator not installed)'),
             text:match('list="[^"\n]*'))
     end
+
+    -- ============== [19] QM-216: a floor-only row never enters the list
+    -- A keep floor (`hold`, no `order`) shares the book but is not an order:
+    -- `state = "open"` keeps it out (requested == 0), so a floored item must
+    -- leave the list empty and the button reading 0 items.
+    do
+        local ns = world(files, { flag = true, auc = true, exists = true, lists = fixtureLists() })
+        ns.Main:Toggle()
+        ns.Orders.SetHold("Nocturne", ARROW, 20)      -- floor only: no order
+        ns.ShopList.Sync()
+        local lists = _G.AUCTIONATOR_SHOPPING_LISTS
+        check("[19] a floor-only row is NOT written into the list",
+            Ours(lists) == nil, Serialize(lists))
+        local names, pending, distinct = ns.ShopList.Wanted()
+        check("[19] ...Wanted() names nothing", #names == 0 and #pending == 0,
+            #names .. " names, " .. #pending .. " pending")
+        check("[19] ...distinct is 0", distinct == 0, distinct)
+        ns.Tabs.Select("orders")
+        ns.OrdersUI.Draw()
+        check("[19] ...the button reads 0 items",
+            ns.OrdersUI.Info().auc == "FACTEUR ORDERS \194\183 0 items",
+            ns.OrdersUI.Info().auc)
+    end
+
+    -- ============== [20] QM-216: a real order IS in the list (floor beside it)
+    do
+        local ns = world(files, { flag = true, auc = true, exists = true, lists = fixtureLists() })
+        ns.Main:Toggle()
+        ns.Orders.SetHold("Nocturne", ARROW, 20)      -- the floor stays...
+        order(ns, "Nocturne", ARROW, 15)              -- ...and a real order beside it
+        local lists = _G.AUCTIONATOR_SHOPPING_LISTS
+        check("[20] an item with BOTH an order and a floor IS written",
+            Joined(Items(lists)) == "Sharp Arrow", Joined(Items(lists)))
+        local _, _, distinct = ns.ShopList.Wanted()
+        check("[20] ...distinct counts it once", distinct == 1, distinct)
+        ns.Tabs.Select("orders")
+        ns.OrdersUI.Draw()
+        check("[20] ...and the button reads 1 item",
+            ns.OrdersUI.Info().auc == "FACTEUR ORDERS \194\183 1 item",
+            ns.OrdersUI.Info().auc)
+    end
+
+    -- ===== [21] QM-216: in-transit units alone are not an order
+    do
+        local ns = world(files, { flag = true, auc = true, exists = true, lists = fixtureLists() })
+        ns.Main:Toggle()
+        ns.Orders.SetHold("Nocturne", ARROW, 20)      -- a floor...
+        ns.Credits.CreditItems("Nocturne", ARROW, 10, "order", 1000)  -- ...10 in the mail
+        ns.ShopList.Sync()
+        -- prove the fixture drives the state acceptance 3 names
+        local all = ns.Orders.Deficits(nil, { state = "all" })
+        check("[21] the fixture row really is in_transit with requested 0",
+            #all == 1 and all[1].state == "in_transit" and all[1].requested == 0,
+            all[1] and (tostring(all[1].state) .. "/" .. tostring(all[1].requested)))
+        local lists = _G.AUCTIONATOR_SHOPPING_LISTS
+        check("[21] a floor row with only in-transit units is NOT written",
+            Ours(lists) == nil, Serialize(lists))
+        local names, _, distinct = ns.ShopList.Wanted()
+        check("[21] ...Wanted() names nothing and distinct is 0",
+            #names == 0 and distinct == 0, #names .. "/" .. distinct)
+    end
+
+    -- ===== [22] QM-216: mixed fixture -- 2 orders + 3 floors -> 2 names
+    do
+        local ns = world(files, { flag = true, auc = true, exists = true, lists = fixtureLists() })
+        ns.Main:Toggle()
+        -- three floors (hold, no order): Copper Ore, Silverleaf, Light Leather
+        ns.Orders.SetHold("Nocturne", 2770, 20)
+        ns.Orders.SetHold("Nocturne", 765, 20)
+        ns.Orders.SetHold("Nocturne", 2318, 20)
+        order(ns, "Nocturne", CLOTH, 10)              -- a real order
+        order(ns, "Nocturne", ARROW, 15)              -- a real order
+        ns.ShopList.Sync()
+        local lists = _G.AUCTIONATOR_SHOPPING_LISTS
+        local items = Items(lists)
+        check("[22] exactly 2 names in the record", #items == 2, Joined(items))
+        check("[22] ...the TWO orders, in Auctionator's sort order",
+            Joined(items) == "Linen Cloth^Sharp Arrow", Joined(items))
+        check("[22] ...none of the three floors leaked in",
+            not has(Joined(items), "Copper Ore") and not has(Joined(items), "Silverleaf")
+                and not has(Joined(items), "Light Leather"), Joined(items))
+        local _, _, distinct = ns.ShopList.Wanted()
+        check("[22] ...distinct is 2 (orders only)", distinct == 2, distinct)
+        ns.Tabs.Select("orders")
+        ns.OrdersUI.Draw()
+        check("[22] ...and the button reads 2 items",
+            ns.OrdersUI.Info().auc == "FACTEUR ORDERS \194\183 2 items",
+            ns.OrdersUI.Info().auc)
+    end
+
+    -- ===== [23] QM-216: cancelled and filled orders are not in the list
+    do
+        local ns = world(files, { flag = true, auc = true, exists = true, lists = fixtureLists() })
+        ns.Main:Toggle()
+        order(ns, "Nocturne", ARROW, 10)              -- will be cancelled
+        order(ns, "Nocturne", CLOTH, 10)              -- will be filled
+        order(ns, "Nocturne", HERB, 5)                -- stays open
+        ns.Orders.Cancel("Nocturne", ARROW)
+        ns.Orders.Observe({ { entry = { itemID = CLOTH, count = 10 } } }, "Nocturne", 1000)
+        -- prove the fixture really carries one cancelled and one filled
+        local states = {}
+        for _, r in ipairs(ns.Orders.Deficits(nil, { state = "all" })) do states[r.itemID] = r.state end
+        check("[23] the fixture has one cancelled and one filled order",
+            states[ARROW] == "cancelled" and states[CLOTH] == "filled",
+            tostring(states[ARROW]) .. "/" .. tostring(states[CLOTH]))
+        local lists = _G.AUCTIONATOR_SHOPPING_LISTS
+        check("[23] only the still-open order is listed",
+            Joined(Items(lists)) == "Silverleaf", Joined(Items(lists)))
+        check("[23] ...the cancelled name is absent",
+            not has(Joined(Items(lists)), "Sharp Arrow"), Joined(Items(lists)))
+        check("[23] ...the filled name is absent",
+            not has(Joined(Items(lists)), "Linen Cloth"), Joined(Items(lists)))
+        local _, _, distinct = ns.ShopList.Wanted()
+        check("[23] ...distinct is 1", distinct == 1, distinct)
+    end
+
+    -- ===== [24] QM-216: an unanswerable order writes nothing (names pending)
+    do
+        local lists = {
+            { name = "Facteur orders", items = { "Sharp Arrow" }, isTemporary = false },
+            { name = "My mats", items = { "Silverleaf" }, isTemporary = false },
+        }
+        local before = Serialize(lists)
+        local ns = world(files, { flag = true, auc = true, exists = true, lists = lists })
+        ns.db.stock = { nocturne = { [tostring(UNKNOWN)] = { order = 3, toon = "Nocturne" } } }
+        ns.Main:Toggle()
+        local report = ns.ShopList.Sync()
+        check("[24] an unanswerable name is reported as 'names pending'",
+            report and report.why == "names pending", report and report.why)
+        check("[24] ...no partial write: the record is byte-identical",
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS) == before,
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS))
+        local names, pending, distinct = ns.ShopList.Wanted()
+        check("[24] ...Wanted() names nothing, one pending, distinct 1",
+            #names == 0 and #pending == 1 and distinct == 1,
+            #names .. "/" .. #pending .. "/" .. distinct)
+    end
+
 
     print(("\norders-auctionator: %d passed, %d failed"):format(passes, failures))
     if failures > 0 then error("orders-auctionator suite: " .. failures .. " failure(s)") end

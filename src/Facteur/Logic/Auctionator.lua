@@ -72,9 +72,6 @@ local S = {
     hook = nil,
 }
 
---- The three states of an OPEN order (Logic/Orders.lua's Row_).
-local OPEN = { requested = true, ready = true, in_transit = true }
-
 local function Lower(text) return tostring(text or ""):lower() end
 
 --- Auctionator's own list sort rule (ListManagerMixin:Sort): case-insensitive
@@ -162,6 +159,11 @@ end
 ---   names    sorted, one entry per distinct item with an open order
 ---   pending  sorted item ids whose name the client cannot answer yet
 ---   distinct how many distinct items have an open order
+--- QM-216: read the page's OWN rule -- `state = "open"` keeps a row only when
+--- `requested > 0` and it is not filled/cancelled (Logic/Orders.lua). A keep
+--- floor (`hold` with no `order`) is a minimum, not an order, so it never enters
+--- this list -- the `state = "all"` this used to pass kept every saved floor and
+--- inflated the button with items nobody ordered.
 function A.Wanted()
     local names, pending = {}, {}
     local seen, seenName = {}, {}
@@ -169,12 +171,12 @@ function A.Wanted()
     local orders = ns.Orders
     local rows = {}
     if type(orders) == "table" and type(orders.Deficits) == "function" then
-        local ok, got = pcall(orders.Deficits, nil, { state = "all" })
+        local ok, got = pcall(orders.Deficits, nil, { state = "open" })
         if ok and type(got) == "table" then rows = got end
     end
     for _, row in ipairs(rows) do
         local id = tonumber(row.itemID)
-        if id and OPEN[row.state] and not seen[id] then
+        if id and not seen[id] then
             seen[id] = true
             distinct = distinct + 1
             local name = ItemName(id)
