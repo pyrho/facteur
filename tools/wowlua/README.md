@@ -1,0 +1,75 @@
+# tools/wowlua — the emulated-client UI layer
+
+A second witness under the stub harness: the tests in `tests/` load the addon into **wowlua**, an
+emulated WoW client, and check that the window is actually BUILT and DRAWN (real anchors, real
+hit-tested clicks, real `GetStringWidth`, PNG output). The fengari stub suites prove decisions;
+this layer catches the "white plate" class of break where every assertion is green and the addon
+draws nothing.
+
+## The pinned tool
+
+| | |
+|---|---|
+| version | **0.13.17** (pinned in `ensure-wowlua.sh`, both OSes) |
+| Windows asset | `wowlua-v0.13.17-x86_64-pc-windows-msvc.zip`, sha256 `9f71febf…6d772c` |
+| Linux asset | `wowlua-v0.13.17-x86_64-unknown-linux-gnu.tar.gz`, sha256 `c34f26dc…d849d831` |
+
+Bump the version and BOTH digests together, and re-bless the goldens in the same commit: a 0.x
+emulator can move a screenshot matcher between releases.
+
+## One command per OS
+
+```sh
+bash tools/wowlua/run.sh        [SRC_DIR]              # Windows (game install on the same box)
+bash tools/wowlua/run-linux.sh  [SRC_DIR] [FILTER...]  # Linux, no game client needed
+BLESS=1 bash tools/wowlua/run-linux.sh [SRC_DIR]       # rewrite goldens, copy them back into tools/wowlua/tests
+```
+
+Both stage a throwaway package from `SRC_DIR` (default `src/Facteur`) with `stage.sh`, run
+`wowlua test --flavor camelot --color never`, count `✓`/`✗` lines, and exit 1 unless **>= 1 test
+ran, 0 failed and nothing failed to compile**. A zero-test run is RED, never green — that is the
+`count lines, never trust an exit code` house rule, and `wowlua test` without `--flavor` exits 0
+after printing nothing.
+
+`run-linux.sh` accepts wowlua filters, e.g. one test exactly —
+`'tests/window.test.wowlua::the addon loads with no Lua error'` (the path is the one the runner
+prints, so it carries the `tests/` prefix).
+
+## Linux host requirements
+
+Both belong to the host, not to this repo, and `ensure-wowlua.sh` handles the first one for you:
+
+- **glibc >= 2.43.** Debian 13 ships 2.41, so the pinned libc6 `2.44-4` .deb is unpacked into
+  `~/.local/facteur-tooling/glibc-2.44` and `ensure-wowlua.sh` prints a generated
+  `wowlua-0.13.17-linux-x64/wowlua-run` wrapper that execs *its* loader with *its* library dir.
+  The system libc is never touched. Override the location with `WOWLUA_GLIBC_ROOT`.
+- **an AVX2 CPU.** A VM presented as a generic QEMU CPU (avx but no avx2) SIGILLs the prebuilt
+  binary: exit 132, no output, before a single test is discovered. Present the host CPU model to
+  the VM (`cpu: host` on Proxmox) — a host-side setting, not something the guest can fix. Check
+  with `grep -o avx2 /proc/cpuinfo`; build from source with `-C target-cpu=x86-64` only as a last
+  resort (keep the pinned version so the goldens stay valid).
+
+The binary, the tarball and the glibc side-load all live under `~/.local/facteur-tooling/`
+(override with `WOWLUA_DIR`). Nothing goes on `PATH` and nothing under a game install is written.
+Delete `wowlua-0.13.17-linux-x64` to force a fresh, digest-checked fetch.
+
+## What the run needs (game data)
+
+`stage.sh` sets `"test": {"blizzard-ui": true}`, which makes wowlua pull Blizzard's **camelot**
+FrameXML/Globals from its own cache (`~/.wowlua/cache/blizzard-ui`, fetched from
+`Gethe/wow-ui-source`) — so a full game client is **not** required and `WOWLUA_WOW_PATH` is left
+unset on Linux.
+
+What is NOT in that cache is **texture data**: item icons render as the emulator's magenta
+"missing texture" placeholder. A golden blessed on the player's Windows machine (real client on
+disk) therefore differs here on every icon, and the version string / tab set differ whenever the
+addon moved since that golden was blessed. Pixel-exact parity would need the client's `Data/data`
+read through `wowlua data pull --wow <install>` on the Windows box and its cache copied over —
+until then, treat a Linux pixel diff as advisory, not as a regression.
+
+## Goldens
+
+A golden is only blessed after a human (or a vision pass) has LOOKED at the PNG. Re-blessing is
+its own commit, on the machine whose pixels are authoritative (the player's), and never a way to
+turn a red run green. When a UI card retires or renames a panel element, the matching test is
+re-aimed in the same card — the suite is not allowed to keep asserting a retired feature.
