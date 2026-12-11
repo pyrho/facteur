@@ -156,6 +156,10 @@ local sellAllBtn, confirmFrame, confirmText, confirmHint, confirmYes, confirmNo
 local pool = {}                -- row buttons, reused
 local panelH = 240
 local refreshQueued = false
+-- QM-215: the confirmed SELL ALL is a timer chain, not a loop, so the panel's
+-- hide (and MERCHANT_CLOSED) has to be able to end it. Declared here because
+-- Build()'s OnHide closure below needs it; assigned in the sell-all section.
+local StopSellAll
 
 -- QM-061: every string on this panel states its size in PHYSICAL pixels. The
 -- template name only picks the face and its flags; the DESIGN size is the role
@@ -525,6 +529,9 @@ local function Build()
         state.shown = false
         state.pending = nil
         if confirmFrame and confirmFrame:IsShown() then confirmFrame:Hide() end
+        -- QM-215: a timer chain outliving its window would keep selling into
+        -- the next vendor. A hidden panel stops the run like MERCHANT_CLOSED.
+        if StopSellAll then StopSellAll("the vendor closed") end
     end)
 
     -- A dedicated header hit-area: dragging by the title band works even
@@ -1119,88 +1126,162 @@ function Vendor:CancelSellAll()
     return true
 end
 
---- The CONFIRM press: sell what is eligible NOW, one verified stack at a time.
---- Guards re-run before every sale (merchant open and not on buyback, combat,
---- cursor, the verdict pass, the slot itself), and the first stack that fails
---- one stops the run -- the player is told the exact tally, never a blanket
---- "done". Returns true only when the whole offer was sold.
-function Vendor:ConfirmSellAll()
-    local offer = state.pending
-    if type(offer) ~= "table" then
-        state.lastBlock = "confirm with no offer on screen"
-        return false
-    end
-    -- CONSUMED FIRST: the offer is spent before the loop runs, so a second
-    -- press on the same popup cannot start a second run.
-    state.pending = nil
-    if state.selling then return false end
-    state.selling = true
-    local run = { asked = tonumber(offer.count) or 0, sold = 0, value = 0,
-        skipped = 0, stopped = nil }
+-- ------------------------------------------- QM-215: the confirmed batch
+-- The batch is a STATE MACHINE, not a loop. One step = one stack: the guards
+-- re-run, the slot is re-verified, ONE UseContainerItem is called -- and then
+-- the CLIENT is given time to show the sale. After a merchant sale the bags keep
+-- answering the OLD stack until the next bag-update frame, so the old
+-- synchronous re-read concluded "the vendor did not take it" and stopped after
+-- one stack (the player's report: "SELL ALL only sells one item at a time").
+-- The chain follows the mail fill's shape (C_Timer.After + a token checked at
+-- the top of every callback, never an OnUpdate frame). At most ONE callback is
+-- ever pending, and a stop clears the token FIRST, so a queued callback can
+-- never restart the run and a second press cannot stack a second chain.
+local SELL_STEP = 0.05      -- one poll of the client's own bags
+local SELL_POLLS = 40       -- x 0.05 = ~2s; exhausted means the CLIENT stalled
+local sellRun = nil         -- the run in flight (nil = idle): the chain's token
 
-    local guard = 0
-    -- One fresh pass to start, then ONE more after every sale: the eligible
-    -- units before/after are the progress test, and the next iteration's list.
-    local stacks = Vendor.Stacks()
-    while run.sold < run.asked do
-        guard = guard + 1
-        if guard > run.asked + 1 then
-            run.stopped = "the bags stopped changing"
-            break
-        end
-        if InCombat() then run.stopped = "in combat"; break end
-        local open, whyNot = VendorOpen(true)
-        if not open then
-            run.stopped = (whyNot == "buyback") and "the buyback tab" or "the vendor closed"
-            break
-        end
-        if ns.Call("GetCursorInfo") then run.stopped = "cursor holding"; break end
-        local target = stacks[1]
-        if not target then run.stopped = "no stack still verifies"; break end
-        local info = ns.Call({ "C_Container.GetContainerItemInfo" }, target.bag, target.slot)
-        if type(info) ~= "table" or info.itemID ~= target.itemID then
-            run.stopped = "a stack moved"
-            break
-        end
-        local before = 0
-        for _, s in ipairs(stacks) do before = before + s.count end
-        local okCall, err = ns.PCall({ "C_Container.UseContainerItem", "UseContainerItem" },
-            target.bag, target.slot)
-        if not okCall then
-            run.stopped = "the vendor did not take it: " .. tostring(err)
-            break
-        end
-        -- The sale has to REMOVE units, or the loop would keep calling the API
-        -- on a slot the client silently refused. Counting the whole eligible
-        -- pile (not this slot) is what makes a shifted stack look different:
-        -- when a sold stack's slot is refilled by its neighbour the ITEM is the
-        -- same and the count is the same, only the pile got smaller.
-        stacks = Vendor.Stacks()
-        local after = 0
-        for _, s in ipairs(stacks) do after = after + s.count end
-        if after >= before then
-            run.stopped = "the vendor did not take it"
-            break
-        end
-        run.sold = run.sold + 1
-        run.value = run.value + target.sellPrice * target.count
-    end
+--- The eligible pile's units. The progress test is the whole pile, not this
+--- slot: when a sold stack's slot is refilled by its neighbour the ITEM is the
+--- same and the count can be the same, only the pile got smaller.
+local function PileUnits(list)
+    local n = 0
+    for _, s in ipairs(list) do n = n + (tonumber(s.count) or 0) end
+    return n
+end
 
+--- One sale call is made; the bags never showed it. Credit it -- the client was
+--- asked and a merchant takes the stack (a genuine refusal comes back through
+--- the status bar, which reads 0 and names the reason).
+local function Settle(run)
+    local u = run.unsettled
+    if not u then return end
+    run.unsettled = nil
+    run.sold = run.sold + 1
+    run.value = run.value + u.sellPrice * u.count
+end
+
+--- End the run and say exactly what happened. Idempotent: the token is cleared
+--- first, so a stop can never run twice or be restarted by a queued callback.
+local function SellFinish(run, stopped)
+    if sellRun ~= run then return false end
+    sellRun = nil
     state.selling = false
-    if run.stopped then run.skipped = run.asked - run.sold end
+    Settle(run)                       -- a call still in flight was still made
+    run.stopped = stopped
+    if stopped then run.skipped = run.asked - run.sold end
     state.lastSellAll = run
     state.sold = (state.sold or 0) + run.sold
     if run.sold > 0 then state.lastBlock = nil end
     Vendor.HideConfirm()
     -- Exactly what happened, including a partial run and WHY it stopped.
-    if run.stopped then
+    if stopped then
         ns.Print(("Sold %d of %d stacks (%s). Stopped: %s."):format(
-            run.sold, run.asked, Money(run.value), run.stopped))
+            run.sold, run.asked, Money(run.value), stopped))
     else
         ns.Print(("Sold %d %s for %s."):format(run.sold,
             run.sold == 1 and "stack" or "stacks", Money(run.value)))
     end
-    return run.sold == run.asked
+    return true
+end
+
+--- MERCHANT_CLOSED / the panel's hide / any external stop: drop the chain.
+StopSellAll = function(why)
+    if not sellRun then return false end
+    return SellFinish(sellRun, why or "the vendor closed")
+end
+
+local SellStep, SellWait
+
+--- The client was asked to sell: WAIT for it to show that it did. The first
+--- sample is taken at once (a synchronous client costs no latency), and a
+--- stale answer only means "poll again" -- never "the vendor refused". The
+--- budget is what separates a client stall from a refusal.
+SellWait = function(run, before, waited)
+    if sellRun ~= run then return end
+    -- Combat can start while the bags are catching up: stop before asking again.
+    if InCombat() then return SellFinish(run, "in combat") end
+    if PileUnits(Vendor.Stacks()) < before then
+        Settle(run)
+        -- Next stack on the next frame, not on this call stack: the chain stays
+        -- flat however many stacks the offer holds.
+        C_Timer.After(0, function() SellStep(run) end)
+        return
+    end
+    waited = waited + 1
+    if waited >= SELL_POLLS then
+        -- Exhausted: the client never showed the sale. Credit the one call that
+        -- was made -- the bags are the thing that could not be read -- and NAME
+        -- the stall, so it reads differently from a vendor refusal.
+        Settle(run)
+        return SellFinish(run, "the bags did not update in time")
+    end
+    C_Timer.After(SELL_STEP, function() SellWait(run, before, waited) end)
+end
+
+--- One stack per step: every guard and the slot itself are re-checked, exactly
+--- as the old loop did -- only the verification of the SALE is now the wait.
+SellStep = function(run)
+    if sellRun ~= run then return end
+    if run.sold >= run.asked then return SellFinish(run, nil) end
+    run.steps = (run.steps or 0) + 1
+    if run.steps > run.asked + 1 then
+        return SellFinish(run, "the bags stopped changing")
+    end
+    if InCombat() then return SellFinish(run, "in combat") end
+    local open, whyNot = VendorOpen(true)
+    if not open then
+        return SellFinish(run, (whyNot == "buyback") and "the buyback tab" or "the vendor closed")
+    end
+    if ns.Call("GetCursorInfo") then return SellFinish(run, "cursor holding") end
+    local stacks = Vendor.Stacks()
+    local target = stacks[1]
+    if not target then return SellFinish(run, "no stack still verifies") end
+    -- The target has to still be the stack the scan named: same item AND the
+    -- same count, or this is a different stack wearing the same slot.
+    local info = ns.Call({ "C_Container.GetContainerItemInfo" }, target.bag, target.slot)
+    if type(info) ~= "table" or info.itemID ~= target.itemID
+        or tonumber(info.stackCount) ~= target.count then
+        return SellFinish(run, "a stack moved")
+    end
+    local before = PileUnits(stacks)
+    local okCall, err = ns.PCall({ "C_Container.UseContainerItem", "UseContainerItem" },
+        target.bag, target.slot)
+    if not okCall then
+        return SellFinish(run, "the vendor did not take it: " .. tostring(err))
+    end
+    run.unsettled = { sellPrice = target.sellPrice, count = target.count }
+    SellWait(run, before, 0)
+end
+
+--- The CONFIRM press: sell what is eligible NOW, one verified stack at a time.
+--- Guards re-run before every sale (merchant open and not on buyback, combat,
+--- cursor, the verdict pass, the slot itself), and the first stack that fails
+--- one stops the run -- the player is told the exact tally, never a blanket
+--- "done". Returns true when a run is under way (or sold the whole offer), false
+--- when nothing was started.
+function Vendor:ConfirmSellAll()
+    -- QM-215: a run in flight owns the bags. Checked BEFORE the offer, so a
+    -- second press on the same popup is refused by `selling`, not by a missing
+    -- offer.
+    if state.selling then
+        state.lastBlock = "a sell all is already running"
+        return false
+    end
+    local offer = state.pending
+    if type(offer) ~= "table" then
+        state.lastBlock = "confirm with no offer on screen"
+        return false
+    end
+    -- CONSUMED FIRST: the offer is spent before the run starts, so a second
+    -- press on the same popup cannot start a second run.
+    state.pending = nil
+    local run = { asked = tonumber(offer.count) or 0, sold = 0, value = 0,
+        skipped = 0, stopped = nil, steps = 0 }
+    sellRun = run
+    state.selling = true
+    SellStep(run)
+    return (sellRun == run) or run.stopped == nil
 end
 
 --- Right-click: stop offering one item to a vendor. This is the player's own
@@ -1270,6 +1351,8 @@ function Vendor:Close()
     -- QM-186: an offer cannot outlive its vendor. The frame's OnHide does this
     -- too; doing it here as well covers the panel that was already down.
     state.pending = nil
+    -- QM-215: neither can a sale that is still waiting on the client.
+    if StopSellAll then StopSellAll("the vendor closed") end
     Vendor.HideConfirm()
     if frame and frame:IsShown() then frame:Hide() end
     StopRetry()            -- a hidden panel gets no OnUpdate; drop the loop anyway

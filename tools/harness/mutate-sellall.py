@@ -2,9 +2,12 @@
 """mutate-sellall.py -- prove the confirmed SELL ALL cannot be walked around.
 
 QM-186: the vendor panel's bulk sale is TWO presses. The first press only
-freezes what it would sell and asks; CONFIRM is the consent; every sale
-re-runs the eligible pass and re-checks the vendor, combat, the cursor and the
-live slot; CANCEL sells nothing; one offer buys one run.
+freezes what it would sell and asks; CONFIRM is the consent; every sale re-runs
+the eligible pass and re-checks the vendor, combat, the cursor and the live
+slot; CANCEL sells nothing; one offer buys one run.
+QM-215: the confirmed run WAITS for the client between stacks (the bags answer
+the old stack until the next bag-update frame). MA puts the synchronous re-read
+back; MB removes the wait's budget.
 
 Each mutant below breaks ONE of those promises in a copy of src, and the named
 check in qm019.lua must print a real `FAIL  <check name>` line naming it. The
@@ -12,16 +15,18 @@ suite's baseline runs FIRST: a red baseline refuses to score.
 
   SA  the confirmation gate is gone -- the first press sells the whole pile
   SB  CANCEL sells instead of cancelling
-  SC  the per-sale fresh pass is gone -- the run trusts the offer's snapshot
-  SD  the offer is not consumed -- a second CONFIRM press starts a second run
+  SC  the per-step fresh pass is gone -- a frozen list decides every step
+  SD  the offer is not consumed and `selling` does not guard a second press
+  MA  the bags are read synchronously instead of waited on (the pre-fix loop)
+  MB  the wait has no budget -- a stalled client is never named
 
 Run:  python3 tools/harness/mutate-sellall.py [tag ...]
 CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
 SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
            EXACTLY ONCE. An unappliable mutant is a RED, never a skip.
--- anchors: UI/Vendor.lua: Vendor:OfferSellAll, Vendor:ConfirmSellAll,
-            Vendor:CancelSellAll, Vendor.Stacks
+-- anchors: UI/Vendor.lua: Vendor:OfferSellAll, Vendor:CancelSellAll,
+            Vendor:ConfirmSellAll, SellStep, SellWait, Vendor.Stacks
 """
 import os
 import shutil
@@ -66,14 +71,49 @@ CANCEL_SELLS = """function Vendor:CancelSellAll()
     return ok
 end"""
 
-# The fresh pass after every sale (which is also the progress test).
-FRESH = """        stacks = Vendor.Stacks()
-        local after = 0"""
+# The fresh pass every step, which is also the next step's list (QM-215: the
+# scan itself -- a frozen list is the "the offer is a to-do list" defect).
+FRESH = """    local stacks = Vendor.Stacks()
+    local target = stacks[1]"""
+FROZEN = """    local stacks = run.frozen or Vendor.Stacks()
+    run.frozen = stacks
+    local target = stacks[1]"""
 
-# The offer is spent BEFORE the loop runs.
-CONSUME = """    -- CONSUMED FIRST: the offer is spent before the loop runs, so a second
+# The offer is spent before the run starts, and `selling` owns the bags while a
+# run is in flight: without either, a second press starts a second run.
+CONSUME = """    if state.selling then
+        state.lastBlock = "a sell all is already running"
+        return false
+    end
+    local offer = state.pending
+    if type(offer) ~= "table" then
+        state.lastBlock = "confirm with no offer on screen"
+        return false
+    end
+    -- CONSUMED FIRST: the offer is spent before the run starts, so a second
     -- press on the same popup cannot start a second run.
     state.pending = nil"""
+REUSE = """    local offer = state.pending or { count = 0 }"""
+
+# QM-215: the WAIT is the fix. MA puts the synchronous re-read back in charge
+# (the pre-fix loop); MB removes the budget so a stalled client is waited on for
+# ever and the run never says why it stopped.
+# MA inserts the pre-fix decision at the TOP of the wait, so the remainder of
+# SellWait stays live Lua: a replacement that leaves a bare `return` mid-block
+# is a syntax error, which the suite reports as LOAD FAILED / a nil module --
+# that reads as SURVIVED while it actually never ran (QM-215).
+WAIT = """SellWait = function(run, before, waited)
+    if sellRun ~= run then return end"""
+SYNC_READ = """SellWait = function(run, before, waited)
+    if sellRun ~= run then return end
+    if PileUnits(Vendor.Stacks()) >= before then
+        return SellFinish(run, "the vendor did not take it")
+    end"""
+
+BUDGET = """    waited = waited + 1
+    if waited >= SELL_POLLS then"""
+NO_BUDGET = """    waited = waited + 1
+    if false then"""
 
 MUTANTS = [
     ("SA", "the confirmation gate is gone (the first press sells)", VENDOR,
@@ -82,12 +122,18 @@ MUTANTS = [
     ("SB", "CANCEL sells instead of cancelling", VENDOR,
      CANCEL, CANCEL_SELLS, "qm019.lua",
      "cancel sells nothing and closes the offer"),
-    ("SC", "the per-sale fresh pass is gone (the offer is a to-do list)", VENDOR,
-     FRESH, "        local after = 0", "qm019.lua",
-     "a stack that moved is not sold (the offer said 4)"),
-    ("SD", "the offer is not consumed (a second press runs again)", VENDOR,
-     CONSUME, "    local _ = offer", "qm019.lua",
+    ("SC", "the per-step fresh pass is gone (a frozen list decides)", VENDOR,
+     FRESH, FROZEN, "qm019.lua",
+     "the tally is the honest partial"),
+    ("SD", "the offer is not consumed and `selling` does not guard a second press", VENDOR,
+     CONSUME, REUSE, "qm019.lua",
      "a second confirm on the same popup sells nothing"),
+    ("MA", "the synchronous re-read decides (the pre-QM-215 loop)", VENDOR,
+     WAIT, SYNC_READ, "qm019.lua",
+     "the delayed client presses once and sells all 4 stacks"),
+    ("MB", "the wait has no budget (a stalled client is waited on for ever)", VENDOR,
+     BUDGET, NO_BUDGET, "qm019.lua",
+     "a client that never updates stops after the first stack with the budget reason"),
 ]
 
 
