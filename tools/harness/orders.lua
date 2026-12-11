@@ -3614,6 +3614,276 @@ local function run(files)
         end
     end
 
+    -- ===================== [25] QM-217: the Midas cap autofill (+ ORDER)
+    -- The player asked for the ceiling to come pre-filled with Midas's fair
+    -- price when one exists. The pins below drive the PLAYER path (a paste/typing
+    -- through the field's own OnTextChanged, the ADD button) and cover the nine
+    -- acceptance items, including the one that matters most: a number the player
+    -- typed is NEVER replaced. The mutants that let the autofill clobber it (or
+    -- that plant a 0c cap on an unpriced item) live in tools/harness/mutate-qm217.py.
+    --
+    -- The call counts are reset at the popup's OPEN: the page draw reads Midas
+    -- for its own surfaces, so the counter only means something from the moment
+    -- the popup is up (which is also how the card words it, "per popup open").
+    do
+        local FAIR, SECOND, UNPRICED = ARROW, CLOTH, 8544
+        local function linkOf(id, name)
+            return ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, name)
+        end
+        local function labelOf(w)
+            return w.label and w.label.GetText and w.label:GetText()
+        end
+        local function openAdd(page)
+            click(findButton(page, function(w) return labelOf(w) == "+ ORDER" end))
+            return _G.FacteurOrderAdd
+        end
+        local function addBtn(pop)
+            return findButton(pop, function(w) return labelOf(w) == "ADD" end)
+        end
+        --- A paste REPLACES the field (select-all, paste); SetText is the stub's
+        --- silent replacement, Insert is the client's typing entry point -- the
+        --- one that fires OnTextChanged, exactly as a keypress does (QM-116).
+        local function paste(box, text)
+            box:SetText("")
+            box:Insert(text)
+        end
+        --- One world with Midas installed AFTER the load (the API is read
+        --- lazily), `nil` opts = no MidasAPI at all.
+        local function boot(opts)
+            local ns = world(files, { flag = true })
+            local m = opts and InstallMidas(opts) or nil
+            ns.Main:Toggle()
+            ns.Tabs.Select("orders")
+            return ns, ns.OrdersUI.Frame(), m
+        end
+        --- The popup's own Midas count: the page draw has already asked for its
+        --- surfaces, so zero the spy the moment the popup is up.
+        local function opened(pop, m)
+            if m then m.calls.info = 0 end
+            return pop
+        end
+        local function capText(pop) return tostring(pop.boxes.cap:GetText()) end
+        local function capLabel(pop) return tostring(pop.capLabel and pop.capLabel:GetText()) end
+
+        -- acceptance 1 + 7: a pasted link fills the box, the label names the
+        -- source, and the price is read ONCE -- a keystroke storm on one id
+        -- costs zero more calls (the cache is per popup, per id).
+        do
+            local ns, page, m = boot({ fair = { [tostring(FAIR)] = 382 } })
+            local pop = opened(openAdd(page), m)
+            check("[25] the + ORDER popup is open for the cap checks",
+                pop ~= nil and pop:IsShown() == true)
+            check("[25] a fresh popup's cap box is empty and on its own unit",
+                capText(pop) == "" and capLabel(pop) == "CAP (s/unit)",
+                capText(pop) .. " / " .. capLabel(pop))
+            paste(pop.boxes.item, linkOf(FAIR, "Sharp Arrow"))
+            check("[25] acceptance 1: a pasted link fills the cap with the fair price",
+                capText(pop) == "3s 82c", capText(pop))
+            check("[25] ...and the label names the source",
+                capLabel(pop) == "CAP (fair 3s 82c)", capLabel(pop))
+            check("[25] acceptance 7: the pick cost exactly ONE GetMarketInfo",
+                m.calls.info == 1, tostring(m.calls.info))
+            for _ = 1, 3 do
+                paste(pop.boxes.item, linkOf(FAIR, "Sharp Arrow"))
+                paste(pop.boxes.item, tostring(FAIR))
+            end
+            check("[25] acceptance 7: three re-resolves of the same id cost ZERO more",
+                m.calls.info == 1, tostring(m.calls.info))
+            check("[25] ...and the fill it owns is untouched by them",
+                capText(pop) == "3s 82c", capText(pop))
+            -- the string the autofill wrote is one CoinOf already parses: the
+            -- submitted ceiling is the fair price, not a display-only leftover.
+            pop.boxes.qty:SetText("10")
+            click(addBtn(pop))
+            local row = ns.Orders.Row("Nocturne", FAIR)
+            check("[25] ...and ADD saves it as maxUnit = 382 (the typed path)",
+                row ~= nil and row.maxUnit == 382, row and tostring(row.maxUnit))
+        end
+
+        -- acceptance 2 + 9: the player's own ceiling wins -- over the SAME item
+        -- re-resolved and over a DIFFERENT one -- and the submit carries the
+        -- typed number. This is the block the clobber mutant must die in.
+        do
+            local ns, page, m = boot({ fair = { [tostring(FAIR)] = 382,
+                [tostring(SECOND)] = 1200 } })
+            local pop = opened(openAdd(page), m)
+            paste(pop.boxes.item, linkOf(FAIR, "Sharp Arrow"))
+            check("[25] acceptance 2: the autofill is in place before the player types",
+                capText(pop) == "3s 82c", capText(pop))
+            local capBox = pop.boxes.cap
+            capBox:SetText("")                 -- select-all (silent in the stub)
+            capBox:Insert("5s")                -- the player's typing: OnTextChanged
+            check("[25] the player's edit lands", capText(pop) == "5s", capText(pop))
+            check("[25] ...and the label stops claiming a fair price for it",
+                capLabel(pop) == "CAP (s/unit)", capLabel(pop))
+            -- a DIFFERENT item resolved while the box holds the player's number
+            -- must not take it (still auto=false, and a fair price exists)
+            paste(pop.boxes.item, linkOf(SECOND, "Linen Cloth"))
+            check("[25] acceptance 2: a later item never overwrites the typed cap",
+                capText(pop) == "5s", capText(pop))
+            check("[25] ...and its label does not name a source either",
+                capLabel(pop) == "CAP (s/unit)", capLabel(pop))
+            -- nor does a re-resolve of the SAME item (the cache answers nothing)
+            paste(pop.boxes.item, linkOf(FAIR, "Sharp Arrow"))
+            check("[25] acceptance 2: a re-resolve of the same item does NOT overwrite it",
+                capText(pop) == "5s", capText(pop))
+            pop.boxes.qty:SetText("10")
+            click(addBtn(pop))
+            local row = ns.Orders.Row("Nocturne", FAIR)
+            check("[25] acceptance 2: ADD saves maxUnit = 500 (the typed '5s')",
+                row ~= nil and row.maxUnit == 500, row and tostring(row.maxUnit))
+            -- a ceiling typed FIRST is the player's too, and is never taken
+            local pop2 = opened(openAdd(page), m)
+            pop2.boxes.cap:SetText("")         -- select-all
+            pop2.boxes.cap:Insert("7s")        -- the player types a ceiling first
+            paste(pop2.boxes.item, linkOf(SECOND, "Linen Cloth"))
+            check("[25] ...nor does a pick made after the player typed",
+                capText(pop2) == "7s", capText(pop2))
+            check("[25] ...and the label keeps its own unit",
+                capLabel(pop2) == "CAP (s/unit)", capLabel(pop2))
+        end
+
+        -- acceptance 3: Midas can price nothing for this item -> empty box, a
+        -- label that says why, and the submit behaves exactly as before (nil).
+        do
+            local ns, page, m = boot({ fair = { [tostring(FAIR)] = 382 } })
+            local pop = opened(openAdd(page), m)
+            paste(pop.boxes.item, linkOf(UNPRICED, "Mageweave Bandage"))
+            check("[25] acceptance 3: an unpriced item leaves the cap box EMPTY",
+                capText(pop) == "", capText(pop))
+            check("[25] ...and the label says there is no Midas price",
+                capLabel(pop) == "CAP (no Midas price)", capLabel(pop))
+            pop.boxes.qty:SetText("10")
+            click(addBtn(pop))
+            local row = ns.Orders.Row("Nocturne", UNPRICED)
+            check("[25] acceptance 3: ADD saves maxUnit = nil (unchanged behaviour)",
+                row ~= nil and row.maxUnit == nil, row and tostring(row.maxUnit))
+        end
+
+        -- acceptance 4: a bare id is the same pick, through the same code
+        do
+            local ns, page, m = boot({ fair = { [tostring(FAIR)] = 382 } })
+            local pop = opened(openAdd(page), m)
+            pop.boxes.item:Insert(tostring(FAIR))
+            check("[25] acceptance 4: a typed id fills exactly like a link",
+                capText(pop) == "3s 82c" and capLabel(pop) == "CAP (fair 3s 82c)",
+                capText(pop) .. " / " .. capLabel(pop))
+            check("[25] ...from ONE GetMarketInfo", m.calls.info == 1, tostring(m.calls.info))
+        end
+
+        -- acceptance 5: a second item replaces a cap the feature still OWNS, and
+        -- the new fill is auto too (a third item may replace it again).
+        do
+            local ns, page, m = boot({ fair = { [tostring(FAIR)] = 382,
+                [tostring(SECOND)] = 1200 } })
+            local pop = opened(openAdd(page), m)
+            paste(pop.boxes.item, linkOf(FAIR, "Sharp Arrow"))
+            paste(pop.boxes.item, linkOf(SECOND, "Linen Cloth"))
+            check("[25] acceptance 5: a second item updates the still-auto cap",
+                capText(pop) == "12s", capText(pop))
+            check("[25] ...and the label follows it",
+                capLabel(pop) == "CAP (fair 12s)", capLabel(pop))
+            paste(pop.boxes.item, linkOf(FAIR, "Sharp Arrow"))
+            check("[25] ...the second fill still counts as auto (a third item replaces it)",
+                capText(pop) == "3s 82c", capText(pop))
+            check("[25] acceptance 7: two ids in one popup cost two calls, not four",
+                m.calls.info == 2, tostring(m.calls.info))
+        end
+
+        -- the NEXT order in the same popup: the frame is reused, so our own
+        -- leftover number is cleared on open (a typed one would stay) and the
+        -- new pick fills again -- the path a player actually takes twice.
+        do
+            local ns, page, m = boot({ fair = { [tostring(FAIR)] = 382,
+                [tostring(SECOND)] = 1200 } })
+            local pop = opened(openAdd(page), m)
+            paste(pop.boxes.item, linkOf(FAIR, "Sharp Arrow"))
+            pop.boxes.qty:SetText("10")
+            click(addBtn(pop))
+            check("[25] the first order of the pair is saved",
+                ns.Orders.Row("Nocturne", FAIR) ~= nil)
+            local pop2 = opened(openAdd(page), m)
+            check("[25] a reopened popup clears the autofill it wrote itself",
+                pop2 == pop and capText(pop2) == "" and capLabel(pop2) == "CAP (s/unit)",
+                capText(pop2) .. " / " .. capLabel(pop2))
+            paste(pop2.boxes.item, linkOf(SECOND, "Linen Cloth"))
+            check("[25] ...and the second order fills from ITS item",
+                capText(pop2) == "12s" and capLabel(pop2) == "CAP (fair 12s)",
+                capText(pop2) .. " / " .. capLabel(pop2))
+            local before = m.calls.info
+            paste(pop2.boxes.item, linkOf(SECOND, "Linen Cloth"))
+            check("[25] ...and the reopened popup asks Midas once for it",
+                before == 1 and m.calls.info == 1, tostring(before) .. "/" .. tostring(m.calls.info))
+        end
+
+        -- acceptance 6: no Midas (a) and Midas not ready (b) are both "cannot
+        -- ask" -- no fill, no error, no chat line, the label untouched.
+        do
+            local ns, page = boot(nil)
+            local pop = openAdd(page)
+            paste(pop.boxes.item, linkOf(FAIR, "Sharp Arrow"))
+            check("[25] acceptance 6 (a): with no MidasAPI the cap is not filled",
+                capText(pop) == "", capText(pop))
+            check("[25] ...the label keeps its own unit",
+                capLabel(pop) == "CAP (s/unit)", capLabel(pop))
+            check("[25] ...the pick itself still resolved (a link works without Midas)",
+                ns.OrdersUI.PickedID() == FAIR, tostring(ns.OrdersUI.PickedID()))
+            check("[25] ...and nothing was said in chat", #chat == 0,
+                (#chat > 0) and table.concat(chat, " || ") or "")
+        end
+        do
+            local ns, page, m = boot({ ready = false, fair = { [tostring(FAIR)] = 382 } })
+            local pop = opened(openAdd(page), m)
+            paste(pop.boxes.item, linkOf(FAIR, "Sharp Arrow"))
+            check("[25] acceptance 6 (b): IsReady() false is 'cannot ask' -- no fill",
+                capText(pop) == "", capText(pop))
+            check("[25] ...the label is unchanged and Midas was never asked",
+                capLabel(pop) == "CAP (s/unit)" and m.calls.info == 0,
+                capLabel(pop) .. " calls=" .. tostring(m.calls.info))
+            check("[25] ...and nothing was said in chat", #chat == 0,
+                (#chat > 0) and table.concat(chat, " || ") or "")
+        end
+
+        -- acceptance 8: the autofill is display only -- a full add cycle leaves
+        -- the save byte-for-byte what it was apart from the one order row.
+        do
+            local ns, page, m = boot({ fair = { [tostring(FAIR)] = 382 } })
+            local function snap(t, path, out)
+                out = out or {}
+                path = path or "db"
+                if type(t) ~= "table" then
+                    out[#out + 1] = path .. "=" .. tostring(t)
+                    return out
+                end
+                local keys = {}
+                for k in pairs(t) do keys[#keys + 1] = k end
+                table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+                out[#out + 1] = path .. "=table(" .. #keys .. ")"
+                for _, k in ipairs(keys) do snap(t[k], path .. "." .. tostring(k), out) end
+                return out
+            end
+            local hadStock = ns.db.stock ~= nil
+            local before = table.concat(snap(ns.db), "|")
+            local pop = openAdd(page)
+            paste(pop.boxes.item, linkOf(FAIR, "Sharp Arrow"))
+            pop.boxes.qty:SetText("10")
+            click(addBtn(pop))
+            local row = ns.Orders.Row("Nocturne", FAIR)
+            check("[25] acceptance 8: the press wrote the order", row ~= nil)
+            -- take the one row back out (and a book/table this press created)
+            for key, book in pairs(ns.db.stock or {}) do
+                if type(book) == "table" then
+                    book[tostring(FAIR)] = nil
+                    if next(book) == nil then ns.db.stock[key] = nil end
+                end
+            end
+            if not hadStock and ns.db.stock and next(ns.db.stock) == nil then ns.db.stock = nil end
+            local after = table.concat(snap(ns.db), "|")
+            check("[25] acceptance 8: no new SavedVariables -- the save is unchanged but for the row",
+                before == after, ("before[%d] vs after[%d]"):format(#before, #after))
+        end
+    end
+
     print((("\norders: %d passed, %d failed"):format(passes, failures)))
     if failures > 0 then error("orders suite: " .. failures .. " failure(s)") end
 end
