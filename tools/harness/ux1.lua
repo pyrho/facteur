@@ -933,6 +933,13 @@ local function run(files)
         check("[6] 'Keep N here...' still opens its prompt", _G.FacteurKeepPrompt
             and _G.FacteurKeepPrompt:IsShown() == true)
         local stray = {}
+        -- QM-211: ONE named exception. The floating collapse mark is parented to
+        -- UIParent on purpose -- a child of the window is taken down by the very
+        -- `frame:Hide()` the mark exists to outlive -- so it may not be a
+        -- descendant. It is allowed by NAME and only while it is HIDDEN (the
+        -- window is up here): a renamed stray, a second one, or this one caught
+        -- on screen still fails the check.
+        local QM211_UI_PARENT = { FacteurCollapseButton = true }
         for _, w in ipairs(created) do
             if w ~= win then
                 local p, hops = rawget(w, "__parent"), 0
@@ -941,7 +948,10 @@ local function run(files)
                     if p == win then inside = true break end
                     p, hops = rawget(p, "__parent"), hops + 1
                 end
-                if not inside then stray[#stray + 1] = tostring(rawget(w, "__name") or rawget(w, "__kind")) end
+                local name = tostring(rawget(w, "__name") or rawget(w, "__kind"))
+                local allowed = QM211_UI_PARENT[name] == true
+                    and type(w.IsShown) == "function" and w:IsShown() == false
+                if not inside and not allowed then stray[#stray + 1] = name end
             end
         end
         check("[6] every frame the window created is a descendant of the window",

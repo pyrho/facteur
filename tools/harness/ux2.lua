@@ -190,6 +190,10 @@ local function instrument()
         local ct = w.CreateTexture
         w.CreateTexture = function(self, ...)
             local t = ct(self, ...)
+            -- QM-211: WHICH file a texture draws is the difference between the
+            -- Facteur mark and a generated circle, so record the path (the stub
+            -- used to swallow SetTexture).
+            t.SetTexture = function(s, path) rawset(s, "__tex", path) end
             t.SetVertexColor = function(s, r, g, b, a) rawset(s, "__vc", { r, g, b, a }) end
             t.SetSize = function(s, ww, hh) rawset(s, "__size", { ww, hh }) end
             t.SetHeight = function(s, hh) rawset(s, "__h", hh) end
@@ -316,7 +320,7 @@ local legacyFocus = false      -- answer through GetMouseFocus instead of GetMou
 local mouseDown            -- nil = IsMouseButtonDown undefined; else its answer
 local kbFocus              -- what GetCurrentKeyBoardFocus() answers
 
-local function openWindow(files, contents, roles, withPrices)
+local function openWindow(files, contents, roles, withPrices, scale)
     reset()
     combat, foci, legacyFocus, mouseDown, kbFocus = false, nil, false, nil, nil
     mods.shift, mods.ctrl, mods.alt = false, false, false
@@ -329,6 +333,15 @@ local function openWindow(files, contents, roles, withPrices)
     override("InCombatLockdown", function() return combat end)
     override("GetCurrentKeyBoardFocus", function() return kbFocus end)
     override("GetMouseFoci", function() return foci and { foci } or {} end)
+    -- QM-211: a fixture may plant the player's uiScale BEFORE the addon loads
+    -- (Skin.Scale reads C_CVar.GetCVar and caches per load). nil = the stub's
+    -- own answer, 1.
+    if scale then
+        override("C_CVar", { GetCVar = function(name)
+            if name == "uiScale" then return tostring(scale) end
+            return nil
+        end })
+    end
     installBags(contents)
     if withPrices then installPrices() end
     early = {}
@@ -1323,9 +1336,10 @@ local function run(files)
     end
 
     -- ============================================ 8 QM-191 header MINIMIZE
-    -- The header's "_" collapses the window to the ROUND MINIMAP BUTTON that
-    -- already ships (its left-click is ns.Main:Toggle()), so there is no second
-    -- always-on control. Pinned here: one builder for both header buttons (same
+    -- The header's "_" collapses the window; QM-211 added a floating mark that
+    -- sits where the window was (block [10] pins that) and the ROUND MINIMAP
+    -- BUTTON stays a second restore point -- its left-click is
+    -- ns.Main:Toggle(). Pinned here: one builder for both header buttons (same
     -- face, size, anchor row, press shift), disjoint rects, the collapse hides
     -- the window AND its popups, the icon stays, the icon brings the window back
     -- to the same working set, combat queues instead of hiding, and no ESC
@@ -1392,7 +1406,7 @@ local function run(files)
         end
 
         local mm = ns.MinimapButton and ns.MinimapButton()
-        check("[8] the restore point is the SHIPPED minimap button (no second icon)",
+        check("[8] the minimap icon survives the collapse as a SECOND restore point",
             mm ~= nil and mm:IsShown() == true)
         local escOnly = (#_G.UISpecialFrames == 1 and _G.UISpecialFrames[1] == "FacteurFrame")
         check("[8] UISpecialFrames still lists the window alone (no button, no icon)",
@@ -1603,6 +1617,222 @@ local function run(files)
         check("[9] all-unbound 12 + 20 against floor 20 still promises mail 12",
             hasLabel(labels, "Automatic again (floor 20, mail 12 above it)"),
             table.concat(labels, " | "))
+    end
+
+    -- ================================ 10 QM-211 the floating collapse mark
+    -- The header "_" collapses to a MARK THAT SITS WHERE THE WINDOW WAS (the
+    -- player's decision, 2026-12-11), not only to the minimap ring: one button,
+    -- built with the window, drawn with the ring's own texture, anchored to the
+    -- window's top-left at the badge's rect, shown ONLY while the window is
+    -- down, click = the QM-191 restore, right-click = settings, and no
+    -- SavedVariable for any of it.
+    --- A widget's first point, whichever shape recorded it: a frame made after
+    --- instrument() carries positional `__pts`, a texture carries the base
+    --- stub's keyed `__points`. Both answer point, relativeTo, relativePoint,
+    --- x, y -- the anchor AS WRITTEN, which is the only honest way to resolve a
+    --- rect (QM-069: an anchor is not a corner).
+    local function firstPoint(w)
+        local p = (rawget(w, "__pts") or {})[1]
+        if p then return p[1], p[2], p[3], p[4], p[5] end
+        p = (rawget(w, "__points") or {})[1]
+        if p then return p.pt, p.rel, p.rpt, p.x, p.y end
+        return nil
+    end
+    --- The centre of a CENTER-on-TOPLEFT anchor: (x, y) IS the centre, and the
+    --- relative frame is returned so the caller can demand the SAME origin.
+    local function centreOn(w)
+        local pt, rel, rpt, x, y = firstPoint(w)
+        if pt ~= "CENTER" or rpt ~= "TOPLEFT" or type(rel) ~= "table" then return nil end
+        return tonumber(x) or 0, tonumber(y) or 0, rel
+    end
+    --- A canonical dump of a table tree: sorted keys, so two reads of the same
+    --- saved state compare byte for byte (functions/volatile values would show
+    --- up as a diff, which is the point).
+    local function serialize(v, seen)
+        local t = type(v)
+        if t ~= "table" then return t .. ":" .. tostring(v) end
+        seen = seen or {}
+        if seen[v] then return "cycle" end
+        seen[v] = true
+        local keys = {}
+        for k in pairs(v) do keys[#keys + 1] = tostring(k) end
+        table.sort(keys)
+        local parts = {}
+        for _, k in ipairs(keys) do
+            local raw = v[k]
+            if raw == nil then
+                for kk, vv in pairs(v) do if tostring(kk) == k then raw = vv break end end
+            end
+            parts[#parts + 1] = k .. "=" .. serialize(raw, seen)
+        end
+        seen[v] = nil
+        return "{" .. table.concat(parts, ",") .. "}"
+    end
+
+    do
+        local ns = openWindow(files, eight(), ROLES, true)
+        local win = _G.FacteurFrame
+        local btn = _G.FacteurCollapseButton
+        local scale = ns.Main.Scale()
+        check("[10] the floating collapse mark is built WITH the window, once", type(btn) == "table")
+        check("[10] ...and is HIDDEN while the window is up (no mark at login/reload)",
+            btn ~= nil and btn:IsShown() == false, btn and tostring(btn:IsShown()))
+
+        -- (8) no new SavedVariables key: a plain /fac open/close cycle leaves the
+        -- saved state byte-identical. The mark's place is derived from the
+        -- window, so nothing about it is stored.
+        local before = serialize(ns.db)
+        ns.Main:Toggle()                       -- close
+        check("[10] closing the window does not put a mark up (a close is not a collapse)",
+            btn:IsShown() == false)
+        ns.Main:Toggle()                       -- open again
+        OpenEverySection(ns)                   -- a re-open is folded again except LOOK
+        local after = serialize(ns.db)
+        check("[10] a /fac open/close cycle leaves ns.db byte-identical (no new key)",
+            before == after)
+
+        -- (1) the art: the minimap button's OWN texture, not a generated circle.
+        local mm = type(ns.MinimapButton) == "function" and ns.MinimapButton() or nil
+        local mine, ring = nil, nil
+        if btn and btn.icon then mine = rawget(btn.icon, "__tex") end
+        if mm and mm.icon then ring = rawget(mm.icon, "__tex") end
+        check("[10] the mark draws the minimap ring's own Facteur texture",
+            mine ~= nil and ring ~= nil and mine == ring,
+            tostring(mine) .. " vs " .. tostring(ring))
+        check("[10] ...which is the addon's shipped badge, not a generated circle",
+            type(mine) == "string" and mine:find("Media\\FacteurIcon32", 1, true) ~= nil,
+            tostring(mine))
+
+        -- (1) sized through the pixel helpers: 28-32 PHYSICAL px, art 1:1.
+        local sz = btn and rawget(btn, "__size")
+        local phys = sz and tonumber(sz[1]) and sz[1] * scale
+        check("[10] the mark is 28-32 PHYSICAL px (32 at uiScale 0.64)", phys ~= nil
+            and phys >= 28 and phys <= 32, tostring(phys))
+        local isz = btn and btn.icon and rawget(btn.icon, "__size")
+        check("[10] ...and the 32x32 art is drawn 1:1 inside it",
+            isz ~= nil and sz ~= nil and isz[1] == sz[1] and isz[2] == sz[2],
+            isz and (tostring(isz[1]) .. "x" .. tostring(isz[2])))
+
+        -- (1) WHERE: its centre is the header badge's centre (the badge's own
+        -- recorded anchor is the reference, never a constant re-derived here).
+        local bx, by, brel = centreOn(btn)
+        local hx, hy, href = centreOn(ns.Main.headerMark)
+        check("[10] the mark and the header badge are anchored to the window's own corner",
+            brel == win and href == win)
+        local dist
+        if bx and hx then
+            dist = math.sqrt((bx - hx) * (bx - hx) + (by - hy) * (by - hy)) * scale
+        end
+        check("[10] its centre is within 4 PHYSICAL px of where the header badge is",
+            dist ~= nil and dist <= 4,
+            dist and ("%.2f px"):format(dist))
+
+        -- (7) never behind the window: same strata, above the window's level;
+        -- and it is hidden whenever the window is, so the window's own drag
+        -- ghost (TOOLTIP, and only while a row drags inside the window) never
+        -- shares the screen with it.
+        local ws = win.GetFrameStrata and win:GetFrameStrata() or nil
+        local bs = btn and btn.GetFrameStrata and btn:GetFrameStrata() or nil
+        check("[10] the mark sits on the window's own strata, above the window's level",
+            ws == "DIALOG" and bs == "DIALOG"
+            and (btn:GetFrameLevel() or 0) > (win:GetFrameLevel() or 0),
+            tostring(bs) .. "@" .. tostring(btn and btn:GetFrameLevel())
+                .. " vs " .. tostring(ws) .. "@" .. tostring(win:GetFrameLevel()))
+        check("[10] ...and is hidden whenever the window is (the drag ghost's screen)",
+            win:IsShown() == true and btn:IsShown() == false)
+
+        -- (1)+(2) the collapse: "_" hides, the mark appears, a click restores the
+        -- SAME working set.
+        local rows = shownRows()
+        local row = rows[3]
+        local selID = tostring(idOf(row))
+        local tabBefore = ns.Tabs.Current()
+        clickRow(row)
+        local dbBeforeCollapse = serialize(ns.db)
+        local min
+        for _, k in ipairs(kids(win)) do
+            if rawget(k, "__glyph") == "_" then min = k end
+        end
+        min.__scripts.OnClick(min)
+        check("[10] '_' hides the window", win:IsShown() == false)
+        check("[10] ...and puts the floating mark on screen", btn:IsShown() == true)
+        check("[10] ...and marks the hide as a COLLAPSE", ns.Main.minimized == true)
+        check("[10] ...and the collapse itself writes nothing to ns.db (no new key)",
+            serialize(ns.db) == dbBeforeCollapse)
+        local dbg = ns.Debug.Build()
+        check("[10] /fac debug names the collapsed state (main=hidden, collapse=shown)",
+            has(dbg, "main=hidden") and has(dbg, "collapse=shown"), dbg:match("frames[^\n]*"))
+
+        btn.__scripts.OnClick(btn, "LeftButton")
+        check("[10] clicking the mark reopens the window", win:IsShown() == true)
+        check("[10] ...on the same tab", ns.Tabs.Current() == tabBefore, ns.Tabs.Current())
+        check("[10] ...with the same selection (a collapse is not a close)",
+            selSet(ns) == selID, selSet(ns))
+        check("[10] ...hides the mark and clears Main.minimized",
+            btn:IsShown() == false and ns.Main.minimized == false)
+        local dbgBack = ns.Debug.Build()
+        check("[10] ...and /fac debug says so (main=shown, collapse=hidden)",
+            has(dbgBack, "main=shown") and has(dbgBack, "collapse=hidden"),
+            dbgBack:match("frames[^\n]*"))
+
+        -- (3) right-click: settings, the ring's own action. It opens the window
+        -- on the SETTINGS page (that is what ns.Settings:Open does from the
+        -- ring too) and never loses the working set.
+        min.__scripts.OnClick(min)
+        check("[10] (before right-clicking: collapsed again)", btn:IsShown() == true)
+        btn.__scripts.OnClick(btn, "RightButton")
+        check("[10] right-click opens settings", ns.Tabs.Current() == "settings",
+            tostring(ns.Tabs.Current()))
+        check("[10] ...and the mark goes away with the window's own open", btn:IsShown() == false)
+        check("[10] ...keeping the selection (a settings visit is not a close)",
+            selSet(ns) == selID, selSet(ns))
+
+        -- (6) combat: the click queues, says so, and the mark appears only when
+        -- the deferred collapse actually runs.
+        ns.Tabs.Show(tabBefore)
+        capture()
+        setCombat(true)
+        min.__scripts.OnClick(min)
+        check("[10] in combat '_' shows NO mark yet and says why",
+            win:IsShown() == true and btn:IsShown() == false
+            and said("the window minimizes when combat ends") == 1,
+            table.concat(chat, " / "))
+        setCombat(false)
+        check("[10] PLAYER_REGEN_ENABLED finishes it: window down, mark up",
+            win:IsShown() == false and btn:IsShown() == true)
+
+        -- (4) every OTHER open path hides it: the window's own OnShow is the one
+        -- place, so the ring, /fac and the mailbox all get it for free.
+        win:Show()
+        check("[10] any other open (ring, /fac, mailbox) takes the mark down with it",
+            win:IsShown() == true and btn:IsShown() == false)
+    end
+
+    -- (1)+(5) the same mark at the PLAYER's uiScale: 0.64 means 1 UI unit is
+    -- 1.5625 device px, so a 32 px draw is 50 UI units -- and a literal 32-unit
+    -- SetSize (the failure this pins) is 20 px on his screen.
+    do
+        local ns = openWindow(files, eight(), ROLES, false, 0.64)
+        local win = _G.FacteurFrame
+        local btn = _G.FacteurCollapseButton
+        local scale = ns.Main.Scale()
+        check("[10] the fixture runs at the player's uiScale 0.64", math.abs(scale - 0.64) < 1e-6,
+            tostring(scale))
+        local sz = btn and rawget(btn, "__size")
+        local phys = sz and tonumber(sz[1]) and sz[1] * scale
+        check("[10] at 0.64 the draw is still 32 PHYSICAL px", phys ~= nil
+            and math.abs(phys - 32) <= 1, tostring(phys))
+        local bx, by, brel = centreOn(btn)
+        local hx, hy, href = centreOn(ns.Main.headerMark)
+        local dist
+        if bx and hx then
+            dist = math.sqrt((bx - hx) * (bx - hx) + (by - hy) * (by - hy)) * scale
+        end
+        check("[10] ...and its centre is still the badge's centre (within 4 physical px)",
+            brel == win and href == win and dist ~= nil and dist <= 4,
+            dist and ("%.2f px"):format(dist))
+        check("[10] a fresh window at 0.64 has no mark on screen",
+            btn ~= nil and btn:IsShown() == false)
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

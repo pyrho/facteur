@@ -255,6 +255,11 @@ SCRIPTS=(
     # DeliveryTo / SetOverride). mailmoney blocks [60]-[62] drive the real pass
     # and a real Fill, and assert the QM-159 gate counter stayed 0.
     mutate-qm210.py
+    # QM-211: the floating collapse mark -- shown by Minimize, hidden by every
+    # OnShow, anchored to the badge's own rect. ux2 block [10] drives the real
+    # "_" click, the mark's OnClick, the combat queue and the saved-variable
+    # diff.
+    mutate-qm211.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

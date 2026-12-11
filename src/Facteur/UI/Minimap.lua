@@ -11,6 +11,9 @@
 local _, ns = ...
 
 local ICON = "Interface\\AddOns\\Facteur\\Media\\FacteurIcon32"
+-- QM-211: ONE path, two marks. The floating collapse button draws this same
+-- texture, so the export is the owner -- never a second copy of the string.
+ns.MinimapIcon = ICON
 local BORDER = "Interface\\Minimap\\MiniMap-TrackingBorder"
 local RING = "Interface\\Minimap\\UI-Minimap-Background"
 local GLOW = "Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight"

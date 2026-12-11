@@ -52,17 +52,17 @@ NODE_PATH = os.environ.get("QM_NODE_MODULES",
 MAIN = "UI/Main.lua"
 
 # MA: the collapse takes the restore point down with it.
-MIN_OK = ('    Main.minimized = true\n'
-          '    frame:Hide()\n'
-          'end\n')
-MIN_BAD = ('    Main.minimized = true\n'
+MIN_OK = ('    Main.minimizePending = false\n'
+          '    Main.minimized = true\n'
+          '    frame:Hide()\n')
+MIN_BAD = ('    Main.minimizePending = false\n'
+           '    Main.minimized = true\n'
            '    -- MUTANT MA: the new icon dies with the window\n'
            '    if ns.MinimapButtonPos then\n'
            '        local mm = ns.MinimapButtonPos()\n'
            '        if mm then mm:Hide() end\n'
            '    end\n'
-           '    frame:Hide()\n'
-           'end\n')
+           '    frame:Hide()\n')
 
 # MB: the button is named and handed to the client's ESC list.
 FRAME_OK = '    local b = CreateFrame("Button", nil, frame)\n'

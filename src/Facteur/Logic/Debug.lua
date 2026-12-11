@@ -813,8 +813,12 @@ local function Frames()
     end
     local tab = (type(ns.Tabs) == "table" and type(ns.Tabs.Current) == "function")
         and ns.Tabs.Current() or "-"
-    return { ("main=%s settings=%s tab=%s minimap=%s esc=%d"):format(
-        Shown("FacteurFrame"), Shown("FacteurSettings"), tostring(tab), minimap, esc) }
+    -- QM-211: the floating collapse mark is its own fact -- "the window is down
+    -- and the mark is up" is the collapsed state, and a paste can tell it from
+    -- "the mark never built".
+    return { ("main=%s settings=%s tab=%s minimap=%s collapse=%s esc=%d"):format(
+        Shown("FacteurFrame"), Shown("FacteurSettings"), tostring(tab), minimap,
+        Shown("FacteurCollapseButton"), esc) }
 end
 
 --- QM-049: the item tooltip block -- the setting, the hook and its counters, so

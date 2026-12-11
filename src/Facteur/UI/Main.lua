@@ -87,6 +87,15 @@ local MARK_PHYS = 16
 -- gets a host frame six levels up and paints on OVERLAY, sublevel 7.
 local MARK_HOST_LEVEL = 6
 local MARK_SUBLEVEL = 7
+-- QM-211: the floating collapse mark. Stated in PHYSICAL pixels like the badge
+-- -- the shipped art is 32x32, so 32 draws it 1:1 at any uiScale (at the
+-- player's 0.64 that is 50 UI units, 32 device px on screen).
+local COLLAPSE_PHYS = 32
+-- QM-211: its frame level above the window's own. The window is DIALOG and the
+-- mark has to outrank everything the window builds (pages sit at +pageLevel);
+-- it never coexists with the TOOLTIP drag ghost because the window -- and so
+-- the ghost -- is only up while the mark is hidden.
+local COLLAPSE_LEVEL = 12
 local SUM_H = 26                    -- summary bar under the title (QM-017: room)
 local FILTER_H = 32                 -- filter row above the list
 local BULK_H = 34                   -- bulk action bar above the footer
@@ -3291,6 +3300,10 @@ function Main:Build()
         -- stops being a collapse (OnHide reads this flag), and a minimize that
         -- was queued in combat has nothing left to finish.
         Main.minimized, Main.minimizePending = false, false
+        -- QM-211: the floating collapse mark lives only while the window is
+        -- down, so EVERY open path -- the ring, /fac, the mailbox, Toggle --
+        -- takes it away here, not one at a time.
+        Main.HideCollapse()
         foldsPending = true
         mailboxBound = MailboxOpen()
         ns.Eui.PaintShell(frame)
@@ -3337,6 +3350,9 @@ function Main:Build()
     -- alone. tools/harness/upvalues.js (run by check.js) fails the build if any function goes over.
     Main.BuildInput()
     Main.BuildHeader()
+    -- QM-211: the floating collapse mark, once, with the rest of the window
+    -- (after BuildHeader -- it reads the badge's recorded rect).
+    Main.BuildCollapseButton()
     Main.BuildFilterRow(px)
     Main.BuildList()
     Main.BuildBulkBar(px)
@@ -3454,14 +3470,14 @@ function Main.HeaderButton(glyph, slot)
     return b
 end
 
--- QM-191: MINIMIZE collapses the window to the round minimap icon that already
--- ships (UI/Minimap.lua) -- its LEFT-click is ns.Main:Toggle(), so the restore
--- point IS that control, never a second always-on button ("one switch per
--- DECISION"). `Main.minimized` is session VIEW state, not a SavedVariable: it
--- marks the next hide as a COLLAPSE (the selection survives) rather than a
+-- QM-191: MINIMIZE collapses the window, and QM-211 makes the collapse point a
+-- FLOATING MARK at the window's own top-left (the minimap ring stays a SECOND
+-- restore point). `Main.minimized` is session VIEW state, not a SavedVariable:
+-- it marks the next hide as a COLLAPSE (the selection survives) rather than a
 -- close, and OnShow clears it. In combat the hide is queued on the boot frame's
 -- PLAYER_REGEN_ENABLED -- a click that silently does nothing is
--- indistinguishable from a broken button, so it also says what it did.
+-- indistinguishable from a broken button, so it also says what it did. The mark
+-- appears only when the collapse ACTUALLY happens, never on the queued click.
 function Main.Minimize()
     if not frame or not frame:IsShown() then return end
     if InCombat() then
@@ -3472,6 +3488,97 @@ function Main.Minimize()
     Main.minimizePending = false
     Main.minimized = true
     frame:Hide()
+    -- AFTER the Hide: the window's own OnHide must not be able to take it back
+    -- down (a collapse is the one hide that keeps a mark on screen).
+    Main.ShowCollapse()
+end
+
+-- QM-211: the collapse mark -- the window's own badge, floating where the
+-- window was. Built ONCE with the window (never per collapse) and parented to
+-- UIParent: as a child of the window the window's own Hide would take it down
+-- with it, which is exactly the state it exists to outlive. It is a plain
+-- Button -- no secure attributes, nothing combat-protected.
+--
+-- Its PLACE is the window's place: anchored to `frame`'s TOPLEFT at the badge's
+-- own rect (BuildHeader's `headerMarkPose` records the badge it actually drew,
+-- so this reads the mark instead of keeping a second copy of the header's
+-- arithmetic), which is why there is no SavedVariable for it -- moving the
+-- window moves the mark, and the player's "park it somewhere else" wish is one
+-- added key and its own card.
+--
+-- The art is the minimap button's own texture: UI/Minimap.lua exports the path
+-- as `ns.MinimapIcon`, so the two marks can never drift apart.
+function Main.BuildCollapseButton()
+    if Main.collapseButton then return Main.collapseButton end
+    local size = math.ceil(Main.PhysPx(COLLAPSE_PHYS) - 1e-9)
+    local b = CreateFrame("Button", "FacteurCollapseButton", UIParent)
+    b:SetSize(size, size)
+    b:SetFrameStrata("DIALOG")
+    local winLevel = 1
+    if frame and type(frame.GetFrameLevel) == "function" then
+        winLevel = tonumber(frame:GetFrameLevel()) or 1
+    end
+    b:SetFrameLevel(winLevel + COLLAPSE_LEVEL)
+    b:RegisterForClicks("AnyUp")
+
+    local icon = b:CreateTexture(nil, "ARTWORK")
+    icon:SetTexture(ns.MinimapIcon)
+    icon:SetSize(size, size)
+    icon:SetPoint("CENTER", b, "CENTER", 0, 0)
+    b.icon = icon
+
+    local hl = b:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE8X8)
+    ns.PaintTex(hl, C.hover)
+    hl:SetAllPoints(b)
+
+    local pose = Main.headerMarkPose
+    local markPx = tonumber(pose and pose.px) or math.ceil(Main.PhysPx(MARK_PHYS) - 1e-9)
+    local bx = (tonumber(pose and pose.left) or 16) + markPx / 2
+    local by = (tonumber(pose and pose.top) or -(HEAD_H / 2)) - markPx / 2
+    b:SetPoint("CENTER", frame, "TOPLEFT", bx, by)
+
+    b:SetScript("OnClick", function(_, mouseButton)
+        if mouseButton == "RightButton" then
+            if ns.Settings and ns.Settings.Open then ns.Settings:Open() end
+        else
+            Main:Toggle()
+        end
+    end)
+
+    -- The ring's own three-line shape, one line re-worded for the one action
+    -- that differs (the ring opens the bag verdicts; this mark reopens the
+    -- window it came from).
+    b:SetScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:AddLine("Facteur")
+        GameTooltip:AddLine("Click: open", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("Right-click: settings", 0.8, 0.8, 0.8)
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+
+    -- Built hidden: /reload can land the window already up, and a mark on
+    -- screen while the window is would be an orphan.
+    b:Hide()
+    Main.collapseButton = b
+    return b
+end
+
+-- Shown only while the window is DOWN: Minimize shows it after the Hide, and
+-- every OnShow path (this window's own Show, the ring, /fac, the mailbox)
+-- hides it -- so it is never visible while the window is.
+function Main.ShowCollapse()
+    local b = Main.collapseButton
+    if b then b:Show() end
+end
+
+function Main.HideCollapse()
+    local b = Main.collapseButton
+    if b and b:IsShown() then b:Hide() end
 end
 
 -- Part 2/6: close + minimize buttons, title, hint line and summary bar.
