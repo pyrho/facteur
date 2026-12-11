@@ -158,6 +158,16 @@ local function Solid(parent, layer, sub, col, alpha)
     return t
 end
 
+--- QM-218: a thin mark in DEVICE pixels (the selection bar's 2 px). A bare 2
+--- in SetWidth is 3.13 device px at the player's uiScale 0.64.
+local function DevPx(n)
+    local skin = ns.Skin
+    if type(skin) == "table" and type(skin.PhysPx) == "function" then
+        return skin.PhysPx(n)
+    end
+    return n
+end
+
 -- ------------------------------------------------------------------- the state
 
 local S = {
@@ -991,8 +1001,19 @@ function UI.BuildPage(parent, width, height, pageLevel)
     S.title = title
 
     S.header = FS(page, "GameFontNormalSmall", "meta")
-    S.header:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -(HEAD_TOP + 18))
-    S.header:SetWidth(360)
+    -- QM-218: the status line sits UNDER the header buttons and spans the page.
+    -- It used to ride the buttons' own band with a fixed 360 width, so the third
+    -- button (AUCTIONATOR, 168) covered its tail -- "3 items unpriced" ran under
+    -- the button and simply vanished, on every draw with a price gap. The
+    -- buttons end at HEAD_TOP + 24; BAND_TOP still clears this line by more than
+    -- HDR_GAP, so the column tiers keep their own spacing.
+    local SUB_TOP = HEAD_TOP + 28
+    S.header:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -SUB_TOP)
+    S.header:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -SUB_TOP)
+    -- one line, stated: LayoutHeader measures ONE line box for the band
+    S.header:SetWordWrap(false)
+    S.header:SetNonSpaceWrap(false)
+    S.header:SetJustifyH("LEFT")
     ns.PaintText(S.header, Ink("textDim"))
 
     -- `+ ORDER`: the door is a button (the player does not type commands)
@@ -1805,7 +1826,7 @@ local function ToonEnsureList(pop)
         row.selBar = Solid(row, "BACKGROUND", -5, C.accent or C.panelAlt, 1)
         row.selBar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
         row.selBar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
-        row.selBar:SetWidth(2)
+        row.selBar:SetWidth(DevPx(2))
         row.selBar:Hide()
         row.fsName = FS(row, "GameFontNormalSmall", "body")
         row.fsName:SetPoint("LEFT", row, "LEFT", 6, 0)
@@ -2096,7 +2117,7 @@ SearchEnsureList = function(pop)
         row.selBar = Solid(row, "BACKGROUND", -5, C.accent or C.panelAlt, 1)
         row.selBar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
         row.selBar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
-        row.selBar:SetWidth(2)
+        row.selBar:SetWidth(DevPx(2))
         row.selBar:Hide()
         row.icon = row:CreateTexture(nil, "ARTWORK")
         row.icon:SetSize(iconPx, iconPx)

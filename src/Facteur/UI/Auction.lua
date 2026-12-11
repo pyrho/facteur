@@ -332,8 +332,16 @@ local function RowGeometry(row)
     local _, labelBox, lineGap, hintBox, topPad = RowBox()
     row:SetSize(ListW(), rowH)
     local nameY = rowH / 2 - topPad - labelBox / 2   -- name line centre, above the row's middle
+    -- QM-218: the quality ring is ONE DEVICE pixel on every side (see
+    -- Skin.IconRing); PAD - 1 is the icon's left edge, so the plate starts a rim
+    -- to its left instead of a bare 1 UI unit.
+    local rim, plate = 1, 18
+    if type(ns.Skin) == "table" and type(ns.Skin.IconRing) == "function" then
+        rim, plate = ns.Skin.IconRing(16)
+    end
+    row.iconBorder:SetSize(plate, plate)
     row.iconBorder:ClearAllPoints()
-    row.iconBorder:SetPoint("LEFT", row, "LEFT", PAD - 2, nameY)
+    row.iconBorder:SetPoint("LEFT", row, "LEFT", PAD - 1 - rim, nameY)
     row.icon:ClearAllPoints()
     row.icon:SetPoint("LEFT", row, "LEFT", PAD - 1, nameY)
     row.label:ClearAllPoints()

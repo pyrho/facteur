@@ -1351,7 +1351,40 @@ local function run(files)
             ("top=%s bottom=%s"):format(top2, bottom2))
     end
 
-    out((("\n%d passed, %d failure(s)"):format(passes, failures)))
+    -- ================== [15] QM-218: the summary line starts at the page's edge
+    -- The template's own FontString default is CENTER, so this line drew ~70 px
+    -- indented while the SAME summary on ORDERS and the ITEMS summary start at
+    -- the page's left edge -- switching tabs shifted the numbers sideways. The
+    -- check pins the justification AND the anchor, because either one alone
+    -- leaves the indent reproducible.
+    do
+        local ns = world(files)
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        local p = page()
+        local hdr
+        walk(p, function(w)
+            if rawget(w, "__kind") == "FontString" then
+                local t = w:GetText()
+                if type(t) == "string" and t:find("per-toon floors", 1, true) then hdr = w end
+            end
+        end)
+        local pt = nil
+        if hdr then
+            local arr = rawget(hdr, "__pts") or rawget(hdr, "__points") or {}
+            local a = arr[1]
+            if a then
+                if a[1] ~= nil then pt = { [4] = tonumber(a[4]) or 0 }
+                else pt = { [4] = tonumber(a.x) or 0 } end
+            end
+        end
+        check("[15] the STOCK summary is LEFT-justified at the page's own left edge",
+            hdr ~= nil and rawget(hdr, "__justifyH") == "LEFT" and pt and tonumber(pt[4]) == 12,
+            ("justifyH=%s x=%s"):format(tostring(hdr and rawget(hdr, "__justifyH")),
+                tostring(pt and pt[4])))
+    end
+
+    out(("\n%d passed, %d failure(s)"):format(passes, failures))
     if failures > 0 then error("stockux failures: " .. failures) end
 end
 

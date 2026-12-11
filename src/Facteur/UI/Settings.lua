@@ -350,7 +350,10 @@ local function Hairline(parent, x, topY, bottomY)
     t:SetTexture(WHITE8X8)
     local col = (ns.Skin and ns.Skin.T and ns.Skin.T.divider) or { 1, 1, 1, 0.10 }
     ns.PaintTex(t, col, col[4] or 0.10)
-    t:SetWidth(1)
+    -- QM-218: one DEVICE pixel. A bare 1 is 1.56 device px at uiScale 0.64 and
+    -- the client snaps the rule to 1 or 2 px down its length.
+    local px = (ns.Skin and type(ns.Skin.PhysPx) == "function") and ns.Skin.PhysPx(1) or 1
+    t:SetWidth(px)
     t:SetPoint("TOPLEFT", parent, "TOPLEFT", x, topY)
     t:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", x, bottomY)
     return t
@@ -480,6 +483,10 @@ end
 local tooltipSwitch
 
 local function OutlineSquare(target, col)
+    -- QM-218: the square's edges are ONE DEVICE pixel, stated through the scale
+    -- (a bare 1 is 1.56 device px at uiScale 0.64 -> 1 px on one side, 2 on the
+    -- other).
+    local px = (ns.Skin and type(ns.Skin.PhysPx) == "function") and ns.Skin.PhysPx(1) or 1
     local function edge(where)
         local t = target:CreateTexture(nil, "BORDER", nil, 7)
         t:SetTexture(WHITE8X8)
@@ -487,19 +494,19 @@ local function OutlineSquare(target, col)
         if where == "top" then
             t:SetPoint("TOPLEFT", 0, 0)
             t:SetPoint("TOPRIGHT", 0, 0)
-            t:SetHeight(1)
+            t:SetHeight(px)
         elseif where == "bottom" then
             t:SetPoint("BOTTOMLEFT", 0, 0)
             t:SetPoint("BOTTOMRIGHT", 0, 0)
-            t:SetHeight(1)
+            t:SetHeight(px)
         elseif where == "left" then
             t:SetPoint("TOPLEFT", 0, 0)
             t:SetPoint("BOTTOMLEFT", 0, 0)
-            t:SetWidth(1)
+            t:SetWidth(px)
         else
             t:SetPoint("TOPRIGHT", 0, 0)
             t:SetPoint("BOTTOMRIGHT", 0, 0)
-            t:SetWidth(1)
+            t:SetWidth(px)
         end
     end
     edge("top")
