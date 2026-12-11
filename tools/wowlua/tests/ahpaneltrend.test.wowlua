@@ -1,20 +1,25 @@
--- QM-134: the AH panel's market view in the emulated client (real Blizzard UI,
--- real draw, PNG golden). Three rows, three different states:
---   Copper Ore    -- the player's own auction override; 4 rising scans (strip + line)
---   Light Leather -- unpriced trade good (the reagent rule routes it); 3 falling scans
---   Linen Cloth   -- unpriced trade good with NO scan: no strip, no third line
+-- The AH panel's market view, in the emulated client (real Blizzard UI, real draw).
+--
+-- QM-174 RETIRED the trend view: the per-row strip, its bars / line / spline and the
+-- "min … - median … - 5th unit … - N% / M scans" third line are gone (Midas charts the
+-- market now). What is left of the old file is its question, asked the honest way: the
+-- panel still opens with the player's rows, planting recorded history changes NOTHING
+-- on it, and no row carries a strip / bars / market FontString any more. A row is the
+-- name line, the hint line and the value -- one height for every row.
 --
 -- The history is planted at RUN TIME through the addon's own pack path
--- (`Facteur.Market.AggPack`, the recorder's encoder) with timestamps relative to
--- the client's own clock, so the fixture never goes stale as the calendar moves
--- and a format change fails here loudly instead of silently drawing nothing.
+-- (`Facteur.Market.AggPack`, the recorder's encoder) with timestamps relative to the
+-- client's own clock, so the fixture never goes stale as the calendar moves and a
+-- format change fails here loudly instead of silently drawing nothing.
 --
--- Rules of this layer: the tests of one file share ONE client; every test ends
--- with expect(#mock.errors()).toBe(0); a golden is only blessed after someone
--- LOOKED at it (BLESS=1 writes it, then view the PNG).
+-- Rules of this layer: the tests of one file share ONE client; every test ends with
+-- expect(#mock.errors()).toBe(0); a golden is only blessed after someone LOOKED at it
+-- (BLESS=1 writes it, then view the PNG). A pixel assert parks itself as a visible
+-- SKIP where the machine has no client texture data (tests/machine.wowlua, QM-221).
 
-import test, expect, config from "wowlua:test"
+import test, expect, config, skip from "wowlua:test"
 import * as mock from "wowlua:mock"
+import * as machine from "./machine"
 
 config({ profile = "ahpaneltrend" })
 
@@ -41,17 +46,20 @@ local function rowNamed(needle)
     end
 end
 
-local function barsOf(row)
-    local list = {}
-    for i = 1, 7 do
-        local b = row and row.bars and row.bars[i]
-        if b and b:IsShown() then list[#list + 1] = b end
+-- Every driven string a row draws, in row order -- the whole visible content of the
+-- pile, which is what a retired market view must leave untouched.
+local function rowTexts()
+    local out = {}
+    for _, r in ipairs(rows()) do
+        local function t(fs)
+            return fs and fs.GetText and (fs:GetText() or "") or ""
+        end
+        out[#out + 1] = table.concat({ t(r.label), t(r.hint), t(r.value), t(r.price) }, "|")
     end
-    return list
+    return table.concat(out, "\n")
 end
 
-@test("AUCTION_HOUSE_SHOW draws three rows and plants the recorded history")
-local function opens()
+local function plantHistory()
     local ns = _G.Facteur
     local now = time()
     local key = ns.Prices.HouseKey() or "unknown"
@@ -64,12 +72,12 @@ local function opens()
         scans[#scans + 1] = { t = now - age, auctions = auctions, items = 1, watch = 0,
             ms = 1, wf = 1, secret = 0, skipped = 0, pass = 1, agg = agg, lad = "" }
     end
-    -- Copper Ore: 1g, 1g4s, 1g8s, 1g12s -> +12% over 4 scans.
+    -- Copper Ore: 1g, 1g4s, 1g8s, 1g12s (it read as +12% over 4 scans while the strip
+    -- existed); Light Leather: 8s, 7s, 6s (-25%). Linen Cloth has no scan at all.
     push(4 * 3600, 1200, aggFor(2770, 10000, 10, 3, 10100, 10050))
     push(3 * 3600, 1250, aggFor(2770, 10400, 12, 4, 10300, 10200))
     push(2 * 3600, 1300, aggFor(2770, 10800, 20, 4, 10700, 10600))
     push(1 * 3600, 1333, aggFor(2770, 11200, 33, 5, 11000, 10500))
-    -- Light Leather: 8s, 7s, 6s -> -25% over 3 scans.
     push(3 * 3600, 900, aggFor(2318, 800, 6, 2))
     push(2 * 3600, 950, aggFor(2318, 700, 7, 2))
     push(1 * 3600, 1000, aggFor(2318, 600, 8, 2))
@@ -77,52 +85,34 @@ local function opens()
     ns.db.flags = ns.db.flags or {}
     ns.db.flags.recorder = true
     ns.db.market = { v = 1, houses = { [key] = { scans = scans } }, watch = {} }
+end
 
+@test("AUCTION_HOUSE_SHOW draws three rows and plants the recorded history")
+local function opens()
+    plantHistory()
     mock.fireEvent("AUCTION_HOUSE_SHOW")
     expect(panel()).toBeShown()
     expect(#rows()).toBe(3)
     expect(#mock.errors()).toBe(0)
 end
 
-@test("the ore row has four rising bars and the price-numbers line")
-local function oreRow()
-    local row = rowNamed("Copper Ore")
-    expect(row).never.toBe(nil)
-    expect(row.strip ~= nil and row.strip:IsShown()).toBe(true)
-    expect(#barsOf(row)).toBe(4)
-    -- rising: the newest bar is the tallest
-    local bars = barsOf(row)
-    expect(bars[4]:GetHeight() > bars[1]:GetHeight()).toBe(true)
-    expect(bars[4]:GetHeight() > bars[3]:GetHeight()).toBe(true)
-    expect(row.market ~= nil and row.market:IsShown()).toBe(true)
-    expect(row.market:GetText())
-        .toBe("min 1g 12s - median 1g 10s - 5th unit 1g 5s - 33 in 5 lots - +12% / 4 scans")
-    -- the third line is INSIDE the row and one hint line belongs to it
-    expect(row.market:GetBottom() >= row:GetBottom() - 0.01).toBe(true)
-    expect(row.market:GetTop() < row.hint:GetBottom() + 0.01).toBe(true)
-    -- QM-142: no verdict chip on the row, and the strip now ends on the row's own
-    -- inner edge (2 UI units) instead of at the chip's left edge.
-    expect(row.chip).toBe(nil)
-    expect(math.abs(row.strip:GetRight() - (row:GetRight() - 2)) < 0.05).toBe(true)
-    expect(#mock.errors()).toBe(0)
-end
-
-@test("the leather row falls, the linen row has no scan at all")
-local function otherRows()
-    local leather = rowNamed("Light Leather")
-    expect(leather).never.toBe(nil)
-    local bars = barsOf(leather)
-    expect(#bars).toBe(3)
-    expect(bars[1]:GetHeight() > bars[3]:GetHeight()).toBe(true)
-    expect(leather.market:GetText()).toBe(
-        "min 6s 0c - median 6s 0c - 5th unit 6s 0c - 8 in 2 lots - -25% / 3 scans")
-
-    local linen = rowNamed("Linen Cloth")
-    expect(linen).never.toBe(nil)
-    expect(linen.strip:IsShown()).toBe(false)
-    expect(#barsOf(linen)).toBe(0)
-    expect((linen.market:GetText() or "")).toBe("")
-    expect(linen.market:IsShown()).toBe(false)
+@test("no row carries a trend strip, its bars or the market line any more (QM-174)")
+local function retired()
+    local ore = rowNamed("Copper Ore")
+    expect(ore).never.toBe(nil)
+    -- the three things QM-174 retired: the strip, the bar pool and the third line.
+    expect(ore.strip).toBe(nil)
+    expect(ore.bars).toBe(nil)
+    expect(ore.market).toBe(nil)
+    -- one height for every row: no row reserves the retired third line
+    local h = ore:GetHeight()
+    for _, r in ipairs(rows()) do
+        expect(math.abs(r:GetHeight() - h) < 0.01).toBe(true)
+    end
+    -- and the two lines a row DOES carry stay inside its box (the QM-095 shape)
+    expect(ore.label:GetTop() <= ore:GetTop() + 0.01).toBe(true)
+    expect(ore.hint:GetBottom() >= ore:GetBottom() - 0.01).toBe(true)
+    expect((ore.hint:GetText() or "") ~= "").toBe(true)
     expect(#mock.errors()).toBe(0)
 end
 
@@ -131,3 +121,22 @@ local function golden()
     expect(panel()).toMatchScreenshot("ahpanel market rows")
     expect(#mock.errors()).toBe(0)
 end
+
+@test("recorded history draws nothing on the panel any more (QM-174: Midas charts it)")
+local function historyIsSilent()
+    local withHistory = rowTexts()
+    expect(#withHistory > 0).toBe(true)
+    -- Same three rows, history thrown away: the panel must draw the SAME ink. Before
+    -- QM-174 this is exactly where the bars and the third line disappeared from.
+    local ns = _G.Facteur
+    ns.db.market = { v = 1, houses = {}, watch = {} }
+    ns.AuctionPanel.Refresh()
+    expect(#rows()).toBe(3)
+    expect(rowTexts()).toBe(withHistory)
+    expect(#mock.errors()).toBe(0)
+end
+
+-- QM-221: the golden above is the player's client's pixels (item icons, fonts). Without
+-- the client's texture data this machine draws magenta placeholders, so the test parks as
+-- a visible SKIP (print + SKIPPED count) instead of passing or failing on a colour it lacks.
+if not machine.clientTextures then skip(machine.pixelReason)(golden) end

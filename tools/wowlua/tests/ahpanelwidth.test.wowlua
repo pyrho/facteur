@@ -1,20 +1,28 @@
--- QM-139, in the emulated WoW Forever client: the AH panel's width follows its
--- text. The player's screenshot (0.29.12) showed the third market line cut
--- mid-sentence at the fixed 300 -- "min 3s 0c - median 4s 14c - 5th unit 3s 0c..."
--- -- with five trade goods in the bag. This file plants those five rows with
--- recorder scans that make LONG market lines and asks the drawn panel for the
--- whole sentence, at the emulator's lowest uiScale (0.65; the game's slider
--- starts there, so 0.65 stands in for the player's 0.64).
+-- QM-139's width rule, in the emulated client: the AH panel's width follows its TEXT
+-- (the player's 0.29.12 screenshot showed a line cut mid-sentence at the fixed 300).
+-- QM-181 added the money column to the same measurement, and QM-174 RETIRED the
+-- "min … - median … - 5th unit …" third line with the trend view -- so a row's ink is
+-- now the name line and the hint line, and the widest of them (plus the value and the
+-- price column) is what the panel measures itself against.
 --
--- The scans are written in the recorder's OWN record shape (`agg` =
--- ";id:min:n:units:median:d5;") under the house key Prices.HouseKey() resolves,
--- computed here with the same rule so it cannot disagree with the addon.
+-- The rule is read off the addon's own answer instead of a constant: Panel.Info()
+-- exposes the width the last draw settled on (`w`), the need that asked for it (`need`)
+-- and the cap the screen allows (`cap`). The panel is exactly clamp(need, 300, cap),
+-- and `clipped == 0` is the addon saying no line had to be cut at that width.
+--
+-- Five rows, the player's own items, at the emulator's lowest uiScale (0.65; the game's
+-- slider starts there, so 0.65 stands in for the player's 0.64).
 --
 -- One client per file: the panel is opened by the first test and stays open.
-import test, expect, config from "wowlua:test"
+
+import test, expect, config, skip from "wowlua:test"
 import * as mock from "wowlua:mock"
+import * as machine from "./machine"
 
 config({ profile = "ahpanelwidth" })
+
+local FLOOR = 300              -- PANEL_MIN: the pre-0.29.16 literal, and the floor
+local CAP = 560                -- PANEL_WIDE: the widest it may grow
 
 local function panel()
     return _G.FacteurAuctionPanel
@@ -35,68 +43,42 @@ local function rows()
     return list
 end
 
--- The house key the addon files under, by the addon's own rule
--- (Data/Prices.lua: "gm<mode>-<faction>", else the recorder's "unknown").
-local function houseKey()
-    local mode = C_GameRules and C_GameRules.GetCurrentGameModeRecordID
-        and C_GameRules.GetCurrentGameModeRecordID()
-    local faction = UnitFactionGroup and UnitFactionGroup("player")
-    if type(mode) == "number" and mode > 0 and type(faction) == "string" and faction ~= "" then
-        return "gm" .. mode .. "-" .. faction
-    end
-    return "unknown"
-end
-
--- The five rows of the player's screenshot, each with one scan whose numbers
--- make a long market line (~80 characters): ;id:min:n:units:median:d5;
-local SCANS = {
-    { 2770, 1234567, 6, 40, 1300000, 1250000 },   -- Iron Ore
-    { 4461, 987654, 9, 25, 999999, 990000 },      -- Raptor Hide
-    { 2592, 4321, 4, 60, 4500, 4400 },            -- Wool Cloth
-    { 12731, 2345678, 12, 8, 2400000, 2350000 },  -- Pristine Hide
-    { 4338, 5555, 3, 40, 6000, 5900 },            -- Mageweave Cloth
-}
-
-local function seedMarket()
-    local db = _G.FacteurDB
-    if type(db) ~= "table" then return end
-    local agg = {}
-    for i, s in ipairs(SCANS) do
-        agg[i] = ("%d:%d:%d:%d:%d:%d"):format(s[1], s[2], s[3], s[4], s[5], s[6])
-    end
-    local now = time()
-    db.market = { v = 1, houses = { [houseKey()] = { scans = {
-        { t = now - 600, auctions = 1200, items = #SCANS, watch = 0, ms = 1,
-          wf = 1, secret = 0, skipped = 0, pass = 1,
-          agg = ";" .. table.concat(agg, ";") .. ";", lad = "" },
-    } } }, watch = {} }
-    db.flags = db.flags or {}
-    db.flags.recorder = true
-    db.flags.panelmarket = true
-end
-
-@test("the five market rows open and every third line is drawn WHOLE")
-local function wholeLines()
-    seedMarket()
+@test("the five rows open, and the panel is exactly as wide as its widest line needs")
+local function widthFollowsText()
     mock.fireEvent("AUCTION_HOUSE_SHOW")
     expect(panel()).toBeShown()
     local list = rows()
     expect(#list).toBe(5)
-    -- Every row carries the whole sentence: no three-dot ellipsis, and the text
-    -- is longer than the old fixed panel could ever have shown.
-    local longest = 0
-    for _, r in ipairs(list) do
-        local text = r.market and r.market:GetText() or ""
-        expect(text ~= "").toBe(true)
-        expect(text:sub(-3) ~= "...").toBe(true)
-        expect(text:find("min ", 1, true) == 1).toBe(true)
-        if #text > longest then longest = #text end
+
+    local info = _G.Facteur.AuctionPanel.Info()
+    -- QM-139's rule, as the draw itself decided it: clamp(need, floor, cap)
+    expect(info.need > 0).toBe(true)
+    local want = info.need
+    if want < FLOOR then want = FLOOR elseif want > info.cap then want = info.cap end
+    expect(math.abs(info.w - want) < 0.01).toBe(true)
+    -- ...inside the two bounds the panel documents
+    expect(info.w >= FLOOR - 0.01).toBe(true)
+    expect(info.w <= CAP + 0.01).toBe(true)
+    expect(info.cap <= CAP + 0.01).toBe(true)
+    -- and nothing had to be cut: every line is drawn WHOLE at that width
+    expect(info.clipped).toBe(0)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("no row draws the retired market line, and every line is whole (QM-174)")
+local function noThirdLine()
+    for _, r in ipairs(rows()) do
+        -- QM-174: the strip and the "min … / … scans" line are retired; a row is the
+        -- name line, the hint line and the value.
+        expect(r.market).toBe(nil)
+        expect(r.strip).toBe(nil)
+        local hint = r.hint and (r.hint:GetText() or "") or ""
+        expect(hint ~= "").toBe(true)
+        expect(hint:sub(-3) ~= "...").toBe(true)      -- no three-dot ellipsis
+        local label = r.label and (r.label:GetText() or "") or ""
+        expect(label ~= "").toBe(true)
+        expect(label:sub(-3) ~= "...").toBe(true)
     end
-    expect(longest > 70).toBe(true)
-    -- The panel grew past the old 300 slab, and stays under the 560 cap.
-    local w = panel():GetWidth()
-    expect(w > 300).toBe(true)
-    expect(w <= 560 + 0.01).toBe(true)
     expect(#mock.errors()).toBe(0)
 end
 
@@ -115,8 +97,13 @@ local function names()
     expect(#mock.errors()).toBe(0)
 end
 
-@test("the wide panel is drawn right (golden)")
+@test("the panel and its five rows, as drawn (golden)")
 local function golden()
-    expect(panel()).toMatchScreenshot("ahpanel wide market lines")
+    expect(panel()).toMatchScreenshot("ahpanel wide panel")
     expect(#mock.errors()).toBe(0)
 end
+
+-- QM-221: the golden above is the player's client's pixels (item icons, fonts). Without
+-- the client's texture data this machine draws magenta placeholders, so the test parks as
+-- a visible SKIP (print + SKIPPED count) instead of passing or failing on a colour it lacks.
+if not machine.clientTextures then skip(machine.pixelReason)(golden) end

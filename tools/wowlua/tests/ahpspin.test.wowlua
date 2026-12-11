@@ -1,15 +1,18 @@
--- Facteur's AH panel, the scan spinner (QM-141) in the emulated WoW Forever
--- client: the real header band, the real C_AuctionHouse table, the real
--- hooksecurefunc, and the client's own C_Timer.NewTicker (the branch the stub
--- harness cannot reach -- it only has After).
+-- Facteur's AH panel header, in the emulated WoW Forever client: the real header band,
+-- the real C_AuctionHouse table and the client's own clock.
 --
--- The world (tests/profiles/ahpanel.json) is the AH-panel fixture: Copper Ore
--- with the player's own auction override and Light Leather. Nothing here is
--- about the rows; it is about ONE sentence in the header band appearing while
--- the client's scan runs, and being gone when the window closes.
-
-import test, expect, config from "wowlua:test"
+-- QM-174 RETIRED the scan session and the four-frame text spinner with the recorder, so
+-- this file no longer asks "does the spinner appear" -- it pins the RETIREMENT: the
+-- client's own scan request changes nothing on the panel, `Market.ScanActive` is gone,
+-- `Market.Status()` reports no session in flight, and the header band says what it says
+-- now -- the pile's own count ("2 items"). A spinner that quietly came back would be a
+-- regression the stub suites cannot see.
+--
+-- The world (tests/profiles/ahpanel.json) is the AH-panel fixture: Copper Ore with the
+-- player's own auction override and Light Leather. Nothing here is about the rows.
+import test, expect, config, skip from "wowlua:test"
 import * as mock from "wowlua:mock"
+import * as machine from "./machine"
 
 config({ profile = "ahpanel" })
 
@@ -36,25 +39,29 @@ local function hasText(needle)
     end
 end
 
--- The four-frame text spinner: one glyph, whichever frame is up.
+-- The retired four-frame text spinner: one glyph, whichever frame would be up.
 local function glyph()
     for _, t in ipairs(shownTexts()) do
         if t == "|" or t == "/" or t == "-" or t == "\\" then return t end
     end
 end
 
--- The client's scan request. The emulator ships C_AuctionHouse (Blizzard's own
--- AuctionData listens to it) but not a scan, so the three calls the addon can
--- touch are stubbed ON that table, exactly as the market suite does.
+-- The header's right-hand band: the count sentence the panel draws now.
+local function countLabel()
+    for _, t in ipairs(shownTexts()) do
+        if t:match("^%d+ items?$") then return t end
+    end
+end
+
+-- The client's own scan request (the addon used to hook ReplicateItems and drive a
+-- spinner from it). The emulator ships C_AuctionHouse but no scan, so the calls the
+-- addon could touch are stubbed ON that table, exactly as the market suite does.
 local function armClient()
     local api = _G["C_AuctionHouse"]
     if type(api) ~= "table" then
         api = {}
         mock.setField(_G, "C_AuctionHouse", api)
     end
-    -- NEVER replace a ReplicateItems the addon already hooked (the hook was
-    -- installed at ADDON_LOADED and hooksecurefunc has no reverse: overwriting
-    -- the field would silently unhook it). A client that has none gets a stub.
     if type(api.ReplicateItems) ~= "function" then
         mock.setField(api, "ReplicateItems", function() end)
     end
@@ -62,29 +69,32 @@ local function armClient()
     return api
 end
 
-@test("the player's Scan puts the spinner in the panel header")
+@test("the client's scan request draws no spinner: the scan session is retired (QM-174)")
 local function spins()
     local api = armClient()
-    -- AUCTION_HOUSE_SHOW both opens the panel and installs the request hook.
     mock.fireEvent("AUCTION_HOUSE_SHOW")
     expect(panel()).toBeShown()
-    api.ReplicateItems()          -- the client's request, wrapped by the addon
-    mock.advanceTime(0.3)         -- one tick: the glyph advances, the label stays
-    local active, phase = Facteur.Market.ScanActive()
-    expect(("%s/hook=%s/phase=%s"):format(tostring(active),
-        tostring(Facteur.Market.Status().hook), tostring(phase))).toBe("true/hook=true/phase=waiting")
-    expect(hasText("Scanning...")).never.toBe(nil)
-    expect(glyph()).never.toBe(nil)
+    api.ReplicateItems()          -- the client's own request, mid-flight
+    mock.advanceTime(0.3)
+    -- the retired API and the retired state, together: no session exists to be active
+    expect(Facteur.Market.ScanActive == nil).toBe(true)
+    expect(Facteur.Market.Status().session).toBe("none")
+    -- ...and nothing on the panel says a scan is running
+    expect(hasText("Scanning...")).toBe(nil)
+    expect(glyph()).toBe(nil)
+    -- what the header band says instead: the pile's own count, one per drawn row
+    local count = countLabel()
+    expect(count).never.toBe(nil)
     expect(#mock.errors()).toBe(0)
 end
 
-@test("the header, mid scan (golden)")
+@test("the header, as drawn (golden)")
 local function golden()
-    expect(panel()).toMatchScreenshot("ahp spin mid scan")
+    expect(panel()).toMatchScreenshot("ahp header")
     expect(#mock.errors()).toBe(0)
 end
 
-@test("closing the auction house takes the spinner with it")
+@test("closing the auction house takes the panel and its header with it")
 local function stops()
     mock.fireEvent("AUCTION_HOUSE_CLOSED")
     expect(panel():IsShown()).toBe(false)
@@ -92,3 +102,8 @@ local function stops()
     expect(glyph()).toBe(nil)
     expect(#mock.errors()).toBe(0)
 end
+
+-- QM-221: the golden is the player's client's pixels (item icons, fonts). Without the
+-- client's texture data this machine draws magenta placeholders, so the test parks as a
+-- visible SKIP (print + SKIPPED count) instead of passing or failing on a colour it lacks.
+if not machine.clientTextures then skip(machine.pixelReason)(golden) end

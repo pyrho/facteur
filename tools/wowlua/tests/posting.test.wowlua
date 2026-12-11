@@ -11,8 +11,9 @@
 --
 -- The profile's FacteurDB is EMPTY: this is the OFF default a fresh player has,
 -- which is the state the master switch's whole promise is about.
-import test, beforeEach, expect, config from "wowlua:test"
+import test, beforeEach, expect, config, skip from "wowlua:test"
 import * as mock from "wowlua:mock"
+import * as machine from "./machine"
 
 config({ profile = "posting" })
 
@@ -206,4 +207,12 @@ local function probeShot()
     expect(_G["FacteurDebugMenu"]).toBeVisible()
     expect(_G["FacteurDebugMenu"]).toMatchScreenshot("posting probe menu")
     expect(#mock.errors()).toBe(0)
+end
+
+-- QM-221: both goldens are the player's client's pixels (icons, fonts). Without the
+-- client's texture data this machine draws magenta placeholders, so the tests park as
+-- visible SKIPs (print + SKIPPED count) instead of passing or failing on a colour they lack.
+if not machine.clientTextures then
+    skip(machine.pixelReason)(postingShot)
+    skip(machine.pixelReason)(probeShot)
 end
