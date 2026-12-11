@@ -3920,6 +3920,7 @@ local function run(files)
             check("[25] acceptance 8: no new SavedVariables -- the save is unchanged but for the row",
                 before == after, ("before[%d] vs after[%d]"):format(#before, #after))
         end
+    end
 
     -- ================== [23] QM-218: the status line clears the header buttons
     -- The page's status line ("N open . N units . est. Xc . N items unpriced")
@@ -3938,7 +3939,9 @@ local function run(files)
         for i = 1, 3 do newOrder(ns, "Nocturne", ARROW + i - 1, 10) end
         ns.OrdersUI.Draw()
         local page = ns.OrdersUI.Info().page
-        local sub, btnBottom
+        local sub, btnBottom, btnN
+        btnN = 0
+        local seenBtn = {}
         walk(page, function(w)
             local kind = rawget(w, "__kind")
             if kind == "FontString" then
@@ -3949,12 +3952,20 @@ local function run(files)
                 end
             elseif kind == "Button" and w.label and type(w.label.GetText) == "function" then
                 local t = w.label:GetText() or ""
-                if t == "+ ORDER" or t:find("^ORDERS", 1, true) or t:find("^AUCTIONATOR", 1, true) then
+                -- QM-212 renamed the third button from AUCTIONATOR to
+                -- "FACTEUR ORDERS · N items"; match the pattern, not the plain
+                -- literal (a plain find of "^ORDERS" never matched at all).
+                if t == "+ ORDER" or t:find("^ORDERS") or t:find("^FACTEUR ORDERS")
+                    or t:find("^AUCTIONATOR") then
                     local p = (rawget(w, "__pts") or {})[1]
                     local sz = rawget(w, "__size")
                     if p and sz and p[5] ~= nil then
                         local bottom = (tonumber(p[5]) or 0) - (tonumber(sz[2]) or 0)
                         btnBottom = btnBottom and math.min(btnBottom, bottom) or bottom
+                        if not seenBtn[w] then
+                            seenBtn[w] = true
+                            btnN = btnN + 1
+                        end
                     end
                 end
             end
@@ -3974,8 +3985,9 @@ local function run(files)
         local p2t, p2x = anchor(2)
         local subTop = p1t and -(p1y or 0) or nil
         check("[23] " .. tag .. " the status line sits UNDER the header buttons",
-            subTop ~= nil and btnBottom ~= nil and subTop >= -btnBottom,
-            ("sub top %s vs buttons bottom %s"):format(tostring(subTop), tostring(btnBottom)))
+            subTop ~= nil and btnBottom ~= nil and btnN >= 3 and subTop >= -btnBottom,
+            ("sub top %s vs buttons bottom %s (buttons found %s)"):format(
+                tostring(subTop), tostring(btnBottom), tostring(btnN)))
         check("[23] " .. tag .. " ...and spans the page's padded edges, one LEFT line",
             p1t == "TOPLEFT" and p1x == 12
                 and p2t == "TOPRIGHT" and p2x == -12
