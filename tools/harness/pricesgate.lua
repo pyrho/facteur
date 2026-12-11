@@ -594,7 +594,7 @@ end
 do
     reset()
     local HV_LOW, HV_CLAYMORE, HV_LOSS, HV_FAT = 41010, 41011, 41012, 41013
-    local HV_FLOOR, HV_MAT, HV_BOUND = 41014, 41015, 41016
+    local HV_FLOOR, HV_MAT, HV_BOUND, HV_QUICK = 41014, 41015, 41016, 41017
     -- unit = the GROSS per-piece buyout; net = floor(unit * count * 0.95).
     ITEMS[HV_LOW]      = { name = "Broadsword of the Bear", classID = 2, sell = 4000,  count = 1, unit = 5369 }
     ITEMS[HV_CLAYMORE] = { name = "Whetted Claymore",       classID = 2, sell = 6372,  count = 1, unit = 6304 }
@@ -603,8 +603,13 @@ do
     ITEMS[HV_FLOOR]    = { name = "Dull Dagger",            classID = 2, sell = 6000,  count = 1, unit = 948 }
     ITEMS[HV_MAT]      = { name = "Heavy Hide",             classID = 7, sell = 2000,  count = 1, unit = 527 }
     ITEMS[HV_BOUND]    = { name = "Bound Warband Mace",     classID = 2, sell = 9000,  count = 1, unit = 100000 }
+    -- QM-208 review fix: same numbers as pin 1, but Midas also has a 52s
+    -- QUICK-SELL -- a liquidation estimate ABOVE the 40s vendor. Quick-sell is
+    -- not a price the player can bank, so it must not turn a 51s net into a
+    -- vendor row: the high-value gate compares the VENDOR, not `liquid`.
+    ITEMS[HV_QUICK]    = { name = "Gleaming Shortsword",    classID = 2, sell = 4000,  count = 1, unit = 5369 }
     buildWorld()
-    local ids = { HV_LOW, HV_CLAYMORE, HV_LOSS, HV_FAT, HV_FLOOR, HV_MAT, HV_BOUND }
+    local ids = { HV_LOW, HV_CLAYMORE, HV_LOSS, HV_FAT, HV_FLOOR, HV_MAT, HV_BOUND, HV_QUICK }
     local bound = { [HV_BOUND] = true }
     override("C_Container", {
         GetContainerNumSlots = function(b) return b == 0 and #ids or 0 end,
@@ -623,7 +628,13 @@ do
     override("Auctionator", InstallAuctionator({ prices = {
         [tostring(HV_LOW)] = 5369, [tostring(HV_CLAYMORE)] = 6304, [tostring(HV_LOSS)] = 8422,
         [tostring(HV_FAT)] = 6316, [tostring(HV_FLOOR)] = 948, [tostring(HV_MAT)] = 527,
-        [tostring(HV_BOUND)] = 100000 } }))
+        [tostring(HV_BOUND)] = 100000, [tostring(HV_QUICK)] = 5369 } }))
+    -- QM-208 review fix: Midas carries the same 51s fair price AND a 52s quick
+    -- for HV_QUICK, so `liquid` becomes 5200 while the vendor stays 4000. Only
+    -- that row gets a quick value; every other high-value pin keeps liquid ==
+    -- vendor, so pin 1 and pin 3 still fail for their own reason.
+    InstallMidas({ fair = { [tostring(HV_QUICK)] = 5369 },
+        quick = { [tostring(HV_QUICK)] = 5200 } })
 
     local ns = loadFresh(files)
     -- pin 7 counts the asks: a bound row must never reach the price rule at all.
@@ -647,6 +658,18 @@ do
     check("[13] QM-208 pin 1: vendor 40s, net 51s -> auction (the rule change)",
         low.verdict == "auction" and low.reason == "AH 51s 0c (53s 69c ea)",
         tostring(low.verdict) .. "/" .. tostring(low.reason))
+
+    -- pin 1b (review fix): the SAME numbers with a 52s Midas quick-sell. The old
+    -- guard compared `liquid` (= quick 5200) and vendored the stack; the rule
+    -- compares the 40s vendor, so 51s auctions. This is the pin that catches a
+    -- guard that reads `liquid` instead of `vendor`.
+    local quickRow = rowFor(rows, HV_QUICK)
+    local quickQuote = ns.Prices.Quote(HV_QUICK, nil, "fair")
+    check("[13] QM-208 pin 1b: quick-sell 52s above the 40s vendor, net 51s -> auction (vendor is the yardstick)",
+        quickRow.verdict == "auction" and quickRow.reason == "AH 51s 0c (53s 69c ea)"
+            and type(quickQuote) == "table" and quickQuote.quick == 5200,
+        tostring(quickRow.verdict) .. "/" .. tostring(quickRow.reason)
+            .. "/quick=" .. tostring(type(quickQuote) == "table" and quickQuote.quick or nil))
 
     -- pin 2: the player's own Whetted Claymore. 59s 88c against a 63s 72c vendor:
     -- high value, but listing it loses 3s 84c, so it vendors -- and says both.
@@ -700,10 +723,10 @@ do
             == "AH nets 59s 88c - under vendor 63s 72c",
         tostring(ns.Judge.RefusalText("under_vendor", 5988, 6372,
             { liquid = 6372, liquidKind = "vendor" })))
-    check("[13] ...and names a QUICK-SELL yardstick when that is what the gate compared",
+    check("[13] ...and it still names the VENDOR when a quick-sell is higher (the gate compared the vendor)",
         ns.Judge.RefusalText("under_vendor", 5988, 6372,
             { liquid = 6400, liquidKind = "quick" })
-            == "AH nets 59s 88c - under quick-sell 64s 0c",
+            == "AH nets 59s 88c - under vendor 63s 72c",
         tostring(ns.Judge.RefusalText("under_vendor", 5988, 6372,
             { liquid = 6400, liquidKind = "quick" })))
 

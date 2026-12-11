@@ -770,8 +770,10 @@ end
 --- 2x and contradicting the number it just refused.
 --- QM-208: `under_vendor` is a HIGH-VALUE stack (net >= HIGH_VALUE_NET) whose AH
 --- net is under the stack's worth to the vendor -- the only reason a stack that
---- large is still vendored. It names both numbers, and the yardstick is the one
---- the gate used (quick-sell when Midas's quick value was the higher bar).
+--- large is still vendored. It names both numbers, and the yardstick is ALWAYS
+--- the vendor's copper: that is what the gate compared, so a Midas quick value
+--- above the vendor must never show up as "under quick-sell" here (the
+--- quick-sell yardstick belongs to the ratio gate below the bar, QM-172).
 function Judge.RefusalText(why, net, vendor, quote)
     if why == "requires_level" or why == "client_class" or why == "class" then
         return Judge.WearRefusalText(why, type(net) == "table" and net or nil)
@@ -784,11 +786,9 @@ function Judge.RefusalText(why, net, vendor, quote)
         return ("AH %s for this stack - under the %s floor"):format(Money(net), ShortMoney(floor))
     end
     if why == "under_vendor" then
-        local base = type(quote) == "table" and tonumber(quote.liquid) or tonumber(vendor)
-        local word = (type(quote) == "table" and quote.liquidKind == "quick")
-            and "quick-sell" or "vendor"
-        if not net or not base then return nil end
-        return ("AH nets %s - under %s %s"):format(Money(net), word, Money(base))
+        vendor = tonumber(vendor)
+        if not net or not vendor then return nil end
+        return ("AH nets %s - under vendor %s"):format(Money(net), Money(vendor))
     end
     if why == "thin_margin" then
         vendor = tonumber(vendor)

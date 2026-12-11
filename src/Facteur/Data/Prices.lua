@@ -487,8 +487,11 @@ end
 --- D2: a trade good skips the vendor-ratio gate (Judge never vendors a
 --- material, so "2x vendor" is not a comparison that can apply); MIN_NET holds.
 --- QM-208: a HIGH-VALUE stack (net >= HIGH_VALUE_NET) skips the ratio too; it is
---- refused ("under_vendor") only when the AH nets less than the stack's liquid
---- value -- an item is never listed below what the vendor pays.
+--- refused ("under_vendor") only when the AH nets less than the VENDOR pays for
+--- the stack -- an item is never listed below what vendoring it would bring.
+--- The quick-sell number (QM-172's yardstick) is NOT this gate's: quick-sell is a
+--- liquidation estimate, not copper the player can bank today, so above the bar
+--- only the vendor price counts. Below the bar quick-sell still decides.
 function Prices:Compare(entry)
     local count = tonumber(entry.count) or 1
     local unitVendor = tonumber(entry.sellPrice) or 0
@@ -521,12 +524,15 @@ function Prices:Compare(entry)
     -- sentence can name it instead of contradicting itself.
     quote.liquid, quote.liquidKind = liquid, liquidKind
     -- QM-208 (player rule 2026-12-11): a high-value stack does not have to beat
-    -- vendoring by 2x -- it only has to not LOSE to it. Below the bar the old
-    -- ratio still decides, and no stack is ever listed under the vendor's copper.
+    -- vendoring by 2x -- it only has to not LOSE to it. The loss is measured
+    -- against the VENDOR's copper for the stack (`vendor`), never `liquid`:
+    -- quick-sell is what a fast sale might fetch, not a price the player can
+    -- bank, so a quick value above the vendor must not send a 50s+ stack to the
+    -- vendor. Below the bar the old ratio (quick-aware, QM-172) still decides.
     local highValue = net >= HIGH_VALUE_NET
     if not tradeGood and liquid > 0 then
         if highValue then
-            if net < liquid then
+            if net < vendor then
                 return false, net, vendor, unit, source, ageDays, "under_vendor", quote
             end
         elseif net < liquid * VENDOR_RATIO then

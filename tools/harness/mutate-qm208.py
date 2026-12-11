@@ -4,18 +4,22 @@
 QM-208 (player rule, 2026-12-11): "any gain above 50s should go to AH instead of
 vendor". Prices:Compare stops applying VENDOR_RATIO once the stack's AH net is at
 or above HIGH_VALUE_NET (5000 = 50s) -- the only remaining test is that listing
-it does not LOSE to the vendor (`net >= liquid`). Below 50s the 2x gate is
-untouched, and no stack is ever listed below the vendor's copper.
+it does not LOSE to the VENDOR (`net >= vendor`; quick-sell is a liquidation
+estimate, not a banked price). Below 50s the 2x gate is untouched, and no stack
+is ever listed below the vendor's copper.
 
 Each mutant undoes exactly one half of that rule and pricesgate block [13] must
 FAIL on the pin that owns it -- a named FAIL, never a load error:
 
-  noexempt     the exemption is deleted: the 2x ratio is applied to every
-               non-reagent again, so the 51s-vs-40s row vendors
-               -> [13] QM-208 pin 1
-  nolossguard  the `net >= liquid` guard is dropped: a high-value stack that
-               nets LESS than the vendor is listed anyway (a guaranteed loss)
-               -> [13] QM-208 pin 3
+  noexempt       the exemption is deleted: the 2x ratio is applied to every
+                 non-reagent again, so the 51s-vs-40s row vendors
+                 -> [13] QM-208 pin 1
+  nolossguard    the `net >= vendor` guard is dropped: a high-value stack that
+                 nets LESS than the vendor is listed anyway (a guaranteed loss)
+                 -> [13] QM-208 pin 3
+  liquidyardstick the guard reads the quick-inclusive `liquid` again: a 52s
+                 quick-sell over a 40s vendor sends a 51s net to the vendor
+                 -> [13] QM-208 pin 1b
 
 Run:  python3 tools/harness/mutate-qm208.py [tag ...]
 CAUGHT   = the run printed a real `FAIL  <check name>` line naming the check.
@@ -52,11 +56,18 @@ EXEMPT_NEW = """    local highValue = net >= HIGH_VALUE_NET
 
 # 2. the "never list at a loss" guard is dropped
 LOSS_OLD = """        if highValue then
-            if net < liquid then
+            if net < vendor then
 """
 
 LOSS_NEW = """        if highValue then
             if false then   -- MUTANT nolossguard: a high-value stack lists at a loss
+"""
+
+# 3. the guard reads the quick-inclusive yardstick again (the review defect)
+LIQUID_OLD = """            if net < vendor then
+"""
+
+LIQUID_NEW = """            if net < liquid then   -- MUTANT liquidyardstick: quick-sell outranks the vendor
 """
 
 # (tag, file, old, new, expected FAIL label)
@@ -65,6 +76,8 @@ MUTANTS = [
      "[13] QM-208 pin 1: vendor 40s, net 51s -> auction (the rule change)"),
     ("nolossguard", PRICES, LOSS_OLD, LOSS_NEW,
      "[13] QM-208 pin 3: vendor 90s, net 80s -> vendor (never list at a loss)"),
+    ("liquidyardstick", PRICES, LIQUID_OLD, LIQUID_NEW,
+     "[13] QM-208 pin 1b: quick-sell 52s above the 40s vendor, net 51s -> auction (vendor is the yardstick)"),
 ]
 
 
