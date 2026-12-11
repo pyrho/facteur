@@ -272,6 +272,11 @@ SCRIPTS=(
     # QM-217: the + ORDER cap autofill (Midas fair price) must never take a cap
     # the player typed, and must never plant a 0c cap on an unpriced item.
     mutate-qm217.py
+    # QM-227: the header's MINIMIZE rule (not the "_" glyph, whose ink sits below
+    # the X's optical centre) and the STOCK footer that wraps at the live width
+    # with its measured box reserved in the row window. M1 drops the reserve
+    # (stockux [16]), M2 restores the glyph (ux2 [8]).
+    mutate-qm227.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
