@@ -22,7 +22,7 @@ emulator can move a screenshot matcher between releases.
 ```sh
 bash tools/wowlua/run.sh        [SRC_DIR]              # Windows (game install on the same box)
 bash tools/wowlua/run-linux.sh  [SRC_DIR] [FILTER...]  # Linux, no game client needed
-BLESS=1 bash tools/wowlua/run-linux.sh [SRC_DIR]       # rewrite goldens, copy them back into tools/wowlua/tests
+BLESS=1 bash tools/wowlua/run.sh [SRC_DIR]             # rewrite goldens ON THE GAME PC only
 ```
 
 Both stage a throwaway package from `SRC_DIR` (default `src/Facteur`) with `stage.sh`, run
@@ -30,6 +30,9 @@ Both stage a throwaway package from `SRC_DIR` (default `src/Facteur`) with `stag
 ran, 0 failed and nothing failed to compile**. A zero-test run is RED, never green — that is the
 `count lines, never trust an exit code` house rule, and `wowlua test` without `--flavor` exits 0
 after printing nothing.
+
+`run-linux.sh` **refuses `BLESS=1`** (exit 2): a golden is a picture of the player's client, and
+this machine would bless the emulator's magenta placeholders as truth. Re-bless on the game PC.
 
 `run-linux.sh` accepts wowlua filters, e.g. one test exactly —
 `'tests/window.test.wowlua::the addon loads with no Lua error'` (the path is the one the runner
@@ -65,7 +68,45 @@ What is NOT in that cache is **texture data**: item icons render as the emulator
 disk) therefore differs here on every icon, and the version string / tab set differ whenever the
 addon moved since that golden was blessed. Pixel-exact parity would need the client's `Data/data`
 read through `wowlua data pull --wow <install>` on the Windows box and its cache copied over —
-until then, treat a Linux pixel diff as advisory, not as a regression.
+until then, treat a Linux pixel diff as advisory, not as a regression (QM-220 owns the real data).
+
+## A pixel assert this machine cannot judge is a SKIP, never a pass
+
+`stage.sh` decides one machine fact and writes it into the staged tree as
+`tests/machine.wowlua` (generated every run, never committed):
+
+```lua
+export const clientTextures = <true|false>
+export const pixelReason = "no client texture data — pixel truth waits on QM-220"
+```
+
+It is `true` when the runner handed wowlua a game install (`WOWLUA_WOW_PATH`, which `run.sh`
+sets and `run-linux.sh` leaves unset on purpose) and `false` otherwise; `stage.sh` prints the
+decision (`stage: client textures = false (WOWLUA_WOW_PATH=unset)`).
+
+Every test that calls `toMatchScreenshot` imports that module and parks itself behind `@skip`
+with that reason where the answer is `false`:
+
+```lua
+import test, expect, config, skip from "wowlua:test"
+import * as machine from "./machine"
+
+@test("the rows are drawn right (golden)")
+local function golden()
+    expect(panel()).toMatchScreenshot("vendor two rows")
+    expect(#mock.errors()).toBe(0)
+end
+
+if not machine.clientTextures then skip(machine.pixelReason)(golden) end
+```
+
+A skipped test prints as `- name (reason)` and the runners count it in `SKIPPED`, so the gateway
+reads `PASS=31 FAIL=0 SKIPPED=12 compile_errors=0` — visible, and never a clean pass. A pixel
+assert is NEVER silently skipped: on the game PC the same test runs and a stale golden fails
+loudly (that is what `BLESS=1 bash tools/wowlua/run.sh` is for).
+
+Keep the pixel assert in its own test. A test that also measures geometry keeps measuring it on
+the gateway — splitting `toMatchScreenshot` out is what keeps both witnesses alive.
 
 ## Goldens
 
@@ -73,3 +114,10 @@ A golden is only blessed after a human (or a vision pass) has LOOKED at the PNG.
 its own commit, on the machine whose pixels are authoritative (the player's), and never a way to
 turn a red run green. When a UI card retires or renames a panel element, the matching test is
 re-aimed in the same card — the suite is not allowed to keep asserting a retired feature.
+
+QM-221 re-aimed this corpus at 0.29.35: the tab bar is **ITEMS / STOCK / SETTINGS** (QM-176
+retired GOLD, QM-177 added STOCK), the AH rows carry no trend strip / bars / market line
+(QM-174) and the Orders page has no SUGGESTED block (QM-148). Those retirements are asserted, not
+just deleted — `findButton(..., "GOLD") == nil`, `row.market == nil`, `Info().suggestCount == nil`.
+The PNGs in `tests/__screenshots__/` predate that pass; they are re-blessed on the game PC with
+`BLESS=1 bash tools/wowlua/run.sh`, and on the gateway they are `SKIPPED` (see above).

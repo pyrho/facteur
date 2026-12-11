@@ -3,7 +3,10 @@
 # Facteur tree and run tools/wowlua/tests against it, with the host's glibc side-loaded if needed.
 #
 #   bash tools/wowlua/run-linux.sh [SRC_DIR] [FILTER...]     # default src/Facteur
-#   BLESS=1 bash tools/wowlua/run-linux.sh [SRC_DIR]         # rewrite the goldens, copy them back
+#
+# BLESS=1 is REFUSED here (exit 2): a golden is a picture of the PLAYER's client,
+# and this machine has no client texture data -- it would bless the emulator's
+# magenta placeholders as truth (QM-221). Bless on the game PC with run.sh.
 #
 # It stages and runs exactly like run.sh (Windows): `test --flavor camelot --color never`, and
 # `-u` under BLESS=1. What differs is only the binary and the paths -- ensure-wowlua.sh picks the
@@ -20,6 +23,12 @@
 # error. (House rule 1: count lines, never trust an exit code -- a run that executed ZERO tests
 # must not read as green; that is what `wowlua test` without --flavor does.)
 set -u
+if [ "${BLESS:-0}" = "1" ]; then
+  echo "REFUSED: BLESS=1 does not run on the gateway -- goldens are the player's client's pixels."
+  echo "  Bless on the game PC: BLESS=1 bash tools/wowlua/run.sh   (then LOOK at every PNG)"
+  echo "  Here the pixel asserts print as '- name (no client texture data ...)' and count in SKIPPED."
+  exit 2
+fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 SRC="${1:-$REPO/src/Facteur}"; [ $# -gt 0 ] && shift
@@ -31,7 +40,6 @@ STAGE="$(bash "$HERE/stage.sh" "$SRC" "${STAGE_DIR:-$REPO/scratch/wowlua-stage}"
 cd "$STAGE" || exit 2
 
 ARGS=(test --flavor camelot --color never)
-[ "${BLESS:-0}" = "1" ] && ARGS+=(-u)
 ARGS+=("${FILTERS[@]}")
 
 LOG="${WOWLUA_LOG:-$STAGE/../wowlua-run.log}"
@@ -49,14 +57,8 @@ grep -E '^[[:space:]]+(✓|✗)|^[[:space:]]+-[[:space:]]|^ (PASS|FAIL) |^[[:spa
 echo "== wowlua :: PASS=$passed FAIL=$failed SKIPPED=$skipped compile_errors=$compile exit=$rc =="
 echo "== full run log: $LOG =="
 
-if [ "$passed" = 0 ]; then
+if [ "${passed}" = 0 ]; then
   echo "== ZERO TESTS RAN -- counted as FAIL, never as green (missing --flavor is the usual cause) =="
-fi
-if [ "${BLESS:-0}" = "1" ] && [ "$failed" = 0 ]; then
-  for d in __screenshots__ __snapshots__; do
-    [ -d "$STAGE/tests/$d" ] && { mkdir -p "$HERE/tests/$d"; cp -r "$STAGE/tests/$d/." "$HERE/tests/$d/"; }
-  done
-  echo "blessed: goldens copied to tools/wowlua/tests/ (LOOK at them before you commit)"
 fi
 # failures leave actual/diff PNGs beside the golden: surface where
 find "$STAGE/tests" -name '*.diff.png' 2>/dev/null | sed 's/^/  diff: /' | head -25
