@@ -1035,15 +1035,16 @@ function UI.BuildPage(parent, width, height, pageLevel)
     end)
     S.buttons.fill = fill
 
-    -- QM-081: `AUCTIONATOR · n items` -- the ONE list Facteur writes into
-    -- Auctionator (`Facteur orders`, Logic/Auctionator.lua). A click refreshes
-    -- it and copies the batch string, which is the manual path for a machine
-    -- where the table write could not take (or a list to merge by hand).
-    -- Auctionator absent = disabled with the sentence, never a silent no-op.
+    -- QM-081: the ONE list Facteur writes into Auctionator (`Facteur orders`,
+    -- Logic/Auctionator.lua). QM-212: the label and the click name the LIST --
+    -- a press creates/refreshes it and says so; the batch-string box is only
+    -- the fallback for a table write that could not take.
+    -- Auctionator absent = the label says so and the press still falls back to
+    -- the batch string (QM-212); it is never a dead button and never a silent no-op.
     local auc = CreateFrame("Button", nil, page)
     auc:SetSize(168, 22)
     auc:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD - 232, -HEAD_TOP - 2)
-    auc.label = FS(auc, "GameFontNormalSmall", "meta", "AUCTIONATOR \194\183 0 items")
+    auc.label = FS(auc, "GameFontNormalSmall", "meta", "FACTEUR ORDERS \194\183 0 items")
     auc.label:SetPoint("CENTER", auc, "CENTER", 0, 0)
     auc.label:SetJustifyH("CENTER")
     ns.PaintText(auc.label, Ink("text"))
@@ -2825,32 +2826,31 @@ end
 -- honest sentence about names-vs-counts, and the manual copy path. The module
 -- owns every decision; this file only draws it and forwards the click.
 
---- Refresh the button: count, the pending note, and the disabled state when
---- Auctionator is not installed.
+--- Refresh the button: count, the pending note, and the honest label when
+--- Auctionator is not installed. QM-212: the button stays PRESSABLE without
+--- Auctionator -- the press still has the batch string to give (the copy-box
+--- fallback), so disabling it would be a dead end where a fallback exists.
+--- Only the ink says the list itself cannot be written.
 function UI.SyncAuctionator()
     local btn = S.buttons.auc
     if not btn then return nil end
     local shop = ns.ShopList
     if type(shop) ~= "table" or type(shop.Label) ~= "function" then
         btn.label:SetText("Auctionator not installed")
-        if type(btn.Disable) == "function" then btn:Disable() end
+        if type(btn.Enable) == "function" then btn:Enable() end
         return nil
     end
     local okLabel, label = pcall(shop.Label)
     local okState, state = pcall(shop.State)
     local installed = okState and type(state) == "table" and state.installed
     btn.label:SetText(okLabel and tostring(label) or "Auctionator not installed")
-    if installed then
-        if type(btn.Enable) == "function" then btn:Enable() end
-        ns.PaintText(btn.label, Ink("text"))
-    else
-        if type(btn.Disable) == "function" then btn:Disable() end
-        ns.PaintText(btn.label, Ink("textMuted"))
-    end
+    if type(btn.Enable) == "function" then btn:Enable() end
+    ns.PaintText(btn.label, Ink(installed and "text" or "textMuted"))
     return btn.label:GetText()
 end
 
---- The tooltip: the card's sentence, in the module's own constant.
+--- The tooltip: the list's name, what it holds, and what a click DOES -- the
+--- card's three lines. QM-212: the press makes the list; Ctrl+C is the fallback.
 function UI.AuctionatorTip(owner)
     if not GameTooltip or type(owner) ~= "table" then return false end
     local shop = ns.ShopList
@@ -2860,7 +2860,7 @@ function UI.AuctionatorTip(owner)
     GameTooltip:AddLine("Facteur orders", 1, 1, 1)
     if installed then
         GameTooltip:AddLine(shop.TIP, 0.75, 0.75, 0.75, true)
-        GameTooltip:AddLine("Click: refresh the list and show it selected - press Ctrl+C to copy it",
+        GameTooltip:AddLine("Click: create or refresh it in Auctionator",
             0.75, 0.75, 0.75, true)
     else
         GameTooltip:AddLine("Auctionator is not installed - nothing is written.",
@@ -2870,25 +2870,47 @@ function UI.AuctionatorTip(owner)
     return true
 end
 
---- The player's click: refresh the shared list, then show the batch string
---- SELECTED in a box for the player's own Ctrl+C. The clipboard call is the
+--- The player's click. QM-212: the list IS the result -- the sync creates or
+--- refreshes `Facteur orders` and one chat line says which, with the count. The
+--- batch-string box is the FALLBACK only, for a write that could not take
+--- (Auctionator absent, shape refused, names still pending, feature off), and
+--- the chat line carries the module's own reason. The clipboard call is the
 --- client's to refuse and it does (see UI.CopyOpen), so it is never made.
 --- Staging only -- nothing is bought and no list but ours moves.
 function UI.AuctionatorClick()
     local shop = ns.ShopList
-    if type(shop) ~= "table" then return false, "module missing" end
-    pcall(shop.Sync)
-    local ran, got, payload = pcall(shop.Export)
-    local ok = ran and got == true and type(payload) == "string" and UI.CopyOpen(payload)
-    if ok then
-        ns.Print("orders: the Auctionator list is selected - press Ctrl+C, then paste it into Auctionator")
-    elseif ran and payload == "no open orders" then
-        ns.Print("orders: nothing to copy - no open orders")
-    else
-        ns.Print(("orders: could not show the list - %s"):format(tostring(ran and payload or got)))
+    if type(shop) ~= "table" or type(shop.Sync) ~= "function" then
+        return false, "module missing"
     end
+    local ranSync, report = pcall(shop.Sync)
+    local last = ranSync and type(report) == "table" and report or nil
+
+    -- the write path answered (`why` is only set by a refusal): the list is live
+    if last and last.why == nil then
+        local count = tonumber(last.count) or 0
+        if count > 0 then
+            ns.Print(('orders: Auctionator list "%s" refreshed - %d item(s) - Auctionator > Buy > %s')
+                :format(tostring(shop.NAME), count, tostring(shop.NAME)))
+        else
+            ns.Print("orders: nothing to buy - no open order, the list was removed")
+        end
+        UI.SyncAuctionator()
+        return true, last
+    end
+
+    -- fallback: the table write could not take. Same box as before, plus the reason.
+    local reason = tostring((last and last.why) or "the sync did not answer")
+    local ranExp, exported, payload = pcall(shop.Export)
+    local text = ranExp and exported == true and type(payload) == "string" and payload or nil
+    if text and UI.CopyOpen(text) then
+        ns.Print(('orders: could not write the Auctionator list (%s) - the batch string is selected, press Ctrl+C')
+            :format(reason))
+        UI.SyncAuctionator()
+        return true, text
+    end
+    ns.Print(('orders: could not write the Auctionator list (%s) - nothing to copy'):format(reason))
     UI.SyncAuctionator()
-    return ok and true or false, payload
+    return false, reason
 end
 
 -- --------------------------------------------------------------------- readers

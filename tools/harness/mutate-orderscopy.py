@@ -8,19 +8,23 @@
 
 Field defect (BugGrabber, 2026-12-05): the AUCTIONATOR button called CopyToClipboard, which the real client
 refuses for addons (ADDON_ACTION_FORBIDDEN), and the click still said "copied". The fix shows the list SELECTED
-in a popup box for the player's Ctrl+C and never calls the clipboard. orders-auctionator.lua [6] owns the promises;
-one mutant each:
+in a popup box for the player's Ctrl+C and never calls the clipboard.
 
-  M1  the click calls CopyToClipboard again (UI)          -> "the restricted clipboard call is NEVER made"
-  M2  A.Export calls CopyToClipboard (Logic)              -> "the restricted clipboard call is NEVER made"
+QM-212 moved the code these mutants guard: the press now CREATES/REFRESHES the Auctionator list and says so,
+and the popup is only the FALLBACK for a write that could not take (Auctionator absent, shape refused, names
+pending, feature off). So M1 injects the clipboard call into the NEW click, M6 takes the success branch on a
+REFUSED write, and M2/M10 stay on the answers the fallback reads from A.Export:
+
+  M1  the click calls CopyToClipboard again (UI)          -> [11] ...the clipboard was never called
+  M2  A.Export calls CopyToClipboard (Logic)              -> [17] the clipboard spy recorded ZERO calls
   M3  the popup is shown but the text is not selected     -> "focused, with THAT text selected"
   M4  the popup is shown but not focused                  -> "focused, with THAT text selected"
   M5  the popup is shown with no text in it               -> "holding exactly the batch string"
-  M6  the chat line claims it copied (the 0.29.1 lie)     -> "selected for Ctrl+C, not that it copied"
+  M6  a REFUSED write still reports success (0.29.1 lie)  -> [16] ...the chat line carries the module reason
   M7  typing into the box no longer restores the list     -> "typing into it restores the list"
   M8  CLOSE does not hide the popup                       -> "CLOSE hides it"
   M9  opening + ORDER leaves the copy popup over it       -> "opening + ORDER closes it"
-  M10 no open order: Export still answers true            -> "and it says so"
+  M10 nothing to copy: Export invents a payload           -> [16] ...the fallback says there is nothing to copy
 
 A mutant counts as CAUGHT only when a real FAIL line naming the expected check appears. ``0 PASS / 0 FAIL`` is
 SUITE-DID-NOT-RUN, a pattern that no longer exists is INVALID, a suite that fails elsewhere is not "caught".
@@ -56,14 +60,14 @@ CLIP = 'pcall(rawget(_G, "CopyToClipboard") or function() end, %s)'
 
 MUTANTS = [
     ("M1 the click calls CopyToClipboard again", [
-        (ORD, '    local ok = ran and got == true and type(payload) == "string" and UI.CopyOpen(payload)\n',
-         "    " + (CLIP % "payload") + "\n"
-         '    local ok = ran and got == true and type(payload) == "string" and UI.CopyOpen(payload)\n'),
-    ], "the restricted clipboard call is NEVER made"),
+        (ORD, "    local ranSync, report = pcall(shop.Sync)\n",
+         "    " + (CLIP % "tostring(shop.NAME)") + "\n"
+         "    local ranSync, report = pcall(shop.Sync)\n"),
+    ], "[11] ...and the clipboard was never called"),
     ("M2 A.Export calls CopyToClipboard", [
         (AUC, '    if text == "" then return false, "no open orders" end\n    return true, text\n',
          '    if text == "" then return false, "no open orders" end\n    ' + (CLIP % "text") + "\n    return true, text\n"),
-    ], "the restricted clipboard call is NEVER made"),
+    ], "[17] the clipboard spy recorded ZERO calls"),
     ("M3 shown but the text is not selected", [
         (ORD, "    pop.box:SetFocus()\n    pop.box:HighlightText()\n    return true\n",
          "    pop.box:SetFocus()\n    return true\n"),
@@ -75,10 +79,9 @@ MUTANTS = [
     ("M5 shown with no text in it", [
         (ORD, "    pop.box:SetText(text)\n    pop:Show()\n", "    pop:Show()\n"),
     ], "holding exactly the batch string"),
-    ("M6 the chat line claims it copied", [
-        (ORD, 'ns.Print("orders: the Auctionator list is selected - press Ctrl+C, then paste it into Auctionator")',
-         'ns.Print("orders: copied the Auctionator list - press Ctrl+C")'),
-    ], "selected for Ctrl+C, not that it copied"),
+    ("M6 a REFUSED write still reports success", [
+        (ORD, "    if last and last.why == nil then\n", "    if last then\n"),
+    ], "[16] ...the chat line carries the module reason 'names pending'"),
     ("M7 typing no longer restores the list", [
         (ORD, "        if userInput and S.copyText then\n            self:SetText(S.copyText)\n            self:HighlightText()\n        end\n",
          "        if false then end\n"),
@@ -90,9 +93,10 @@ MUTANTS = [
         (ORD, "        if S.copy and S.copy:IsShown() then UI.CopyClose() end   -- both sit at the page's top right\n        pop:Show()\n",
          "        pop:Show()\n"),
     ], "opening + ORDER closes it"),
-    ("M10 no open order: Export still answers true", [
-        (AUC, '    if text == "" then return false, "no open orders" end\n    return true, text\n', "    return true, text\n"),
-    ], "and it says so"),
+    ("M10 nothing to copy: Export invents a payload", [
+        (AUC, '    if text == "" then return false, "no open orders" end\n    return true, text\n',
+         '    return true, text ~= "" and text or A.NAME\n'),
+    ], "[16] ...and the fallback says there is nothing to copy"),
 ]
 
 

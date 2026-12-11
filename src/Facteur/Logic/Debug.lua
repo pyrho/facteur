@@ -1108,6 +1108,16 @@ local function OrdersLine()
     local ok, line = pcall(orders.Line)
     line = ok and tostring(line) or ("orders: unreadable (" .. tostring(line) .. ")")
     local lines = { line }
+    -- QM-212: the ONE Auctionator list this addon owns, as the saved table holds
+    -- it right now -- `present=N items`, `absent`, or why it cannot be read. A
+    -- stale `Facteur orders` record is then visible in a paste instead of being
+    -- inferred from Auctionator's own window.
+    local shop = ns.ShopList
+    if type(shop) == "table" and type(shop.DebugLine) == "function" then
+        local okL, lline = pcall(shop.DebugLine)
+        lines[#lines + 1] = okL and tostring(lline)
+            or ("orders: Auctionator list unreadable (" .. tostring(lline) .. ")")
+    end
     -- QM-082: the recipe half answers the one question a bug report needs: did
     -- the client give us the tracked list and the schematics, and was the
     -- profession page open at the time? One paste settles it.
