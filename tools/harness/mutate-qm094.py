@@ -38,7 +38,8 @@ SUITE = "ahpanel.lua"
 # exactly once, so a rewrite that moves the code reads INVALID, never a silent pass.
 BOOT = 'local boot = CreateFrame("Frame")\n'
 
-FILTER = '        if e and r.verdict == "auction" and not r.questItem and e.itemID then\n'
+FILTER = ('        if e and r.verdict == "auction" and not r.questItem and e.itemID\n'
+          '            and not SetItem(e.itemID) then\n')
 
 KEEP = '    return Recategorize(row, itemID, "keep", nil)\n'
 
@@ -62,7 +63,7 @@ MUTANTS = [
     ], [(SUITE, G_LOGIN)]),
     ("MB-every-row", [
         (AUCTION, FILTER,
-         '        if e and not r.questItem and e.itemID then   -- MUTANT MB: no verdict filter\n'),
+         '        if e and not r.questItem and e.itemID and not SetItem(e.itemID) then   -- MUTANT MB: no verdict filter\n'),
     ], [(SUITE, G_ROWS)]),
     ("MC-right-click-writes-nothing", [
         (AUCTION, KEEP,

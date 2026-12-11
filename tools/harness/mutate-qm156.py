@@ -36,7 +36,7 @@ BUY = "Logic/Buy.lua"
 DEBUG = "Logic/Debug.lua"
 SUITE = "buy.lua"
 
-LIST_GATE = ('        if q and (q.low or q.want > 0) then\n'
+LIST_GATE = ('        if q and q.want > 0 then\n'
              '            local line, lineWhy = B.MarketLine(q.id)')
 HOUSE_FALLBACK = ('    local houses = StoredHouses()\n'
                   '    if not houses then return nil end')
@@ -46,7 +46,7 @@ DEBUG_COUNT = ('    lines[1] = ("short items=%s  price cap=%sx the market line  
 # (tag, what, file, old, new, the check the suite must FAIL on)
 MUTANTS = [
     ("MA", "a no-market-line item is dropped from the list", BUY, LIST_GATE,
-     ('        if q and (q.low or q.want > 0) and B.MarketLine(q.id) then\n'
+     ('        if q and q.want > 0 and B.MarketLine(q.id) then\n'
       '            local line, lineWhy = B.MarketLine(q.id)'),
      "[8] (a) a shortfall the recorder has never priced is LISTED, not dropped"),
     ("MB", "a house-key mismatch hides the stored line", BUY, HOUSE_FALLBACK,

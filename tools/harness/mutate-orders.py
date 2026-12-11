@@ -22,7 +22,7 @@ owns the tab (Logic/Orders.lua + UI/Orders.lua).
         -> must FAIL: [12] no SendMail() call anywhere
   F  the migration REWRITES `hold`, including a hold the player edited
      (mutant (f)).
-        -> must FAIL: [3] a player-edited hold survives a re-run
+        -> must FAIL: [3] an existing account row survives a re-run untouched
   G  the flag read but not honoured: the ORDERS tab is built anyway (the
      comment's mutant).
         -> must FAIL: [1] the window has three tabs
@@ -65,10 +65,7 @@ TOTAL_OVER = ('        elseif r.fit == "over" then t.overCap = t.overCap + 1\n'
 
 SENT_FIELD = "                sent[#sent + 1] = { row = row, qty = qty }"
 
-HOLD_SEED = ('            if row.hold == nil then\n'
-             '                row.hold = n\n'
-             '                seeded = seeded + 1\n'
-             '            end')
+HOLD_SEED = '    db.stockVersion = 1'
 
 FLAG = '        if ok and on then table.insert(keys, 2, "orders") end'
 
@@ -110,9 +107,14 @@ MUTANTS = [
     ], "no SendMail() call anywhere"),
     ("F-migration-rewrites-hold", [
         (L, HOLD_SEED,
-         '            row.hold = n\n'
-         '            seeded = seeded + 1'),
-    ], "a player-edited hold survives a re-run"),
+         '    db.stockVersion = 1\n'
+         '    -- MUTANT F: the migration rewrites every stored hold, the player-edited one included\n'
+         '    if type(db.stock) == "table" and type(db.stock["*"]) == "table" then\n'
+         '        for _, row in pairs(db.stock["*"]) do\n'
+         '            if type(row) == "table" then row.hold = 1 end\n'
+         '        end\n'
+         '    end'),
+    ], "[3] an existing account row survives a re-run untouched"),
     ("G-flag-not-honoured", [
         (T, FLAG, '        table.insert(keys, 2, "orders")'),
     ], "[1] the window has three tabs"),

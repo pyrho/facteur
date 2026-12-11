@@ -50,12 +50,9 @@ ASK_SEND = (
     "    return B.Ask(itemID) == true\n"
     "end"
 )
-# The press's call into it (UI).
+# The press's call into it (UI): one call, its answer decides the ask.
 PRESS_CALLS = (
-    "        local asked = false\n"
-    "        if type(B.AskUnqueried) == \"function\" then\n"
-    "            asked = B.AskUnqueried(itemID, said) == true\n"
-    "        end"
+    "        local asked = type(B.AskUnqueried) == \"function\" and B.AskUnqueried(itemID, said) == true"
 )
 # The predicate over the sentence Quote composed.
 PREDICATE = "    return type(why) == \"string\" and why == NO_LISTINGS"

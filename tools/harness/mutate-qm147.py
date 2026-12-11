@@ -11,9 +11,9 @@ broken check are the same reading.
 
   MA  the shortfall block shows on a NON-bank toon        (the QM-029 gate)
   MB  the press skips B.PreFlight and buys the quote      (the gate sentence)
-  MC  the commodity purchase sends 99 units, not the shortfall
+  MC  the commodity handoff stages 99 units, not the shortfall
   MD  a pre-flight refusal buys the quote anyway
-  ME  a partial market buys nothing instead of what exists
+  ME  a partial market stages nothing instead of the one unit that exists
   MF  the combat gate on the press is dropped
 
 Run:  python3 tools/harness/mutate-qm147.py [tag ...]
@@ -40,14 +40,13 @@ SUITE = "ahpanel.lua"
 
 BANK_GATE = "    return ns.SameToon(name, ns.PlayerName())"
 PREFLIGHT = "    local ok, why, plan = B.PreFlight(itemID, want)"
-BUY_SEND = ('            okCall, res = ns.PCall("C_AuctionHouse.StartCommoditiesPurchase", '
-            'itemID, r.quantity)')
+BUY_SEND = '        local okQuantity = pcall(trigger, ahf, event, plan.units)'
 REFUSAL = ('    if ok ~= true or type(plan) ~= "table" then\n'
-           '        -- QM-157: a planless row -- one drawn with no live quote -- refuses')
+           '        local said = tostring((d.plan == nil and d.why) or why or "the pre-flight refused it")')
 PARTIAL = ('        local n = Cover(why)\n'
            '        if n and n > 0 and n < want then')
 COMBAT = ('    if InCombat() then\n'
-          '        state.lastBuy = { itemID = itemID, name = name, ok = false, why = "in combat" }')
+          '        local text = "Not staged: leave combat, then press BUY again."')
 
 # (tag, what, old, new, the check the suite must FAIL on)
 MUTANTS = [
@@ -57,23 +56,23 @@ MUTANTS = [
     ("MB", "the press skips the pre-flight and buys the quote", PREFLIGHT,
      "    local ok, why, plan = true, nil, B.Quote(itemID, want)",
      "[13] (b) a pre-flight refusal returns false and buys NOTHING"),
-    ("MC", "the commodity purchase sends 99 units, not the shortfall", BUY_SEND,
-     '            okCall, res = ns.PCall("C_AuctionHouse.StartCommoditiesPurchase", itemID, 99)',
-     "[13] (c) it buys EXACTLY the 2 units, cheapest listing first"),
-    ("MD", "a pre-flight refusal buys the quote anyway", REFUSAL,
+    ("MC", "the commodity handoff stages 99 units, not the shortfall", BUY_SEND,
+     '        local okQuantity = pcall(trigger, ahf, event, 99)',
+     "[13] (c) commodity selects its native detail page and exact quantity"),
+    ("MD", "a pre-flight refusal stages the quote anyway", REFUSAL,
      ('    if ok ~= true and type(B.Quote) == "function" then\n'
       '        local q = B.Quote(itemID, want)\n'
       '        if q then ok, plan = true, q end\n'
       '    end\n'
       '    if ok ~= true or type(plan) ~= "table" then\n'
-      '        -- QM-157: a planless row -- one drawn with no live quote -- refuses'),
+      '        local said = tostring((d.plan == nil and d.why) or why or "the pre-flight refused it")'),
      "[13] (b) a pre-flight refusal returns false and buys NOTHING"),
-    ("ME", "a partial market buys nothing instead of what exists", PARTIAL,
+    ("ME", "a partial market stages nothing instead of the one unit that exists", PARTIAL,
      '        local n = Cover(why)\n        if false then',
-     "[13] (d) ...the press buys the ONE unit that exists"),
+     "[13] (d) ...the partial quote is staged, no unit is bought, row stays"),
     ("MF", "the press's own combat gate is dropped (the logic's still refuses, the panel's sentence is gone)", COMBAT,
-     '    if false then\n        state.lastBuy = { itemID = itemID, name = name, ok = false, why = "in combat" }',
-     "[13] (e) ...says so in chat and remembers it"),
+     '    if false then\n        local text = "Not staged: leave combat, then press BUY again."',
+     "[13] (e) ...in the panel's own words, not the pre-flight's"),
 ]
 
 
