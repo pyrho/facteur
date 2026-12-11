@@ -3760,6 +3760,44 @@ local function run(files)
                 row ~= nil and row.maxUnit == nil, row and tostring(row.maxUnit))
         end
 
+        -- acceptance 3, the SAME-popup flow a fresh-popup block cannot see: a cap
+        -- the autofill wrote for a PRICED item must not survive a pick of an
+        -- unpriced one -- ADD would save item A's ceiling for item B while the
+        -- label says there is none -- and the guard: a cap the PLAYER typed
+        -- survives that same pick (the no-answer rule may clear only our own).
+        do
+            local ns, page, m = boot({ fair = { [tostring(FAIR)] = 382 } })
+            local pop = opened(openAdd(page), m)
+            paste(pop.boxes.item, linkOf(FAIR, "Sharp Arrow"))
+            check("[25] acceptance 3 (same popup): the first item fills the cap",
+                capText(pop) == "3s 82c", capText(pop))
+            paste(pop.boxes.item, linkOf(UNPRICED, "Mageweave Bandage"))
+            check("[25] acceptance 3 (same popup): an unpriced second item CLEARS the autofill",
+                capText(pop) == "", capText(pop))
+            check("[25] ...and the label says there is no Midas price",
+                capLabel(pop) == "CAP (no Midas price)", capLabel(pop))
+            pop.boxes.qty:SetText("10")
+            click(addBtn(pop))
+            local row = ns.Orders.Row("Nocturne", UNPRICED)
+            check("[25] acceptance 3 (same popup): ADD saves maxUnit = nil for the second item",
+                row ~= nil and row.maxUnit == nil, row and tostring(row.maxUnit))
+        end
+        do
+            local ns, page, m = boot({ fair = { [tostring(FAIR)] = 382 } })
+            local pop = opened(openAdd(page), m)
+            local capBox = pop.boxes.cap
+            capBox:SetText("")                 -- select-all
+            capBox:Insert("5s")                -- the player's typing
+            paste(pop.boxes.item, linkOf(UNPRICED, "Mageweave Bandage"))
+            check("[25] acceptance 3 guard: a typed cap survives an unpriced pick",
+                capText(pop) == "5s", capText(pop))
+            pop.boxes.qty:SetText("10")
+            click(addBtn(pop))
+            local row = ns.Orders.Row("Nocturne", UNPRICED)
+            check("[25] ...and ADD saves the typed maxUnit = 500",
+                row ~= nil and row.maxUnit == 500, row and tostring(row.maxUnit))
+        end
+
         -- acceptance 4: a bare id is the same pick, through the same code
         do
             local ns, page, m = boot({ fair = { [tostring(FAIR)] = 382 } })

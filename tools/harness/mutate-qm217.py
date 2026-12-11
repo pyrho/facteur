@@ -15,6 +15,8 @@ the ADD button) with the harness's Midas fixture:
          answer before the rule is even reached)
   MZ  "no fair price" falls through to the fill (a 0c cap is planted)
       -> kills "[25] acceptance 3: an unpriced item leaves the cap box EMPTY"
+  MB  the no-answer branch clears WHATEVER the box holds, not only our own string
+      -> kills "[25] acceptance 3 guard: a typed cap survives an unpriced pick"
 
 Run:  python3 tools/harness/mutate-qm217.py [tag ...]
 CAUGHT   = the run printed real `FAIL  ` lines naming EVERY expected check.
@@ -50,14 +52,14 @@ ORDERS = "UI/Orders.lua"
 
 # the free-box rule: empty, or still holding exactly what the autofill wrote
 FREE = '    if held ~= "" and (type(auto) ~= "string" or held ~= auto) then'
-# the no-answer branch: label it, leave the box alone
-NOANSWER = ('    if not fair then\n'
-            '        CapLabel(pop, CAP_LABEL_NONE)   -- asked, no price: the box itself is left alone\n'
-            '        return nil\n'
-            '    end')
+# the no-answer branch: label it, clear OUR earlier string, leave a typed one
+NOANSWER = '    if not fair then'
+# ...and the guard that keeps that branch from touching a typed cap
+OURS = '        if type(auto) == "string" and held == auto then'
 
 CLOBBER = "[25] acceptance 2: a later item never overwrites the typed cap"
 ZEROCAP = "[25] acceptance 3: an unpriced item leaves the cap box EMPTY"
+TYPEDKEEP = "[25] acceptance 3 guard: a typed cap survives an unpriced pick"
 
 MUTANTS = [
     ("MC", "the free-box guard is gone: the autofill writes over a typed cap",
@@ -66,11 +68,12 @@ MUTANTS = [
      (CLOBBER,)),
     ("MZ", "'no fair price' falls through to the fill: a 0c cap is planted",
      ORDERS, NOANSWER,
-     '    if not fair and false then\n'
-     '        CapLabel(pop, CAP_LABEL_NONE)   -- asked, no price: the box itself is left alone\n'
-     '        return nil\n'
-     '    end',
+     '    if not fair and false then',
      (ZEROCAP,)),
+    ("MB", "the no-answer branch clears a TYPED cap too, not only our own",
+     ORDERS, OURS,
+     '        if true then',
+     (TYPEDKEEP,)),
 ]
 
 

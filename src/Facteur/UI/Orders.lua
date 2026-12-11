@@ -1251,7 +1251,9 @@ end
 --     code wrote), so a ceiling the player typed is never replaced;
 --   * no answer is an answer: an absent/unready MidasAPI leaves the box AND its
 --     label alone, and a ready Midas with no price for the item says
---     `CAP (no Midas price)` -- never a guessed 0c.
+--     `CAP (no Midas price)` -- never a guessed 0c. A string THIS code wrote for
+--     an earlier item is cleared on that answer (it would be saved as the wrong
+--     item's ceiling); a typed cap stays.
 --
 -- Display only: AddSubmit still parses the box through CoinOf, exactly as if it
 -- had been typed, and nothing here writes the save.
@@ -1345,13 +1347,23 @@ local function CapSync(pop)
     if not MidasReady() then return nil end                          -- cannot ask: touch nothing
     pop.capItemID = math.floor(id)
     local fair = CapFair(pop, id)
+    local held = tostring(cap:GetText() or "")
+    local auto = rawget(pop, "capAuto")
     if not fair then
-        CapLabel(pop, CAP_LABEL_NONE)   -- asked, no price: the box itself is left alone
+        -- Asked, no price. A number THIS code wrote for an earlier item is ours:
+        -- clearing it (through __capSyncing, so the player-edit hook does not see
+        -- a player) keeps ADD from saving item A's ceiling for item B while the
+        -- label says there is none. A typed cap is the player's and stays.
+        if type(auto) == "string" and held == auto then
+            pop.__capSyncing = true
+            cap:SetText("")
+            pop.__capSyncing = nil
+        end
+        pop.capAuto = nil
+        CapLabel(pop, CAP_LABEL_NONE)
         return nil
     end
     local text = ShortCoin(fair)
-    local held = tostring(cap:GetText() or "")
-    local auto = rawget(pop, "capAuto")
     -- FREE means EMPTY, or still holding exactly what the autofill last wrote.
     if held ~= "" and (type(auto) ~= "string" or held ~= auto) then
         CapLabel(pop, nil)              -- the player's number: the unit label, not fair
