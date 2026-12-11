@@ -20,8 +20,9 @@
 -- expect(#mock.errors()).toBe(0); a screenshot golden is only blessed after
 -- someone LOOKED at it (BLESS=1 writes it, then vision-check the PNG).
 
-import test, expect, config from "wowlua:test"
+import test, expect, config, skip from "wowlua:test"
 import * as mock from "wowlua:mock"
+import * as machine from "./machine"
 
 config({ profile = "ahpanel" })
 
@@ -130,3 +131,8 @@ local function golden()
     expect(panel()).toMatchScreenshot("ahpanel two rows")
     expect(#mock.errors()).toBe(0)
 end
+
+-- QM-221: the golden is the player's client's pixels (item icons, fonts). Without the
+-- client's texture data this machine draws magenta placeholders, so the test parks as a
+-- visible SKIP (print + SKIPPED count) instead of passing or failing on a colour it lacks.
+if not machine.clientTextures then skip(machine.pixelReason)(golden) end

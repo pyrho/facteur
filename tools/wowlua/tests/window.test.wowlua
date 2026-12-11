@@ -10,8 +10,19 @@
 --  * every test starts from a CLOSED window (the file shares one client; /facteur TOGGLES)
 --  * every test ends with `expect(#mock.errors()).toBe(0)` -- a throw is the failure
 --  * a screenshot golden is only blessed after a human (or a vision pass) has LOOKED at it
-import test, beforeEach, expect, config from "wowlua:test"
+--
+-- QM-176 retired the GOLD tab and QM-177 put STOCK in its place: the live bar is
+-- ITEMS / STOCK / SETTINGS (plus ORDERS when the flag is on). The tests below assert
+-- the bar that exists AND that GOLD is gone -- the retirement is the contract, and a
+-- tab that quietly came back would be a regression the stub suites cannot see.
+--
+-- QM-221: the screenshot test needs the CLIENT's texture data (item icons, fonts).
+-- stage.sh writes tests/machine.wowlua telling this machine whether it has it; on the
+-- gateway it does not, so the golden prints as `- name (no client texture data ...)`
+-- and counts in SKIPPED instead of passing on the emulator's magenta placeholders.
+import test, beforeEach, expect, config, skip from "wowlua:test"
 import * as mock from "wowlua:mock"
+import * as machine from "./machine"
 
 config({ profile = "his" })
 
@@ -62,8 +73,11 @@ local function complete()
     expect(FacteurFrame).toBeShown()
     -- a half-built window has a frame and nothing in it
     expect(findButton(FacteurFrame, "ITEMS")).toBeVisible()
+    expect(findButton(FacteurFrame, "STOCK")).toBeVisible()
     expect(findButton(FacteurFrame, "SETTINGS")).toBeVisible()
-    expect(findButton(FacteurFrame, "GOLD")).toBeVisible()
+    -- QM-176: the GOLD tab is RETIRED (the gold history lives in Midas). This is
+    -- the retirement's own test: a GOLD tab that comes back is a regression.
+    expect(findButton(FacteurFrame, "GOLD") == nil).toBe(true)
     expect(_G["FacteurTitle"]).toBeShown()
     expect(countShownFontStrings(FacteurFrame) >= 8).toBe(true)
 end
@@ -84,7 +98,7 @@ local function headerMark()
     expect(#mock.errors()).toBe(0)
 end
 
-local KEY = { ITEMS = "items", SETTINGS = "settings", GOLD = "gold" }
+local KEY = { ITEMS = "items", SETTINGS = "settings", STOCK = "stock" }
 
 -- Which of two regions paints on top? The client's rule: a region of a frame at a HIGHER level
 -- paints over every region of a lower-level frame (same strata); in the same frame the draw
@@ -118,7 +132,7 @@ end
 local function tabs()
     mock.slash("/facteur")
     expect(Facteur.Tabs.Current()).toBe("items")        -- a fresh open lands on ITEMS
-    for _, label in ipairs({ "GOLD", "SETTINGS", "ITEMS" }) do
+    for _, label in ipairs({ "STOCK", "SETTINGS", "ITEMS" }) do
         local b = findButton(FacteurFrame, label)
         expect(b).toBeVisible()
         mock.click(b)                                   -- the mouse moves onto it first
@@ -130,27 +144,32 @@ end
 @test("a click eaten by an overlay is seen (frame occlusion, which the stub suites cannot model)")
 local function occlusion()
     mock.slash("/facteur")
-    local gold = findButton(FacteurFrame, "GOLD")
+    local stock = findButton(FacteurFrame, "STOCK")
     -- a mouse-enabled frame in a higher strata sitting on the tab: the click must land on IT
     local shade = CreateFrame("Frame", "FacteurTestShade", UIParent)
     shade:SetFrameStrata("TOOLTIP")
-    shade:SetAllPoints(gold)
+    shade:SetAllPoints(stock)
     shade:EnableMouse(true)
-    mock.click(gold)
+    mock.click(stock)
     expect(Facteur.Tabs.Current()).toBe("items")        -- eaten: nothing switched
     shade:Hide()
-    mock.click(gold)
-    expect(Facteur.Tabs.Current()).toBe("gold")         -- and it works again once the shade is gone
+    mock.click(stock)
+    expect(Facteur.Tabs.Current()).toBe("stock")        -- and it works again once the shade is gone
     expect(#mock.errors()).toBe(0)
 end
 
-@test("screenshots: ITEMS, GOLD and SETTINGS at 2560x1440 / UI scale 0.65")
+@test("screenshots: ITEMS, STOCK and SETTINGS at 2560x1440 / UI scale 0.65")
 local function shots()
     mock.slash("/facteur")
     expect(FacteurFrame).toMatchScreenshot("items")
-    mock.click(findButton(FacteurFrame, "GOLD"))
-    expect(FacteurFrame).toMatchScreenshot("gold")
+    mock.click(findButton(FacteurFrame, "STOCK"))
+    expect(FacteurFrame).toMatchScreenshot("stock")
     mock.click(findButton(FacteurFrame, "SETTINGS"))
     expect(FacteurFrame).toMatchScreenshot("settings")
     expect(#mock.errors()).toBe(0)
 end
+
+-- QM-221: the goldens above are the PLAYER's client's pixels (icons, fonts). Where
+-- this machine has no client texture data the picture is not the same picture, so the
+-- test parks itself as a visible SKIP instead of failing or passing on placeholders.
+if not machine.clientTextures then skip(machine.pixelReason)(shots) end
