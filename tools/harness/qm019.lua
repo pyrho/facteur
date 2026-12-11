@@ -184,6 +184,67 @@ local ITEMS = {
 
 local sells = {}          -- every UseContainerItem call the fake client saw
 
+--- QM-215: the client's own bag TIMING. "sync" applies a sale inside the call
+--- (the fixture every older block uses); "delayed" applies it on the NEXT frame
+--- -- after a merchant sale the bags answer the OLD stack until then, which is
+--- exactly the player's report -- and "silent" never applies it (a stalled
+--- client). The bulk sale's whole point is that it cannot tell the first two
+--- apart inside one call.
+local clientMode = "sync"
+local clientQueue = {}    -- sales the client accepted but has not shown yet
+local clientApply = nil   -- set by installBags: apply one accepted sale
+local pendingTimers = 0   -- C_Timer callbacks scheduled and not yet run (the spy)
+local timerGen = 0        -- the scenario a callback belongs to
+
+--- QM-215: count the chain's callbacks. "No ticker survives a stop" is only
+--- checkable with a pending count: a stop leaves at most the ONE callback that
+--- was already in flight, and nothing may re-arm it. A callback scheduled by a
+--- PREVIOUS scenario belongs to a dead addon instance: it is skipped, never
+--- run against the new world.
+local function instrumentTimers()
+    local base = _G.C_Timer and _G.C_Timer.After
+    if type(base) ~= "function" then return end
+    timerGen = timerGen + 1
+    local gen = timerGen
+    pendingTimers = 0
+    override("C_Timer.After", function(delay, fn)
+        pendingTimers = pendingTimers + 1
+        base(delay, function()
+            if gen ~= timerGen then return end
+            pendingTimers = pendingTimers - 1
+            return fn()
+        end)
+    end)
+    -- Drain what the previous scenarios left queued: with the generation guard
+    -- they are already inert, this only clears the FIFO so a pump's first pass
+    -- is a live callback.
+    _G.RUN_TIMERS(2000)
+end
+
+--- QM-215: one frame of the fake client. It applies ONE sale it accepted
+--- earlier and fires the bag event the client fires with it -- a "silent"
+--- client accepts the call and never shows it.
+local function clientFrame()
+    if clientMode == "silent" or #clientQueue == 0 then return false end
+    local sale = table.remove(clientQueue, 1)
+    if clientApply then clientApply(sale) end
+    fireEvent("BAG_UPDATE")
+    return true
+end
+
+--- QM-215: drive the client frame by frame. A bulk sale only advances on a
+--- frame, so a press is never "done" until this has run dry. Returns the
+--- pending-timer count, so "no ticker survives a stop" is one comparison.
+local function pump(limit)
+    for _ = 1, limit or 600 do
+        clientFrame()
+        if pendingTimers <= 0 then return pendingTimers end
+        _G.RUN_TIMERS(1)
+    end
+    return pendingTimers
+end
+
+
 --- QM-024: model the client's COLD item cache. While this is true the client
 --- answers C_Item.GetItemInfo with nil (the player's dump: 38 of 46 items
 --- unknown on the first open). GetItemInfoInstant keeps answering, exactly like
@@ -193,6 +254,12 @@ local cacheCold = false
 local function installBags(contents)
     local function link(id)
         return ("|cff9d9d9d|Hitem:%d::::::::::|h[%s]|h|r"):format(id, ITEMS[id].name)
+    end
+    --- QM-215: apply ONE accepted sale to the bags. A "delayed" client does this
+    --- on its next frame, not inside the call, which is the whole defect.
+    clientApply = function(sale)
+        local list = contents[sale.bag]
+        if list and list[sale.slot] then table.remove(list, sale.slot) end
     end
     override("C_Container", {
         GetContainerNumSlots = function(bag) return #(contents[bag] or {}) end,
@@ -210,11 +277,16 @@ local function installBags(contents)
                 hyperlink = link(id) }
         end,
         -- The sale on this client: an open merchant turns UseContainerItem
-        -- into a SELL. The fake client takes the stack out of the bag.
+        -- into a SELL. The fake client takes the stack out of the bag -- on
+        -- THIS call when it is synchronous, on its next frame when it is
+        -- delayed (QM-215), never when it is silent.
         UseContainerItem = function(bag, slot)
             sells[#sells + 1] = { bag = bag, slot = slot }
-            local list = contents[bag]
-            if list and list[slot] then table.remove(list, slot) end
+            if clientMode == "sync" then
+                if clientApply then clientApply({ bag = bag, slot = slot }) end
+            else
+                clientQueue[#clientQueue + 1] = { bag = bag, slot = slot }
+            end
         end,
         PickupContainerItem = function(bag, slot)
             sells[#sells + 1] = { bag = bag, slot = slot, pickup = true }
@@ -253,9 +325,13 @@ local function openVendor(files, opts)
     reset()
     frames = {}
     sells = {}
+    clientMode = opts.client or "sync"
+    clientQueue = {}
+    pendingTimers = 0
     local contents = opts.bags or { [0] = { 2589, 7001, 3322, 1234 }, [1] = { 7001, 7001, 4444 } }
     installBags(contents)
     instrument()
+    instrumentTimers()
     rect(_G.UIParent, 0, 0, 1920, 1080)
     local mf = fakeMerchant(opts.shown, opts.l, opts.b, opts.w, opts.h, opts.noRect)
     local ns = loadFresh(files)
@@ -957,9 +1033,14 @@ local function run(files)
             table.concat(said, " | "))
 
         -- (c) confirm: one API call per verified stack, the vendor slots only.
+        -- QM-215: the run is a timer chain, so the fake client has to take its
+        -- frames before there is a tally to read.
         pressButton(trigger)
-        local completed = pressButton(confirmButton("CONFIRM"))
-        check("[15] confirm sells the offered stacks", completed == true and #sells == 4, #sells)
+        local started = pressButton(confirmButton("CONFIRM"))
+        local left = pump()
+        check("[15] confirm starts a run and the client sells the offered stacks",
+            started == true and #sells == 4 and left == 0,
+            ("%d sales, %s, %d timers left"):format(#sells, tostring(started), left))
         local pickups = 0
         for _, s in ipairs(sells) do
             if s.pickup then pickups = pickups + 1 end
@@ -1006,10 +1087,11 @@ local function run(files)
         local said = captureChat()
         pressButton(_G.FacteurVendorSellAll)
         table.remove(contents[1], 2)             -- one rag stack is gone
-        local completed = pressButton(confirmButton("CONFIRM"))
+        pressButton(confirmButton("CONFIRM"))
+        pump()
         local run = ns.VendorPanel.Info().lastSellAll or {}
-        check("[16] a stack that moved is not sold (the offer said 4)", completed == false and #sells == 3,
-            ("%d sales, completed=%s"):format(#sells, tostring(completed)))
+        check("[16] a stack that moved is not sold (the offer said 4)", #sells == 3,
+            #sells)
         check("[16] ...the tally is the honest partial",
             run.asked == 4 and run.sold == 3 and run.skipped == 1
             and run.stopped == "no stack still verifies",
@@ -1026,10 +1108,11 @@ local function run(files)
         said = captureChat()
         pressButton(_G.FacteurVendorSellAll)
         ns.Judge:SetOverride(7001, "keep")
-        completed = pressButton(confirmButton("CONFIRM"))
+        pressButton(confirmButton("CONFIRM"))
+        pump()
         run = ns.VendorPanel.Info().lastSellAll or {}
         check("[16] a stack re-judged keep after the offer is not sold",
-            completed == false and #sells == 1 and run.sold == 1 and run.skipped == 3,
+            #sells == 1 and run.sold == 1 and run.skipped == 3,
             ("%d sales, sold=%s"):format(#sells, tostring(run.sold)))
         check("[16] ...and the sale was the plate, not a rag",
             sells[1] and sells[1].bag == 0 and sells[1].slot == 3,
@@ -1040,7 +1123,8 @@ local function run(files)
         said = captureChat()
         pressButton(_G.FacteurVendorSellAll)
         mf.shown = false
-        completed = pressButton(confirmButton("CONFIRM"))
+        local completed = pressButton(confirmButton("CONFIRM"))
+        pump()
         run = ns.VendorPanel.Info().lastSellAll or {}
         check("[16] a vendor closed after the offer sells nothing",
             completed == false and #sells == 0 and run.stopped == "the vendor closed",
@@ -1085,15 +1169,20 @@ local function run(files)
     -- =================== 17 SELL ALL: one run per offer, and nothing to sell
     do
         -- (a) a second CONFIRM press cannot start a second run, even when the
-        -- bags grew after the first one: the offer is consumed before the loop.
+        -- bags grew after the first one: the offer is consumed before the run
+        -- and `selling` refuses anything while it is in flight (QM-215).
         local ns, contents = openVendor(files)
         pressButton(_G.FacteurVendorSellAll)
         table.insert(contents[0], 7001)          -- a fifth vendor stack appears
-        pressButton(confirmButton("CONFIRM"))
-        check("[17] the first confirm sells the four it offered", #sells == 4, #sells)
+        local started = pressButton(confirmButton("CONFIRM"))
+        local live = ns.VendorPanel.Info().selling == true
         local again = pressButton(confirmButton("CONFIRM"))
+        local left = pump()
+        check("[17] the first confirm starts a run and sells the four it offered",
+            started == true and live and #sells == 4, ("%d sales, %d timers"):format(#sells, left))
         check("[17] a second confirm on the same popup sells nothing",
-            again == false and #sells == 4, ("%d sales, returned %s"):format(#sells, tostring(again)))
+            again == false and #sells == 4 and left == 0,
+            ("%d sales, returned %s"):format(#sells, tostring(again)))
         check("[17] ...and the stack it did not offer is still in the bag",
             rowFor(7001) ~= nil, #vendorRows())
 
@@ -1119,6 +1208,152 @@ local function run(files)
             tostring(_G.FacteurVendorConfirm:IsShown()))
         check("[17] ...and the closed offer cannot sell afterwards",
             pressButton(confirmButton("CONFIRM")) == false and #sells == 0, #sells)
+    end
+
+    -- ============ 18 QM-215: the client that updates on its NEXT frame
+    -- The player's report ("SELL ALL only sells one item at a time"). After a
+    -- merchant sale C_Container.GetContainerItemInfo keeps answering the OLD
+    -- stack until the next bag-update frame, so a re-read inside the call sees
+    -- no change. The old loop read that as "the vendor did not take it" and
+    -- stopped at one stack; this fixture IS that client.
+    do
+        local ns = openVendor(files, { client = "delayed" })
+        local said = captureChat()
+        pressButton(_G.FacteurVendorSellAll)
+        local started = pressButton(confirmButton("CONFIRM"))
+        local left = pump()
+        local run = ns.VendorPanel.Info().lastSellAll or {}
+        check("[18] the delayed client presses once and sells all 4 stacks",
+            started == true and #sells == 4 and run.sold == 4,
+            ("%d calls, sold=%s, stopped=%s"):format(#sells, tostring(run.sold),
+                tostring(run.stopped)))
+        check("[18] ...with no stop and nothing skipped (the offer was the whole pile)",
+            run.stopped == nil and run.skipped == 0 and run.value == 690,
+            ("stopped=%s skipped=%s value=%s"):format(tostring(run.stopped),
+                tostring(run.skipped), tostring(run.value)))
+        check("[18] ...one call per stack, never a duplicate on the same slot",
+            #sells == 4 and run.sold == #sells, ("%d calls for %s sold"):format(#sells, tostring(run.sold)))
+        check("[18] ...the bags are empty of vend rows afterwards",
+            #vendorRows() == 0 and ns.VendorPanel.Info().rows == 0, #vendorRows())
+        check("[18] ...the offer is closed and nothing is still running",
+            _G.FacteurVendorConfirm:IsShown() == false
+            and ns.VendorPanel.Info().selling == false and left == 0,
+            ("shown=%s selling=%s timers=%d"):format(
+                tostring(_G.FacteurVendorConfirm:IsShown()),
+                tostring(ns.VendorPanel.Info().selling), left))
+        check("[18] ...and the chat line reports the whole batch",
+            saidLine(said, "Sold 4 stacks for 6s 90c.") ~= nil, table.concat(said, " | "))
+    end
+
+    -- ============ 19 QM-215: a client that NEVER shows the sale (the budget)
+    -- A stalled client must be distinguishable from a refusal: the run credits
+    -- the one call it made, NAMES the stall, and prints ONE line -- never one
+    -- per poll, and never an endless chain.
+    do
+        local ns = openVendor(files, { client = "silent" })
+        local said = captureChat()
+        pressButton(_G.FacteurVendorSellAll)
+        pressButton(confirmButton("CONFIRM"))
+        local left = pump()
+        local run = ns.VendorPanel.Info().lastSellAll or {}
+        check("[19] a client that never updates stops after the first stack with the budget reason",
+            run.stopped == "the bags did not update in time" and run.sold == 1 and #sells == 1,
+            ("stopped=%s sold=%s calls=%d"):format(tostring(run.stopped),
+                tostring(run.sold), #sells))
+        check("[19] ...the tally is the honest partial",
+            run.asked == 4 and run.skipped == 3 and run.value == 200,
+            ("asked=%s skipped=%s value=%s"):format(tostring(run.asked),
+                tostring(run.skipped), tostring(run.value)))
+        local stopLines = 0
+        for _, line in ipairs(said) do
+            if has(line, "Stopped:") then stopLines = stopLines + 1 end
+        end
+        check("[19] ...and ONE chat line says it, not one per tick", stopLines == 1,
+            table.concat(said, " | "))
+        check("[19] ...and the /fac debug sellAll line carries the new reason",
+            has(ns.Debug.Build(), "sellAll: sold 1 of 4 worth 2s 0c pending=- stopped=the bags did not update in time"),
+            ns.Debug.Build())
+        check("[19] ...and no ticker survives it",
+            left == 0 and pendingTimers == 0 and ns.VendorPanel.Info().selling == false,
+            ("%d timers, selling=%s"):format(left, tostring(ns.VendorPanel.Info().selling)))
+
+        -- The bag it could not read still holds the stack: nothing was invented
+        -- in the WORLD, only in the tally the player is told.
+        check("[19] ...the stalled client's bag still shows the stack",
+            rowFor(7001) ~= nil and #vendorRows() == 2, #vendorRows())
+    end
+
+    -- ============ 20 QM-215: mid-run guards, re-entrance, and the stop paths
+    do
+        local run, left, live
+
+        -- (a) a second press while the run is in flight: `selling` refuses it,
+        -- and no second chain exists to stack onto the first.
+        local ns = openVendor(files, { client = "delayed" })
+        pressButton(_G.FacteurVendorSellAll)
+        pressButton(confirmButton("CONFIRM"))
+        live = ns.VendorPanel.Info().selling == true
+        local second = pressButton(confirmButton("CONFIRM"))
+        left = pump()
+        run = ns.VendorPanel.Info().lastSellAll or {}
+        check("[20] a second press during the run is refused by `selling` and starts no second loop",
+            live and second == false and #sells == 4 and run.sold == 4,
+            ("live=%s second=%s calls=%d sold=%s"):format(tostring(live), tostring(second),
+                #sells, tostring(run.sold)))
+        check("[20] ...and no ticker survives the stop",
+            left == 0 and pendingTimers == 0 and ns.VendorPanel.Info().selling == false,
+            ("%d timers, selling=%s"):format(left, tostring(ns.VendorPanel.Info().selling)))
+
+        -- (b) combat mid-run, while the client is still catching up.
+        ns = openVendor(files, { client = "delayed" })
+        pressButton(_G.FacteurVendorSellAll)
+        pressButton(confirmButton("CONFIRM"))
+        override("InCombatLockdown", function() return true end)
+        left = pump()
+        run = ns.VendorPanel.Info().lastSellAll or {}
+        check("[20] combat mid-run stops with `in combat`", run.stopped == "in combat",
+            tostring(run.stopped))
+        check("[20] ...sells nothing after the stack already in flight",
+            #sells == 1 and run.sold == 1, ("%d calls, sold=%s"):format(#sells, tostring(run.sold)))
+        check("[20] ...and no ticker survives it",
+            left == 0 and pendingTimers == 0 and ns.VendorPanel.Info().selling == false,
+            ("%d timers, selling=%s"):format(left, tostring(ns.VendorPanel.Info().selling)))
+        _G.InCombatLockdown = nil
+
+        -- (c) MERCHANT_CLOSED while the run waits on the bags.
+        ns = openVendor(files, { client = "delayed" })
+        local before = #sells
+        pressButton(_G.FacteurVendorSellAll)
+        pressButton(confirmButton("CONFIRM"))
+        _G.MerchantFrame.shown = false
+        fireEvent("MERCHANT_CLOSED")
+        run = ns.VendorPanel.Info().lastSellAll or {}
+        check("[20] MERCHANT_CLOSED during the wait stops the run",
+            run.stopped == "the vendor closed" and ns.VendorPanel.Info().selling == false,
+            ("stopped=%s selling=%s"):format(tostring(run.stopped),
+                tostring(ns.VendorPanel.Info().selling)))
+        check("[20] ...sells nothing further", #sells == before + 1, #sells)
+        left = pump()
+        check("[20] ...and leaves no ticker that could sell again",
+            left == 0 and pendingTimers == 0 and #sells == before + 1,
+            ("%d timers, %d calls"):format(left, #sells))
+        check("[20] ...the tally describes what happened",
+            run.asked == 4 and run.sold == 1 and run.skipped == 3,
+            ("asked=%s sold=%s skipped=%s"):format(tostring(run.asked),
+                tostring(run.sold), tostring(run.skipped)))
+
+        -- (d) the panel's own hide is the same stop (the window can go away
+        -- without MERCHANT_CLOSED reaching us first).
+        ns = openVendor(files, { client = "delayed" })
+        pressButton(_G.FacteurVendorSellAll)
+        pressButton(confirmButton("CONFIRM"))
+        panel():Hide()
+        run = ns.VendorPanel.Info().lastSellAll or {}
+        left = pump()
+        check("[20] hiding the panel stops the run too",
+            run.stopped == "the vendor closed" and left == 0 and pendingTimers == 0
+            and ns.VendorPanel.Info().selling == false,
+            ("stopped=%s timers=%d"):format(tostring(run.stopped), left))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
