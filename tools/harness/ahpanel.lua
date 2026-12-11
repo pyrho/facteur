@@ -1535,7 +1535,13 @@ local function run(files)
             end
             local content = _G.FacteurAuctionContent
             local n = #rows
-            local blocks = (n > 0) and (n * rowH + (n - 1) * ROW_GAP) or 0
+            -- QM-213: a drawn pile carries its own caption above the first row,
+            -- so the block's height is the rows PLUS (CaptionBox + BUY_TITLE_GAP)
+            -- whenever there is a pile. Derived here from the two design numbers
+            -- (Skin.PX.meta = 7 physical px, BUY_TITLE_GAP = 4), not from the
+            -- module's own helper: a shared bug must not satisfy the check.
+            local capBand = (n > 0) and (math.ceil(7 / scale - 1e-9) + 4) or 0
+            local blocks = (n > 0) and (n * rowH + (n - 1) * ROW_GAP + capBand) or 0
             local viewH = math.min(math.max(blocks, rowH), LIST_MAX)
             local _, ch = sizeAs(content)
             check(("[9] pitch/viewport at %s (content, scale %.2f)"):format(tag, scale),
@@ -2162,7 +2168,7 @@ local function run(files)
                 local get = type(k) == "table" and k.GetText or nil
                 if type(get) == "function" then
                     local ok, t = pcall(get, k)
-                    if ok and type(t) == "string" and t:find("FLOOR SHORTFALL", 1, true) then
+                    if ok and type(t) == "string" and t:find("FLOOR FILL", 1, true) then
                         return t
                     end
                 end
@@ -2205,7 +2211,7 @@ local function run(files)
             rows[1] and hintOf(rows[1]) == "AH 1s 20c ea - 2 for 2s 40c",
             rows[1] and hintOf(rows[1]) or "-")
         check("[13] (a) ...under a caption that counts it",
-            captionText() == "FLOOR SHORTFALL " .. "\194\183" .. " 1 item", tostring(captionText()))
+            captionText() == "FLOOR FILL " .. "\194\183" .. " 1 item", tostring(captionText()))
         -- The pile is the fixture's own judged bag (three rows); the shortfall
         -- block must not add one to it and the shortfall row must not BE one.
         local pileBank = #ahRows()
@@ -3259,6 +3265,400 @@ local function run(files)
         local tip = table.concat(tipLines(geoRow), "\n")
         check("[16] (h) the hover names the price AND its source",
             has(tip, "post this stack at 1s 50c ea (the recorder's median)"), tip)
+    end
+
+    -- ========== 17 QM-213: two labelled sections -- FLOOR FILL / SELL THIS ===
+    -- The player's request (2026-12-11): "visually separate the floor fill items
+    -- and the 'Sell this' items -- maybe two sections within the panel would
+    -- suffice." Before this only the shortfall block had a caption, so past the
+    -- first screen both kinds of row read as one list. Now each block names and
+    -- counts its own rows; an empty block hides its caption (never `0 items`),
+    -- and with no caption the panel is the pre-QM-213 one, row for row.
+    do
+        local DOT = "\194\183"
+        local FLOOR = 20                       -- the per-toon hold [13] uses
+        local ITEM_A, ITEM_B = 2601, 2602      -- floored reagents no bag holds
+        local LINEN = 2589
+        local CLOCK = 1000 + 3 * 3600          -- openAH's planted clock
+
+        -- ------------------------------------------------------------ readers
+        local function kids()
+            local content = _G.FacteurAuctionContent
+            return content and (rawget(content, "__children") or {}) or {}
+        end
+
+        --- A caption's drawn top, in px below the list's inner top edge: the LAST
+        --- point it was given (the base stub accumulates points and its
+        --- ClearAllPoints is a no-op), resolved as the anchor's own point. Both
+        --- captions are TOPLEFT on the content, so that anchor's y IS the edge.
+        local function capTop(fs)
+            local pts = rawget(fs, "__points") or {}
+            local p = pts[#pts]
+            if not p then return nil end
+            local _, rel, rpt, x, y = ptAs(p)
+            local rr = rectIn(rel)
+            local c = rectIn(_G.FacteurAuctionContent)
+            if not (rr and c) then return nil end
+            local _, ay = anchXY(rr, rpt, x, y)
+            return c.top - ay
+        end
+
+        --- The box a caption was GIVEN: SetWidth(Wr) plus the TOPLEFT anchor at
+        --- x = 0, so a value that did not come from SetWidth (a nil __w) is nil
+        --- rather than the measured ink answering by accident.
+        local function capBox(fs)
+            local w = rawget(fs, "__w")
+            local c = rectIn(_G.FacteurAuctionContent)
+            if type(w) ~= "number" or not c then return nil end
+            return { left = c.left, right = c.left + w, top = capTop(fs), w = w,
+                h = fs:GetHeight() }
+        end
+
+        --- The section captions the last draw SHOWED, top to bottom.
+        local function captions()
+            local list = {}
+            for _, k in ipairs(kids()) do
+                if rawget(k, "__kind") == "FontString" and rawget(k, "__shown") then
+                    local t = type(k.GetText) == "function" and k:GetText() or ""
+                    if has(t, "FLOOR FILL") or has(t, "SELL THIS") then
+                        list[#list + 1] = { fs = k, text = t, box = capBox(k) }
+                    end
+                end
+            end
+            table.sort(list, function(a, b)
+                return (a.box and a.box.top or 0) < (b.box and b.box.top or 0)
+            end)
+            return list
+        end
+
+        --- How far a widget's drawn top sits below the list's inner top edge, in
+        --- px. Resolved rects on BOTH sides, so an anchor's own shape cannot lie.
+        local function down(widget)
+            local r = rectIn(widget)
+            local c = rectIn(_G.FacteurAuctionContent)
+            if not (r and c) then return nil end
+            return c.top - r.top
+        end
+
+        local function shortRows()
+            local list = {}
+            for _, k in ipairs(kids()) do
+                if rawget(k, "__shown") and rawget(k, "__buyID") then list[#list + 1] = k end
+            end
+            table.sort(list, function(a, b) return (down(a) or 0) < (down(b) or 0) end)
+            return list
+        end
+
+        local function capText(n)
+            local list = captions()
+            return list[n] and list[n].text or nil
+        end
+
+        local function panelHeight()
+            local pr = panelRect()
+            return pr and pr.h or nil
+        end
+
+        -- ----------------------------------------------------------- fixtures
+        local AH17 = { posted = 0 }
+        local contents, held
+
+        --- The client's own search cache and the two post calls. `commodity` is
+        --- the per-item listing list; the post calls COUNT (a press must reach
+        --- one) and answer `posted`.
+        local function installClient(spec)
+            spec = spec or {}
+            override("C_AuctionHouse", {
+                SendSearchQuery = function() return true end,
+                IsThrottledMessageSystemReady = function() return true end,
+                MakeItemKey = function(id)
+                    return { itemID = id, itemLevel = 0, itemSuffix = 0 }
+                end,
+                GetNumCommoditySearchResults = function(id)
+                    local rows = (spec.commodity or {})[id]
+                    return rows and #rows or 0
+                end,
+                GetCommoditySearchResultInfo = function(id, i)
+                    local r = ((spec.commodity or {})[id] or {})[i]
+                    if not r then return nil end
+                    return { itemID = id, auctionID = r[1], quantity = r[2],
+                        unitPrice = r[3], owners = {} }
+                end,
+                GetNumItemSearchResults = function() return 0 end,
+                HasSearchResults = function() return false end,
+                GetItemCommodityStatus = function(loc)
+                    local id = type(loc) == "table" and loc.itemID or nil
+                    return (id ~= nil and (spec.commodity or {})[id] ~= nil) and 1 or 0
+                end,
+                CalculateCommodityDeposit = function() return nil end,
+                CalculateItemDeposit = function() return nil end,
+                PostCommodity = function() AH17.posted = AH17.posted + 1; return true end,
+                PostItem = function() AH17.posted = AH17.posted + 1; return true end,
+            })
+        end
+
+        --- opts: short = { ids } (per-toon floor FLOOR, toons hold `hold`, 19 by
+        --- default -> one short each), line = extra recorder rows, market = false,
+        --- bags, bank, switch (posting + the recorder's median ON), commodity,
+        --- scale (the uiScale the geometry reads).
+        local function world(opts)
+            opts = opts or {}
+            AH17 = { posted = 0 }
+            local ns, bags, ah = openAH(files, { noShow = true, scale = opts.scale,
+                bags = opts.bags, bank = opts.bank })
+            installClient({ commodity = opts.commodity })
+            if ah then
+                ah.SetDisplayMode = function(_, mode) AH17.mode = mode end
+                ah.SelectBrowseResult = function() return true end
+                ah.TriggerEvent = function(_, event, qty) AH17.qty = qty end
+            end
+            override("AuctionHouseFrameDisplayMode", { Buy = "buy" })
+            override("AuctionHouseFrameMixin", { Event = {
+                CommoditiesQuantitySelectionChanged = "CommoditiesQuantitySelectionChanged" } })
+            override("ItemLocation", { CreateFromBagAndSlot = function(bag, slot)
+                local id = (bags[bag] or {})[slot]
+                return { bag = bag, slot = slot, itemID = id }
+            end })
+            -- the account: tables the test can MUTATE to land a purchase
+            local stock = {}
+            for _, id in ipairs(opts.short or {}) do
+                stock[id] = {
+                    { character = "Nocturne", bags = opts.hold or 19, bank = 0, mail = 0 },
+                    { character = "Cedric", bags = opts.hold or 19, bank = 0, mail = 0 },
+                    { character = "Demetrius", bags = opts.hold or 19, bank = 0, mail = 0 },
+                }
+            end
+            override("Syndicator", { API = {
+                GetInventoryInfoByItemID = function(id) return { characters = stock[id] or {} } end,
+                GetAllCharacters = function() return { "Nocturne", "Cedric", "Demetrius" } end,
+                IsReady = function() return true end,
+            } })
+            ns.Synd.Invalidate()
+            ns.db.stock = { cedric = {}, demetrius = {} }
+            for _, id in ipairs(opts.short or {}) do
+                ns.db.stock.cedric[tostring(id)] = { hold = FLOOR, toon = "Cedric" }
+                ns.db.stock.demetrius[tostring(id)] = { hold = FLOOR, toon = "Demetrius" }
+            end
+            -- the recorder: one line per floored item (so the row carries a plan)
+            local rows = {}
+            for _, id in ipairs(opts.short or {}) do
+                rows[#rows + 1] = { id = id, min = 100, n = 2, units = 20,
+                    median = 100, d5 = 100 }
+            end
+            for _, r in ipairs(opts.line or {}) do
+                rows[#rows + 1] = { id = r.id, min = r.min or 100, n = 2, units = 20,
+                    median = r.median or 150, d5 = r.d5 or 100 }
+            end
+            if opts.market ~= false and #rows > 0 then
+                local key = ns.Prices.HouseKey() or "unknown"
+                ns.db.market = { v = 1, auctions = 20, items = #rows, ms = 1,
+                    houses = { [key] = { scans = { { t = CLOCK,
+                        agg = ns.Market.AggPack(rows), auctions = 20 } } } },
+                    watch = {} }
+            end
+            if opts.switch then
+                ns.db.flags = ns.db.flags or {}
+                ns.db.flags.recorder = true
+                ns.Posting.SetOn(true)
+            end
+            fireEvent("AUCTION_HOUSE_SHOW")
+            return ns, bags, stock
+        end
+
+        local function buy(row)
+            local h = row and row.buy and scriptOf(row.buy, "OnClick")
+            if not h then return nil end
+            return h(row.buy, "LeftButton")
+        end
+        local function sell(row)
+            local h = row and scriptOf(row, "OnClick")
+            if not h then return nil end
+            return h(row, "LeftButton")
+        end
+
+        -- (a) BOTH blocks: two captions, in order, each above its own rows -----
+        local ns = world({ bank = "Nocturne", short = { ITEM_A, ITEM_B } })
+        geoReset()
+        local caps = captions()
+        local shorts, pile = shortRows(), ahRows()
+        local short1, shortN = shorts[1], shorts[#shorts]
+        check("[17] (a) fixture: two floored items, both blocks drawn",
+            #shorts == 2 and #pile == 3,
+            ("short=%d pile=%d"):format(#shorts, #pile))
+        check("[17] (a) two captions, FLOOR FILL above SELL THIS",
+            #caps == 2 and has(capText(1), "FLOOR FILL") and has(capText(2), "SELL THIS"),
+            ("%s | %s"):format(tostring(capText(1)), tostring(capText(2))))
+        check("[17] (a) the floor caption counts its block",
+            capText(1) == "FLOOR FILL " .. DOT .. " 2 items", tostring(capText(1)))
+        check("[17] (a) ...and the pile caption counts its own",
+            capText(2) == "SELL THIS " .. DOT .. " 3 items", tostring(capText(2)))
+        check("[17] (a) the floor caption sits above the FIRST shortfall row",
+            caps[1] ~= nil and short1 ~= nil
+                and (caps[1].box and caps[1].box.top or 0) < (down(short1) or 0),
+            ("cap %s row %s"):format(tostring(caps[1] and caps[1].box and caps[1].box.top),
+                tostring(down(short1))))
+        check("[17] (a) the sell caption sits above the FIRST pile row",
+            caps[2] ~= nil and pile[1] ~= nil
+                and (caps[2].box and caps[2].box.top or 0) < (down(pile[1]) or 0),
+            ("cap %s row %s"):format(tostring(caps[2] and caps[2].box and caps[2].box.top),
+                tostring(down(pile[1]))))
+        local lastBox = shortN and rectIn(shortN)
+        local lastBottom = (down(shortN) or 0) + (lastBox and lastBox.h or 0)
+        check("[17] (a) ...under the shortfall block with ONE 10px gap above it",
+            caps[2] ~= nil and math.abs((caps[2].box and caps[2].box.top or -1)
+                - (lastBottom + 10)) < 0.01,
+            ("cap %s lastBottom %.2f"):format(tostring(caps[2] and caps[2].box
+                and caps[2].box.top), lastBottom))
+
+        -- (b) SHORTFALL ONLY: one caption, and the SAME panel today's tree drew -
+        ns = world({ bank = "Nocturne", short = { ITEM_A }, bags = { [0] = { 4444 } } })
+        geoReset()
+        caps = captions()
+        shorts = shortRows()
+        local hShort = panelHeight()
+        local yShort = down(shorts[1])
+        check("[17] (b) shortfall only: ONE caption, the floor's",
+            #caps == 1 and capText(1) == "FLOOR FILL " .. DOT .. " 1 item",
+            ("%d: %s | %s"):format(#caps, tostring(capText(1)), tostring(capText(2))))
+        check("[17] (b) ...no sell caption and no pile row",
+            capText(2) == nil and #ahRows() == 0, tostring(capText(2)))
+        check("[17] (b) the panel height is the pre-QM-213 one",
+            hShort ~= nil and math.abs(hShort - 125) < 0.01, tostring(hShort))
+        check("[17] (b) ...and the shortfall row keeps its pre-QM-213 Y",
+            shorts[1] ~= nil and math.abs((yShort or 0) - 11) < 0.01, tostring(yShort))
+
+        -- (c) PILE ONLY: the caption is the first thing in the list -----------
+        ns = world({})
+        geoReset()
+        caps = captions()
+        pile = ahRows()
+        local yPile = down(pile[1])
+        local capTopPile = caps[1] and caps[1].box and caps[1].box.top or nil
+        check("[17] (c) pile only: ONE caption, the pile's",
+            #caps == 1 and capText(1) == "SELL THIS " .. DOT .. " 3 items",
+            ("%d: %s | %s"):format(#caps, tostring(capText(1)), tostring(capText(2))))
+        check("[17] (c) ...no floor caption, no shortfall row, no empty band",
+            capText(2) == nil and #shortRows() == 0
+                and math.abs((capTopPile or -1)) < 0.01,
+            ("floor=%s short=%d capTop=%s"):format(tostring(capText(2)), #shortRows(),
+                tostring(capTopPile)))
+        check("[17] (c) ...the first pile row sits under it at CaptionBox + 4",
+            yPile ~= nil and math.abs(yPile - 11) < 0.01, tostring(yPile))
+
+        -- (d) NOTHING TO SHOW: no caption at all, the pre-caption height ------
+        ns = world({ bags = { [0] = { 4444 } } })
+        geoReset()
+        check("[17] (d) an empty panel draws no caption",
+            #captions() == 0 and #ahRows() == 0 and #shortRows() == 0,
+            ("caps=%d rows=%d"):format(#captions(), #ahRows()))
+        check("[17] (d) ...at the pre-QM-213 height",
+            panelHeight() ~= nil and math.abs(panelHeight() - 104) < 0.01,
+            tostring(panelHeight()))
+        local hEmpty = panelHeight()
+
+        -- (e) the counts are LIVE: a purchase lands, an auction is posted -----
+        ns, contents, held = world({ bank = "Nocturne", short = { ITEM_A, ITEM_B },
+            commodity = { [ITEM_A] = { { 11, 5, 120 } } } })
+        geoReset()
+        local pressed = buy(shortRows()[1])
+        check("[17] (e) fixture: a quoted shortfall row takes a BUY press",
+            pressed == true, tostring(pressed))
+        ns.AuctionPanel.Draw()
+        geoReset()
+        check("[17] (e) the press alone does not move N (Facteur buys nothing)",
+            capText(1) == "FLOOR FILL " .. DOT .. " 2 items", tostring(capText(1)))
+        -- the purchase lands: every floored toon now holds above its floor
+        for i = 1, #held[ITEM_A] do held[ITEM_A][i].bags = 25 end
+        ns.Synd.Invalidate()
+        ns.AuctionPanel.Draw()
+        geoReset()
+        check("[17] (e) ...and N follows the LIVE shortfall list",
+            capText(1) == "FLOOR FILL " .. DOT .. " 1 item", tostring(capText(1)))
+        -- the last one lands too: the floor block empties and its caption goes
+        for i = 1, #held[ITEM_B] do held[ITEM_B][i].bags = 25 end
+        ns.Synd.Invalidate()
+        ns.AuctionPanel.Draw()
+        geoReset()
+        caps = captions()
+        check("[17] (e) a block that empties hides its own caption (no 0 items)",
+            #caps == 1 and capText(1) == "SELL THIS " .. DOT .. " 3 items"
+                and capText(2) == nil,
+            ("%d: %s | %s"):format(#caps, tostring(capText(1)), tostring(capText(2))))
+
+        -- ...and the same on the pile side, after a SELL ----------------------
+        ns, contents, held = world({ line = { { id = LINEN, median = 150 } },
+            commodity = { [LINEN] = { { 11, 5, 120 } } }, switch = true })
+        geoReset()
+        local rowL = rowFor(LINEN)
+        check("[17] (e) fixture: the pile draws with posting ON",
+            rowL ~= nil and #ahRows() == 3
+                and capText(1) == "SELL THIS " .. DOT .. " 3 items",
+            ("row=%s pile=%d cap=%s"):format(tostring(rowL ~= nil), #ahRows(),
+                tostring(capText(1))))
+        local sold = sell(rowL)
+        check("[17] (e) a SELL press posts the stack, one call",
+            sold == true and AH17.posted == 1,
+            ("sold=%s posted=%d"):format(tostring(sold), AH17.posted))
+        ns.AuctionPanel.Draw()
+        geoReset()
+        check("[17] (e) the posted row stays listed until the client answers",
+            capText(1) == "SELL THIS " .. DOT .. " 3 items", tostring(capText(1)))
+        -- the stack leaves the bags as the auction posts: M follows (Linen is in
+        -- TWO stacks in this fixture's bags -- a row folds both)
+        contents[0][1] = nil
+        contents[1][1] = nil
+        ns.AuctionPanel.Draw()
+        geoReset()
+        check("[17] (e) ...M drops when the stack leaves the bags",
+            capText(1) == "SELL THIS " .. DOT .. " 2 items", tostring(capText(1)))
+        contents[0] = { 4444 }
+        contents[1] = {}
+        ns.AuctionPanel.Draw()
+        geoReset()
+        check("[17] (e) an emptied pile hides its caption (never 0 items)",
+            #captions() == 0, tostring(capText(1)))
+
+        -- (f) WIDTH: both captions are cut to the live width, never rewritten -
+        ns = world({ bank = "Nocturne", short = { ITEM_A }, bags = { [0] = { 2589 } } })
+        geoReset()
+        caps = captions()
+        local Wr = ns.AuctionPanel.Info().w - 2 * 1 - 2 * 10
+        local cr = rectIn(_G.FacteurAuctionContent)
+        check("[17] (f) fixture: both captions are drawn",
+            #caps == 2, tostring(#caps))
+        local widthOK, rightOK, fullOK = true, true, true
+        for i = 1, #caps do
+            local b = caps[i].box
+            if not b or math.abs(b.w - Wr) > 0.01 then widthOK = false end
+            if not (b and cr) or math.abs(b.right - cr.right) > 0.01 then rightOK = false end
+            if not has(caps[i].text, "items") and not has(caps[i].text, "item") then
+                fullOK = false
+            end
+        end
+        check("[17] (f) both captions are SetWidth(Wr) at the live width", widthOK,
+            caps[1] and caps[1].box and ("%s/%s vs %.2f"):format(tostring(caps[1].box.w),
+                tostring(caps[2] and caps[2].box and caps[2].box.w), Wr) or "-")
+        check("[17] (f) ...clipped at the list's inner edge, never past it", rightOK,
+            caps[1] and caps[1].box and ("right %.2f content %.2f"):format(caps[1].box.right,
+                cr and cr.right or -1) or "-")
+        check("[17] (f) ...and the full sentence is kept (never a truncated copy)", fullOK,
+            tostring(caps[1] and caps[1].text))
+        -- the same at the player's 0.64 scale: the box follows the live width
+        ns = world({ bank = "Nocturne", short = { ITEM_A }, bags = { [0] = { 2589 } },
+            scale = 0.64 })
+        geoReset()
+        caps = captions()
+        local Wr2 = ns.AuctionPanel.Info().w - 2 * 1 - 2 * 10
+        local cr2 = rectIn(_G.FacteurAuctionContent)
+        local ok2 = #caps == 2
+        for i = 1, #caps do
+            local b = caps[i].box
+            if not b or math.abs(b.w - Wr2) > 0.01 or not cr2
+                or math.abs(b.right - cr2.right) > 0.01 then ok2 = false end
+        end
+        check("[17] (f) at uiScale 0.64 both boxes still follow the live width", ok2,
+            ("%s/%s vs %.2f"):format(tostring(caps[1] and caps[1].box and caps[1].box.w),
+                tostring(caps[2] and caps[2].box and caps[2].box.w), Wr2))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

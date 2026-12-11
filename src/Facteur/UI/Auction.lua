@@ -386,6 +386,7 @@ local pool = {}                -- row buttons, reused
 -- pile rows must not have, and the two blocks stack independently.
 local shortPool = {}
 local buyCaption                -- the block's caption string, built with the panel
+local sellCaption               -- QM-213: the pile's own caption, same build
 local panelH = 240
 local refreshQueued = false
 
@@ -968,6 +969,18 @@ local function Build()
     ns.PaintText(buyCaption, C.textMuted)
     buyCaption:Hide()
 
+    -- QM-213: the pile's own caption, built the same way (same face, ink and
+    -- measurement), shown only when the pile has rows. It sits INSIDE the pile
+    -- block -- under the section gap -- so the two blocks read as two sections
+    -- and the gap between them stays the one BUY_SECTION_GAP.
+    sellCaption = FS(content, "GameFontNormalSmall", "meta")
+    sellCaption:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
+    sellCaption:SetJustifyH("LEFT")
+    sellCaption:SetWordWrap(false)
+    sellCaption:SetNonSpaceWrap(false)
+    ns.PaintText(sellCaption, C.textMuted)
+    sellCaption:Hide()
+
     return frame
 end
 
@@ -1227,12 +1240,15 @@ end
 
 --- QM-147: the caption's own box height (the string's line box, rounded up, the
 --- QM-070 rule) -- a literal here clipped the descenders of the block above a
---- list once already.
-local function CaptionBox()
+--- list once already. QM-213: both captions share the face and the size, so one
+--- measurement answers for either -- `fs` names the one to read (the buy
+--- caption is the default, the pre-QM-213 call shape).
+local function CaptionBox(fs)
     local skin = ns.Skin
-    if buyCaption and type(skin) == "table" and type(skin.TextBox) == "function" then
+    local caption = fs or buyCaption
+    if caption and type(skin) == "table" and type(skin.TextBox) == "function" then
         local px = (type(skin.PX) == "table" and skin.PX.meta) or 7
-        local ok, h = pcall(skin.TextBox, buyCaption, px)
+        local ok, h = pcall(skin.TextBox, caption, px)
         if ok and type(h) == "number" and h > 0 then return h end
     end
     return Px(11)
@@ -1270,7 +1286,7 @@ local function BindShorts(shorts)
     end
     for i = #shorts + 1, #shortPool do shortPool[i]:Hide() end
     if #shorts > 0 then
-        buyCaption:SetText(("FLOOR SHORTFALL %s %d %s"):format(DOT, #shorts,
+        buyCaption:SetText(("FLOOR FILL %s %d %s"):format(DOT, #shorts,
             #shorts == 1 and "item" or "items"))
         buyCaption:Show()
         h = h - ROW_GAP + BUY_TITLE_GAP + CaptionBox() + BUY_SECTION_GAP
@@ -1471,13 +1487,39 @@ function Panel.Place()
     return side
 end
 
+--- QM-213: name the pile block, and answer the band the caption takes (0 when
+--- the block is empty, its caption hidden -- never an `0 items` line). One call
+--- keeps Draw's upvalue count where it was, and Lay advances by the same band.
+local function ShowSell(n)
+    if n <= 0 then
+        sellCaption:Hide()
+        return 0
+    end
+    sellCaption:SetText(("SELL THIS %s %d %s"):format(DOT, n,
+        n == 1 and "item" or "items"))
+    sellCaption:Show()
+    return CaptionBox(sellCaption) + BUY_TITLE_GAP
+end
+
 --- QM-139 PASS 2: cut each row's text to the live width (the hover keeps the
 --- full sentence) and lay the rows out at that width. Returns the number of
 --- rows that had to be cut. Split out of Draw so its upvalue count stays low.
 --- QM-147: `y0` is where the pile starts -- under the shortfall block when the
 --- bank alt has one, at the top otherwise (the pre-QM-147 call).
-local function Lay(list, n, Wr, y0)
+--- QM-213: the pile's caption is drawn FIRST, directly above the first pile row
+--- and inside its block (the 10px BUY_SECTION_GAP already sits above it), so the
+--- caption moves with the pile and never adds a second band between the blocks.
+--- `capBand` is the caption's box plus BUY_TITLE_GAP, measured once by the
+--- caller and passed in, so the height it reserves and the Y it advances by are
+--- the same number (and Lay's upvalue count stays put).
+local function Lay(list, n, Wr, y0, capBand)
     local clipped, y = 0, tonumber(y0) or 0
+    if n > 0 then
+        sellCaption:SetWidth(Wr)
+        sellCaption:ClearAllPoints()
+        sellCaption:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -y)
+        y = y + (tonumber(capBand) or 0)
+    end
     for i = 1, n do
         local d, row = list[i], pool[i]
         local cut = {}
@@ -1605,6 +1647,12 @@ function Panel.Draw()
     for i = n + 1, #pool do pool[i]:Hide() end
     if shownCount > 0 then blocks = blocks - ROW_GAP end   -- the last row needs no gap
     blocks = blocks + shortH
+    -- QM-213: the pile names itself too. The caption is part of the pile BLOCK
+    -- (its box plus the same BUY_TITLE_GAP the floor block uses), so an empty
+    -- pile draws exactly the pre-QM-213 panel and a block that empties hides its
+    -- own caption instead of printing `0 items`.
+    local capBand = ShowSell(n)
+    blocks = blocks + capBand
 
     needW = need
     capW = CapWidth()
@@ -1628,7 +1676,7 @@ function Panel.Draw()
     local Wr = ListW()
     local y0 = 0
     if shorts and #shorts > 0 then y0 = LayShorts(shorts, Wr) end
-    local clipped = Lay(list, n, Wr, y0)
+    local clipped = Lay(list, n, Wr, y0, capBand)
 
     content:SetSize(Wr, math.max(blocks + PAD, 1))
     emptyFS:SetWidth(Wr)

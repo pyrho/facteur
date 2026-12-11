@@ -260,6 +260,9 @@ SCRIPTS=(
     # "_" click, the mark's OnClick, the combat queue and the saved-variable
     # diff.
     mutate-qm211.py
+    # QM-213: the AH panel's two labelled sections. M1 drops the pile caption on
+    # a non-empty pile; M2 draws it on an empty one (`SELL THIS · 0 items`).
+    mutate-qm213.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
