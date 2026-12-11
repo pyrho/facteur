@@ -4,7 +4,11 @@
 -- client's own API docs) through two pcalls inside the click, and the REAL client answered with
 -- ADDON_ACTION_FORBIDDEN (BugGrabber session 151, 2026-12-05 01:29, x2) while the stub suite's fake
 -- `CopyToClipboard = function(t) copied = t end` certified the call -- and the click still said "copied".
--- 0.29.2 never calls the clipboard: the click shows the list SELECTED in a box for the player's Ctrl+C.
+-- 0.29.2 never calls the clipboard. QM-212 (0.29.36) made the press WRITE: it refreshes
+-- `Facteur orders` and says so in ONE chat line (list name + count); the box with the batch
+-- string SELECTED is the FALLBACK, shown only when the write cannot take (Auctionator absent,
+-- shape refused, orders feature off, names pending). Both press paths are covered below --
+-- a happy press must NOT open the box, and the refusal must still offer it.
 -- Panels are only worth testing in this layer when the test drives the PLAYER path:
 -- tab click -> page -> button click.
 --
@@ -40,7 +44,6 @@ local function rowWhere(root, pred)
 end
 
 local LINEN = 2589
-local LIST = "Facteur orders^Linen Cloth"
 
 local function seed()
     mock.defineItem(LINEN, { name = "Linen Cloth" })
@@ -81,14 +84,30 @@ local function chatSince(since)
     return table.concat(out, "\n")
 end
 
--- Open the ORDERS page with one open order and Auctionator "installed", return the AUCTIONATOR button.
-local function ordersPageWithButton()
+-- QM-223: QM-212 moved the contract, and the button moved with it -- it no longer
+-- wears the word AUCTIONATOR, it wears the LIST's own name (ns.ShopList.Label(),
+-- "FACTEUR ORDERS · N item(s)"). Find it by the label the module publishes, so a
+-- wording change is read from the source of truth, never hard-coded here.
+local function shopButton()
+    local shop = Facteur.ShopList
+    if type(shop) ~= "table" or type(shop.Label) ~= "function" then return nil end
+    return buttonWhere(FacteurFrame, function(t) return t == shop.Label() end)
+end
+
+-- Open the ORDERS page with one open order and Auctionator present or absent, return
+-- the AUCTIONATOR button. `installed = false` clears the global A.Installed() asks first
+-- (the emulator's C_AddOns never knows Auctionator, so that is a real refusal path).
+local function ordersPageWithButton(installed)
     seed()
-    _G["Auctionator"] = _G["Auctionator"] or {}          -- A.Installed()'s first test is this global
+    if installed == false then
+        _G["Auctionator"] = nil
+    else
+        _G["Auctionator"] = {}
+    end
     Facteur.Orders.Add("Brinwen", LINEN, 20)
     mock.slash("/facteur")
     mock.click(buttonWhere(FacteurFrame, function(t) return t == "ORDERS" end))
-    local btn = buttonWhere(FacteurFrame, function(t) return t:lower():find("^auctionator") ~= nil end)
+    local btn = shopButton()
     expect(btn).toBeVisible()
     return btn
 end
@@ -97,33 +116,63 @@ local function copyBox()
     return walk(_G["FacteurOrderCopy"], function(f) return f:GetObjectType() == "EditBox" end)
 end
 
--- The emulator's protected-function list does NOT contain CopyToClipboard (spec 17.4), so it would let a
--- call through that the real client refuses. This double behaves as the field capture says the client did
--- (nothing copied, nothing thrown, nothing returned) and COUNTS: the contract is that it is never reached.
-@test("AUCTIONATOR click shows the list selected in a box and never calls the restricted clipboard")
-local function popupNotClipboard()
-    local btn = ordersPageWithButton()
+-- QM-212's happy press: the list IS the result. One chat line names the list and its
+-- count; the box stays shut because nothing was refused. The clipboard spy is the
+-- security assertion and must survive: the real client answers ADDON_ACTION_FORBIDDEN,
+-- so a call here would be a forbidden action, not a copy.
+@test("AUCTIONATOR click writes/refreshes the list, says so, and never calls the restricted clipboard")
+local function pressWritesList()
+    local btn = ordersPageWithButton(true)
+    local shop = Facteur.ShopList
     local calls = 0
     _G["CopyToClipboard"] = function() calls = calls + 1 end
     local since = #mock.printed()
     mock.click(btn)
     expect(calls).toBe(0)
-    expect(_G["FacteurOrderCopy"]).toBeVisible()
-    local box = copyBox()
-    expect(box).toBeTruthy()
-    expect(box:GetText()).toBe(LIST)
-    expect(box:HasFocus()).toBe(true)                      -- focused, so Ctrl+C goes to it
+    -- the box is the FALLBACK: this press could write, so it is not offered
+    expect(_G["FacteurOrderCopy"]:IsShown()).toBe(false)
+    -- the line names the list it wrote and the module's own count
+    local state = shop.State()
     local said = chatSince(since)
-    expect(said:find("Ctrl+C", 1, true) ~= nil).toBe(true)
-    expect(said:find("copied", 1, true) == nil).toBe(true)  -- the 0.29.1 sentence, which was untrue
+    expect(said:find(shop.NAME, 1, true) ~= nil).toBe(true)
+    expect(said:find(tostring(state.count) .. " item(s)", 1, true) ~= nil).toBe(true)
+    expect(said:find("Ctrl+C", 1, true) == nil).toBe(true)   -- the fallback's sentence
+    expect(said:find("copied", 1, true) == nil).toBe(true)   -- the 0.29.1 sentence, which was untrue
+    -- the write landed in Auctionator's own table, under OUR record name
+    local lists = _G["AUCTIONATOR_SHOPPING_LISTS"]
+    local rec
+    for i = 1, #(lists or {}) do
+        if lists[i].name == shop.NAME then rec = lists[i] end
+    end
+    expect(rec).toBeTruthy()
+    expect(#rec.items).toBe(state.count)
     expect(#mock.errors()).toBe(0)
 end
 
-@test("the copy popup closes on CLOSE")
-local function popupCloses()
-    local btn = ordersPageWithButton()
+-- The FALLBACK press (the box the corpus used to assert on the happy path): with
+-- Auctionator absent the write cannot take, so the batch string is shown selected --
+-- and CLOSE hides it. Read from the module: its own Export() text and its own reason.
+-- Still no clipboard call: the player presses Ctrl+C.
+@test("AUCTIONATOR click with Auctionator absent falls back to the copy box, and CLOSE hides it")
+local function fallbackCopyBox()
+    local btn = ordersPageWithButton(false)
+    local shop = Facteur.ShopList
+    local exported, text = shop.Export()          -- the batch string the module would hand over
+    expect(exported).toBe(true)
+    local calls = 0
+    _G["CopyToClipboard"] = function() calls = calls + 1 end
+    local since = #mock.printed()
     mock.click(btn)
-    expect(copyBox():GetText()).toBe(LIST)
+    expect(calls).toBe(0)
+    expect(_G["FacteurOrderCopy"]:IsShown()).toBe(true)
+    local box = copyBox()
+    expect(box).toBeTruthy()
+    expect(box:GetText()).toBe(text)
+    expect(box:HasFocus()).toBe(true)                       -- focused, so Ctrl+C goes to it
+    local said = chatSince(since)
+    expect(said:find(tostring(shop.Info().why), 1, true) ~= nil).toBe(true)  -- the module's own reason
+    expect(said:find("Ctrl+C", 1, true) ~= nil).toBe(true)
+    expect(said:find("refreshed", 1, true) == nil).toBe(true)  -- not the happy-path line
     local close = buttonWhere(_G["FacteurOrderCopy"], function(t) return t == "CLOSE" end)
     expect(close).toBeVisible()
     mock.click(close)
@@ -131,9 +180,11 @@ local function popupCloses()
     expect(#mock.errors()).toBe(0)
 end
 
+-- The box as drawn. QM-223: it is the FALLBACK now, so the picture is taken on the
+-- refusal path (Auctionator absent); the happy press draws no box at all.
 @test("the copy popup, as drawn")
 local function popupShot()
-    local btn = ordersPageWithButton()
+    local btn = ordersPageWithButton(false)
     mock.click(btn)
     expect(_G["FacteurOrderCopy"]).toMatchScreenshot("orders-copy-popup")
     expect(#mock.errors()).toBe(0)
