@@ -5,6 +5,7 @@
 
 Seven mutants, one broken tree each, one suite run -- `orders-auctionator`, the
 suite that owns the shared list (Logic/Auctionator.lua + its UI/Orders.lua face).
+QM-216 added H, so eight mutants.
 
   A  the record is found by POSITION (index 1) instead of by our name, so the
      sync rewrites a list the player owns -- mutant (a).
@@ -27,6 +28,10 @@ suite that owns the shared list (Logic/Auctionator.lua + its UI/Orders.lua face)
   G  QM-212: the `names pending` guard removed, so a sync with nothing nameable
      goes on to the write path and DELETES the record already there -- mutant (g).
         -> must FAIL: [16] a pending name writes NOTHING (no partial write)
+  H  QM-216: the Deficits read goes back to `state = "all"`, so a keep floor
+     (`hold` with no `order`, requested == 0) leaks into the Auctionator list --
+     mutant (h).
+        -> must FAIL: [19] a floor-only row is NOT written into the list
 
 Run:  python tools/harness/mutate-orders-auctionator.py
 CAUGHT   = the run printed the ASSERTION the mutant was aimed at.
@@ -71,6 +76,10 @@ REMOVE_OFF = "        local removed = RemoveOurs()"
 
 PENDING_GUARD = "    if distinct > 0 and #names == 0 then"
 
+# QM-216: the Deficits read. `state = "open"` is the page's own rule; `"all"`
+# brings every saved keep floor back in.
+WANTED_CALL = '        local ok, got = pcall(orders.Deficits, nil, { state = "open" })'
+
 MUTANTS = [
     ("A-other-list-rewritten", [
         (A, FIND,
@@ -104,6 +113,10 @@ MUTANTS = [
     ("G-writes-while-names-pending", [
         (A, PENDING_GUARD, "    if false and distinct > 0 and #names == 0 then"),
     ], "[16] a pending name writes NOTHING (no partial write)"),
+    ("H-floor-leaks-into-list", [
+        (A, WANTED_CALL,
+         '        local ok, got = pcall(orders.Deficits, nil, { state = "all" })'),
+    ], "[19] a floor-only row is NOT written into the list"),
 ]
 
 
