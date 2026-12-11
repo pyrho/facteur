@@ -27,7 +27,7 @@ check are the same reading.
   ME  /fac debug stops counting which Midas getter answered (always 0)
       -> "[13] the source line names the getter that answered"        (prices.lua)
   MF  the vendor-line sanity check ignores the quick-sell value
-      -> "[14] a quick-sell above the vendor is the gate's yardstick: vendor, and it says so"
+      -> "[14] under 50s, the quick-sell is still the yardstick: vendor, and it says so"
                                                                      (prices.lua)
 
 Run:  python3 tools/harness/mutate-qm172.py [tag ...]
@@ -119,7 +119,7 @@ MUTANTS = [
      "the source line names the getter that answered"),
     ("MF", "the vendor-line sanity check ignores the quick-sell value",
      PRICES, [(QUICK_OK, QUICK_BAD)], "prices.lua",
-     "a quick-sell above the vendor is the gate's yardstick"),
+     "under 50s, the quick-sell is still the yardstick: vendor, and it says so"),
 ]
 
 
