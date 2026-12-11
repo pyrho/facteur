@@ -652,8 +652,26 @@ local function run(files)
             goldOK == false and _G.FacteurGoldBar1 == nil and _G.FacteurGoldDetail == nil,
             tostring(_G.FacteurGoldBar1))
 
+        -- QM-214: the + ITEM popup's ADD is a primary action, and the audit can
+        -- only certify what is LIVE. A closed popup (or an empty field) answers
+        -- the control border, so the accent job would never appear and deleting
+        -- the `__primary` name would leave the suite green -- the same rule the
+        -- Fill pile above follows (a disabled CTA hides an accent regression).
+        -- Open the popup and type an id: ADD is enabled and its BORDER is the
+        -- accent during the [2] sweep below.
+        local stockOK = ns.Tabs.Select("stock")
+        local stockPop = _G.FacteurStockAdd
+        if stockPop and type(stockPop.box) == "table" then
+            stockPop.box:SetText("3322")
+            ns.StockUI.SearchChanged(stockPop.box)
+        end
+        check("[2] the + ITEM popup is built and ADD is live for the sweep (control)",
+            stockOK == true and stockPop ~= nil and type(stockPop.add) == "table"
+            and stockPop.add:IsEnabled() == true,
+            tostring(stockOK) .. " / " .. tostring(stockPop and stockPop.add and stockPop.add:IsEnabled()))
+
         -- audit: every accent-coloured texture belongs to one of the three jobs
-        local stray, allowed = {}, 0
+        local stray, allowed, primary = {}, 0, 0
         for _, f in ipairs(frames) do
             for _, k in ipairs(kids(f)) do
                 local vc = rawget(k, "__vc")
@@ -664,6 +682,13 @@ local function run(files)
                     end
                     if rawget(f, "__key") ~= nil and rawget(f, "rule") == k then owner = "tab bar"
                     elseif f == fillButton() then owner = "Fill outline"
+                    -- QM-214: the + ITEM popup's ADD wears the same primary-action
+                    -- shape as Fill mail (the accent BORDER at 26px, never a
+                    -- filled surface), so the audit names it the way it names
+                    -- Fill instead of calling it stray.
+                    elseif rawget(f, "__primary") then
+                        owner = "primary action"
+                        primary = primary + 1
                     elseif listed(rawget(f, "__qmActive")) then owner = "on-state box"
                     elseif rawget(f, "__qmDropBox") and (listed(f.__qmDropBox.edges) or f.__qmDropBox.wash == k) then
                         owner = "drop target"
@@ -701,6 +726,8 @@ local function run(files)
         end
         check("[2] every accent-coloured texture is selection / on-state / primary action",
             #stray == 0, table.concat(stray, " | "))
+        check("[2] ...and the primary action was IN the sweep (ADD's accent border)",
+            primary >= 1, primary)
         check("[2] ...and the audit saw them (positive control: tab, Fill, chip, rows)",
             allowed >= 12, allowed)
         -- QM-049: the switch's filled square is a deliberate accent on-state.
