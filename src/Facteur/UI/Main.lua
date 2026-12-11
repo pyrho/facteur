@@ -249,6 +249,11 @@ local dragActive = false            -- true once the drag ghost is up
 local dragRow                       -- the row the active drag started on
 local suppressClick = false         -- a drag already settled this press: its mouse-up is not a click
 local DRAG_PX = 4                   -- a press that moves less than this many px is a click, not a drag
+-- QM-226: the floating collapse mark drags with the SAME press model (pressDown/
+-- pendingDrag/suppressClick/MovedEnough and the one dragWatcher). This is the
+-- only state it adds: the rows' engine is not running while the window is
+-- hidden, so one boolean says which subject the watcher is holding.
+local collapseDragging = false
 local lastDrop = "none"             -- what the last drop did (or why it did nothing); /fac debug reads it
 local data                          -- the last Analyze() result (what Render draws)
 local layout                        -- what the last Render() drew (tests + /fac debug)
@@ -1900,6 +1905,14 @@ CancelDrag = function(why)
     pendingDrag = nil
     pressDown = nil
     dragRow = nil
+    -- QM-226: a cancelled collapse drag must not leave the mark glued to the
+    -- cursor -- the client's own StartMoving is stopped, the same call the drop
+    -- uses (it is a no-op on a mark that never moved).
+    if collapseDragging and Main.collapseButton
+        and type(Main.collapseButton.StopMovingOrSizing) == "function" then
+        pcall(Main.collapseButton.StopMovingOrSizing, Main.collapseButton)
+    end
+    collapseDragging = false
     if dragWatcher then dragWatcher:Hide() end
     if ghost then
         ghost:SetScript("OnUpdate", nil)
@@ -1998,8 +2011,13 @@ end
 --- to the whole selection), a cancelled drag (nothing happens, selection kept),
 --- or a "drag" that never reached 4px, which is just a click.
 FinishDrag = function()
+    -- QM-226: the collapse mark settles its own drop (a saved spot, no verdict,
+    -- no window move). A mark press that never reached 4 px is left to the
+    -- button's own OnClick: one restore path, never two.
+    if collapseDragging then return Main.FinishCollapseDrag(Main.collapseButton) end
     if pendingDrag and not dragActive then
         local r = pendingDrag
+        if r and r.__isCollapseMark then CancelDrag() return end
         CancelDrag()
         suppressClick = true
         ClickRow(r)
@@ -3411,20 +3429,39 @@ function Main.BuildInput()
         end
     end)
 
-    dragWatcher = CreateFrame("Frame", nil, frame)
+    -- QM-226: the watcher lives on UIParent, not under the window. A frame whose
+    -- PARENT is hidden never ticks OnUpdate on this client, and the collapse
+    -- mark -- the second subject this watcher promotes -- exists only while the
+    -- window is down. Nothing else changes for a row: its own liveness test still
+    -- reads `frame:IsShown()` (below), so a hidden window still kills a row drag.
+    dragWatcher = CreateFrame("Frame", nil, rawget(_G, "UIParent") or frame)
+    Main.dragWatcher = dragWatcher
     dragWatcher:Hide()
     dragWatcher:SetScript("OnUpdate", function()
-        if not pendingDrag or not pressDown or pendingDrag ~= pressDown.row then
+        local pending = pendingDrag
+        if not pending or not pressDown or pending ~= pressDown.row then
             dragWatcher:Hide()
             return
         end
-        if InCombat() or not frame or not frame:IsShown() then
+        -- QM-226: ONE watcher, two subjects, the same 4 px rule. A row only
+        -- drags inside a shown window and dies in combat; the floating collapse
+        -- mark only exists while the window is DOWN, so its test is its own
+        -- (`IsShown`) and combat does not stop a move of a plain button.
+        local alive, begin_
+        if pending.__isCollapseMark then
+            alive = (type(pending.IsShown) ~= "function") or (pending:IsShown() and true or false)
+            begin_ = Main.BeginCollapseDrag
+        else
+            alive = (frame and frame:IsShown()) and not InCombat()
+            begin_ = BeginDrag
+        end
+        if not alive then
             CancelDrag()
             return
         end
         if MovedEnough(pressDown) then
             dragWatcher:Hide()
-            BeginDrag(pendingDrag)
+            begin_(pending)
         end
     end)
 
@@ -3510,15 +3547,200 @@ end
 -- with it, which is exactly the state it exists to outlive. It is a plain
 -- Button -- no secure attributes, nothing combat-protected.
 --
--- Its PLACE is the window's place: anchored to `frame`'s TOPLEFT at the badge's
--- own rect (BuildHeader's `headerMarkPose` records the badge it actually drew,
--- so this reads the mark instead of keeping a second copy of the header's
--- arithmetic), which is why there is no SavedVariable for it -- moving the
--- window moves the mark, and the player's "park it somewhere else" wish is one
--- added key and its own card.
+-- QM-226: it is DRAGGABLE and its spot is REMEMBERED. The press model is the
+-- rows' own -- pressDown/pendingDrag/suppressClick, MovedEnough and the single
+-- DRAG_PX=4 rule above, and the one dragWatcher -- so a nudge under 4 px is a
+-- click and a move over it is a drag, at any UI scale, with no second threshold
+-- anywhere. A drag moves the MARK (the client's own StartMoving, no OnUpdate
+-- polling) and never the window; the drop writes ONE key, `ns.db.collapsePos`,
+-- a bare PanelPos record (Core owns the shape, the corner list and the offset
+-- range); the next show puts the mark back there, CLAMPED inside the screen, so
+-- a resolution change cannot lose it. A settled drag sets suppressClick, so the
+-- release can never also fire the restore.
+--
+-- Its DEFAULT place is still QM-211's: the window's place, anchored to
+-- `frame`'s TOPLEFT at the badge's own rect (BuildHeader's `headerMarkPose`
+-- records the badge it actually drew, so this reads the mark instead of keeping
+-- a second copy of the header's arithmetic). With no saved spot the geometry is
+-- byte for byte what shipped in QM-211.
+--
+-- It never shares the screen with the row drag `ghost`: the ghost lives only
+-- while the window is up and the mark only while it is down, so the TOOLTIP
+-- strata and this button's DIALOG level never have to be ordered against each
+-- other.
 --
 -- The art is the minimap button's own texture: UI/Minimap.lua exports the path
 -- as `ns.MinimapIcon`, so the two marks can never drift apart.
+Main.COLLAPSE_KEY = "collapsePos"
+
+--- The mark's edge in UI units: what it was drawn at, never re-derived from a
+--- constant (a rebuild at another uiScale keeps answering the live number).
+function Main.CollapseSize()
+    local b = Main.collapseButton
+    local w = b and type(b.GetWidth) == "function" and b:GetWidth() or nil
+    w = tonumber(w)
+    if w and w > 0 then return w end
+    return math.ceil(Main.PhysPx(COLLAPSE_PHYS) - 1e-9)
+end
+
+--- The screen in UI units -- UIParent's own rect, the same units SetPoint takes
+--- (so a saved spot needs no device-pixel arithmetic). 0,0 when the client
+--- answers nothing: a "no geometry yet" answer, never a guess.
+function Main.CollapseScreen()
+    local p = rawget(_G, "UIParent")
+    local w, h = 0, 0
+    if p and type(p.GetWidth) == "function" then
+        local okW, vw = pcall(p.GetWidth, p)
+        local okH, vh = pcall(p.GetHeight, p)
+        w = okW and tonumber(vw) or 0
+        h = okH and tonumber(vh) or 0
+    end
+    return w or 0, h or 0
+end
+
+--- QM-211's anchor, unchanged: the header badge's centre, read off the pose
+--- BuildHeader recorded (`bx` is UI units from the window's left edge, `by` is
+--- negative going down from its top edge).
+function Main.CollapseAnchor()
+    local pose = Main.headerMarkPose
+    local markPx = tonumber(pose and pose.px) or math.ceil(Main.PhysPx(MARK_PHYS) - 1e-9)
+    local bx = (tonumber(pose and pose.left) or 16) + markPx / 2
+    local by = (tonumber(pose and pose.top) or -(HEAD_H / 2)) - markPx / 2
+    return bx, by
+end
+
+--- QM-226: a saved spot pulled back inside the screen. `point` names the anchor
+--- on the mark AND on UIParent (the PanelPos rule), so the clamp runs on the
+--- rect that pair produces -- left/bottom into the screen, then inverted back to
+--- the SAME corner, so a saved corner keeps growing inward. Returns
+--- point, x, y, moved; `moved` says the clamp fired, and nil says the arguments
+--- are not a layout (no screen, no size, an unknown corner) -- the caller then
+--- falls back to QM-211's anchor instead of placing the mark off screen.
+function Main.ClampCollapsePos(point, x, y, w, h, sw, sh)
+    if type(point) ~= "string" or point == "" then return nil end
+    x, y, w, h, sw, sh = tonumber(x), tonumber(y), tonumber(w), tonumber(h),
+        tonumber(sw), tonumber(sh)
+    if not (x and y and w and h and sw and sh) then return nil end
+    if not (w > 0 and h > 0 and sw > 0 and sh > 0) then return nil end
+    local hasL, hasR = point:find("LEFT", 1, true) ~= nil, point:find("RIGHT", 1, true) ~= nil
+    local hasB, hasT = point:find("BOTTOM", 1, true) ~= nil, point:find("TOP", 1, true) ~= nil
+    local freeW, freeH = sw - w, sh - h
+    if freeW < 0 then freeW = 0 end
+    if freeH < 0 then freeH = 0 end
+    local left, bottom
+    if hasL then left = x elseif hasR then left = freeW + x else left = freeW / 2 + x end
+    if hasB then bottom = y elseif hasT then bottom = freeH + y else bottom = freeH / 2 + y end
+    local cl = math.min(math.max(left, 0), freeW)
+    local cb = math.min(math.max(bottom, 0), freeH)
+    local moved = (cl ~= left) or (cb ~= bottom)
+    local nx, ny
+    if hasL then nx = cl elseif hasR then nx = cl - freeW else nx = cl - freeW / 2 end
+    if hasB then ny = cb elseif hasT then ny = cb - freeH else ny = cb - freeH / 2 end
+    return point, nx, ny, moved
+end
+
+--- QM-226: the anchor a mark parked at (left, bottom) is remembered as -- QM-139's
+--- nearest-corner rule, the one PanelPos.Park uses, stated on a rect so a DROP
+--- (which only has a cursor) can use it too: the nearest horizontal and vertical
+--- screen edges name the corner, and a wider/taller draw grows inward from it.
+function Main.CollapseRecordAt(left, bottom, w, h, sw, sh)
+    left, bottom, w, h, sw, sh = tonumber(left) or 0, tonumber(bottom) or 0,
+        tonumber(w) or 0, tonumber(h) or 0, tonumber(sw) or 0, tonumber(sh) or 0
+    local right = (sw - (left + w)) < left
+    local top = (sh - (bottom + h)) < bottom
+    local point = (top and "TOP" or "BOTTOM") .. (right and "RIGHT" or "LEFT")
+    local x = right and ((left + w) - sw) or left
+    local y = top and ((bottom + h) - sh) or bottom
+    return point, x, y
+end
+
+--- QM-226: put the mark where it belongs -- the saved spot (validated by Core,
+--- clamped here) when there is one, else QM-211's window-corner anchor. Returns
+--- TRUE plus the record actually used, or FALSE plus why. Never raises: a save
+--- that is not a layout is a no-op with a reason, and the fallback anchor is
+--- always available.
+function Main.PlaceCollapse(b)
+    b = b or Main.collapseButton
+    if type(b) ~= "table" or type(b.SetPoint) ~= "function" then
+        return false, "no mark to place"
+    end
+    if type(b.ClearAllPoints) == "function" then b:ClearAllPoints() end
+    local pos = ns.PanelPos
+    local rec
+    if type(pos) == "table" and type(pos.ReadAt) == "function" then
+        rec = pos.ReadAt(Main.COLLAPSE_KEY)
+    end
+    if type(rec) == "table" then
+        local size = Main.CollapseSize()
+        local sw, sh = Main.CollapseScreen()
+        local point, x, y, moved = Main.ClampCollapsePos(rec.point, rec.x, rec.y, size, size, sw, sh)
+        if point then
+            b:SetPoint(point, _G.UIParent, point, x, y)
+            Main.collapseClamped = moved and { point = point, x = x, y = y } or nil
+            return true, { point = point, x = x, y = y }
+        end
+    end
+    local bx, by = Main.CollapseAnchor()
+    b:SetPoint("CENTER", frame, "TOPLEFT", bx, by)
+    Main.collapseClamped = nil
+    return true, nil
+end
+
+--- QM-226: the drop remembers the spot -- ONE write per drop, never per frame.
+--- A value Core refuses (an unknown corner, a corrupt offset) is not written,
+--- so a bad record can never replace a good one.
+function Main.SaveCollapse(point, x, y)
+    local pos = ns.PanelPos
+    if type(pos) ~= "table" or type(pos.WriteAt) ~= "function" then return nil end
+    return pos.WriteAt(Main.COLLAPSE_KEY, point, x, y)
+end
+
+--- The drag half of QM-226: the press crossed DRAG_PX, so the mark is the thing
+--- that moves. The rows' engine is not running (the window is hidden), so this
+--- settles that state here and hands the follow to the client's own StartMoving
+--- -- no OnUpdate, no cursor polling. suppressClick is set so the release can
+--- never also restore the window.
+function Main.BeginCollapseDrag(b)
+    b = b or Main.collapseButton
+    if type(b) ~= "table" then return false end
+    pendingDrag, pressDown = nil, nil
+    if dragWatcher then dragWatcher:Hide() end
+    collapseDragging = true
+    suppressClick = true
+    if GameTooltip then GameTooltip:Hide() end
+    if type(b.StartMoving) == "function" then pcall(b.StartMoving, b) end
+    return true
+end
+
+--- The drop: stop the move, convert where the CURSOR is into a PanelPos record
+--- (centre-on-cursor -> QM-139's nearest corner), clamp it, save it, and anchor
+--- the mark on that corner so the live frame and the save are one answer. Called
+--- from whichever of OnDragStop/OnMouseUp the engine delivers first; the second
+--- finds `collapseDragging` cleared and does nothing.
+function Main.FinishCollapseDrag(b)
+    b = b or Main.collapseButton
+    if type(b) ~= "table" then return false end
+    local was = collapseDragging
+    collapseDragging = false
+    pendingDrag, pressDown = nil, nil
+    if dragWatcher then dragWatcher:Hide() end
+    if type(b.StopMovingOrSizing) == "function" then pcall(b.StopMovingOrSizing, b) end
+    if not was then return false end
+    suppressClick = true                    -- a drop is never the restore click
+    local size = Main.CollapseSize()
+    local sw, sh = Main.CollapseScreen()
+    if not (sw > 0 and sh > 0) then return false end   -- no screen: nothing to save against
+    local cx, cy = CursorPos(_G.UIParent)
+    local point, x, y = Main.CollapseRecordAt(cx - size / 2, cy - size / 2, size, size, sw, sh)
+    local cp, nx, ny, moved = Main.ClampCollapsePos(point, x, y, size, size, sw, sh)
+    if cp then point, x, y = cp, nx, ny end
+    Main.collapseClamped = moved and { point = point, x = x, y = y } or nil
+    Main.SaveCollapse(point, x, y)
+    if type(b.ClearAllPoints) == "function" then b:ClearAllPoints() end
+    b:SetPoint(point, _G.UIParent, point, x, y)
+    return true
+end
+
 function Main.BuildCollapseButton()
     if Main.collapseButton then return Main.collapseButton end
     local size = math.ceil(Main.PhysPx(COLLAPSE_PHYS) - 1e-9)
@@ -3531,6 +3753,15 @@ function Main.BuildCollapseButton()
     end
     b:SetFrameLevel(winLevel + COLLAPSE_LEVEL)
     b:RegisterForClicks("AnyUp")
+    -- QM-226: draggable. `RegisterForDrag` + `SetMovable` are the client's own
+    -- move engine (StartMoving follows the cursor with no Lua per frame); the
+    -- 4 px rule above decides whether the engine's OnDragStart means "drag" or
+    -- "click in the making". SetClampedToScreen is the second belt under the
+    -- arithmetic clamp -- the client's own pull-back on a resolution change.
+    if type(b.RegisterForDrag) == "function" then b:RegisterForDrag("LeftButton") end
+    if type(b.SetMovable) == "function" then b:SetMovable(true) end
+    if type(b.SetClampedToScreen) == "function" then b:SetClampedToScreen(true) end
+    b.__isCollapseMark = true
 
     local icon = b:CreateTexture(nil, "ARTWORK")
     icon:SetTexture(ns.MinimapIcon)
@@ -3543,13 +3774,47 @@ function Main.BuildCollapseButton()
     ns.PaintTex(hl, C.hover)
     hl:SetAllPoints(b)
 
-    local pose = Main.headerMarkPose
-    local markPx = tonumber(pose and pose.px) or math.ceil(Main.PhysPx(MARK_PHYS) - 1e-9)
-    local bx = (tonumber(pose and pose.left) or 16) + markPx / 2
-    local by = (tonumber(pose and pose.top) or -(HEAD_H / 2)) - markPx / 2
+    -- QM-211's place, through the ONE helper (Main.CollapseAnchor), so the
+    -- build and a QM-226 reset-to-no-save can never disagree about the numbers.
+    local bx, by = Main.CollapseAnchor()
     b:SetPoint("CENTER", frame, "TOPLEFT", bx, by)
 
+    b:SetScript("OnMouseDown", function(self, button)
+        if button ~= "LeftButton" then return end
+        local x, y = RawCursor()
+        pressDown = { row = self, x = x, y = y }
+        suppressClick = false
+        collapseDragging = false
+    end)
+
+    -- The rows' rule, on a button: under DRAG_PX this is still a click in the
+    -- making (wait for the cursor on the shared watcher, or for the release); at
+    -- DRAG_PX and beyond the MARK is what moves.
+    b:SetScript("OnDragStart", function(self)
+        if pressDown and pressDown.row == self and not MovedEnough(pressDown) then
+            pendingDrag = self
+            if dragWatcher then dragWatcher:Show() end
+            return
+        end
+        Main.BeginCollapseDrag(self)
+    end)
+    b:SetScript("OnDragStop", function(self) Main.FinishCollapseDrag(self) end)
+
+    -- The engine may deliver OnMouseUp before or after OnDragStop; whichever
+    -- comes first settles the press, the other one finds nothing to do.
+    b:SetScript("OnMouseUp", function(self, button)
+        if button ~= "LeftButton" then return end
+        if collapseDragging then Main.FinishCollapseDrag(self) return end
+        -- never reached 4 px: a click, and OnClick is the ONE restore path
+        if pendingDrag == self then pendingDrag = nil end
+        if pressDown and pressDown.row == self then pressDown = nil end
+        if dragWatcher then dragWatcher:Hide() end
+    end)
+
     b:SetScript("OnClick", function(_, mouseButton)
+        -- QM-226: a settled drag already spent this press -- the release is the
+        -- drop, never the restore.
+        if suppressClick then suppressClick = false return end
         if mouseButton == "RightButton" then
             if ns.Settings and ns.Settings.Open then ns.Settings:Open() end
         else
@@ -3557,14 +3822,15 @@ function Main.BuildCollapseButton()
         end
     end)
 
-    -- The ring's own three-line shape, one line re-worded for the one action
-    -- that differs (the ring opens the bag verdicts; this mark reopens the
-    -- window it came from).
+    -- The ring's own shape, one line re-worded for the one action that differs
+    -- (the ring opens the bag verdicts; this mark reopens the window it came
+    -- from) and QM-226's drag line added to it.
     b:SetScript("OnEnter", function(self)
         if not GameTooltip then return end
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:AddLine("Facteur")
         GameTooltip:AddLine("Click: open", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("Drag: move the mark", 0.8, 0.8, 0.8)
         GameTooltip:AddLine("Right-click: settings", 0.8, 0.8, 0.8)
         GameTooltip:Show()
     end)
@@ -3582,9 +3848,14 @@ end
 -- Shown only while the window is DOWN: Minimize shows it after the Hide, and
 -- every OnShow path (this window's own Show, the ring, /fac, the mailbox)
 -- hides it -- so it is never visible while the window is.
+-- QM-226: the show is also where the spot is applied -- the saved record when
+-- there is one (clamped on screen), else QM-211's window corner -- so a /reload
+-- or a resolution change lands the mark where the player parked it.
 function Main.ShowCollapse()
     local b = Main.collapseButton
-    if b then b:Show() end
+    if not b then return end
+    Main.PlaceCollapse(b)
+    b:Show()
 end
 
 function Main.HideCollapse()

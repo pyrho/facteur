@@ -940,6 +940,14 @@ local function run(files)
         -- window is up here): a renamed stray, a second one, or this one caught
         -- on screen still fails the check.
         local QM211_UI_PARENT = { FacteurCollapseButton = true }
+        -- QM-226: one more exception, of a different kind -- the drag WATCHER.
+        -- It hangs off UIParent because it has to tick while the collapse mark is
+        -- up (the window is hidden then); it draws nothing, takes no mouse and
+        -- carries no name, and it is the SAME helper that promotes a row's
+        -- sub-4px press. Allowed by identity (ns.Main.dragWatcher), never by a
+        -- name a stray could borrow.
+        local helper = type(ns) == "table" and type(ns.Main) == "table"
+            and ns.Main.dragWatcher or nil
         for _, w in ipairs(created) do
             if w ~= win then
                 local p, hops = rawget(w, "__parent"), 0
@@ -949,8 +957,9 @@ local function run(files)
                     p, hops = rawget(p, "__parent"), hops + 1
                 end
                 local name = tostring(rawget(w, "__name") or rawget(w, "__kind"))
-                local allowed = QM211_UI_PARENT[name] == true
-                    and type(w.IsShown) == "function" and w:IsShown() == false
+                local allowed = (QM211_UI_PARENT[name] == true
+                    and type(w.IsShown) == "function" and w:IsShown() == false)
+                    or w == helper
                 if not inside and not allowed then stray[#stray + 1] = name end
             end
         end

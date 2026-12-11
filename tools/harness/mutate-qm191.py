@@ -68,8 +68,10 @@ MIN_BAD = ('    Main.minimizePending = false\n'
 FRAME_OK = '    local b = CreateFrame("Button", nil, frame)\n'
 FRAME_BAD = ('    local b = CreateFrame("Button", (slot == 1) and "FacteurMinimizeButton" or nil, frame)'
              '   -- MUTANT MB\n')
-ESC_OK = '    Main.HeaderButton("_", 1):SetScript("OnClick", function() Main.Minimize() end)\n'
-ESC_BAD = ('    Main.HeaderButton("_", 1):SetScript("OnClick", function() Main.Minimize() end)\n'
+ESC_OK = ('    local minimize = Main.HeaderButton("_", 1)\n'
+          '    minimize:SetScript("OnClick", function() Main.Minimize() end)\n')
+ESC_BAD = ('    local minimize = Main.HeaderButton("_", 1)\n'
+           '    minimize:SetScript("OnClick", function() Main.Minimize() end)\n'
            '    ns.EscClose("FacteurMinimizeButton")   -- MUTANT MB: one ESC hides the window AND the button\n')
 
 # MC: a popup that neither the parent cascade nor OnHide owns survives the
