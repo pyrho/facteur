@@ -1466,14 +1466,29 @@ local function run(files)
             last1 ~= nil and last1 <= (w1.footerTop or 0) - 4 + 1e-6,
             ("last=%s footerTop=%s"):format(tostring(last1), tostring(w1.footerTop)))
 
-        -- (3) a TWO-LINE footer on a page short enough that 8 rows no longer
+        -- (3) the LIVE 594-unit width: the sentence is two lines, broken at its
+        -- own "·" separator. A pure word-greedy wrap of a sentence that
+        -- overflows by a hair pushes ONE word ("it") alone onto line 2 -- a
+        -- cosmetic leftover of its own (QM-227 evidence, after/page-stock.png).
+        ns.StockUI.Relayout(p, 594 + 2 * 12, ns.Tabs.PAGE_H)
+        local fs3 = footerFS()
+        local w3 = ns.StockUI.Window()
+        local t3 = (fs3 and fs3:GetText()) or ""
+        local first3, second3 = t3:match("^(.-)\n(.*)$")
+        check("[16] at the live width the sentence breaks at its own separators",
+            w3.footerLines == 2 and w3.footerFits == true
+                and first3 ~= nil and first3:sub(-#DOT) == DOT
+                and second3 == "blank or REMOVE drops it",
+            ("lines=%s text=%q"):format(tostring(w3.footerLines), t3))
+
+        -- (4) a TWO-LINE footer on a page short enough that 8 rows no longer
         -- fit: the reserved box is what hides the 8th row
-        ns.StockUI.Relayout(p, 400 + 2 * 12, 440)
+        ns.StockUI.Relayout(p, 500 + 2 * 12, 430)
         local w2 = ns.StockUI.Window()
-        check("[16] a two-line footer reserves 22 units at a 400-unit table",
+        check("[16] a two-line footer reserves 22 units at a 500-unit table",
             w2.footerLines == 2 and math.abs((w2.footerBox or 0) - 22) < 1e-6,
             ("lines=%s box=%s"):format(tostring(w2.footerLines), tostring(w2.footerBox)))
-        check("[16] ...and on a 440-tall page that is 7 rows, not 8",
+        check("[16] ...and on a 430-tall page that is 7 rows, not 8",
             w2.fit == 7 and w2.drawn == 7,
             ("fit=%s drawn=%s footerTop=%s"):format(tostring(w2.fit), tostring(w2.drawn),
                 tostring(w2.footerTop)))

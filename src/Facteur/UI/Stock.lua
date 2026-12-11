@@ -1257,10 +1257,16 @@ end
 local FOOTER_BOTTOM = 16    -- the footer's own bottom inset (unchanged)
 local FOOTER_GAP = 4        -- air between the row window's bottom and the footer's top
 
+local function FooterClauses()
+    return {
+        "click a row to set his floor " .. DOT,
+        "hover for the timing rule and every character's stock " .. DOT,
+        "blank or REMOVE drops it",
+    }
+end
+
 local function FooterSentence()
-    return "click a row to set his floor " .. DOT
-        .. " hover for the timing rule and every character's stock " .. DOT
-        .. " blank or REMOVE drops it"
+    return table.concat(FooterClauses(), " ")
 end
 
 --- The ink of one candidate line, measured on the scratch string (blanked right
@@ -1286,23 +1292,51 @@ local function FooterWrap(width)
     local text = FooterSentence()
     width = tonumber(width) or TABLE_W
     local limit = (width > 4) and (width - 2) or width
-    local lines, widest, cur, out = 0, 0, "", {}
-    for word in text:gmatch("%S+") do
-        local candidate = (cur == "") and word or (cur .. " " .. word)
-        local ink = FooterInk(candidate)
-        if cur ~= "" and ink > limit then
+    local out, widest, cur = {}, 0, ""
+    local function flush()
+        if cur ~= "" then
             out[#out + 1] = cur
-            local settled = FooterInk(cur)
-            if settled > widest then widest = settled end
-            cur = word
-            ink = FooterInk(cur)
-        else
-            cur = candidate
+            local ink = FooterInk(cur)
+            if ink > widest then widest = ink end
+            cur = ""
         end
-        if ink > widest then widest = ink end
     end
-    if cur ~= "" then out[#out + 1] = cur end
-    lines = #out
+    --- greedy word pack of ONE clause; its last partial line stays open so the
+    --- next clause can still join it.
+    local function pack(clause)
+        for word in clause:gmatch("%S+") do
+            local candidate = (cur == "") and word or (cur .. " " .. word)
+            local ink = FooterInk(candidate)
+            if cur ~= "" and ink > limit then
+                flush()
+                cur = word
+                ink = FooterInk(cur)
+            else
+                cur = candidate
+            end
+            if ink > widest then widest = ink end
+        end
+    end
+    for _, clause in ipairs(FooterClauses()) do
+        if FooterInk(clause) <= limit then
+            local candidate = (cur == "") and clause or (cur .. " " .. clause)
+            local ink = FooterInk(candidate)
+            if cur ~= "" and ink > limit then
+                flush()
+                cur = clause
+                ink = FooterInk(cur)
+            else
+                cur = candidate
+            end
+            if ink > widest then widest = ink end
+        else
+            -- a clause longer than a line starts a line of its own, then wraps
+            flush()
+            pack(clause)
+        end
+    end
+    flush()
+    local lines = #out
     if lines < 1 then lines = 1; out[1] = "" end
     return lines, widest, widest <= width + 0.001, text, table.concat(out, "\n")
 end
