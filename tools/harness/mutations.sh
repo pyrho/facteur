@@ -248,6 +248,10 @@ SCRIPTS=(
     # and the adapter, and one breaks Judge's own annotation so the QM-200
     # wording class cannot go vacuous.
     mutate-rules-diff.py
+    # QM-210: the conjured refusal at the DECISION (verdict / skip kind /
+    # DeliveryTo / SetOverride). mailmoney blocks [60]-[62] drive the real pass
+    # and a real Fill, and assert the QM-159 gate counter stayed 0.
+    mutate-qm210.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
