@@ -263,6 +263,9 @@ SCRIPTS=(
     # QM-213: the AH panel's two labelled sections. M1 drops the pile caption on
     # a non-empty pile; M2 draws it on an empty one (`SELL THIS · 0 items`).
     mutate-qm213.py
+    # QM-214: the + ITEM popup is sized to its CONTENT (one grid), so a fixed
+    # 340x200 backdrop has to fail the dead-space check. stockux [15].
+    mutate-qm214.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

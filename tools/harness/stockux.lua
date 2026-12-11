@@ -1076,7 +1076,213 @@ local function run(files)
             and not has(bjoin, "bags"), bjoin)
     end
 
-    out(("\n%d passed, %d failure(s)"):format(passes, failures))
+    -- ====================================== [15] QM-214: the + ITEM popup grid
+    do
+        -- ---- the STATIC half: the builder states no position of its own
+        local code
+        for _, f in ipairs(files) do
+            if f.name:find("UI/Stock.lua", 1, true) then code = f.code end
+        end
+        local s = code and code:find("local function BuildAdd(page)", 1, true)
+        local e = s and code:find("\nend\n", s, true)
+        local builder = (s and e) and code:sub(s, e) or ""
+        builder = builder:gsub("%-%-[^\n]*", "")   -- prose cannot hide a hit
+        local old = { ["-10"] = true, ["-28"] = true, ["-139"] = true,
+            ["126"] = true, ["190"] = true }
+        local hits = {}
+        for num in builder:gmatch("%-?%d+%.?%d*") do
+            if old[num] then hits[#hits + 1] = num end
+        end
+        check("[15] the builder keeps no hand-computed offset (all five old literals gone)",
+            #builder > 500 and #hits == 0,
+            (#builder) .. " chars of builder, hits=" .. table.concat(hits, ","))
+
+        -- ---- the runtime half: ONE grid, and the height IS the content
+        -- The pool is Syndicator's HeldIDs (the fixture's HELD), so a fourth
+        -- name carrying the query's letters is added: Copper Band (4444) makes
+        -- `er` four matches instead of three.
+        local held = {}
+        for toon, book in pairs(HELD) do
+            local copy = {}
+            for id, n in pairs(book) do copy[id] = n end
+            held[toon] = copy
+        end
+        held.Brinwen[4444] = 2
+        local ns = world(files, { held = held })
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        ns.StockUI.Select("Brinwen")
+        ns.StockUI.AddOpen()
+        local pop = _G.FacteurStockAdd
+        local pg = page()
+        -- AddLayout REPLACES pop.grid on every pass, so the checks read the
+        -- live table (a captured one would answer for the build-time state).
+        local function G() return pop.grid or {} end
+        check("[15] the popup states ONE grid (pad 12 / gap 8 / field 20 / row 20 / btn 22 / 340 wide)",
+            G().pad == 12 and G().gap == 8 and G().field == 20 and G().row == 20
+            and G().btn == 22 and G().w == 340 and G().rule == 1,
+            ("pad=%s gap=%s field=%s row=%s btn=%s w=%s rule=%s"):format(
+                tostring(G().pad), tostring(G().gap), tostring(G().field),
+                tostring(G().row), tostring(G().btn), tostring(G().w), tostring(G().rule)))
+
+        -- The formula is stated HERE, from the pinned numbers and the title's
+        -- own line box (Skin's type-scale rule) -- never read back off the
+        -- popup, so a fixed backdrop cannot pass by agreeing with itself.
+        local function want(rows)
+            local skin = ns.Skin
+            local line = math.ceil(skin.PhysPx(skin.PX.title) - 1e-9)
+            local flags = select(3, pop.title:GetFont())
+            local outline = (type(flags) == "string" and flags:find("OUTLINE", 1, true))
+                and skin.PhysPx(2) or 0
+            return 12 + (line + outline) + 1 + 8 + 20 + 8 + rows * 20 + 8 + 22 + 12
+        end
+
+        local h0 = pop:GetHeight()
+        check("[15] an empty search is exactly its content tall -- no dead band",
+            h0 ~= nil and math.abs(h0 - want(0)) <= 2,
+            ("h=%s want=%s"):format(tostring(h0), tostring(want(0))))
+        check("[15] ...and the footer's bottom IS the popup's height less POP_PAD",
+            G().footerBottom ~= nil and h0 ~= nil and math.abs(G().footerBottom - (h0 - 12)) <= 1,
+            ("footer=%s h=%s"):format(tostring(G().footerBottom), tostring(h0)))
+
+        pop.box:Insert("er")   -- Light Leather / Silverleaf / Copper Ore / Copper Band
+        local found = ns.StockUI.SearchChanged(pop.box)
+        local names = {}
+        for i = 1, found do names[i] = pop.resultRows[i].fsName:GetText() end
+        check("[15] four matches fill the block (control)", found == 4,
+            tostring(found) .. " = " .. table.concat(names, " / "))
+        local h4 = pop:GetHeight()
+        check("[15] four results grow the popup by exactly four rows",
+            h4 ~= nil and math.abs(h4 - want(4)) <= 2,
+            ("h=%s want=%s"):format(tostring(h4), tostring(want(4))))
+        check("[15] ...and the block stops POP_GAP above the footer",
+            math.abs((G().footerBottom - 22 - 8) - (rectOf(pop.resultRows[4]).top + 20)) <= 1,
+            ("rowBottom=%s footerTop=%s"):format(
+                tostring(rectOf(pop.resultRows[4]).top + 20), tostring(G().footerBottom - 22)))
+
+        -- ---- the footer is ONE grid: three columns, one set of numbers
+        local qty, add, close = rectOf(pop.qty), rectOf(pop.add), rectOf(pop.close)
+        local function right(r) return r.left + r.w end
+        check("[15] the footer columns are pinned (qty right 192 / ADD right 260 / CLOSE right 328)",
+            right(qty) == 192 and right(add) == 260 and right(close) == 328,
+            ("qty=%s add=%s close=%s"):format(right(qty), right(add), right(close)))
+        check("[15] ...the group's right edge IS POP_W - POP_PAD",
+            right(close) == 340 - 12 and close.left == 268, tostring(right(close)))
+        check("[15] ...ADD and CLOSE are the same size (60 x 22) and share the footer's line",
+            add.w == 60 and add.h == 22 and close.w == 60 and close.h == 22
+            and qty.top == add.top and add.top == close.top and qty.h == 22,
+            ("add=%sx%s close=%sx%s"):format(tostring(add.w), tostring(add.h),
+                tostring(close.w), tostring(close.h)))
+
+        -- ---- a click is VISIBLE, and ADD knows about it
+        local row2 = pop.resultRows[2]
+        check("[15] row 2 is a real result before the click (control)",
+            row2 ~= nil and row2:IsShown() == true and row2.__id ~= nil,
+            row2 and tostring(row2.__id))
+        local id2, name2 = row2 and row2.__id, row2 and row2.__name
+        click(row2)
+        check("[15] a click shows the picked row with THAT item's name and id",
+            pop.pickRow:IsShown() == true and pop.pickName:GetText() == name2
+            and pop.pickId:GetText() == ("<" .. tostring(id2) .. ">"),
+            tostring(pop.pickName:GetText()) .. " / " .. tostring(pop.pickId:GetText()))
+        check("[15] ...the search line and the whole result block are gone",
+            pop.box:IsShown() == false and G().rows == 0
+            and pop.resultRows[1]:IsShown() == false)
+        check("[15] ...and ADD is enabled", pop.add:IsEnabled() == true)
+        local hp = pop:GetHeight()
+        check("[15] ...and the popup shrinks back to the one slot",
+            hp ~= nil and math.abs(hp - want(0)) <= 2,
+            ("h=%s want=%s"):format(tostring(hp), tostring(want(0))))
+
+        click(pop.pickClear)
+        check("[15] the x ghost goes back to searching: field back, pick gone",
+            pop.box:IsShown() == true and pop.pickRow:IsShown() == false and pop.picked == nil)
+        check("[15] ...and ADD is disabled again", pop.add:IsEnabled() == false)
+
+        -- ---- nothing picked: the refusal is named BEFORE the press
+        ns.StockUI.AddClose()
+        ns.StockUI.AddOpen()
+        local tips = hoverTip(pop.add)
+        check("[15] nothing picked: ADD's tooltip says `pick an item first`",
+            #tips == 1 and tips[1] == "pick an item first", table.concat(tips, " | "))
+        local okAdd, whyAdd = ns.StockUI.AddSubmit()
+        check("[15] ...and the press refuses with the same words",
+            okAdd == false and whyAdd == "pick an item first",
+            tostring(okAdd) .. " / " .. tostring(whyAdd))
+        local calls = 0
+        local realFloor = ns.StockUI.AddFloor
+        ns.StockUI.AddFloor = function(...)
+            calls = calls + 1
+            return realFloor(...)
+        end
+        fire(pop.qty, "OnEnterPressed")
+        check("[15] Enter in the qty field writes nothing (AddFloor never called)",
+            calls == 0 and ns.db.stock.brinwen["3322"] == nil, tostring(calls))
+        ns.StockUI.AddFloor = realFloor
+
+        -- ---- the power path: a TYPED id is a ready ADD, and the tooltip says so
+        pop.box:Insert("3322")
+        ns.StockUI.SearchChanged(pop.box)
+        check("[15] a typed item id enables ADD without a click",
+            pop.add:IsEnabled() == true)
+        local tipsReady = hoverTip(pop.add)
+        check("[15] ...and its tooltip names the item it would write",
+            #tipsReady == 1 and tipsReady[1]:find("add a floor for ", 1, true) == 1,
+            table.concat(tipsReady, " | "))
+        pop.box:SetText("")
+        ns.StockUI.SearchChanged(pop.box)
+        check("[15] ...and an emptied field disables it again", pop.add:IsEnabled() == false)
+
+        -- ---- Enter still submits, and the write is the same one
+        pop.box:Insert("soul")
+        ns.StockUI.SearchChanged(pop.box)
+        check("[15] a result row says what he holds (`have 1` for Soulbound Plate)",
+            pop.resultRows[1].fsHave:GetText() == "have 1",
+            tostring(pop.resultRows[1].fsHave:GetText()))
+        click(pop.resultRows[1])
+        fire(pop.box, "OnEnterPressed")
+        local rec = ns.db.stock.brinwen["3322"]
+        check("[15] Enter in the search field still submits, and AddFloor's write is untouched",
+            rec ~= nil and rec.hold == 20 and pop:IsShown() == false,
+            ("rec=%s shown=%s"):format(type(rec), tostring(pop:IsShown())))
+
+        -- ---- the popover's two exits
+        ns.StockUI.AddOpen()
+        check("[15] + ITEM reopens after the add", pop:IsShown() == true)
+        fire(pop.box, "OnEscapePressed")
+        check("[15] Escape still closes the popup, and the page stays up",
+            pop:IsShown() == false and pg:IsShown() == true)
+        ns.StockUI.AddOpen()
+        check("[15] ...the outside-click catcher is up with it",
+            pop.catcher ~= nil and pop.catcher:IsShown() == true)
+        fire(pop.catcher, "OnMouseDown")
+        check("[15] a click outside closes the popup", pop:IsShown() == false)
+
+        -- ---- the page's own door is untouched
+        local door = byLabel(pg, "+ ITEM")
+        click(door)
+        check("[15] the page's + ITEM button still opens the popup",
+            door ~= nil and pop:IsShown() == true)
+
+        -- ---- the popup never hangs past the page's bottom edge
+        pop.box:Insert("er")
+        ns.StockUI.SearchChanged(pop.box)
+        ns.StockUI.Relayout(pg, 620, 560)
+        local pt = (rawget(pop, "__pts") or {})[1]
+        local top = -(tonumber(pt and pt[5]) or 0)
+        local bottom = top + (pop:GetHeight() or 0)
+        check("[15] in a 620x560 page the popup ends at least POP_PAD above the bottom",
+            bottom <= 560 - 12, ("top=%s bottom=%s"):format(top, bottom))
+        ns.StockUI.Relayout(pg, 620, 240)
+        local pt2 = (rawget(pop, "__pts") or {})[1]
+        local top2 = -(tonumber(pt2 and pt2[5]) or 0)
+        local bottom2 = top2 + (pop:GetHeight() or 0)
+        check("[15] a page too short moves the popup UP instead of cutting it off",
+            top2 < 62 and bottom2 <= 240 - 12,
+            ("top=%s bottom=%s"):format(top2, bottom2))
+    end
+
+    out((("\n%d passed, %d failure(s)"):format(passes, failures)))
     if failures > 0 then error("stockux failures: " .. failures) end
 end
 

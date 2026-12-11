@@ -763,6 +763,224 @@ function UI.Scroll(delta)
     return true
 end
 
+-- ------------------------------------------- QM-214: the + ITEM popup's grid
+-- The popup is ONE grid now. It used to be a fixed 340x200 box with five
+-- hand-computed columns (a title, a field, a row pitch, a footer line and two
+-- button x's, each its own arithmetic): nothing shared an edge, ADD's and
+-- CLOSE's boxes were different sizes, and the frame kept an empty band under
+-- the last row -- which is what read as "broken".
+--
+-- The numbers below are the popup's design grid, in the page's units (the same
+-- units every chip and field on this page uses; the TEXT is still sized in
+-- physical pixels through Px). POP_PAD is a POSITION on every edge -- the
+-- QM-078 rule -- and every other position is POP_PAD plus a column, so a
+-- change lands in one place. The HEIGHT is not a constant: it is the sum of
+-- what is on screen, because a hidden result block must not leave a hole.
+local POP_PAD     = 12
+local POP_GAP     = 8
+local POP_FIELD_H = 20
+local POP_ROW_H   = 20
+local POP_BTN_H   = 22
+local POP_W       = 340
+local POP_RULE_H  = 1
+local POP_BTN_W   = 60      -- ADD and CLOSE: ONE width, ONE height, one grid
+local POP_QTY_W   = 48
+local POP_WHO_W   = 110     -- `for <toon>`, right of the title on its own line
+local POP_HAVE_W  = 64      -- the result row's `have N` column
+local POP_ID_W    = 64      -- the picked row's `<id>` meta
+local POP_CLEAR_W = 18      -- the picked row's × ghost
+local POP_ICON    = 16      -- the picked row's icon
+local POP_INSET   = 6       -- text inset inside a row / the field
+local POP_TOP     = HEAD_TOP + 54   -- the popup's spot under the page header
+
+--- How many result rows are on screen (0..ADD_ROWS): the block's own height.
+local function AddRowsShown(pop)
+    local n = 0
+    for i = 1, ADD_ROWS do
+        local row = pop.resultRows and pop.resultRows[i]
+        if row and row:IsShown() then n = n + 1 end
+    end
+    return n
+end
+
+--- QM-214: ADD's validity is visible BEFORE the press. Enabled when there is
+--- a pick (a clicked row) or the field already names an ID or a link; a typed
+--- NAME is answered at the press (I.Resolve scans the index by name) and never
+--- on every keystroke. Disabled, the button answers the control border and its
+--- tooltip is the refusal itself -- `pick an item first` -- instead of a live
+--- looking press that then answers a different question.
+local function AddSync(pop)
+    if type(pop) ~= "table" or type(pop.add) ~= "table" then return false end
+    local id = pop.picked
+    if not id and type(pop.box) == "table" and type(pop.box.GetText) == "function" then
+        local text = tostring(pop.box:GetText() or "")
+        id = tonumber(text) or tonumber(text:match("item:(%d+)"))
+    end
+    local ready = id ~= nil
+    if type(pop.add.SetEnabled) == "function" then pop.add:SetEnabled(ready) end
+    rawset(pop.add, "__ready", ready)
+    rawset(pop.add, "__readyId", id)
+    if type(pop.paintAdd) == "function" then
+        pop.paintAdd(rawget(pop.add, "__step") or "fill")
+    end
+    return ready
+end
+
+--- QM-214: the primary action's SHAPE is the Fill mail button's (UI/Main.lua's
+--- PaintActionBorder): the STATE is the border's alpha -- idle `fill`, hover
+--- `hover`, press `press` -- and a disabled CTA answers the control border, so
+--- "nothing picked" is visible without reading anything. `__border` carries the
+--- four edges Skin.Border answered; a button without it is simply skipped.
+local function PaintAdd(pop, step)
+    local add = type(pop) == "table" and pop.add or nil
+    if type(add) ~= "table" then return end
+    local act = (type(ns.Skin) == "table" and type(ns.Skin.ACTION) == "table") and ns.Skin.ACTION
+    local live = (type(add.IsEnabled) ~= "function") or add:IsEnabled() == true
+    local alpha = live and ((act and act[step]) or 0.75) or nil
+    local edges = rawget(add, "__border")
+    if type(edges) == "table" then
+        for i = 1, #edges do
+            if alpha then ns.PaintTex(edges[i], C.accent, alpha)
+            else ns.PaintTex(edges[i], C.borderControl) end
+        end
+    end
+    if add.label then
+        local ink = live and ((act and act.ghostInk) or 0.70) or ((act and act.offInk) or 0.41)
+        ns.PaintText(add.label, C.text, ink)
+    end
+    rawset(add, "__step", live and (step or "fill") or nil)
+end
+
+--- QM-214: the title's own line box (QM-042's rule: measure the string you are
+--- about to draw), so the header reserves what the text needs at any uiScale
+--- instead of a guessed number.
+local function PopTitleH(fs)
+    local skin = ns.Skin
+    local px = type(skin) == "table" and type(skin.PX) == "table" and skin.PX.title or 10
+    if type(skin) == "table" and type(skin.TextBox) == "function" then
+        local ok, v = pcall(skin.TextBox, fs, px)
+        if ok and tonumber(v) and tonumber(v) > 0 then return tonumber(v) end
+    end
+    return 14
+end
+
+--- QM-214: the popup's spot is the page's top-left at the header's height, but
+--- never past the page's bottom edge: when the content is taller than the room
+--- left, it slides up until the WHOLE popup is visible.
+local function AddPlace(pop)
+    if type(pop) ~= "table" then return end
+    local h = (type(pop.grid) == "table" and tonumber(pop.grid.height)) or 0
+    local pageH = tonumber(pop.pageH) or 0
+    local top = POP_TOP
+    if pageH > 0 and top + h > pageH - POP_PAD then
+        top = pageH - POP_PAD - h
+        if top < POP_PAD then top = POP_PAD end
+    end
+    pop.top = top
+    pop:ClearAllPoints()
+    pop:SetPoint("TOPLEFT", pop.page, "TOPLEFT", PAD, -top)
+end
+
+--- QM-214: ONE layout pass. Header, then the field/pick slot, then the result
+--- block, then the footer -- each row height is POP_PAD + the column above it,
+--- and the frame's height is computed LAST from where the footer actually
+--- landed (so no empty band can exist under it). Called on build, on a search,
+--- on a pick and on a cleared pick, on open, and from the page's resize hook.
+local function AddLayout(pop)
+    if type(pop) ~= "table" or type(pop.title) ~= "table" then return end
+    local pad, gap = POP_PAD, POP_GAP
+    local cw = POP_W - 2 * pad
+    local titleH = PopTitleH(pop.title)
+    pop.titleH = titleH
+    local y = pad
+
+    -- header: the page's own title font, the rule the page uses under it, and
+    -- the toon as a muted line beside it (never a shouting ALL-CAPS title).
+    pop.title:ClearAllPoints()
+    pop.title:SetPoint("TOPLEFT", pop, "TOPLEFT", pad, -y)
+    pop.title:SetWidth(cw - POP_WHO_W - gap)
+    pop.who:ClearAllPoints()
+    pop.who:SetPoint("RIGHT", pop.title, "RIGHT", POP_WHO_W + gap, 0)
+    pop.who:SetWidth(POP_WHO_W)
+    y = y + titleH + POP_RULE_H + gap
+
+    -- the search field and the picked row share ONE slot: a pick replaces the
+    -- search line (it is the answer to it), it never stacks a second row.
+    local slotY = y
+    pop.box:ClearAllPoints()
+    pop.box:SetPoint("TOPLEFT", pop, "TOPLEFT", pad, -slotY)
+    pop.box:SetSize(cw, POP_FIELD_H)
+    pop.pickRow:ClearAllPoints()
+    pop.pickRow:SetPoint("TOPLEFT", pop, "TOPLEFT", pad, -slotY)
+    pop.pickRow:SetSize(cw, POP_FIELD_H)
+    local iconY = (POP_FIELD_H - POP_ICON) / 2
+    pop.pickIcon:ClearAllPoints()
+    pop.pickIcon:SetPoint("TOPLEFT", pop.pickRow, "TOPLEFT", POP_INSET, -iconY)
+    pop.pickIcon:SetSize(POP_ICON, POP_ICON)
+    local nameW = cw - POP_INSET * 2 - POP_ICON - POP_INSET - gap - POP_ID_W - gap - POP_CLEAR_W
+    pop.pickName:ClearAllPoints()
+    pop.pickName:SetPoint("LEFT", pop.pickRow, "LEFT", POP_INSET * 2 + POP_ICON, 0)
+    pop.pickName:SetWidth(nameW)
+    pop.pickId:ClearAllPoints()
+    pop.pickId:SetPoint("RIGHT", pop.pickClear, "LEFT", -gap, 0)
+    pop.pickId:SetWidth(POP_ID_W)
+    pop.pickClear:ClearAllPoints()
+    pop.pickClear:SetPoint("RIGHT", pop.pickRow, "RIGHT", -POP_INSET, 0)
+    pop.pickClear:SetSize(POP_CLEAR_W, POP_FIELD_H - 2)
+    y = y + POP_FIELD_H + gap
+
+    -- the result block: rows at POP_ROW_H, no height at all when nothing
+    -- matches (a hidden block is ZERO height, so the popup shrinks with it).
+    local shown = AddRowsShown(pop)
+    for i = 1, ADD_ROWS do
+        local row = pop.resultRows[i]
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", pop, "TOPLEFT", pad, -(y + (i - 1) * POP_ROW_H))
+        row:SetSize(cw, POP_ROW_H)
+        if row.fsName then
+            row.fsName:ClearAllPoints()
+            row.fsName:SetPoint("LEFT", row, "LEFT", POP_INSET, 0)
+            row.fsName:SetWidth(cw - POP_INSET * 2 - POP_HAVE_W)
+        end
+        if row.fsHave then
+            row.fsHave:ClearAllPoints()
+            row.fsHave:SetPoint("RIGHT", row, "RIGHT", -POP_INSET, 0)
+            row.fsHave:SetWidth(POP_HAVE_W)
+        end
+    end
+    y = y + shown * POP_ROW_H + gap
+
+    -- the footer, right-aligned as ONE group: keeps [qty] ADD CLOSE, all
+    -- POP_BTN_H tall, POP_GAP apart, the group's right edge at POP_W - POP_PAD.
+    local closeX = POP_W - pad - POP_BTN_W
+    local addX = closeX - gap - POP_BTN_W
+    local qtyX = addX - gap - POP_QTY_W
+    pop.qty:ClearAllPoints()
+    pop.qty:SetPoint("TOPLEFT", pop, "TOPLEFT", qtyX, -y)
+    pop.qty:SetSize(POP_QTY_W, POP_BTN_H)
+    pop.add:ClearAllPoints()
+    pop.add:SetPoint("TOPLEFT", pop, "TOPLEFT", addX, -y)
+    pop.add:SetSize(POP_BTN_W, POP_BTN_H)
+    pop.close:ClearAllPoints()
+    pop.close:SetPoint("TOPLEFT", pop, "TOPLEFT", closeX, -y)
+    pop.close:SetSize(POP_BTN_W, POP_BTN_H)
+    pop.qlabel:ClearAllPoints()
+    pop.qlabel:SetPoint("RIGHT", pop.qty, "LEFT", -gap, 0)
+    pop.qlabel:SetWidth(qtyX - gap - pad)
+
+    local footerBottom = y + POP_BTN_H
+    local height = footerBottom + pad
+    pop:SetSize(POP_W, height)
+    pop:SetHeight(height)
+    pop.grid = {
+        pad = pad, gap = gap, field = POP_FIELD_H, row = POP_ROW_H, btn = POP_BTN_H,
+        w = POP_W, rule = POP_RULE_H, title = titleH, rows = shown,
+        height = height, footerBottom = footerBottom,
+        qtyX = qtyX, addX = addX, closeX = closeX, qtyW = POP_QTY_W, btnW = POP_BTN_W,
+    }
+    AddPlace(pop)
+end
+
 -- ------------------------------------------------------------- the + ITEM search
 -- The QM-123/161 pattern: the SEARCH itself is the index's (ns.ItemIndex.Search
 -- ranks names; ns.ItemIndex.Resolve answers a link / an id / a name exactly one
@@ -777,7 +995,7 @@ function UI.SearchChanged(box)
     if pop.__syncing then return type(pop.results) == "table" and #pop.results or 0 end
     local text = type(box) == "table" and box:GetText() or ""
     text = tostring(text or "")
-    pop.picked = nil
+    pop.picked, pop.pickedName = nil, nil
     local id = tonumber(text) or tonumber(text:match("item:(%d+)"))
     local rows = {}
     if id then
@@ -789,20 +1007,31 @@ function UI.SearchChanged(box)
             if ok and type(got) == "table" then rows = got end
         end
     end
+    -- QM-214: a TYPED hit is not a CLICKED one -- the picked row is the pick's
+    -- confirmation, so it stays hidden here (the field already shows the text).
     pop.results = rows
+    local toon = pop.toon or S.selected
     for i, host in ipairs(pop.resultRows or {}) do
         local r = rows[i]
         if r then
             host.__id = tonumber(r.itemID)
             host.__name = r.name
+            host.__icon = r.icon
             host.fsName:SetText(tostring(r.name or ("item " .. tostring(r.itemID))))
+            -- QM-214: `have N` beside the name. Two similar items are the same
+            -- word to the search; the stock is what tells them apart.
+            local held = Held(toon, host.__id)
+            host.fsHave:SetText(held ~= nil and ("have " .. tostring(held)) or "have ?")
             host:Show()
         else
-            host.__id, host.__name = nil, nil
+            host.__id, host.__name, host.__icon = nil, nil, nil
+            host.fsHave:SetText("")
             host:Hide()
         end
     end
     if type(pop.box.SyncHint) == "function" then pop.box.SyncHint() end
+    AddSync(pop)
+    AddLayout(pop)
     return #rows
 end
 
@@ -818,6 +1047,43 @@ function UI.PickResult(i)
     -- the list has done its job; the pick is the answer
     pop.results = {}
     for _, h in ipairs(pop.resultRows) do h:Hide() end
+    -- QM-214: the pick is VISIBLE. The search line is replaced by a picked row
+    -- (icon, name, `<id>`, the × ghost), so the player sees what ADD will
+    -- write before pressing it -- and ADD goes enabled instead of refusing in
+    -- silence. Layout AFTER the state, so the popup is sized to it.
+    if type(pop.box.ClearFocus) == "function" then pop.box:ClearFocus() end
+    pop.box:Hide()
+    pop.pickName:SetText(tostring(host.__name or ItemName(host.__id)))
+    pop.pickId:SetText("<" .. tostring(host.__id) .. ">")
+    if host.__icon ~= nil and type(pop.pickIcon.SetTexture) == "function" then
+        pop.pickIcon:SetTexture(host.__icon)
+        pop.pickIcon:Show()
+    else
+        pop.pickIcon:Hide()
+    end
+    pop.pickRow:Show()
+    AddSync(pop)
+    AddLayout(pop)
+    return true
+end
+
+--- QM-214: the picked row's × -- back to searching, the same popup, nothing
+--- written. The field is the input again and ADD is disabled with its reason.
+function UI.AddClearPick()
+    local pop = S.add
+    if type(pop) ~= "table" or type(pop.pickRow) ~= "table" then return false end
+    pop.picked, pop.pickedName = nil, nil
+    pop.results = {}
+    for _, h in ipairs(pop.resultRows or {}) do h:Hide() end
+    pop.__syncing = true
+    pop.box:SetText("")
+    pop.__syncing = nil
+    if type(pop.box.SyncHint) == "function" then pop.box.SyncHint() end
+    pop.pickRow:Hide()
+    pop.box:Show()
+    if type(pop.box.SetFocus) == "function" then pcall(pop.box.SetFocus, pop.box) end
+    AddSync(pop)
+    AddLayout(pop)
     return true
 end
 
@@ -850,8 +1116,14 @@ function UI.AddOpen()
     pop.box:SetText("")
     pop.qty:SetText("20")
     pop.__syncing = nil
+    -- QM-214: no pick survives a close; the search line is what shows.
+    pop.pickRow:Hide()
+    pop.box:Show()
+    pop.title:SetText("Add a floor")
+    pop.who:SetText("for " .. tostring(S.selected))
     UI.SearchChanged(nil)
-    pop.title:SetText("FLOOR AN ITEM FOR " .. tostring(S.selected):upper())
+    AddSync(pop)
+    AddLayout(pop)
     pop:Show()
     return true
 end
@@ -866,7 +1138,15 @@ function UI.AddSubmit()
     local pop = S.add
     if type(pop) ~= "table" then return false, "no popup" end
     local toon = pop.toon or S.selected
-    local id, why = UI.Resolve(pop.box:GetText())
+    local text = type(pop.box.GetText) == "function" and pop.box:GetText() or ""
+    -- QM-214: NOTHING CHOSEN is its own refusal, in the tooltip's own words.
+    -- The press used to resolve an empty string and answer a different
+    -- question ("paste an item link...") than the one the player was looking at.
+    if not pop.picked and tostring(text or "") == "" then
+        ns.Print("stock: pick an item first")
+        return false, "pick an item first"
+    end
+    local id, why = UI.Resolve(text)
     if not id then
         ns.Print("stock: " .. tostring(why))
         return false, why
@@ -1269,61 +1549,145 @@ local function BuildEdit(page)
 end
 
 --- The + ITEM popup: the index's search, a picked item and the units to keep.
+-- QM-214: built on the ONE grid above. Nothing here states a position of its
+-- own -- every SetPoint/SetSize is in AddLayout, derived from POP_PAD and the
+-- columns -- so the popup cannot drift back into five hand-computed columns.
 local function BuildAdd(page)
     local pop = CreateFrame("Frame", "FacteurStockAdd", page, "BackdropTemplate")
     pop:SetFrameStrata("DIALOG")
     pop:SetFrameLevel((page:GetFrameLevel() or 1) + 40)
-    Backdrop(pop, 340, 200)
-    pop:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -62)
+    -- a starting size only: AddLayout sets the real one from the content, and
+    -- Backdrop keeps the theme's ground/border on this frame.
+    Backdrop(pop, POP_W, POP_PAD * 2 + POP_FIELD_H)
+    pop.page = page
+    pop.pageH = tonumber(S.pageH) or 0
 
-    pop.title = FS(pop, "GameFontNormalSmall", "meta")
-    pop.title:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -10)
-    pop.title:SetWidth(320)
+    pop.title = FS(pop, "GameFontNormal", "title", "Add a floor")
     pop.title:SetJustifyH("LEFT")
     ns.PaintText(pop.title, Ink("text"))
+    if type(ns.Skin) == "table" and type(ns.Skin.TitleRule) == "function" then
+        ns.Skin.TitleRule(pop, pop.title)
+    end
+    pop.who = FS(pop, "GameFontNormalSmall", "meta")
+    pop.who:SetJustifyH("RIGHT")
+    ns.PaintText(pop.who, Ink("textDim"))
 
-    pop.box = Field(pop, 320, 20, "item name, id or link")
-    pop.box:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -28)
+    pop.box = Field(pop, POP_W - 2 * POP_PAD, POP_FIELD_H, "item name, id or link")
 
+    -- QM-214: the RESULT ROWS: name left, `have N` right, the ground ON THE
+    -- BUTTON (QM-178: the euitheme walk counts flat art the button itself
+    -- carries, so the row is a texture region of its own -- never a child frame).
     pop.results = {}
     pop.resultRows = {}
     for i = 1, ADD_ROWS do
         local row = CreateFrame("Button", nil, pop)
-        row:SetSize(320, 18)
-        row:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -(54 + (i - 1) * 19))
-        -- QM-178: the row's ground lives ON THE BUTTON (a texture region of its
-        -- own, like MakeRow's), not on a child frame -- the euitheme [7] walk only
-        -- counts flat art the button itself carries, and a label-only Button is
-        -- the exact shape it reads as "no flat art".
         row.ground = Solid(row, "BACKGROUND", -5, C.panelAlt, 0.55)
         row.ground:SetAllPoints(row)
         row.hl = Solid(row, "HIGHLIGHT", 0, C.hover)
         row.hl:SetAllPoints(row)
         row.fsName = FS(row, "GameFontNormalSmall", "meta")
-        row.fsName:SetPoint("LEFT", row, "LEFT", 6, 0)
-        row.fsName:SetWidth(304)
         row.fsName:SetJustifyH("LEFT")
         ns.PaintText(row.fsName, Ink("text"))
+        row.fsHave = FS(row, "GameFontNormalSmall", "meta")
+        row.fsHave:SetJustifyH("RIGHT")
+        ns.PaintText(row.fsHave, Ink("textMuted"))
         row:SetScript("OnClick", function() UI.PickResult(i) end)
         row:Hide()
         pop.resultRows[i] = row
     end
 
-    local qlabel = FS(pop, "GameFontNormalSmall", "meta", "keeps")
-    qlabel:SetPoint("TOPLEFT", pop, "TOPLEFT", 10, -139)
-    qlabel:SetWidth(40)
-    qlabel:SetJustifyH("LEFT")
-    ns.PaintText(qlabel, Ink("textDim"))
-    pop.qty = Field(pop, 60, 20, "N")
-    pop.qty:SetPoint("TOPLEFT", pop, "TOPLEFT", 56, -134)
-    local add = Chip(pop, "ADD", 56, function() UI.AddSubmit() end)
-    add:SetPoint("TOPLEFT", pop, "TOPLEFT", 126, -134)
-    local close = Chip(pop, "CLOSE", 60, function() UI.AddClose() end)
-    close:SetPoint("TOPLEFT", pop, "TOPLEFT", 190, -134)
+    -- QM-214: the PICKED ROW, in the search field's own slot: icon, name,
+    -- `<id>` meta and the × ghost that goes back to searching. A FRAME, not a
+    -- button: its only control is the ×, and a Button inside a Button is a
+    -- click-routing question this popup does not need to ask.
+    local pick = CreateFrame("Frame", nil, pop)
+    pick:EnableMouse(false)
+    pick.ground = Solid(pick, "BACKGROUND", -5, C.panelAlt, 0.85)
+    pick.ground:SetAllPoints(pick)
+    pop.pickRow = pick
+    local edge = Solid(pick, "BACKGROUND", -4, C.divider, 1)
+    edge:SetHeight(POP_RULE_H)
+    edge:SetPoint("BOTTOMLEFT", pick, "BOTTOMLEFT", 0, 0)
+    edge:SetPoint("BOTTOMRIGHT", pick, "BOTTOMRIGHT", 0, 0)
+    pop.pickIcon = pick:CreateTexture(nil, "ARTWORK")
+    pop.pickIcon:Hide()
+    pop.pickName = FS(pick, "GameFontNormalSmall", "body")
+    pop.pickName:SetJustifyH("LEFT")
+    ns.PaintText(pop.pickName, Ink("text"))
+    pop.pickId = FS(pick, "GameFontNormalSmall", "meta")
+    pop.pickId:SetJustifyH("RIGHT")
+    ns.PaintText(pop.pickId, Ink("textMuted"))
+    pop.pickClear = Chip(pick, "\195\151", POP_CLEAR_W, function() UI.AddClearPick() end)
+    pick:Hide()
+
+    -- the footer: keeps + qty + ADD (primary) + CLOSE (ghost), one right edge
+    pop.qlabel = FS(pop, "GameFontNormalSmall", "meta", "keeps")
+    pop.qlabel:SetJustifyH("RIGHT")
+    ns.PaintText(pop.qlabel, Ink("textDim"))
+    pop.qty = Field(pop, POP_QTY_W, POP_BTN_H, "N")
+    pop.add = Chip(pop, "ADD", POP_BTN_W, function() UI.AddSubmit() end)
+    pop.close = Chip(pop, "CLOSE", POP_BTN_W, function() UI.AddClose() end)
+    -- QM-214: ADD is the primary action and CLOSE is the band's ghost -- the
+    -- SAME two shapes the Fill mail footer wears (UI/Main.lua's Make): one
+    -- panelAlt ground, one hover wash, one border; only the border's COLOUR
+    -- separates them -- ADD the accent (its alpha is the state), CLOSE the
+    -- static control border. Never a filled surface.
+    for _, b in ipairs({ pop.add, pop.close }) do
+        local wash = Solid(b, "HIGHLIGHT", 0, C.hover)
+        wash:SetAllPoints(b)
+    end
+    if type(ns.Skin) == "table" and type(ns.Skin.Border) == "function" then
+        rawset(pop.add, "__border", ns.Skin.Border(pop.add, C.accent, 1))
+        ns.Skin.Border(pop.close, C.borderControl, 1)
+    end
+    rawset(pop.add, "__primary", true)
+    pop.paintAdd = function(step) PaintAdd(pop, step) end
+    pop.add:SetScript("OnEnter", function()
+        pop.paintAdd("hover")
+        if type(GameTooltip) ~= "table" then return end
+        GameTooltip:SetOwner(pop.add, "ANCHOR_TOP")
+        local id = rawget(pop.add, "__readyId")
+        if id then
+            GameTooltip:AddLine("add a floor for " .. tostring(pop.pickedName or ItemName(id)))
+        else
+            -- QM-214: the refusal is named BEFORE the press, not after it.
+            GameTooltip:AddLine("pick an item first")
+        end
+        if type(GameTooltip.Show) == "function" then GameTooltip:Show() end
+    end)
+    pop.add:SetScript("OnMouseDown", function() pop.paintAdd("press") end)
+    pop.add:SetScript("OnMouseUp", function() pop.paintAdd("hover") end)
+    pop.add:SetScript("OnLeave", function()
+        pop.paintAdd("fill")
+        if type(GameTooltip) == "table" and type(GameTooltip.Hide) == "function" then
+            GameTooltip:Hide()
+        end
+    end)
 
     pop.box:SetScript("OnTextChanged", function(box) UI.SearchChanged(box) end)
     pop.box:SetScript("OnEnterPressed", function() UI.AddSubmit() end)
     pop.box:SetScript("OnEscapePressed", function() UI.AddClose() end)
+
+    -- QM-214: a click anywhere OFF the popup closes it -- the sibling popovers'
+    -- own shape (UI/Orders.lua's catcher), one level BELOW the popup so every
+    -- control in the popup keeps its own clicks. The + ITEM popup had no such
+    -- path before; the card lists it as expected behaviour, so it is built here
+    -- instead of assumed.
+    local uiParent = rawget(_G, "UIParent") or page
+    local catcher = CreateFrame("Frame", "FacteurStockAddCatcher", page)
+    catcher:SetFrameStrata("DIALOG")
+    catcher:SetFrameLevel((page:GetFrameLevel() or 1) + 1)
+    catcher:SetPoint("TOPLEFT", uiParent, "TOPLEFT", 0, 0)
+    catcher:SetPoint("BOTTOMRIGHT", uiParent, "BOTTOMRIGHT", 0, 0)
+    catcher:EnableMouse(true)
+    catcher:SetScript("OnMouseDown", function() UI.AddClose() end)
+    catcher:Hide()
+    pop.catcher = catcher
+    pop:SetScript("OnHide", function() catcher:Hide() end)
+    pop:SetScript("OnShow", function() catcher:Show() end)
+
+    AddSync(pop)
+    AddLayout(pop)
     pop:Hide()
     return pop
 end
@@ -1339,6 +1703,11 @@ function UI.BuildPage(parent, width, height, pageLevel)
     page:SetSize(width or 618, height or 490)
     page:EnableMouse(true)
     S.frame = page
+    -- QM-214: the popup clamps itself inside THIS rect, and the resize hook
+    -- keeps the two numbers in step (the popup sits on the page, so its room is
+    -- the page's own height, never a guessed one).
+    S.pageW = tonumber(width) or 618
+    S.pageH = tonumber(height) or 490
     S.built = S.built + 1
 
     local ground = Solid(page, "BACKGROUND", -7, C.bg or C.panel, 1)
@@ -1484,6 +1853,17 @@ function UI.Relayout(page, width, height)
     if S.empty then S.empty:SetWidth(TABLE_W) end
     if S.buy then S.buy:SetWidth(TABLE_W) end
     if S.footer then S.footer:SetWidth(TABLE_W) end
+    -- QM-214: the popup's room is the PAGE's rect, so it is re-measured here and
+    -- the popup re-lays itself out: its height is its content, and a shorter
+    -- page can turn a popup that sat comfortably inside into one that hangs
+    -- past the bottom edge.
+    local ph = tonumber(height) or 0
+    if ph > 0 then S.pageH = ph end
+    if w > 0 then S.pageW = w end
+    if type(S.add) == "table" then
+        S.add.pageH = S.pageH or 0
+        AddLayout(S.add)
+    end
     UI.Draw()
     return true
 end

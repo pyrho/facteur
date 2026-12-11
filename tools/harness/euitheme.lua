@@ -664,6 +664,11 @@ local function run(files)
                     end
                     if rawget(f, "__key") ~= nil and rawget(f, "rule") == k then owner = "tab bar"
                     elseif f == fillButton() then owner = "Fill outline"
+                    -- QM-214: the + ITEM popup's ADD wears the same primary-action
+                    -- shape as Fill mail (the accent BORDER at 26px, never a
+                    -- filled surface), so the audit names it the way it names
+                    -- Fill instead of calling it stray.
+                    elseif rawget(f, "__primary") then owner = "primary action"
                     elseif listed(rawget(f, "__qmActive")) then owner = "on-state box"
                     elseif rawget(f, "__qmDropBox") and (listed(f.__qmDropBox.edges) or f.__qmDropBox.wash == k) then
                         owner = "drop target"
