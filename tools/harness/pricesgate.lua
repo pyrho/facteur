@@ -584,6 +584,187 @@ do
         tostring(plain.verdict) .. "/" .. tostring(plain.reason))
 end
 
+-- ====================================================================== 13
+-- QM-208 (player rule, 2026-12-11): "any gain above 50s should go to AH instead
+-- of vendor". A HIGH-VALUE stack (AH net >= HIGH_VALUE_NET = 5000) no longer has
+-- to clear 2x the vendor -- it only has to not LOSE to it. Below the bar the 2x
+-- ratio still decides, and no stack is ever listed under the vendor's copper.
+-- Every row below runs the real chain (bag -> Prices:Quote -> Compare ->
+-- Judge:Verdict); the wait/unequipped world is the same one the other blocks use.
+do
+    reset()
+    local HV_LOW, HV_CLAYMORE, HV_LOSS, HV_FAT = 41010, 41011, 41012, 41013
+    local HV_FLOOR, HV_MAT, HV_BOUND, HV_QUICK = 41014, 41015, 41016, 41017
+    local HV_BAR, HV_MATCH = 41018, 41019
+    -- unit = the GROSS per-piece buyout; net = floor(unit * count * 0.95).
+    ITEMS[HV_LOW]      = { name = "Broadsword of the Bear", classID = 2, sell = 4000,  count = 1, unit = 5369 }
+    ITEMS[HV_CLAYMORE] = { name = "Whetted Claymore",       classID = 2, sell = 6372,  count = 1, unit = 6304 }
+    ITEMS[HV_LOSS]     = { name = "Weighted Axe",           classID = 2, sell = 9000,  count = 1, unit = 8422 }
+    ITEMS[HV_FAT]      = { name = "Pristine Blade",         classID = 2, sell = 100,   count = 1, unit = 6316 }
+    ITEMS[HV_FLOOR]    = { name = "Dull Dagger",            classID = 2, sell = 6000,  count = 1, unit = 948 }
+    ITEMS[HV_MAT]      = { name = "Heavy Hide",             classID = 7, sell = 2000,  count = 1, unit = 527 }
+    ITEMS[HV_BOUND]    = { name = "Bound Warband Mace",     classID = 2, sell = 9000,  count = 1, unit = 100000 }
+    -- QM-208 review fix: same numbers as pin 1, but Midas also has a 52s
+    -- QUICK-SELL -- a liquidation estimate ABOVE the 40s vendor. Quick-sell is
+    -- not a price the player can bank, so it must not turn a 51s net into a
+    -- vendor row: the high-value gate compares the VENDOR, not `liquid`.
+    ITEMS[HV_QUICK]    = { name = "Gleaming Shortsword",    classID = 2, sell = 4000,  count = 1, unit = 5369 }
+    -- QM-208 review round 2: the two BOUNDARIES. Both numbers are exact through
+    -- the chain (net = floor(unit * count * 0.95)):
+    --   HV_BAR  5264 * 0.95 = 5000.8 -> net 5000 (EXACTLY the bar; ">= 50s")
+    --   HV_MATCH 6316 * 0.95 = 6000.2 -> net 6000 (EXACTLY the 60s vendor; a
+    --           stack that matches the vendor is not a loss)
+    ITEMS[HV_BAR]      = { name = "Runed Longsword",        classID = 2, sell = 4000,  count = 1, unit = 5264 }
+    ITEMS[HV_MATCH]    = { name = "Tempered Falchion",      classID = 2, sell = 6000,  count = 1, unit = 6316 }
+    buildWorld()
+    local ids = { HV_LOW, HV_CLAYMORE, HV_LOSS, HV_FAT, HV_FLOOR, HV_MAT, HV_BOUND, HV_QUICK,
+        HV_BAR, HV_MATCH }
+    local bound = { [HV_BOUND] = true }
+    override("C_Container", {
+        GetContainerNumSlots = function(b) return b == 0 and #ids or 0 end,
+        GetContainerNumFreeSlots = function() return 0, 0 end,
+        GetContainerItemLink = function(b, s) return b == 0 and ids[s] and link(ids[s]) or nil end,
+        GetContainerItemInfo = function(b, s)
+            local id = b == 0 and ids[s]
+            if not id then return nil end
+            local it = ITEMS[id]
+            return { itemID = id, stackCount = it.count, quality = 1,
+                isBound = bound[id] or false, isLocked = false, hasNoValue = false,
+                hyperlink = link(id) }
+        end,
+        PickupContainerItem = function() return nil end,
+    })
+    override("Auctionator", InstallAuctionator({ prices = {
+        [tostring(HV_LOW)] = 5369, [tostring(HV_CLAYMORE)] = 6304, [tostring(HV_LOSS)] = 8422,
+        [tostring(HV_FAT)] = 6316, [tostring(HV_FLOOR)] = 948, [tostring(HV_MAT)] = 527,
+        [tostring(HV_BOUND)] = 100000, [tostring(HV_QUICK)] = 5369,
+        [tostring(HV_BAR)] = 5264, [tostring(HV_MATCH)] = 6316 } }))
+    -- QM-208 review fix: Midas carries the same 51s fair price AND a 52s quick
+    -- for HV_QUICK, so `liquid` becomes 5200 while the vendor stays 4000. Only
+    -- that row gets a quick value; every other high-value pin keeps liquid ==
+    -- vendor, so pin 1 and pin 3 still fail for their own reason.
+    InstallMidas({ fair = { [tostring(HV_QUICK)] = 5369 },
+        quick = { [tostring(HV_QUICK)] = 5200 } })
+
+    local ns = loadFresh(files)
+    -- pin 7 counts the asks: a bound row must never reach the price rule at all.
+    local real = ns.Prices.Compare
+    local boundAsked = 0
+    ns.Prices.Compare = function(self, entry)
+        if entry.itemID == HV_BOUND then boundAsked = boundAsked + 1 end
+        return real(self, entry)
+    end
+    local rows = ns.Judge:Verdicts()
+
+    check("[13] QM-208 the constant is exported on the price module",
+        ns.Prices.HIGH_VALUE_NET == 5000 and ns.Prices.MIN_NET == 1000
+            and ns.Prices.VENDOR_RATIO == 2,
+        tostring(ns.Prices.HIGH_VALUE_NET) .. "/" .. tostring(ns.Prices.MIN_NET)
+            .. "/" .. tostring(ns.Prices.VENDOR_RATIO))
+
+    -- pin 1: the rule change itself. 51s clears the 50s bar and the 40s vendor;
+    -- the old gate refused it (40s * 2 = 80s).
+    local low = rowFor(rows, HV_LOW)
+    check("[13] QM-208 pin 1: vendor 40s, net 51s -> auction (the rule change)",
+        low.verdict == "auction" and low.reason == "AH 51s 0c (53s 69c ea)",
+        tostring(low.verdict) .. "/" .. tostring(low.reason))
+
+    -- pin 1b (review fix): the SAME numbers with a 52s Midas quick-sell. The old
+    -- guard compared `liquid` (= quick 5200) and vendored the stack; the rule
+    -- compares the 40s vendor, so 51s auctions. This is the pin that catches a
+    -- guard that reads `liquid` instead of `vendor`.
+    local quickRow = rowFor(rows, HV_QUICK)
+    local quickQuote = ns.Prices.Quote(HV_QUICK, nil, "fair")
+    check("[13] QM-208 pin 1b: quick-sell 52s above the 40s vendor, net 51s -> auction (vendor is the yardstick)",
+        quickRow.verdict == "auction" and quickRow.reason == "AH 51s 0c (53s 69c ea)"
+            and type(quickQuote) == "table" and quickQuote.quick == 5200,
+        tostring(quickRow.verdict) .. "/" .. tostring(quickRow.reason)
+            .. "/quick=" .. tostring(type(quickQuote) == "table" and quickQuote.quick or nil))
+
+    -- pin 1c (review round 2): net EXACTLY 50s 00c is AT the bar, not under it.
+    -- The bar is ">= 50s"; with `>` this row falls onto the 2x arm and vendors
+    -- (40s * 2 = 80s > 50s).
+    local barRow = rowFor(rows, HV_BAR)
+    check("[13] QM-208 pin 1c: vendor 40s, net exactly 50s 00c -> auction (the bar is >= 50s)",
+        barRow.verdict == "auction" and barRow.reason == "AH 50s 0c (52s 64c ea)",
+        tostring(barRow.verdict) .. "/" .. tostring(barRow.reason))
+
+    -- pin 1d (review round 2): net EXACTLY equals the 60s vendor. Matching the
+    -- vendor is not a loss, so the stack auctions; with `<=` it would be refused
+    -- with the self-contradicting "AH nets 60s 0c - under vendor 60s 0c".
+    local matchRow = rowFor(rows, HV_MATCH)
+    check("[13] QM-208 pin 1d: net exactly equals the 60s vendor -> auction (matching is not a loss)",
+        matchRow.verdict == "auction" and matchRow.reason == "AH 60s 0c (63s 16c ea)",
+        tostring(matchRow.verdict) .. "/" .. tostring(matchRow.reason))
+
+    -- pin 2: the player's own Whetted Claymore. 59s 88c against a 63s 72c vendor:
+    -- high value, but listing it loses 3s 84c, so it vendors -- and says both.
+    local clay = rowFor(rows, HV_CLAYMORE)
+    check("[13] QM-208 pin 2: Whetted Claymore, vendor 63s 72c, net 59s 88c -> vendor, both numbers",
+        clay.verdict == "vendor"
+            and clay.reason == "Vendor 63s 72c (AH nets 59s 88c - under vendor 63s 72c)",
+        tostring(clay.verdict) .. "/" .. tostring(clay.reason))
+
+    -- pin 3: never list at a loss, even above 50s.
+    local loss = rowFor(rows, HV_LOSS)
+    check("[13] QM-208 pin 3: vendor 90s, net 80s -> vendor (never list at a loss)",
+        loss.verdict == "vendor"
+            and loss.reason == "Vendor 90s 0c (AH nets 80s 0c - under vendor 90s 0c)",
+        tostring(loss.verdict) .. "/" .. tostring(loss.reason))
+
+    -- pin 4: a cheap vendor item that already cleared 2x is unchanged.
+    local fat = rowFor(rows, HV_FAT)
+    check("[13] QM-208 pin 4: vendor 1s, net 60s -> auction (already passed 2x, unchanged)",
+        fat.verdict == "auction" and fat.reason == "AH 60s 0c (63s 16c ea)",
+        tostring(fat.verdict) .. "/" .. tostring(fat.reason))
+
+    -- pin 5: the 10s floor outranks everything; its sentence is unchanged.
+    local floorRow = rowFor(rows, HV_FLOOR)
+    local floorQuote = compareOf(ns, floorRow)
+    check("[13] QM-208 pin 5: net 9s under the floor, high vendor -> under_floor, sentence unchanged",
+        floorRow.verdict == "vendor" and floorQuote.why == "under_floor"
+            and floorRow.reason == "Vendor 60s 0c (AH 9s 0c for this stack - under the 10s floor)",
+        tostring(floorRow.verdict) .. "/" .. tostring(floorQuote.why)
+            .. "/" .. tostring(floorRow.reason))
+
+    -- pin 6: a trade good never takes the vendor route, whatever the numbers.
+    local mat = rowFor(rows, HV_MAT)
+    check("[13] QM-208 pin 6: trade good, net 5s vs a 20s vendor -> still auction",
+        mat.verdict == "auction" and has(mat.reason, "reagent, posting anyway"),
+        tostring(mat.verdict) .. "/" .. tostring(mat.reason))
+
+    -- pin 7: a bound row is answered before the price rule is ever asked. The
+    -- ladder keeps it (the bind word is the client's), and Compare is never called.
+    local boundRow = rowFor(rows, HV_BOUND)
+    check("[13] QM-208 pin 7: a bound row never reaches Compare",
+        boundRow.verdict ~= "auction" and boundAsked == 0
+            and boundRow.reason == "Soulbound",
+        tostring(boundRow.verdict) .. "/asked=" .. tostring(boundAsked)
+            .. "/" .. tostring(boundRow.reason))
+
+    -- pin 8: the sentence builder, by code (both numbers, vendor word).
+    check("[13] QM-208 RefusalText(under_vendor) = \"AH nets 59s 88c - under vendor 63s 72c\"",
+        ns.Judge.RefusalText("under_vendor", 5988, 6372,
+            { liquid = 6372, liquidKind = "vendor" })
+            == "AH nets 59s 88c - under vendor 63s 72c",
+        tostring(ns.Judge.RefusalText("under_vendor", 5988, 6372,
+            { liquid = 6372, liquidKind = "vendor" })))
+    check("[13] ...and it still names the VENDOR when a quick-sell is higher (the gate compared the vendor)",
+        ns.Judge.RefusalText("under_vendor", 5988, 6372,
+            { liquid = 6400, liquidKind = "quick" })
+            == "AH nets 59s 88c - under vendor 63s 72c",
+        tostring(ns.Judge.RefusalText("under_vendor", 5988, 6372,
+            { liquid = 6400, liquidKind = "quick" })))
+
+    -- pin 9: the bar is visible in /fac debug without opening the Lua.
+    local ok, text = pcall(ns.Debug.Build)
+    text = ok and type(text) == "string" and text or ""
+    check("[13] QM-208 /fac debug prices line names HIGH_VALUE_NET=5000 beside the other bars",
+        has(text, "HIGH_VALUE_NET=5000") and has(text, "MIN_NET=1000")
+            and has(text, "VENDOR_RATIO=2"),
+        text:match("prices     : ([^\n]*)") or text:sub(1, 200))
+end
+
 out(("== pricesgate.lua :: %d PASS / %d FAIL =="):format(passes, failures))
 
 end

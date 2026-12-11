@@ -660,12 +660,25 @@ local function Prices()
     -- `midas=yes <version>` whether the addon is loaded and ready.
     local midas = status.midas and "yes" or "no"
     if status.midas and status.midasVersion then midas = midas .. " " .. T(status.midasVersion) end
+    -- QM-208: the gate's own bars ride the coverage line, in Lua form, so a reader
+    -- of /fac debug can see the thresholds without opening Data/Prices.lua. Read
+    -- from the module (nil-safe: a bare VM may hold a Prices without them).
+    local gate = ""
+    local prices = ns.Prices
+    if type(prices) == "table" then
+        local minNet = tonumber(prices.MIN_NET)
+        local ratio = tonumber(prices.VENDOR_RATIO)
+        local highNet = tonumber(prices.HIGH_VALUE_NET)
+        if minNet and ratio and highNet then
+            gate = (" MIN_NET=%d VENDOR_RATIO=%d HIGH_VALUE_NET=%d"):format(minNet, ratio, highNet)
+        end
+    end
     return {
-        ("auc=%d none=%d seen=%d priced=%d via=link:%d id:%d auctionator=%s"):format(
+        ("auc=%d none=%d seen=%d priced=%d via=link:%d id:%d auctionator=%s%s"):format(
             tonumber(status.auc) or 0, tonumber(status.none) or 0,
             tonumber(status.seen) or 0, tonumber(status.priced) or 0,
             tonumber(status.viaLink) or 0, tonumber(status.viaID) or 0,
-            status.auctionator and "yes" or "no"),
+            status.auctionator and "yes" or "no", gate),
         ("via=midas:fair=%d midas:current=%d midas:quick=%d auctionator=%d none=%d midas=%s"):format(
             tonumber(status.midasFair) or 0, tonumber(status.midasCurrent) or 0,
             tonumber(status.midasQuick) or 0, tonumber(status.auc) or 0,

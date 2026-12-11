@@ -238,6 +238,9 @@ SCRIPTS=(
     mutate-qm191.py
     mutate-qm198.py
     mutate-qm199.py
+    # QM-208: the high-value AH rule (a stack netting >= 50s only has to not lose
+    # to the vendor). One mutant deletes the exemption, one drops the loss guard.
+    mutate-qm208.py
     mutate-qm200.py
     mutate-qm203.py
     # QM-201: the pure resolver (Core/Rules.lua). M1 is the QM-200 defect

@@ -45,10 +45,17 @@ local Prices = {}
 local AH_CUT = 0.95        -- what the seller keeps after the auction cut
 local MIN_NET = 1000       -- 10s: below this the trip to the AH is not worth it
 local VENDOR_RATIO = 2     -- must beat vendoring by this factor to count (user decision 2026-11-29: 3 -> 2)
+-- QM-208 (player rule 2026-12-11): "any gain above 50s goes to the AH instead of
+-- the vendor". At or above this net, the 2x ratio STOPS applying -- the item only
+-- has to not lose to what the vendor pays (net >= the stack's liquid value). Under
+-- 50s the old 2x gate holds, and an item is never listed below the vendor's copper.
+local HIGH_VALUE_NET = 5000   -- 50s in copper
 
 -- QM-053: the three numbers are read by Logic/Judge.lua so a refusal sentence
 -- speaks the SAME floor and ratio the gate used -- never a copy that drifts.
+-- QM-208 adds the high-value bar to the same export (Judge prints it in /fac debug).
 Prices.AH_CUT, Prices.MIN_NET, Prices.VENDOR_RATIO = AH_CUT, MIN_NET, VENDOR_RATIO
+Prices.HIGH_VALUE_NET = HIGH_VALUE_NET
 
 -- QM-053 D2: is this bag entry a trade good? A material is never sold to a
 -- vendor (Judge refuses that branch), so the "beat vendoring by 2x" comparison
@@ -470,13 +477,21 @@ end
 --- QM-172: `source` is "Midas" or "Auctionator" and rides through to the row, so
 --- the verdict never has to guess where its number came from; `quote` is the
 --- whole price record (odds, quick) for the callers that want the secondary
---- signals. THE DECISION RULES DID NOT CHANGE: the same 10s floor, the same 2x
---- vendor ratio, the same three why-codes.
+--- signals. QM-172 DID NOT CHANGE THE DECISION RULES at the time (the same 10s
+--- floor, the same 2x vendor ratio, the same three why-codes); QM-208 later
+--- changed exactly one of them -- see its note on the high-value bar below.
 --- QM-053: the 7th value is the WHY-CODE -- "ok" when it is worth the AH,
---- otherwise "no_quote" | "under_floor" | "thin_margin" -- so the row can name
---- the gate that refused instead of blaming a missing price it plainly has.
+--- otherwise "no_quote" | "under_floor" | "under_vendor" | "thin_margin" -- so
+--- the row can name the gate that refused instead of blaming a missing price it
+--- plainly has.
 --- D2: a trade good skips the vendor-ratio gate (Judge never vendors a
 --- material, so "2x vendor" is not a comparison that can apply); MIN_NET holds.
+--- QM-208: a HIGH-VALUE stack (net >= HIGH_VALUE_NET) skips the ratio too; it is
+--- refused ("under_vendor") only when the AH nets less than the VENDOR pays for
+--- the stack -- an item is never listed below what vendoring it would bring.
+--- The quick-sell number (QM-172's yardstick) is NOT this gate's: quick-sell is a
+--- liquidation estimate, not copper the player can bank today, so above the bar
+--- only the vendor price counts. Below the bar quick-sell still decides.
 function Prices:Compare(entry)
     local count = tonumber(entry.count) or 1
     local unitVendor = tonumber(entry.sellPrice) or 0
@@ -508,8 +523,21 @@ function Prices:Compare(entry)
     -- the yardstick the gate actually used rides the price record, so a refusal
     -- sentence can name it instead of contradicting itself.
     quote.liquid, quote.liquidKind = liquid, liquidKind
-    if not tradeGood and liquid > 0 and net < liquid * VENDOR_RATIO then
-        return false, net, vendor, unit, source, ageDays, "thin_margin", quote
+    -- QM-208 (player rule 2026-12-11): a high-value stack does not have to beat
+    -- vendoring by 2x -- it only has to not LOSE to it. The loss is measured
+    -- against the VENDOR's copper for the stack (`vendor`), never `liquid`:
+    -- quick-sell is what a fast sale might fetch, not a price the player can
+    -- bank, so a quick value above the vendor must not send a 50s+ stack to the
+    -- vendor. Below the bar the old ratio (quick-aware, QM-172) still decides.
+    local highValue = net >= HIGH_VALUE_NET
+    if not tradeGood and liquid > 0 then
+        if highValue then
+            if net < vendor then
+                return false, net, vendor, unit, source, ageDays, "under_vendor", quote
+            end
+        elseif net < liquid * VENDOR_RATIO then
+            return false, net, vendor, unit, source, ageDays, "thin_margin", quote
+        end
     end
     return true, net, vendor, unit, source, ageDays, "ok", quote
 end

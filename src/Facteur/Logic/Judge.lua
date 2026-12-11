@@ -795,6 +795,7 @@ end
 --- why-code Prices:Compare returns. A row with a price on it may never say
 --- "No AH price yet", so each gate says its own name:
 ---   under_floor -> "AH 6s 46c for this stack - under the 10s floor"
+---   under_vendor -> "AH nets 59s 88c - under vendor 63s 72c"  (QM-208)
 ---   thin_margin -> "AH nets 18s 52c - under 2x vendor (30s)"
 --- nil for "no_quote" (the caller has its own "asked Auctionator" lines, one
 --- per blocker: the addon missing vs the item not scanned)
@@ -808,6 +809,12 @@ end
 --- sentence names the QUICK-SELL value when that is what the gate compared
 --- against -- "under 2x quick-sell (80s)" -- instead of printing the vendor's
 --- 2x and contradicting the number it just refused.
+--- QM-208: `under_vendor` is a HIGH-VALUE stack (net >= HIGH_VALUE_NET) whose AH
+--- net is under the stack's worth to the vendor -- the only reason a stack that
+--- large is still vendored. It names both numbers, and the yardstick is ALWAYS
+--- the vendor's copper: that is what the gate compared, so a Midas quick value
+--- above the vendor must never show up as "under quick-sell" here (the
+--- quick-sell yardstick belongs to the ratio gate below the bar, QM-172).
 function Judge.RefusalText(why, net, vendor, quote)
     if why == "requires_level" or why == "client_class" or why == "class" then
         return Judge.WearRefusalText(why, type(net) == "table" and net or nil)
@@ -818,6 +825,11 @@ function Judge.RefusalText(why, net, vendor, quote)
     if why == "under_floor" then
         if not net then return nil end
         return ("AH %s for this stack - under the %s floor"):format(Money(net), ShortMoney(floor))
+    end
+    if why == "under_vendor" then
+        vendor = tonumber(vendor)
+        if not net or not vendor then return nil end
+        return ("AH nets %s - under vendor %s"):format(Money(net), Money(vendor))
     end
     if why == "thin_margin" then
         vendor = tonumber(vendor)
@@ -1138,7 +1150,8 @@ local function VerdictOf(self, entry)
         -- QM-124: `source` rides to the row so the tooltip-free window can say
         -- where its AH number came from -- "Midas" now, "Auctionator" as the
         -- fallback (QM-172). Display only.
-        -- QM-053: `why` names the gate ("no_quote" | "under_floor" | "thin_margin").
+        -- QM-053: `why` names the gate ("no_quote" | "under_floor" |
+        -- "under_vendor" | "thin_margin"); QM-208 added the high-value one.
         -- QM-172: the 8th value is the whole price record -- Midas's odds ride it.
         local ok, worth, net, vendor, unit, source, priceAge, why, quote =
             pcall(ns.Prices.Compare, ns.Prices, entry)
