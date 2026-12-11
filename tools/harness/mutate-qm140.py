@@ -45,8 +45,8 @@ NODE_PATH = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-too
 
 UI = "UI/Orders.lua"
 
-HEADS = '            S.headTier2[#S.headTier2 + 1] = { fs = fs2, col = c.x, w = c.w, right = c.right }'
-HEADS_BAD = '            S.headTier1[#S.headTier1 + 1] = { fs = fs2, col = c.x, w = c.w, right = c.right }'
+HEADS = '            S.headTier2[#S.headTier2 + 1] = { fs = fs2, col = c.x, w = c.w, right = c.right, key = c.key }'
+HEADS_BAD = '            S.headTier1[#S.headTier1 + 1] = { fs = fs2, col = c.x, w = c.w, right = c.right, key = c.key }'
 BUYTEXT = ('    if plan == "" then return n end\n'
            '    return n .. " (" .. plan .. ")"')
 ACTIONS = '        S.actionsHead:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -top1)'

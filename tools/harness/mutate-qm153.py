@@ -40,7 +40,7 @@ SUITE = "posting.lua"
 
 # MA: the price comes from P.Quote (the row's own price minus the undercut).
 MEDIAN_CALL = ('            unit, t, why = MedianLine(id, label)\n'
-               '            if not unit then return refuse(why) end')
+               '            if not unit then out.why = why; return out end')
 # MB: no record answers 1 copper instead of its own gate sentence.
 NO_RECORD = ('    if type(series) ~= "table" or #series == 0 then\n'
              '        return nil, nil, ("median: no scan has seen %s"):format(label)\n'
@@ -48,15 +48,16 @@ NO_RECORD = ('    if type(series) ~= "table" or #series == 0 then\n'
 # MC: the vendor floor's condition.
 VENDOR_GATE = "    if minVendor ~= false and vendorValue > 0 and unit < vendorValue then"
 # MD: the deposit the plan carries.
-PLAN_DEPOSIT = "        plan.deposit = P.Deposit(row, dur.index) or 0"
+PLAN_DEPOSIT = "    plan.deposit, plan.cut = price.deposit, price.cut"
 # ME: the stale branch's condition (a stale record then prices as if it were new).
 STALE_BRANCH = "        if age and age > STALE_SECS then"
 
 MUTANTS = [
     ("MA", "the plan prices from the row's undercut quote, not the median",
      MEDIAN_CALL,
-     '        unit, t, why = P.Quote(row, s, shift).unit, nil, nil\n'
-     '        if not unit then return refuse("no price") end',
+     '            local q = P.Quote(row, s, shift)\n'
+     '            unit = q.unit\n'
+     '            if not unit then out.why = q.reason or "no price"; return out end',
      "[10] the plan prices at the recorder's NEWEST median, PER UNIT"),
     ("MB", "a no-record item prices at 1 copper instead of refusing",
      NO_RECORD,
@@ -70,7 +71,7 @@ MUTANTS = [
      "[10] a median under the vendor value refuses in the existing sentence"),
     ("MD", "the plan's deposit is 0 instead of the client's quote",
      PLAN_DEPOSIT,
-     "        plan.deposit = 0",
+     "    plan.deposit, plan.cut = 0, price.cut",
      "[10] the plan's deposit is Posting.Deposit's answer for the same row"),
     ("ME", "a stale record prices as if it were fresh",
      STALE_BRANCH,

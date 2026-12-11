@@ -2305,11 +2305,18 @@ local function run(files)
             pressedA4 == false and #AH13.starts + #AH13.confirms + #AH13.bids == 0,
             ("res=%s starts=%d confirms=%d bids=%d"):format(tostring(pressedA4),
                 #AH13.starts, #AH13.confirms, #AH13.bids))
+        -- QM-206: `AH13.sent == 1` alone is CONFOUNDED -- with the press's ask
+        -- deleted the redraw BuyFeedback triggers asks the planless row itself
+        -- (PumpAsk), so the count reads 1 either way and mutate-qm179 MB
+        -- survived. `lastBuy.asked` is the PRESS's own record: only BuyRow sets
+        -- it, so the check now proves the press issued the query.
         check("[13] (a4) ...but it SENDS the search the refusal promised",
             AH13.sent == 1 and AH13.asked[1] == ITEM
-                and ns.Buy.Status().asked == 1,
-            ("sent=%d first=%s asked=%s"):format(AH13.sent, tostring(AH13.asked[1]),
-                tostring(ns.Buy.Status().asked)))
+                and ns.Buy.Status().asked == 1
+                and ns.AuctionPanel.Info().lastBuy.asked == true,
+            ("sent=%d first=%s asked=%s pressAsked=%s"):format(AH13.sent, tostring(AH13.asked[1]),
+                tostring(ns.Buy.Status().asked),
+                tostring(ns.AuctionPanel.Info().lastBuy and ns.AuctionPanel.Info().lastBuy.asked)))
         check("[13] (a4) ...shows its pre-flight failure in the row",
             hasFeedback(shortRows()[1], "live quote") and hasFeedback(shortRows()[1], "search AH"),
             nativeFeedback(shortRows()[1]))
@@ -2455,6 +2462,12 @@ local function run(files)
             #shortRows() == 1
                 and ns.AuctionPanel.Info().lastBlock == "in combat",
             nativeFeedback(rows[1]) .. " / " .. tostring(ns.AuctionPanel.Info().lastBlock))
+        -- QM-206: the panel's OWN sentence, not the pre-flight's "in combat" --
+        -- with the panel gate deleted the pre-flight still refuses with the same
+        -- lastBlock, so the row/lastBlock checks read identical and mutate-qm147
+        -- MF survived. The CHAT line is the surface that still differs.
+        check("[13] (e) ...in the panel's own words, not the pre-flight's",
+            has(lastSaid(), "Not while in combat: no purchase was made."), lastSaid())
         local tip = {}
         override("GameTooltip", {
             SetOwner = function() end,

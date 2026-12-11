@@ -18,7 +18,7 @@ optional row filter, prints one chat line per gate, and makes every press answer
       -> "[23d] without Auctionator it tells the player to buy by hand"
   ME  a row scope that cannot name its order falls back to the page-wide walk
       -> "[23c] a scope with no itemID refuses instead of mailing the queue"
-  MF  a missing module swallows the press again (the silent no-op)
+  MF  a missing module no longer names itself (the press says `nil` again)
       -> "[23c] a missing module names itself and mails nothing"
 
 A mutant counts as CAUGHT only when a real FAIL line naming the expected check
@@ -66,8 +66,8 @@ def native(p):
 SRC, HARNESS = native(SRC), native(HARNESS)
 
 # MA: the row press goes back to the page-wide call (the defect shape).
-SEND_OK = '        if Fire("Orders", "Fill", nil, r) then UI.Draw() end'
-SEND_BAD = '        if Fire("Orders", "Fill") then UI.Draw() end'
+SEND_OK = '        local ok, why = Fire("Orders", "Fill", nil, r)'
+SEND_BAD = '        local ok, why = Fire("Orders", "Fill")'
 
 # MB: the refusal is recorded and NOT printed (the silence defect).
 GATE_OK = "                gate(row, why)          -- QM-150: the refusal, in the gate's words"
@@ -97,10 +97,9 @@ SCOPE_BAD = ('    if type(only) == "table" and only.toon ~= nil and only.itemID 
              '        filter.toon, filter.itemID = only.toon, only.itemID\n'
              '    end')
 
-# MF: the missing module says nothing (the silent no-op).
+# MF: the missing module no longer names itself (the press is left saying `nil`).
 MISSING_OK = ('    if type(fn) ~= "function" then\n'
-              '        ns.Print(("orders: %s.%s is missing - reload the interface"):format(module, name))\n'
-              '        return false\n'
+              '        return false, ("%s.%s is missing - reload the interface"):format(module, name)\n'
               '    end')
 MISSING_BAD = '    if type(fn) ~= "function" then return false end'
 

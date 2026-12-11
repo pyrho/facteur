@@ -13,7 +13,7 @@ display name, which an unresolved row does not have.
   MA  the row X cancels EVERY open order (the old page-wide defect class)
       -> "[24a] X on a live order cancels exactly that order"
   MB  a refused cancel prints nothing (the silence the player reported)
-      -> "[24e] a keep-floor row's X says what the row is"
+      -> "[24e] a keep floor's cancel still names its gate, once"
   MC  the cancel matches its order by display NAME (an unresolved name cannot
       match -- QM-169's suspicion, and the shape that would make this row dead)
       -> "[24c] ...and X still cancels it (identity is toon + itemID)"
@@ -63,12 +63,12 @@ def native(p):
 SRC, HARNESS = native(SRC), native(HARNESS)
 
 # MA: the press cancels the whole queue again (the page-wide defect class).
-CANCEL_ONE_OK = '        if Fire("Orders", "Cancel", r.toon, r.itemID) then UI.Draw() end'
-CANCEL_ONE_BAD = ('        local any = false\n'
-                  '        for _, x in ipairs(S.rows or {}) do\n'
-                  '            if Fire("Orders", "Cancel", x.toon, x.itemID) then any = true end\n'
-                  '        end\n'
-                  '        if any then UI.Draw() end')
+CANCEL_ONE_OK = '        local ok, why = Fire("Orders", "Cancel", r.toon, r.itemID)'
+CANCEL_ONE_BAD = ('        local ok, why = true, nil\n'
+                  '        for _, x in ipairs(S.rows or {}) do   -- MUTANT MA: cancel every open order\n'
+                  '            local okOne, whyOne = Fire("Orders", "Cancel", x.toon, x.itemID)\n'
+                  '            if not okOne then ok, why = false, whyOne end\n'
+                  '        end')
 
 # MB: a refused cancel says nothing (the silence the player reported).
 REFUSE_OK = ('        local floor = math.floor(tonumber(row.hold) or 0)\n'
@@ -94,7 +94,7 @@ MUTANTS = [
     ("MA", "the row X cancels every open order", UI, CANCEL_ONE_OK, CANCEL_ONE_BAD,
      "X on a live order cancels exactly that order"),
     ("MB", "a refused cancel prints nothing", LOGIC, REFUSE_OK, REFUSE_BAD,
-     "a keep-floor row's X says what the row is"),
+     "[24e] a keep floor's cancel still names its gate, once"),
     ("MC", "the cancel matches its order by display name", LOGIC, IDENTITY_OK, IDENTITY_BAD,
      "X still cancels it"),
 ]

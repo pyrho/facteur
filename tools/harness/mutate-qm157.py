@@ -45,13 +45,9 @@ DROP_ROW = (
     "                        itemID = id, want = left, floor = tonumber(r.floor) or 0,\n"
     "                        bought = bought, plan = nil, cover = left, line = line,"
 )
-# The row-why preference in Panel:BuyRow's refusal branch.
-PRESS_SAYS = (
-    "        local rowWhy = nil\n"
-    "        if d.plan == nil and type(d.why) == \"string\" and d.why ~= \"\" then\n"
-    "            rowWhy = d.why\n"
-    "        end"
-)
+# The row-why preference in Panel:BuyRow's refusal branch: the row's OWN gate
+# sentence (d.why) is spoken before the pre-flight's words.
+PRESS_SAYS = ('        local said = tostring((d.plan == nil and d.why) or why or "the pre-flight refused it")')
 # The /fac debug row count in Panel.Info.
 BUYROWS = "        buyRows = #(state.shorts or {}),"
 
@@ -62,8 +58,8 @@ MUTANTS = [
      "[13] (a) a short item the house has never searched still draws a row"),
     ("MB", "a planless press buys nothing but says nothing (the row's sentence is never spoken)",
      PRESS_SAYS,
-     PRESS_SAYS.replace("if d.plan == nil", "if false and d.plan == nil", 1),
-     "[13] (a) ...and the chat line is the row's own gate sentence"),
+     '        local said = tostring(why or "the pre-flight refused it")',
+     "[13] (a) ...and the row visibly names the failed pre-flight"),
     ("MC", "buyrows= stops counting the planless rows", BUYROWS,
      ("        buyRows = (function() local n = 0\n"
       "            for i = 1, #(state.shorts or {}) do\n"
