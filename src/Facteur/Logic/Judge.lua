@@ -74,6 +74,42 @@ end
 Judge.EquipSetName = EquipSetName
 
 --------------------------------------------------------------------------------
+-- QM-210: CONJURED goods are refused at the DECISION, not only at the gate.
+--
+-- The player's rule (2026-12-07, QM-159): "do not attempt to mail conjured
+-- items." A conjured stack belongs to the caster's session -- mailed it is
+-- waste, and some conjured items do not survive the letter at all. QM-159 put
+-- the refusal inside Mail:Fill, i.e. AFTER the addon had drawn "mail 12 to
+-- Amelia" and opened the Send Mail page. This module owns the decision, so the
+-- refusal lives here too: the verdict never routes it (keep, never mail /
+-- auction / disenchant / vendor), the cap pass never counts it as surplus, no
+-- delivery -- panel, FirstDelivery, Fill -- is ever built for it, and a manual
+-- override cannot write one.
+--
+-- Detection is NOT re-implemented here. Logic/Mail.lua's Mail:IsConjured is the
+-- one authority (name-only: 16001 exposes no conjured flag, and the provenance
+-- note above it in Mail.lua is the reference), and it FAILS OPEN -- nil means
+-- "cannot prove", and a row it cannot prove keeps today's routing exactly.
+-- Declared up here because DeliveryTo (far below) reads it too, and a local
+-- declared after a function body is a GLOBAL inside that body.
+Judge.CONJURED_KEEP_WHY = "Conjured - belongs to this session, never mailed"
+
+--- True only when `entry` is PROVEN conjured; nil otherwise (an unreadable
+--- name included -- never refuse on a guess). Asked through Mail:IsConjured so
+--- the verdict, the skip gate, the delivery gate and the write gate can never
+--- disagree about what counts as conjured. A missing/broken Mail module fails
+--- OPEN (the soft-dependency rule), which is also today's answer.
+local function ConjuredEntry(entry)
+    if type(entry) ~= "table" then return nil end
+    local mail = ns.Mail
+    if type(mail) ~= "table" or type(mail.IsConjured) ~= "function" then return nil end
+    local ok, answer = pcall(mail.IsConjured, mail, entry)
+    if ok and answer == true then return true end
+    return nil
+end
+Judge.ConjuredEntry = ConjuredEntry
+
+--------------------------------------------------------------------------------
 -- QM-077: WEARABILITY -- the ARGUMENT SHAPE proved, and the gate NAMED.
 --
 -- QM-054 asked C_Item.IsUsableItem(itemID) with a BARE NUMBER and mocked that
@@ -678,6 +714,11 @@ function Judge.DeliveryTo(row)
     -- walked straight through to the attach click.
     local entry = type(row.entry) == "table" and row.entry or nil
     if entry and entry.bound then return nil end
+    -- QM-210: ...and a conjured stack never leaves the bags. The verdict
+    -- already answers `keep`; this is the second lock for a row judged before
+    -- the item was known (a stale panel, a pile built earlier) -- no delivery,
+    -- no panel row, no FirstDelivery entry, so Mail:Fill is never handed one.
+    if entry and ConjuredEntry(entry) then return nil end
     -- QM-183: ... and a set item never rides the mailbox or the AH pile. The
     -- verdict already answers `equip`; this is the second lock, for a row judged
     -- before the item joined a set (a stale row keeps its old verdict until the
@@ -968,6 +1009,14 @@ local function VerdictOf(self, entry)
     local setName = EquipSetName(entry.itemID)
     if setName then
         return "equip", EquipReason(entry, setName)
+    end
+    -- QM-210: a conjured stack belongs to this session -- a FLOOR, like the
+    -- equipment set above. Nothing routes it: no price, no bank-alt catch-all,
+    -- and no override (SetOverride refuses to write one; a call saved by an
+    -- older build is inert here, the same way QM-103 treats a saved mail call
+    -- on a bound item). Asked above the override on purpose.
+    if ConjuredEntry(entry) then
+        return "keep", Judge.CONJURED_KEEP_WHY
     end
     -- The player's own call beats everything: right-click a row and set it.
     local ov = PlayerOverride(entry)
@@ -1363,7 +1412,7 @@ end
 --- classification must not be overruled by an automatic rule. Counted per pass
 --- (same table, zeroed each time) so /fac debug can say how many it kept its
 --- hands off; the kinds are kept apart for the next reader, not for display.
-local skipped = { total = 0, bound = 0, quest = 0, override = 0, equip = 0 }
+local skipped = { total = 0, bound = 0, quest = 0, override = 0, equip = 0, conjured = 0 }
 Judge.skipped = skipped
 
 --- The rule that puts this row off limits to the cap pass, or nil. QM-021's
@@ -1378,6 +1427,11 @@ local function SkipReason(row, own, ov)
     -- supply. Asked before the bound rule so the dump and the row hint name the
     -- reason the player can act on ("it is in an equipment set").
     if EquipSetName(entry.itemID) then return "equip" end
+    -- QM-210: a conjured stack is never surplus -- it belongs to this session
+    -- and never leaves the bags. Asked before the bound/quest/override kinds so
+    -- the dump's `skipped=` counts it, and so the cap pass (or the bank alt's
+    -- demand pass) cannot turn it into a mail row.
+    if ConjuredEntry(entry) then return "conjured" end
     if entry.bound == true then return "bound" end
     if row.questItem or entry.quest or entry.classID == QUEST then return "quest" end
     ov = ov or PlayerOverride(entry)
@@ -1510,6 +1564,9 @@ end
 function Judge:ApplyKeepCounts(rows)
     local caps = type(ns.db.keepCounts) == "table" and ns.db.keepCounts or nil
     skipped.total, skipped.bound, skipped.quest, skipped.override = 0, 0, 0, 0
+    -- QM-210: the conjured kind is per pass too, or a second pass would keep
+    -- adding to the first one's count.
+    skipped.conjured = 0
     ownPass.rows, ownPass.units, ownPass.items, ownPass.why = 0, 0, {}, nil
     -- QM-194: is there ANY per-toon floor to honour? Read only to decide whether
     -- the pass has work -- the NUMBER still comes from ns.Orders.Row below.
@@ -2206,6 +2263,14 @@ function Judge:SetOverride(itemID, verdict, to)
     if entry and entry.bound and (verdict == "mail" or verdict == "auction"
         or (verdict == "disenchant" and to ~= nil)) then
         return false, BindWord(entry) .. " - the mailbox refuses it"
+    end
+    -- QM-210: a conjured item has no destination -- it belongs to the caster's
+    -- session. A `mail` call is refused here with the sentence the row itself
+    -- shows; `auction` and a targeted `disenchant` are mails too (both attach a
+    -- letter). keep / vendor / look stay writable: they never leave the bags.
+    if entry and ConjuredEntry(entry) and (verdict == "mail" or verdict == "auction"
+        or (verdict == "disenchant" and to ~= nil)) then
+        return false, Judge.CONJURED_KEEP_WHY
     end
     -- QM-189: ...and a bound item never becomes a bank row either (spec §6):
     -- the category stages stock another toon will use, and a soulbound item can
