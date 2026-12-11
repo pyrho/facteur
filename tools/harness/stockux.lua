@@ -1194,6 +1194,50 @@ local function run(files)
             hp ~= nil and math.abs(hp - want(0)) <= 2,
             ("h=%s want=%s"):format(tostring(hp), tostring(want(0))))
 
+        -- ---- the keyboard survives the PICKED state. PickResult HIDES the field
+        -- and clears its focus, so the popup must answer ESCAPE / ENTER itself --
+        -- the Escape pin below only exercises the SEARCH state and cannot see
+        -- this one.
+        fire(pop, "OnKeyDown", "ESCAPE")
+        check("[15] Escape closes the popup from the PICKED state (popup key path)",
+            pop:IsShown() == false)
+        ns.StockUI.AddOpen()
+        pop.box:Insert("er")
+        ns.StockUI.SearchChanged(pop.box)
+        click(pop.resultRows[2])
+        local keyId = pop.picked
+        local wrote, wroteToon, wroteId = 0, nil, nil
+        local realFloorKey = ns.StockUI.AddFloor
+        ns.StockUI.AddFloor = function(toon, id)
+            wrote = wrote + 1
+            wroteToon, wroteId = toon, id
+            return true
+        end
+        fire(pop, "OnKeyDown", "ENTER")
+        ns.StockUI.AddFloor = realFloorKey
+        check("[15] Enter submits from the PICKED state (ADD's own write path)",
+            keyId ~= nil and wrote == 1 and wroteId == keyId and wroteToon == "Brinwen"
+            and pop:IsShown() == false,
+            ("id=%s wrote=%s to=%s"):format(tostring(keyId), tostring(wroteId), tostring(wroteToon)))
+
+        -- ...and the field keeps priority while it is typing (one Enter, one write)
+        ns.StockUI.AddOpen()
+        pop.box:Insert("er")
+        ns.StockUI.SearchChanged(pop.box)
+        pop.box:SetFocus()
+        local submits = 0
+        local realSubmit = ns.StockUI.AddSubmit
+        ns.StockUI.AddSubmit = function(...)
+            submits = submits + 1
+            return realSubmit(...)
+        end
+        fire(pop, "OnKeyDown", "ENTER")
+        ns.StockUI.AddSubmit = realSubmit
+        pop.box:ClearFocus()
+        check("[15] ...and the popup stands down while the field has focus (no double submit)",
+            submits == 0 and pop:IsShown() == true, tostring(submits))
+
+        click(pop.resultRows[2])
         click(pop.pickClear)
         check("[15] the x ghost goes back to searching: field back, pick gone",
             pop.box:IsShown() == true and pop.pickRow:IsShown() == false and pop.picked == nil)
@@ -1232,6 +1276,31 @@ local function run(files)
         pop.box:SetText("")
         ns.StockUI.SearchChanged(pop.box)
         check("[15] ...and an emptied field disables it again", pop.add:IsEnabled() == false)
+
+        -- ---- a typed NAME is a ready ADD too (round 1 shipped it disabled while
+        -- the press wrote): the tooltip names the query and Enter resolves it.
+        pop.box:SetText("Soulbound Plate")
+        ns.StockUI.SearchChanged(pop.box)
+        check("[15] a typed item NAME enables ADD (the press resolves it)",
+            pop.add:IsEnabled() == true and #(pop.results or {}) == 1,
+            tostring(pop.add:IsEnabled()) .. " / rows=" .. tostring(#(pop.results or {})))
+        local tipsName = hoverTip(pop.add)
+        check("[15] ...and its tooltip names the query it would resolve",
+            #tipsName == 1 and tipsName[1] == "add a floor for Soulbound Plate",
+            table.concat(tipsName, " | "))
+        local nameCalls, nameId = 0, nil
+        local realFloorName = ns.StockUI.AddFloor
+        ns.StockUI.AddFloor = function(_, id)
+            nameCalls = nameCalls + 1
+            nameId = id
+            return true
+        end
+        fire(pop.box, "OnEnterPressed")
+        ns.StockUI.AddFloor = realFloorName
+        check("[15] ...and Enter resolves the NAME and submits (Enter IS ADD)",
+            nameCalls == 1 and nameId == 3322 and pop:IsShown() == false,
+            ("calls=%s id=%s"):format(tostring(nameCalls), tostring(nameId)))
+        ns.StockUI.AddOpen()   -- an open, empty popup for the player's Enter path
 
         -- ---- Enter still submits, and the write is the same one
         pop.box:Insert("soul")

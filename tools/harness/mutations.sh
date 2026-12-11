@@ -263,8 +263,11 @@ SCRIPTS=(
     # QM-213: the AH panel's two labelled sections. M1 drops the pile caption on
     # a non-empty pile; M2 draws it on an empty one (`SELL THIS · 0 items`).
     mutate-qm213.py
-    # QM-214: the + ITEM popup is sized to its CONTENT (one grid), so a fixed
-    # 340x200 backdrop has to fail the dead-space check. stockux [15].
+    # QM-214: the + ITEM popup is sized to its CONTENT (one grid), honest about
+    # its press and keyboard-alive in both states: the fixed 340x200 backdrop,
+    # a name-disabled ADD, a missing key path, a missing focus stand-down, a
+    # wrong tooltip and a dropped __primary name each have to fail a named pin.
+    # stockux [15] + euitheme [2].
     mutate-qm214.py
 )
 

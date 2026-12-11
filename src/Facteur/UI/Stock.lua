@@ -803,23 +803,28 @@ local function AddRowsShown(pop)
     return n
 end
 
---- QM-214: ADD's validity is visible BEFORE the press. Enabled when there is
---- a pick (a clicked row) or the field already names an ID or a link; a typed
---- NAME is answered at the press (I.Resolve scans the index by name) and never
---- on every keystroke. Disabled, the button answers the control border and its
---- tooltip is the refusal itself -- `pick an item first` -- instead of a live
---- looking press that then answers a different question.
+--- QM-214: ADD's validity is visible BEFORE the press. Enabled for ANY
+--- non-empty query: a pick and a typed id / link are ready at once, and a typed
+--- NAME is ready too because the PRESS resolves it (UI.AddSubmit -> I.Resolve
+--- scans the index by name). The first cut disabled a typed name and left the
+--- press writing anyway -- the button lied about its own press. The refusal
+--- belongs to the empty field (and to the index's own answer at the press),
+--- never to a keystroke. Disabled, the button answers the control border and its
+--- tooltip is the refusal itself -- `pick an item first`.
 local function AddSync(pop)
     if type(pop) ~= "table" or type(pop.add) ~= "table" then return false end
-    local id = pop.picked
-    if not id and type(pop.box) == "table" and type(pop.box.GetText) == "function" then
-        local text = tostring(pop.box:GetText() or "")
-        id = tonumber(text) or tonumber(text:match("item:(%d+)"))
+    local picked = pop.picked
+    local text = ""
+    if type(pop.box) == "table" and type(pop.box.GetText) == "function" then
+        text = tostring(pop.box:GetText() or "")
     end
-    local ready = id ~= nil
+    local id = picked or tonumber(text) or tonumber(text:match("item:(%d+)"))
+    local ready = picked ~= nil or text ~= ""
     if type(pop.add.SetEnabled) == "function" then pop.add:SetEnabled(ready) end
     rawset(pop.add, "__ready", ready)
     rawset(pop.add, "__readyId", id)
+    -- the typed query the tooltip can name when it is not an id (a name)
+    rawset(pop.add, "__readyText", (id == nil and text ~= "") and text or nil)
     if type(pop.paintAdd) == "function" then
         pop.paintAdd(rawget(pop.add, "__step") or "fill")
     end
@@ -1647,8 +1652,13 @@ local function BuildAdd(page)
         if type(GameTooltip) ~= "table" then return end
         GameTooltip:SetOwner(pop.add, "ANCHOR_TOP")
         local id = rawget(pop.add, "__readyId")
+        local typed = rawget(pop.add, "__readyText")
         if id then
             GameTooltip:AddLine("add a floor for " .. tostring(pop.pickedName or ItemName(id)))
+        elseif typed then
+            -- a typed NAME resolves at the press (I.Resolve), so the tooltip
+            -- names the query rather than claiming nothing is chosen.
+            GameTooltip:AddLine("add a floor for " .. tostring(typed))
         else
             -- QM-214: the refusal is named BEFORE the press, not after it.
             GameTooltip:AddLine("pick an item first")
@@ -1667,6 +1677,24 @@ local function BuildAdd(page)
     pop.box:SetScript("OnTextChanged", function(box) UI.SearchChanged(box) end)
     pop.box:SetScript("OnEnterPressed", function() UI.AddSubmit() end)
     pop.box:SetScript("OnEscapePressed", function() UI.AddClose() end)
+
+    -- QM-214: the popup answers the KEYBOARD in BOTH states. In the search
+    -- state the field's own OnEnterPressed / OnEscapePressed fire while it holds
+    -- focus; the PICKED state hides that field (PickResult), so without a path
+    -- of its own Escape went dead exactly where this card adds a state. Typing
+    -- keeps priority: while the box holds focus this handler stands down, so
+    -- Enter cannot submit twice.
+    pop:EnableKeyboard(true)
+    if type(pop.SetPropagateKeyboardInput) == "function" then
+        pop:SetPropagateKeyboardInput(true)
+    end
+    pop:SetScript("OnKeyDown", function(self, key)
+        if type(self.IsShown) == "function" and self:IsShown() == false then return end
+        local box = self.box
+        if type(box) == "table" and type(box.HasFocus) == "function" and box:HasFocus() then return end
+        if key == "ESCAPE" then UI.AddClose()
+        elseif key == "ENTER" then UI.AddSubmit() end
+    end)
 
     -- QM-214: a click anywhere OFF the popup closes it -- the sibling popovers'
     -- own shape (UI/Orders.lua's catcher), one level BELOW the popup so every
