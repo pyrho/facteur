@@ -1384,6 +1384,178 @@ local function run(files)
                 tostring(pt and pt[4])))
     end
 
+    -- ============================ [16] QM-227: the footer wraps and its box is reserved
+    -- The player saw the footer sentence cut mid-word at the panel's minimum
+    -- width ("...blank or REMOVE drops", QM-225 evidence). QM-227 wraps it at
+    -- the LIVE width and reserves the MEASURED box in the row window, so the
+    -- second line can never sit on the last row. The footer's own bottom inset
+    -- came down from 16 to 8 in round 2: a 22-unit box at the player's 0.64 put
+    -- its top 4 units inside the BUY line (see (5)). Two fixtures: the panel's
+    -- minimum width at the live page height (the whole sentence, no clip), and
+    -- a two-line footer on a shorter page, where the reserved box decides
+    -- whether the 8th row may be drawn at all. NOTE: both are STRESS fixtures
+    -- below the real floor -- the window's minimum is 620x560, i.e. a 594-unit
+    -- table on a 497-tall page; a 240-wide table and a 430-tall page cannot
+    -- happen on screen and exist only to drive the wrap and the reserve.
+    do
+        local function anchor(w)
+            local p = ((rawget(w, "__pts") or rawget(w, "__points") or {})[1])
+            if type(p) ~= "table" then return nil end
+            local point = p[1] or p.pt
+            local y = tonumber(p[5] or p.y) or 0
+            return point, y
+        end
+        local SENT = "click a row to set his floor " .. DOT
+            .. " hover for the timing rule and every character's stock " .. DOT
+            .. " blank or REMOVE drops it"
+        local EIGHT = { [2589] = { hold = 10 }, [2770] = { hold = 10 }, [765] = { hold = 10 },
+            [2318] = { hold = 10 }, [3322] = { hold = 10 }, [4976] = { hold = 10 },
+            [3333] = { hold = 10 }, [4444] = { hold = 10 } }
+        local ns = world(files, { scale = 0.64, stock = { brinwen = EIGHT } })
+        ns.Main:Toggle()
+        ns.Tabs.Select("stock")
+        ns.StockUI.Select("Brinwen")
+        local p = page()
+        local function footerFS()
+            local found
+            walk(p, function(w)
+                if not found and rawget(w, "__kind") == "FontString" then
+                    local t = w:GetText()
+                    if type(t) == "string" and t:find("click a row to set his floor", 1, true) then
+                        found = w
+                    end
+                end
+            end)
+            return found
+        end
+        local function drawnRow(i)
+            local row = findButton(p, function(w) return rawget(w, "__index") == i end)
+            if not row then return nil end
+            local _, y = anchor(row)
+            if y == nil then return nil end
+            local top = -y
+            return top + (tonumber((rawget(row, "__size") or {})[2]) or 38)
+        end
+
+        -- (1) the panel's MINIMUM WIDTH, at the live page height: the sentence
+        -- is drawn whole, wrapped, and no line overruns the table
+        ns.StockUI.Relayout(p, 240 + 2 * 12, ns.Tabs.PAGE_H)
+        local fs = footerFS()
+        local w1 = ns.StockUI.Window()
+        local drawnText = fs and fs:GetText() or ""
+        check("[16] the footer draws the WHOLE sentence, wording unchanged",
+            fs ~= nil and (drawnText:gsub("\n", " ")) == SENT, drawnText)
+        check("[16] ...broken into the 4 lines its box reserved (explicit breaks)",
+            select(2, drawnText:gsub("\n", "")) == 3, drawnText)
+        check("[16] ...wrapped at the table's 240-unit floor: every line fits",
+            w1.tableW == 240 and w1.footerFits == true and w1.footerLines == 4
+                and w1.footerInk <= 240 + 0.001,
+            ("tableW=%s lines=%s widest=%.1f fits=%s box=%.1f"):format(tostring(w1.tableW),
+                tostring(w1.footerLines), tonumber(w1.footerInk) or -1,
+                tostring(w1.footerFits), tonumber(w1.footerBox) or -1))
+        -- (footerFits is a single-word guard -- by construction the limit is
+        -- width-2, so only a word wider than the line can fail it. The anti-clip
+        -- evidence is the widest-ink number above and the render, not `fits`.)
+        check("[16] ...and the box is the measured 4 x 11 physical-pixel lines",
+            math.abs((w1.footerBox or 0) - 44) < 1e-6, tostring(w1.footerBox))
+        check("[16] the footer keeps its own BOTTOMLEFT (12, 8) anchor",
+            fs ~= nil and select(1, anchor(fs)) == "BOTTOMLEFT" and select(2, anchor(fs)) == 8,
+            fs and ("%s,%s"):format(tostring(select(1, anchor(fs))), tostring(select(2, anchor(fs)))))
+        -- (2) the row window reserved that box: its bottom is the footer's top
+        -- less one gap, and the last DRAWN row still stands above it
+        local top = ns.Tabs.PAGE_H - 8 - (w1.footerBox or 0)
+        check("[16] the row window's bottom is the footer's top less the 4-unit gap",
+            math.abs((w1.footerTop or -1) - top) < 1e-6
+                and math.abs((w1.height or -1) - (top - 4 - 82)) < 1e-6,
+            ("footerTop=%s want=%s height=%s"):format(tostring(w1.footerTop),
+                tostring(top), tostring(w1.height)))
+        local last1 = drawnRow(w1.drawn or 0)
+        check("[16] ...so at the minimum width the last row clears the footer",
+            last1 ~= nil and last1 <= (w1.footerTop or 0) - 4 + 1e-6,
+            ("last=%s footerTop=%s"):format(tostring(last1), tostring(w1.footerTop)))
+
+        -- (3) the LIVE 594-unit width: the sentence is two lines, broken at its
+        -- own "·" separator. A pure word-greedy wrap of a sentence that
+        -- overflows by a hair pushes ONE word ("it") alone onto line 2 -- a
+        -- cosmetic leftover of its own (QM-227 evidence, after/page-stock.png).
+        ns.StockUI.Relayout(p, 594 + 2 * 12, ns.Tabs.PAGE_H)
+        local fs3 = footerFS()
+        local w3 = ns.StockUI.Window()
+        local t3 = (fs3 and fs3:GetText()) or ""
+        local first3, second3 = t3:match("^(.-)\n(.*)$")
+        check("[16] at the live width the sentence breaks at its own separators",
+            w3.footerLines == 2 and w3.footerFits == true
+                and first3 ~= nil and first3:sub(-#DOT) == DOT
+                and second3 == "blank or REMOVE drops it",
+            ("lines=%s text=%q"):format(tostring(w3.footerLines), t3))
+
+        -- (4) a TWO-LINE footer on a page short enough that 8 rows no longer
+        -- fit: the reserved box is what hides the 8th row
+        ns.StockUI.Relayout(p, 500 + 2 * 12, 430)
+        local w2 = ns.StockUI.Window()
+        check("[16] a two-line footer reserves 22 units at a 500-unit table",
+            w2.footerLines == 2 and math.abs((w2.footerBox or 0) - 22) < 1e-6,
+            ("lines=%s box=%s"):format(tostring(w2.footerLines), tostring(w2.footerBox)))
+        check("[16] ...and on a 430-tall page that is 7 rows, not 8",
+            w2.fit == 7 and w2.drawn == 7,
+            ("fit=%s drawn=%s footerTop=%s"):format(tostring(w2.fit), tostring(w2.drawn),
+                tostring(w2.footerTop)))
+        local last2 = drawnRow(w2.drawn or 0)
+        check("[16] ...the 7th row's bottom clears the footer's top",
+            last2 ~= nil and last2 <= (w2.footerTop or 0) - 4 + 1e-6,
+            ("last=%s footerTop=%s"):format(tostring(last2), tostring(w2.footerTop)))
+        local eighth = findButton(p, function(w) return rawget(w, "__index") == 8 end)
+        check("[16] ...and the 8th row is not drawn (it would sit under the footer)",
+            eighth ~= nil and eighth:IsShown() == false,
+            tostring(eighth and eighth:IsShown()))
+        -- the buyer line above keeps its own place and rules
+        local buy
+        walk(p, function(w)
+            if not buy and rawget(w, "__kind") == "FontString" then
+                local t = w:GetText()
+                if type(t) == "string" and t:find("BUY list is the bank alt's", 1, true) then buy = w end
+            end
+        end)
+        check("[16] the buyer line above keeps its BOTTOMLEFT (12, 34) place",
+            buy ~= nil and select(1, anchor(buy)) == "BOTTOMLEFT" and select(2, anchor(buy)) == 34,
+            buy and ("%s,%s"):format(tostring(select(1, anchor(buy))), tostring(select(2, anchor(buy)))))
+
+        -- (5) ROUND 2: the wrapped footer's TOP must never reach the BUY line's
+        -- box. The box is SCALE-DEPENDENT (2 x 11 UI at 0.64, 2 x 7 at 1.0), and
+        -- with the old 16-unit inset its top sat at 16 + 22 = 38 -- four units
+        -- INSIDE BUY's box, anchored at 34 -- at the player's own scale only
+        -- (at 1.0 it was 30 and clear). No check compared the two, and the
+        -- render is what caught it. The inset is 8 now; pin the arithmetic at
+        -- BOTH scales so neither can drift back into the other. (The emulator's
+        -- width model folds uiScale into the glyph metrics, so at 1.0 the
+        -- fixture measures the sentence on ONE line -- that scale pins the
+        -- one-line clearance, 0.64 pins the two-line box; the real client's
+        -- GetStringWidth is scale-free and would wrap to 2 lines at both.)
+        for _, sc in ipairs({ 0.64, 1.0 }) do
+            local nsx = world(files, { scale = sc, stock = { brinwen = EIGHT } })
+            nsx.Main:Toggle()
+            nsx.Tabs.Select("stock")
+            nsx.StockUI.Select("Brinwen")
+            local px1 = page()
+            nsx.StockUI.Relayout(px1, 594 + 2 * 12, nsx.Tabs.PAGE_H)
+            local wx = nsx.StockUI.Window()
+            local buyY
+            walk(px1, function(w)
+                if buyY == nil and rawget(w, "__kind") == "FontString" then
+                    local t = w:GetText()
+                    if type(t) == "string" and t:find("BUY list is the bank alt's", 1, true) then
+                        buyY = select(2, anchor(w))
+                    end
+                end
+            end)
+            check(("[16] at uiScale %.2f the BUY line's box clears the wrapped footer"):format(sc),
+                buyY ~= nil and wx.footerTop ~= nil
+                    and (wx.footerTop + 1e-6) >= ((nsx.Tabs.PAGE_H - buyY) + 4),
+                ("buy=%s footerTop=%s box=%s lines=%s"):format(tostring(buyY),
+                    tostring(wx.footerTop), tostring(wx.footerBox), tostring(wx.footerLines)))
+        end
+    end
+
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
     if failures > 0 then error("stockux failures: " .. failures) end
 end

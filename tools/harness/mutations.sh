@@ -276,6 +276,12 @@ SCRIPTS=(
     # and clamps it on screen. A write outside the drop, a dropped clamp and a
     # drag that still fires the restore click each fail a named ux2 [11] pin.
     mutate-qm226.py
+    # QM-227: the header's MINIMIZE rule (not the "_" glyph, whose ink sits below
+    # the X's optical centre) and the STOCK footer that wraps at the live width
+    # with its measured box reserved in the row window. M1 drops the reserve
+    # (stockux [16]), M2 restores the glyph (ux2 [8]), M3 puts the footer's old
+    # 16-unit inset back so the wrapped box lands on the BUY line (stockux [16]).
+    mutate-qm227.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

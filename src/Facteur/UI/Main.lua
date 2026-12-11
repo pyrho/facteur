@@ -3480,14 +3480,41 @@ if type(ns.Skin) == "table" and type(ns.Skin.OnRefresh) == "function" then
 end
 
 -- QM-191: the header's ghost buttons -- CLOSE and MINIMIZE -- come from ONE
--- builder. Two controls in the same band may differ in their GLYPH only, never
--- in face, size, ink ramp or press shift (the "one text rule per band" rule):
--- this row's whole report history is drift, a mark sized or flagged differently
--- from its neighbour. `slot` 0 is the right-most button (the X, where it has
--- always sat); each further slot steps one button-width + GAP to the left, so
--- the two rects are disjoint by construction. The geometry (24x24, 8 in from
--- the right edge, 7 down) is the close button's own, in one place, so the two
--- cannot disagree about size, anchor or the 1 px press shift.
+-- builder. Two controls in the same band may differ in their MARK only, never
+-- in size, ink ramp or press shift (the "one rule per band" rule): this row's
+-- whole report history is drift, a mark sized or flagged differently from its
+-- neighbour. `slot` 0 is the right-most button (the X, where it has always
+-- sat); each further slot steps one button-width + GAP to the left, so the two
+-- rects are disjoint by construction. The geometry (24x24, 8 in from the right
+-- edge, 7 down) is the close button's own, in one place, so the two cannot
+-- disagree about size, anchor or the 1 px press shift.
+--
+-- QM-227: the two controls differ in what is DRAWN, never in the button. The X
+-- keeps its glyph; the MINIMIZE slot draws a RULE. An underscore is TEXT, and
+-- its ink sits at the font's underscore position -- well below a capital's
+-- optical centre -- so at the player's scale the pair read as misaligned
+-- (QM-225 evidence, page-items.png). One button, one 24x24 rect, one hover /
+-- press pair, one `__glyph` (the pins and the version chip read it).
+--
+-- THE OFFSET: the rule is drawn 1 PhysPx ABOVE the button's centre, which is
+-- where a capital X's ink centre sits. A label is centred on its LINE BOX: the
+-- cap's ink ends at the baseline and the descent under it is empty, so the ink
+-- centre is ABOVE the box centre by roughly half the descent. MEASURED, not
+-- guessed: on the emulated render (page-items.png, header ink centroids,
+-- x 1586..1652) a centred rule sat 1.89 screen px BELOW the X's ink centroid --
+-- the round-1 note ("0.18 px, ink below the box") had the wrong sign and was an
+-- order of magnitude short. One PhysPx of lift moves the rule 1.9 px on that
+-- screen (the evidence profile draws 1 UI unit as ~1.22 px) and lands it 0.10
+-- px off the X's ink centroid. Skin.TextPx sizes the header font in physical
+-- px, so the lift is one device-pixel number at every scale; ux2 [8b] pins it
+-- at 0.64 and at 1.0. That pin is an ANCHOR identity, not an ink measurement --
+-- the emulator draws WHITE8X8 as its magenta placeholder, so no sprite here can
+-- certify the rule's own ink -- but it catches a dy drifting off the pair; the
+-- ink alignment itself is the render centroid quoted here.
+local HEADER_RULE_PHYS = 2        -- the rule's ink, in DEVICE pixels (1 is a hairline at 0.64)
+local HEADER_RULE_MIN_PHYS = 8    -- its width floor in DEVICE pixels (see below)
+local HEADER_RULE_LIFT_PHYS = 1   -- ink centre above the line box's centre, DEVICE px
+
 function Main.HeaderButton(glyph, slot)
     local BTN, RIGHT, TOP, GAP = 24, 8, 7, 4
     local b = CreateFrame("Button", nil, frame)
@@ -3497,24 +3524,40 @@ function Main.HeaderButton(glyph, slot)
     hl:SetTexture(WHITE8X8)
     ns.PaintTex(hl, C.hover)
     hl:SetAllPoints(b)
-    b.label = Main.Px(ns.FontString(b, nil, "OVERLAY", "GameFontNormal"), "header")
-    b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
-    b.label:SetText(glyph)
     b.__glyph = glyph
-    ns.PaintText(b.label, C.textDim)
-    Shadow(b.label)
-    b:SetScript("OnEnter", function(self)
-        ns.PaintText(self.label, C.text)
-    end)
-    b:SetScript("OnLeave", function(self)
-        ns.PaintText(self.label, C.textDim)
-    end)
-    b:SetScript("OnMouseDown", function(self)
-        self.label:SetPoint("CENTER", self, "CENTER", 0, -1)
-    end)
-    b:SetScript("OnMouseUp", function(self)
-        self.label:SetPoint("CENTER", self, "CENTER", 0, 0)
-    end)
+    -- ONE mark per control: a glyph string on the X, a rule texture on MINIMIZE.
+    -- Hover and press read whichever this button has, so the band's behaviour
+    -- (brighten on hover, 1 unit down on press) cannot drift between the two.
+    local function Paint(col)
+        if b.label then ns.PaintText(b.label, col) end
+        if b.rule then ns.PaintTex(b.rule, col) end
+    end
+    local function Shift(dy)
+        if b.label then b.label:SetPoint("CENTER", b, "CENTER", 0, dy) end
+        if b.rule then b.rule:SetPoint("CENTER", b, "CENTER", 0, (b.__ruleLift or 0) + dy) end
+    end
+    if slot == 1 then
+        -- ~half the button, floored at 8 device px: half of 24 UI units is only
+        -- 7.7 device px at the player's 0.64, and a mark thinner than the X's
+        -- own stroke reads as a smudge rather than a control.
+        local wide = math.max(BTN / 2, Main.PhysPx(HEADER_RULE_MIN_PHYS))
+        local rule = b:CreateTexture(nil, "OVERLAY")
+        rule:SetTexture(WHITE8X8)
+        rule:SetSize(wide, Main.PhysPx(HEADER_RULE_PHYS))
+        b.__ruleLift = Main.PhysPx(HEADER_RULE_LIFT_PHYS)
+        rule:SetPoint("CENTER", b, "CENTER", 0, b.__ruleLift)
+        b.rule = rule
+    else
+        b.label = Main.Px(ns.FontString(b, nil, "OVERLAY", "GameFontNormal"), "header")
+        b.label:SetPoint("CENTER", b, "CENTER", 0, 0)
+        b.label:SetText(glyph)
+        Shadow(b.label)
+    end
+    Paint(C.textDim)
+    b:SetScript("OnEnter", function() Paint(C.text) end)
+    b:SetScript("OnLeave", function() Paint(C.textDim) end)
+    b:SetScript("OnMouseDown", function() Shift(-1) end)
+    b:SetScript("OnMouseUp", function() Shift(0) end)
     return b
 end
 

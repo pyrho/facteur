@@ -752,8 +752,14 @@ function UI.Step(step)
 end
 
 --- Scroll the row window. The wheel is the player's path; the suite calls it.
+--- QM-227: the window's row count is DERIVED (RowWindow, defined further down
+--- with the draw that reads it), so the wheel stops where the last row that
+--- fits above the footer sits. Declared here because this reader comes first.
+local RowWindow
+
 function UI.Scroll(delta)
-    local maxOffset = math.max(0, #S.rows - POOL)
+    local fit = RowWindow().fit
+    local maxOffset = math.max(0, #S.rows - fit)
     local n = S.offset + (tonumber(delta) or 0)
     if n < 0 then n = 0 end
     if n > maxOffset then n = maxOffset end
@@ -1238,6 +1244,155 @@ function UI.EditRemove()
     return true
 end
 
+-- --------------------------------------------------------------- QM-227: the footer
+-- The sentence under the row window is longer than the table at the page's
+-- minimum width, and a FontString with no word wrap CUT it mid-word ("...blank
+-- or REMOVE drops") -- the QM-225 evidence, page-stock.png. Wrapping alone
+-- would grow the second line INTO the last row, so the box has to be measured
+-- and the row window's height has to reserve it. ONE measurement answers both
+-- readers (the draw and the window), the shape Auction.lua's CaptionBox uses
+-- for the AH captions; the line count is the client's own greedy wrap on
+-- spaces, measured with GetStringWidth on a hidden scratch string that is
+-- never drawn (the page's own footer is the only thing on screen).
+local FOOTER_BOTTOM = 8     -- the footer's own bottom inset: 16 + a 22-unit box
+                            -- (two lines at 0.64) put its top at 38, four units
+                            -- INSIDE the BUY line's box (anchored at 34); 8 keeps
+                            -- the wrapped footer clear of BUY at every scale and
+                            -- still stands 8 units off the page's edge
+local FOOTER_GAP = 4        -- air between the row window's bottom and the footer's top
+
+local function FooterClauses()
+    return {
+        "click a row to set his floor " .. DOT,
+        "hover for the timing rule and every character's stock " .. DOT,
+        "blank or REMOVE drops it",
+    }
+end
+
+local function FooterSentence()
+    return table.concat(FooterClauses(), " ")
+end
+
+--- The ink of one candidate line, measured on the scratch string (blanked right
+--- after the read so it never lingers as a stray line on the page).
+local function FooterInk(str)
+    local m = S.measure
+    if not m then return 0 end
+    m:SetText(str)
+    local ink = tonumber(m:GetStringWidth()) or 0
+    m:SetText("")
+    return ink
+end
+
+--- lines, widest line's ink, does every line fit `width`, the sentence, and the
+--- sentence BROKEN at those line ends ("\n"-joined). The draw states these
+--- breaks instead of leaving it to the client's own wrap: at 0.65 the sentence
+--- measures 594.9 against a 594 table, so the client's sub-unit decision can
+--- keep one line and clip the last glyph (the QM-225 evidence) while our
+--- measurement breaks it -- one answer for the box AND the draw removes the
+--- disagreement. The 2-unit slack keeps the client's wrap from re-breaking a
+--- line we already measured.
+local function FooterWrap(width)
+    local text = FooterSentence()
+    width = tonumber(width) or TABLE_W
+    local limit = (width > 4) and (width - 2) or width
+    local out, widest, cur = {}, 0, ""
+    local function flush()
+        if cur ~= "" then
+            out[#out + 1] = cur
+            local ink = FooterInk(cur)
+            if ink > widest then widest = ink end
+            cur = ""
+        end
+    end
+    --- greedy word pack of ONE clause; its last partial line stays open so the
+    --- next clause can still join it.
+    local function pack(clause)
+        for word in clause:gmatch("%S+") do
+            local candidate = (cur == "") and word or (cur .. " " .. word)
+            local ink = FooterInk(candidate)
+            if cur ~= "" and ink > limit then
+                flush()
+                cur = word
+                ink = FooterInk(cur)
+            else
+                cur = candidate
+            end
+            if ink > widest then widest = ink end
+        end
+    end
+    for _, clause in ipairs(FooterClauses()) do
+        if FooterInk(clause) <= limit then
+            local candidate = (cur == "") and clause or (cur .. " " .. clause)
+            local ink = FooterInk(candidate)
+            if cur ~= "" and ink > limit then
+                flush()
+                cur = clause
+                ink = FooterInk(cur)
+            else
+                cur = candidate
+            end
+            if ink > widest then widest = ink end
+        else
+            -- a clause longer than a line starts a line of its own, then wraps
+            flush()
+            pack(clause)
+        end
+    end
+    flush()
+    local lines = #out
+    if lines < 1 then lines = 1; out[1] = "" end
+    return lines, widest, widest <= width + 0.001, text, table.concat(out, "\n")
+end
+
+--- The footer's box at `width`, in UI units: one Skin.TextBox line per wrapped
+--- line (the client stacks line boxes). Returns box, lines, widest ink, fits,
+--- the sentence and the wrapped text the draw will state.
+local function FooterBox(width)
+    local lines, widest, fits, text, wrapped = FooterWrap(width)
+    local px = 7
+    local skin = ns.Skin
+    if type(skin) == "table" and type(skin.PX) == "table" and tonumber(skin.PX.meta) then
+        px = tonumber(skin.PX.meta) or px
+    end
+    local line
+    if S.footer and type(skin) == "table" and type(skin.TextBox) == "function" then
+        local ok, h = pcall(skin.TextBox, S.footer, px)
+        if ok then line = tonumber(h) end
+    end
+    if not line or line <= 0 then
+        local scale = (type(ns.Main) == "table" and type(ns.Main.Scale) == "function")
+            and tonumber(ns.Main.Scale()) or 1
+        if not scale or scale <= 0 then scale = 1 end
+        line = math.ceil(px / scale)
+    end
+    return line * lines, lines, widest, fits, text, wrapped
+end
+
+--- QM-227: the row window, from ONE derivation: the page's live height, the
+--- footer's measured box and its own bottom inset. `fit` is how many of the
+--- pool's rows stand above the footer; the wheel, the draw and UI.Window() all
+--- read this answer, so a wrapped footer can neither overlap a row nor leave
+--- the pool drawing one it has no room for. (Forward-declared above UI.Scroll,
+--- which reads it.)
+function RowWindow()
+    local pageH = tonumber(S.pageH) or 0
+    if pageH <= 0 then
+        local page = S.frame
+        pageH = (page and type(page.GetHeight) == "function" and tonumber(page:GetHeight())) or 490
+    end
+    local box, lines, widest, fits, wrapped = 0, 1, 0, true, nil
+    if S.footer then box, lines, widest, fits, _, wrapped = FooterBox(TABLE_W) end
+    local top = pageH - FOOTER_BOTTOM - box
+    local height = top - FOOTER_GAP - S.rowsTop
+    local fit = math.floor((height + ROW_GAP) / (ROW_H + ROW_GAP))
+    if fit < 1 then fit = 1 end
+    if fit > POOL then fit = POOL end
+    return { rowsTop = S.rowsTop, footerBox = box, footerLines = lines,
+        footerInk = widest, footerFits = fits, footerTop = top,
+        footerText = wrapped, height = height, fit = fit }
+end
+
 -- ------------------------------------------------------------------- the drawing
 
 local function Place(host, page, y)
@@ -1378,13 +1533,17 @@ function UI.Draw()
         ns.PaintText(S.header, Ink("textDim"))
     end
 
-    local maxOffset = math.max(0, #rows - POOL)
+    -- QM-227: the row window is DERIVED -- page height, the footer's measured
+    -- box, one gap -- and the pool draws only what stands above the footer.
+    local window = RowWindow()
+    local fit = window.fit
+    local maxOffset = math.max(0, #rows - fit)
     if S.offset > maxOffset then S.offset = maxOffset end
     if S.offset < 0 then S.offset = 0 end
     local rn = 0
     for i = 1, POOL do
         local host = S.pool[i]
-        local r = rows[S.offset + i]
+        local r = (i <= fit) and rows[S.offset + i] or nil
         if host and r then
             rn = rn + 1
             PaintRow(host, r)
@@ -1394,6 +1553,8 @@ function UI.Draw()
             host:Hide()
         end
     end
+    window.drawn = rn
+    S.window = window
     if S.empty then
         if #rows == 0 then
             if not sel then
@@ -1421,9 +1582,14 @@ function UI.Draw()
         S.buy:Show()
     end
     if S.footer then
-        S.footer:SetText("click a row to set his floor " .. DOT
-            .. " hover for the timing rule and every character's stock " .. DOT
-            .. " blank or REMOVE drops it")
+        -- QM-227: the sentence is drawn WRAPPED at the live width -- the single
+        -- unwrapped line was clipped at the right edge -- and the box it needs
+        -- is the number the row window above reserved (FooterBox: one reader for
+        -- the box AND these line breaks, so the draw and the reserve can never
+        -- disagree by a sub-unit).
+        S.footer:SetWidth(TABLE_W)
+        S.footer:SetWordWrap(true)
+        S.footer:SetText(window.footerText or FooterSentence())
         ns.PaintText(S.footer, Ink("textMuted"))
     end
     return #rows
@@ -1814,9 +1980,19 @@ function UI.BuildPage(parent, width, height, pageLevel)
     S.buy:SetJustifyH("LEFT")
     ns.PaintText(S.buy, Ink("text"))
     S.footer = FS(page, "GameFontNormalSmall", "meta")
-    S.footer:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", PAD, 16)
+    S.footer:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", PAD, FOOTER_BOTTOM)
     S.footer:SetWidth(TABLE_W)
     S.footer:SetJustifyH("LEFT")
+    S.footer:SetWordWrap(true)
+
+    -- QM-227: the MEASURING string. One hidden FontString wearing the footer's
+    -- own face and size, drawn nowhere: FooterWrap asks it how wide a candidate
+    -- line is, so the wrap the layout reserves is the wrap the client draws.
+    -- It is blanked after every read, so it never lingers as a stray line.
+    S.measure = FS(page, "GameFontNormalSmall", "meta")
+    S.measure:SetJustifyH("LEFT")
+    S.measure:SetWordWrap(false)
+    S.measure:Hide()
 
     -- the wheel scrolls the row window (the player's path over a long list)
     page:EnableMouseWheel(true)
@@ -1924,6 +2100,17 @@ function UI.Insets()
     local f = S.frame
     local page = (f and type(f.GetWidth) == "function") and tonumber(f:GetWidth()) or nil
     return PAD, TABLE_W, page
+end
+
+--- QM-227: the row window's live geometry, READ-ONLY, exactly the numbers the
+--- last draw used: where the pool starts, the footer's measured box and top,
+--- the height the rows may use, how many fit, how many were drawn, and the wrap
+--- (line count, widest line's ink, whether every line fits the live width).
+function UI.Window()
+    local w = S.window or {}
+    return { rowsTop = w.rowsTop, footerBox = w.footerBox, footerLines = w.footerLines,
+        footerInk = w.footerInk, footerFits = w.footerFits, footerTop = w.footerTop,
+        height = w.height, fit = w.fit, drawn = w.drawn, tableW = TABLE_W }
 end
 -- ------------------------------------------------------------------- readers
 

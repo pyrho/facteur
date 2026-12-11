@@ -1378,6 +1378,28 @@ local function run(files)
             end
             return fs, table.concat(texts, "|")
         end
+        --- The colour a header mark actually wears: the X's FontString records
+        --- SetTextColor's answer, a texture records SetVertexColor's.
+        local function glyphColor(b)
+            for _, k in ipairs(kids(b)) do
+                if rawget(k, "__kind") == "FontString" then return rawget(k, "__col") end
+            end
+            return nil
+        end
+        local function sameColor(a, b)
+            if type(a) ~= "table" or type(b) ~= "table" then return false end
+            for i = 1, 4 do
+                if math.abs((tonumber(a[i]) or 0) - (tonumber(b[i]) or 0)) > 1e-9 then return false end
+            end
+            return true
+        end
+        --- How much ink a mark lays down: rgb at its own alpha (the header's
+        --- resting/hover pair differs in ALPHA on these tokens, not in rgb).
+        local function bright(c)
+            if type(c) ~= "table" then return -1 end
+            local a = tonumber(c[4]) or 1
+            return ((tonumber(c[1]) or 0) + (tonumber(c[2]) or 0) + (tonumber(c[3]) or 0)) * a
+        end
         --- left/right edges resolved from the recorded TOPRIGHT anchor + size,
         --- never from the literals the code used: an anchor is not a corner.
         local function edges(b)
@@ -1398,10 +1420,46 @@ local function run(files)
         if close and min then
             local cf, ct = glyphsOf(close)
             local mf, mt = glyphsOf(min)
-            check("[8] one glyph per control: the X carries one fontstring reading X",
+            check("[8] one mark per control: the X carries one fontstring reading X",
                 cf == 1 and ct == "X", cf .. ":" .. ct)
-            check("[8] ...and MINIMIZE one reading '_' (never a second X or a ring)",
-                mf == 1 and mt == "_", mf .. ":" .. mt)
+            -- QM-227: MINIMIZE draws a RULE now, not a text glyph. An
+            -- underscore's ink sits at the font's underscore position -- below a
+            -- capital's optical centre -- so at the player's scale the pair read
+            -- as misaligned. One control, one mark: no glyph string, one white
+            -- texture tinted from the label's own token.
+            local rule = rawget(min, "rule")
+            check("[8] ...and MINIMIZE draws ONE rule texture, no glyph string",
+                mf == 0 and rule ~= nil
+                    and rawget(rule, "__tex") == "Interface\\Buttons\\WHITE8X8",
+                mf .. ":" .. mt .. " rule=" .. tostring(rule and rawget(rule, "__tex")))
+            -- the rule's size is stated in DEVICE pixels, so the band's mark is
+            -- the same weight at every scale (the band rule). 8 is the floor the
+            -- card states: half a 24-unit button is only 7.7 px at 0.64.
+            local rsz = rawget(rule, "__size")
+            check("[8] ...whose width is at least 8 PHYSICAL px and 2 px thick",
+                rsz ~= nil and (tonumber(rsz[1]) or 0) * (ns.Main.Scale() or 1) >= 8 - 1e-6
+                    and math.abs((tonumber(rsz[2]) or 0) * (ns.Main.Scale() or 1) - 2) < 1e-6,
+                rsz and ("%sx%s UI @%s"):format(tostring(rsz[1]), tostring(rsz[2]),
+                    tostring(ns.Main.Scale())))
+            -- the X keeps its glyph and the pair shares one tint: the hover paints
+            -- BOTH from the same token, so one cannot brighten alone.
+            local xc = glyphColor(close)
+            local rc = rawget(rule, "__vc")
+            check("[8] the rule wears the X label's own resting tint",
+                xc ~= nil and rc ~= nil and sameColor(xc, rc),
+                "x=" .. (xc and table.concat(xc, ",") or "nil") ..
+                " rule=" .. (rc and table.concat(rc, ",") or "nil"))
+            min.__scripts.OnEnter(min)
+            local rh = rawget(rule, "__vc")
+            close.__scripts.OnEnter(close)
+            local xh = glyphColor(close)
+            check("[8] ...and each hover brightens its own mark from the same token",
+                xh ~= nil and rh ~= nil and sameColor(xh, rh)
+                    and bright(rh) > bright(rc),
+                "hover x=" .. (xh and table.concat(xh, ",") or "nil") ..
+                " rule=" .. (rh and table.concat(rh, ",") or "nil"))
+            min.__scripts.OnLeave(min)
+            close.__scripts.OnLeave(close)
             local csz, msz = rawget(close, "__size"), rawget(min, "__size")
             check("[8] both header buttons are the close button's own size (24x24)",
                 csz and msz and csz[1] == 24 and csz[2] == 24 and msz[1] == 24 and msz[2] == 24,
@@ -1497,6 +1555,59 @@ local function run(files)
         check("[8] PLAYER_REGEN_ENABLED finishes the queued hide", win:IsShown() == false)
         check("[8] ...and consumes the flag (nothing is left pending)",
             ns.Main.minimizePending ~= true)
+    end
+
+    -- =============================== 8b QM-227: the MINIMIZE RULE, both scales
+    -- What this pins: the rule's CENTER sits 1 device px above the X label's
+    -- CENTER at the player's 0.64 AND at 1.0, so a stray dy cannot lift it or
+    -- drop it off the pair. It is an ANCHOR identity, not an ink measurement --
+    -- both CENTER points are hard-coded, and the emulator draws WHITE8X8 as its
+    -- magenta placeholder -- but it catches the drift the card exists to fix.
+    -- WHY 1 px ABOVE: a label is centred on its LINE BOX, and a capital's ink
+    -- ends at the baseline with the descent empty beneath it, so the ink centre
+    -- sits ABOVE the box centre. Measured ink centroids on the evidence render
+    -- (page-items.png, x 1586..1652): a centred rule sat 1.89 screen px BELOW
+    -- the X's; one PhysPx of lift puts it 0.10 px off. The two scales are
+    -- pinned separately: one offset that happened to fit 0.64 would be untested
+    -- at 1.0, and the other way round.
+    do
+        local WANT = { ["0.64"] = 1, ["1.00"] = 1 }
+        for _, scale in ipairs({ 0.64, 1.0 }) do
+            local ns = openWindow(files, eight(), ROLES, false, scale)
+            local win = _G.FacteurFrame
+            local close, min
+            for _, k in ipairs(kids(win)) do
+                if rawget(k, "__kind") == "Button" and rawget(k, "__glyph") then
+                    if rawget(k, "__glyph") == "X" then close = k
+                    elseif rawget(k, "__glyph") == "_" then min = k end
+                end
+            end
+            local tag = ("%.2f"):format(scale)
+            local live = ns.Main.Scale()
+            --- the CENTER anchor's y offset, from whichever shape the stub
+            --- recorded (a list tuple for suite-instrumented widgets, a named
+            --- table for the base stub's textures).
+            local function centreOf(w)
+                local p = ((rawget(w, "__pts") or rawget(w, "__points") or {})[1])
+                if type(p) ~= "table" then return nil end
+                return tonumber(p[5] or p.y) or 0
+            end
+            local xLabel = close and close.label
+            local rule = min and rawget(min, "rule")
+            local dx = xLabel and centreOf(xLabel) or nil
+            local dr = rule and centreOf(rule) or nil
+            local offset = (dr ~= nil and dx ~= nil) and (dr - dx) * live or nil
+            check("[8b] at uiScale " .. tag .. " the rule anchors 1 px above the X label's centre",
+                offset ~= nil and math.abs(offset - WANT[tag]) <= 0.05,
+                ("scale=%s x=%s rule=%s offset=%.2f px (pinned %s)"):format(
+                    tag, tostring(dx), tostring(dr), offset or 0, tostring(WANT[tag])))
+            local rsz = rule and rawget(rule, "__size")
+            check("[8b] ...and at " .. tag .. " it is still the 8+ px wide, 2 px rule",
+                rsz ~= nil and (tonumber(rsz[1]) or 0) * live >= 8 - 1e-6
+                    and math.abs((tonumber(rsz[2]) or 0) * live - 2) < 1e-6,
+                rsz and ("%sx%s UI = %.2fx%.2f px"):format(tostring(rsz[1]), tostring(rsz[2]),
+                    (tonumber(rsz[1]) or 0) * live, (tonumber(rsz[2]) or 0) * live))
+        end
     end
 
     -- ================================================== 9 QM-200: the way out
