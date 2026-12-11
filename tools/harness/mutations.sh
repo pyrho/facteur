@@ -269,6 +269,9 @@ SCRIPTS=(
     # wrong tooltip and a dropped __primary name each have to fail a named pin.
     # stockux [15] + euitheme [2].
     mutate-qm214.py
+    # QM-217: the + ORDER cap autofill (Midas fair price) must never take a cap
+    # the player typed, and must never plant a 0c cap on an unpriced item.
+    mutate-qm217.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

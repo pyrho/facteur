@@ -1240,6 +1240,143 @@ local function PickClear(pop)
     if type(box.SyncHint) == "function" then box.SyncHint() end
 end
 
+-- --------------------------------------------------- QM-217: the Midas cap
+-- The player asks for a ceiling per unit; Midas already knows a fair price for
+-- the item. When a pick resolves, the cap box is FILLED with that fair price --
+-- in the same coin clause the rows print (`Logic/Orders.ShortCoin`, "3s 82c"),
+-- which is a format CoinOf already parses -- and the box's label names the
+-- source. Two rules keep it honest:
+--
+--   * it fills a FREE box only (empty, or still holding exactly the string this
+--     code wrote), so a ceiling the player typed is never replaced;
+--   * no answer is an answer: an absent/unready MidasAPI leaves the box AND its
+--     label alone, and a ready Midas with no price for the item says
+--     `CAP (no Midas price)` -- never a guessed 0c. A string THIS code wrote for
+--     an earlier item is cleared on that answer (it would be saved as the wrong
+--     item's ceiling); a typed cap stays.
+--
+-- Display only: AddSubmit still parses the box through CoinOf, exactly as if it
+-- had been typed, and nothing here writes the save.
+local CAP_LABEL = "CAP (s/unit)"          -- the box's own unit: the shipped label
+local CAP_LABEL_NONE = "CAP (no Midas price)"
+
+--- The rows' own coin clause ("3s 82c"), from Logic/Orders so there is ONE
+--- formatter; the fallback is the same shape (a price CoinOf can parse).
+local function ShortCoin(copper)
+    local orders = ns.Orders
+    local fmt = type(orders) == "table" and orders.ShortCoin or nil
+    if type(fmt) == "function" then
+        local ok, text = pcall(fmt, copper)
+        if ok and type(text) == "string" and text ~= "" then return text end
+    end
+    return tostring(math.floor(tonumber(copper) or 0)) .. "c"
+end
+
+--- MidasAPI, only when it says it is ready -- UI/Stock.lua's own read (the
+--- API is the GLOBAL; it answers IsReady() false before PLAYER_LOGIN and every
+--- getter answers nil then). nil here means "cannot ask", NOT "no price".
+local function MidasReady()
+    local api = rawget(_G, "MidasAPI")
+    if type(api) ~= "table" then return nil end
+    local ready = rawget(api, "IsReady")
+    if type(ready) == "function" then
+        local ok, on = pcall(ready)
+        if not ok or on ~= true then return nil end
+    end
+    return api
+end
+
+--- Midas's FAIR price for one id, read ONCE per (popup, id): `capMarket[id]`
+--- holds a number, or `false` for "asked, no price", so three keystrokes on the
+--- same id cost one GetMarketInfo -- never three. The reader is the existing
+--- one (UI/Stock.lua's Market: GetMarketInfo, nil for no data, no fallback).
+local function CapFair(pop, id)
+    id = tonumber(id)
+    if not id or id <= 0 then return nil end
+    local cache = rawget(pop, "capMarket")
+    if type(cache) ~= "table" then cache = {}; rawset(pop, "capMarket", cache) end
+    local got = cache[id]
+    if got ~= nil then return got or nil end
+    local stock = ns.StockUI
+    local read = type(stock) == "table" and rawget(stock, "Market") or nil
+    local info = type(read) == "function" and select(2, pcall(read, math.floor(id))) or nil
+    local fair = type(info) == "table" and tonumber(info.fair) or nil
+    if not fair or fair <= 0 then fair = nil end
+    cache[id] = fair or false
+    return fair
+end
+
+--- Paint the cap box's label; nil/"" is the default (the box's own unit).
+local function CapLabel(pop, text)
+    local lab = rawget(pop, "capLabel")
+    if type(lab) ~= "table" or type(lab.SetText) ~= "function" then return end
+    lab:SetText((type(text) == "string" and text ~= "") and text or CAP_LABEL)
+end
+
+--- Forget the autofill for a FRESH popup. Our own number belonged to the last
+--- order and is cleared (else the next pick would find a full box and could not
+--- fill); a number the PLAYER typed is theirs and stays. The per-open cache and
+--- id go either way, so the next pick asks Midas again.
+local function CapReset(pop)
+    pop = pop or S.add
+    if type(pop) ~= "table" then return end
+    local auto = rawget(pop, "capAuto")
+    local cap = type(pop.boxes) == "table" and pop.boxes.cap or nil
+    if type(auto) == "string" and type(cap) == "table" and type(cap.GetText) == "function"
+        and type(cap.SetText) == "function" and tostring(cap:GetText() or "") == auto then
+        pop.__capSyncing = true
+        cap:SetText("")
+        pop.__capSyncing = nil
+    end
+    pop.capAuto, pop.capItemID, pop.capMarket = nil, nil, nil
+    CapLabel(pop, CAP_LABEL)
+end
+
+--- The autofill: called once per resolved pick (PickSet is the one funnel every
+--- path -- paste, bare id, row click, drop, prefill -- goes through). Returns
+--- the string written, or nil (no pick / no API / the box is the player's /
+--- the item is unpriced).
+local function CapSync(pop)
+    pop = pop or S.add
+    if type(pop) ~= "table" or type(pop.boxes) ~= "table" then return nil end
+    local cap = pop.boxes.cap
+    if type(cap) ~= "table" or type(cap.GetText) ~= "function" then return nil end
+    local id = tonumber(pop.itemID)
+    if not id or id <= 0 then return nil end
+    if tonumber(rawget(pop, "capItemID")) == id then return nil end   -- already answered
+    if not MidasReady() then return nil end                          -- cannot ask: touch nothing
+    pop.capItemID = math.floor(id)
+    local fair = CapFair(pop, id)
+    local held = tostring(cap:GetText() or "")
+    local auto = rawget(pop, "capAuto")
+    if not fair then
+        -- Asked, no price. A number THIS code wrote for an earlier item is ours:
+        -- clearing it (through __capSyncing, so the player-edit hook does not see
+        -- a player) keeps ADD from saving item A's ceiling for item B while the
+        -- label says there is none. A typed cap is the player's and stays.
+        if type(auto) == "string" and held == auto then
+            pop.__capSyncing = true
+            cap:SetText("")
+            pop.__capSyncing = nil
+        end
+        pop.capAuto = nil
+        CapLabel(pop, CAP_LABEL_NONE)
+        return nil
+    end
+    local text = ShortCoin(fair)
+    -- FREE means EMPTY, or still holding exactly what the autofill last wrote.
+    if held ~= "" and (type(auto) ~= "string" or held ~= auto) then
+        CapLabel(pop, nil)              -- the player's number: the unit label, not fair
+        return nil
+    end
+    pop.__capSyncing = true
+    cap:SetText(text)
+    pop.__capSyncing = nil
+    pop.capAuto = text
+    CapLabel(pop, "CAP (fair " .. text .. ")")
+    return text
+end
+
 --- Store a pick: the id is the answer, the name and icon are what the player
 --- sees. Never rewrites the text -- a paste keeps the link the player pasted,
 --- a row click writes the name through PickLabel below.
@@ -1249,6 +1386,8 @@ local function PickSet(pop, id, name, icon)
     if type(pop) ~= "table" or not id or id <= 0 then return false end
     pop.itemID = math.floor(id)
     pop.itemName = (type(name) == "string" and name ~= "") and name or nil
+    -- QM-217: the ONE hook every pick path reaches -- the cap answers the item.
+    CapSync(pop)
     local box = type(pop.boxes) == "table" and pop.boxes.item or nil
     if type(box) ~= "table" then return true end
     local tex = rawget(box, "itemIcon")
@@ -1334,6 +1473,9 @@ function UI.AddOpen(prefill)
         -- resolved again from scratch on the next ADD.
         PickClear(pop)
         UI.SearchClose()
+        -- QM-217: a fresh popup asks Midas again, and the autofill starts from
+        -- nothing (the box's TEXT is the player's; only the state is dropped).
+        CapReset(pop)
     end
     -- QM-123 5c: the drop target reads the cursor ONLY while the popup is up;
     -- UI.AddClose (through the popup's OnHide) removes the poll again.
@@ -2452,14 +2594,16 @@ function UI.BuildAdd(page)
         { key = "item", label = "ITEM LINK / ID", y = -56, by = -72, w = 376,
           hint = "type a name, paste a link, or drop an item here" },
         { key = "qty", label = "QTY", y = -102, by = -118, w = 90 },
-        { key = "cap", label = "CAP (s/unit)", y = -102, by = -118, w = 150, x = 114,
+        { key = "cap", label = CAP_LABEL, y = -102, by = -118, w = 150, x = 114,
           hint = "blank = no cap" },
     }
     pop.boxes = {}
+    pop.labels = {}
     for _, f in ipairs(fields) do
         local lab = FS(pop, "GameFontNormalSmall", "meta", f.label)
         lab:SetPoint("TOPLEFT", pop, "TOPLEFT", (f.x or 12), f.y)
         ns.PaintText(lab, Ink("textMuted"))
+        pop.labels[f.key] = lab
         -- QM-116: a REAL field (face, insets, ground, border) -- not a bare
         -- EditBox, which drew no text, no caret and nothing to click.
         local box = Field(pop, f.w, 20, f.hint)
@@ -2477,6 +2621,22 @@ function UI.BuildAdd(page)
         end)
         pop.boxes[f.key] = box
     end
+    -- QM-217: the cap box's label is the autofill's other half (it names WHERE
+    -- the number came from), so it is kept, not rebuilt.
+    pop.capLabel = pop.labels.cap
+    -- QM-217: the cap box answers the player's own edit by KEEPING it -- any text
+    -- change not made by the autofill (`__capSyncing`) drops `capAuto`, so a
+    -- later item can only refill a box this feature still owns.
+    local capBox = pop.boxes.cap
+    local capChanged = capBox:GetScript("OnTextChanged")
+    capBox:SetScript("OnTextChanged", function(self, userInput)
+        if type(capChanged) == "function" then capChanged(self, userInput) end
+        if rawget(pop, "__capSyncing") then return end
+        pop.capAuto = nil
+        -- a number the player typed is not the fair price: the label stops
+        -- naming a source for it (and the next pick may not replace it).
+        CapLabel(pop, nil)
+    end)
 
     -- QM-123: the ITEM field answers keys, a drop and a shift-click. Its icon
     -- (the left inset) is what a pick shows; the pick itself is state
