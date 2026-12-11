@@ -272,6 +272,10 @@ SCRIPTS=(
     # QM-217: the + ORDER cap autofill (Midas fair price) must never take a cap
     # the player typed, and must never plant a 0c cap on an unpriced item.
     mutate-qm217.py
+    # QM-226: the collapse mark drags, remembers its spot (`ns.db.collapsePos`)
+    # and clamps it on screen. A write outside the drop, a dropped clamp and a
+    # drag that still fires the restore click each fail a named ux2 [11] pin.
+    mutate-qm226.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

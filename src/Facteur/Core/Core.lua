@@ -475,6 +475,42 @@ function PanelPos.Write(id, point, x, y)
     return rec, nil
 end
 
+--- QM-226: a BARE record -- one { point, x, y } sitting directly at ns.db[key],
+--- with no panel id in between (the floating collapse mark's parked spot). Same
+--- corner list, same offset range, same db binding as a panel's entry, so two
+--- readers of "where the player put it" can never drift apart. nil + why when
+--- the key is missing, another shape, or a hand-edited table that will not
+--- anchor -- a no-op with a named reason, never an error and never off screen.
+function PanelPos.ReadAt(key)
+    if type(key) ~= "string" or key == "" then return nil, "no key" end
+    local db, why = Saved()
+    if not db then return nil, why end
+    local rec = db[key]
+    if rec == nil then return nil, "no saved key" end
+    if type(rec) ~= "table" then return nil, "saved entry is not a table" end
+    local point = rec.point
+    if type(point) ~= "string" or not CORNERS[point] then
+        return nil, "saved entry has no usable corner"
+    end
+    local x, y = Offset(rec.x), Offset(rec.y)
+    if not x or not y then return nil, "saved entry has no usable offsets" end
+    return { point = point, x = x, y = y }, nil
+end
+
+--- Remember a bare spot. Replaces only its own key, so nothing else in the save
+--- is touched; a bad shape is refused with a reason instead of being written.
+function PanelPos.WriteAt(key, point, x, y)
+    if type(key) ~= "string" or key == "" then return nil, "no key" end
+    if type(point) ~= "string" or not CORNERS[point] then return nil, "not a corner" end
+    x, y = Offset(x), Offset(y)
+    if not x or not y then return nil, "offsets out of range" end
+    local db, why = Saved()
+    if not db then return nil, why end
+    local rec = { point = point, x = x, y = y }
+    db[key] = rec
+    return rec, nil
+end
+
 --- Put `frame` where the player parked it, if the save says. TRUE plus the
 --- record on a restore, FALSE plus the reason otherwise -- a false is a normal
 --- answer (nothing was ever parked) and never an error.

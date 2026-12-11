@@ -55,7 +55,11 @@ MAIN = "UI/Main.lua"
 # is also the definition site below it and the caller is the only indented one).
 ONSHOW = ('        -- takes it away here, not one at a time.\n'
           '        Main.HideCollapse()')
-ANCHOR = '    b:SetPoint("CENTER", frame, "TOPLEFT", bx, by)'
+# QM-226 (2026-12-11) moved the anchor arithmetic into Main.CollapseAnchor, so
+# the QM-211 text (b:SetPoint("CENTER", frame, "TOPLEFT", bx, by)) now exists
+# TWICE -- the build and the show. Re-aimed at the ONE derivation it was really
+# about: drop the badge's x for the window's own edge.
+ANCHOR = "    local bx = (tonumber(pose and pose.left) or 16) + markPx / 2"
 
 HIDDEN = "[10] ...and is HIDDEN while the window is up"
 GHOST = "[10] ...and is hidden whenever the window is"
@@ -68,9 +72,9 @@ MUTANTS = [
      '        -- takes it away here, not one at a time.\n'
      '        Main.ShowCollapse()',
      (HIDDEN, GHOST)),
-    ("M2", "the mark's anchor is a literal again (16, not the badge's own x)",
+    ("M2", "the mark's anchor is the window edge again, not the badge's own x",
      MAIN, ANCHOR,
-     '    b:SetPoint("CENTER", frame, "TOPLEFT", 16, by)',
+     '    local bx = markPx / 2   -- MUTANT: a literal, not the badge rect',
      (CENTRE,)),
 ]
 

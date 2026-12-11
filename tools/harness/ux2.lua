@@ -224,6 +224,10 @@ local function instrument()
         w.ClearAllPoints = function(s) rawset(s, "__pts", {}) end
         w.SetFrameStrata = function(s, v) rawset(s, "__strata", v) end
         w.RegisterForDrag = function(s, ...) rawset(s, "__drag", table.concat({ ... }, ",")) end
+        -- QM-226: a movable frame is what the client's own StartMoving needs, and
+        -- `__moving` (set by the stub's StartMoving, cleared by StopMovingOrSizing)
+        -- is the behavioural half: the mark followed the cursor, then stopped.
+        w.SetMovable = function(s, v) rawset(s, "__movable", v and true or false) end
         w.SetPropagateKeyboardInput = function(s, v) rawset(s, "__prop", v) end
         w.EnableKeyboard = function(s, v) rawset(s, "__kb", v) end
         return w
@@ -1139,11 +1143,18 @@ local function run(files)
         press(rows[3], 300, 300)
         cur.x, cur.y = 301, 300
         rows[3].__scripts.OnDragStart(rows[3])
-        local watcher
-        for _, f in ipairs(created) do
-            if rawget(f, "__parent") == win and f.__scripts.OnUpdate and rawget(f, "__shown") then watcher = f end
+        -- QM-226: the watcher hangs off UIParent now, because it must also tick
+        -- while the collapse mark is up (the window is hidden then). Find it by
+        -- identity; the old parent scan stays as the fallback.
+        local watcher = ns.Main and ns.Main.dragWatcher
+        if type(watcher) ~= "table" then
+            for _, f in ipairs(created) do
+                if rawget(f, "__parent") == win and f.__scripts.OnUpdate and rawget(f, "__shown") then watcher = f end
+            end
         end
-        check("[4] a watcher waits for the 4px", watcher ~= nil and (g == nil or not g:IsShown()), tostring(watcher))
+        check("[4] a watcher waits for the 4px",
+            type(watcher) == "table" and rawget(watcher, "__shown") == true
+            and (g == nil or not g:IsShown()), tostring(watcher))
         cur.x, cur.y = 303, 302
         watcher.__scripts.OnUpdate(watcher)
         g = ns.Main.DragGhost()
@@ -1851,6 +1862,276 @@ local function run(files)
             dist and ("%.2f px"):format(dist))
         check("[10] a fresh window at 0.64 has no mark on screen",
             btn ~= nil and btn:IsShown() == false)
+    end
+
+    -- ================================ 11 QM-226 the mark drags, remembers, clamps
+    -- The player's ask (2026-12-11): "make the collapse Facteur icon movable by
+    -- dragging it". The mark keeps ONE gesture model with the rows -- press,
+    -- DRAG_PX (4) or it was a click, suppressClick -- so a 2 px nudge still
+    -- restores the window and a 4 px move never does. A drop writes ONE key
+    -- (`ns.db.collapsePos`, a bare { point, x, y }, the PanelPos shape) and the
+    -- next show puts the mark back there, clamped inside the screen. With no
+    -- saved spot the geometry is QM-211's, unchanged.
+    --- The mark's whole screen rect in UI units, resolved from the ONE anchor
+    --- pair it carries (a CENTER-on-TOPLEFT point names a centre, a corner-to-
+    --- corner point names that corner). `sw`/`sh` are the fixture screen.
+    local function markRect(b, sw, sh)
+        local pt, rel, rpt, x, y = firstPoint(b)
+        local sz = rawget(b, "__size")
+        local w = sz and tonumber(sz[1]) or nil
+        if not (pt and w) then return nil end
+        x, y = tonumber(x) or 0, tonumber(y) or 0
+        local left, bottom
+        if pt == "CENTER" then
+            left, bottom = sw / 2 + x - w / 2, sh / 2 + y - w / 2
+        elseif pt == "TOPLEFT" then
+            left, bottom = x, sh - w + y
+        elseif pt == "TOPRIGHT" then
+            left, bottom = sw - w + x, sh - w + y
+        elseif pt == "BOTTOMLEFT" then
+            left, bottom = x, y
+        elseif pt == "BOTTOMRIGHT" then
+            left, bottom = sw - w + x, y
+        else
+            return nil
+        end
+        return { point = pt, left = left, bottom = bottom, right = left + w,
+                 top = bottom + w, size = w }
+    end
+
+    do
+        local ns = openWindow(files, eight(), ROLES, true)
+        local win = _G.FacteurFrame
+        local btn = _G.FacteurCollapseButton
+        local SW, SH = _G.STUB_SCREEN_W, _G.STUB_SCREEN_H
+        local min
+        for _, k in ipairs(kids(win)) do
+            if rawget(k, "__glyph") == "_" then min = k end
+        end
+        local pose = ns.Main.headerMarkPose
+        --- A deep copy of the save, so the cycle's diff compares VALUES: the live
+        --- table is mutated in place by the drop.
+        local function snapshot(v)
+            if type(v) ~= "table" then return v end
+            local c = {}
+            for k, vv in pairs(v) do c[k] = snapshot(vv) end
+            return c
+        end
+
+        check("[11] the mark is a DRAG target (LeftButton) and a movable frame",
+            rawget(btn, "__drag") == "LeftButton" and rawget(btn, "__movable") == true,
+            tostring(rawget(btn, "__drag")) .. " / " .. tostring(rawget(btn, "__movable")))
+
+        -- (5) no saved spot: QM-211's geometry, byte for byte.
+        check("[11] with no saved spot the mark keeps QM-211's anchor",
+            ns.db.collapsePos == nil and firstPoint(btn) ~= nil)
+        min.__scripts.OnClick(min)
+        local bx, by, brel = centreOn(btn)
+        check("[11] (5) no collapsePos: CENTER on the window's badge, the old numbers",
+            ns.db.collapsePos == nil and brel == win
+            and bx == pose.left + pose.px / 2 and by == pose.top - pose.px / 2,
+            ("%s/%s/%s x=%s y=%s"):format(tostring(brel == win), tostring(bx), tostring(by),
+                tostring(pose.left), tostring(pose.top)))
+
+        -- (1) 2 px is a CLICK: the window restores and the spot does not move.
+        local anchorBefore = { firstPoint(btn) }
+        local dbBefore = serialize(ns.db)
+        press(btn, 300, 300)
+        cur.x, cur.y = 302, 300
+        btn.__scripts.OnDragStart(btn)
+        release(btn)
+        btn.__scripts.OnClick(btn, "LeftButton")
+        local anchorAfter = { firstPoint(btn) }
+        check("[11] (1) a 2 px press restores the window and moves nothing",
+            win:IsShown() == true and btn:IsShown() == false
+            and anchorBefore[1] == anchorAfter[1] and anchorBefore[4] == anchorAfter[4]
+            and anchorBefore[5] == anchorAfter[5],
+            ("shown=%s pt=%s x=%s y=%s"):format(tostring(win:IsShown()),
+                tostring(anchorAfter[1]), tostring(anchorAfter[4]), tostring(anchorAfter[5])))
+        -- (6) the same press must leave the SAVE alone: the write belongs to the
+        -- DROP, never to the press or to any per-gesture path.
+        check("[11] (6) a press that never drops writes nothing to the save",
+            serialize(ns.db) == dbBefore,
+            ("db changed: %s"):format(tostring(serialize(ns.db) ~= dbBefore)))
+
+        -- (2) >4 px is a DRAG: the mark moves, the window does NOT open, and the
+        -- drop writes the new spot.
+        min.__scripts.OnClick(min)
+        local winAnchorBefore = { firstPoint(win) }
+        local dbCycle = snapshot(ns.db)
+        press(btn, 300, 300)
+        cur.x, cur.y = 900, 600
+        btn.__scripts.OnDragStart(btn)
+        local movingMidDrag = rawget(btn, "__moving") == true
+        btn.__scripts.OnDragStop(btn)
+        btn.__scripts.OnClick(btn, "LeftButton")     -- the engine's release, if any
+        local saved = ns.db.collapsePos
+        local sz = markRect(btn, SW, SH)
+        local winAnchorAfter = { firstPoint(win) }
+        check("[11] (2) a >4 px press drops the mark and never opens the window",
+            win:IsShown() == false and btn:IsShown() == true,
+            ("win=%s btn=%s"):format(tostring(win:IsShown()), tostring(btn and btn:IsShown())))
+        check("[11] (2) ...the move is the client's own StartMoving, stopped on the drop",
+            movingMidDrag and rawget(btn, "__moving") == false,
+            ("mid=%s after=%s"):format(tostring(movingMidDrag), tostring(rawget(btn, "__moving"))))
+        check("[11] (2) ...and the drop wrote ONE PanelPos record: TOPRIGHT -364 -104",
+            type(saved) == "table" and saved.point == "TOPRIGHT"
+            and saved.x == -364 and saved.y == -104,
+            type(saved) == "table"
+                and ("%s %s %s"):format(tostring(saved.point), tostring(saved.x), tostring(saved.y))
+                or tostring(saved))
+        check("[11] (2) ...anchored on the same corner as the save (no re-derive)",
+            sz ~= nil and sz.point == "TOPRIGHT" and sz.left == 884 and sz.bottom == 584,
+            sz and ("%s left=%s bottom=%s"):format(sz.point, sz.left, sz.bottom))
+        check("[11] (2) dragging never moves the window",
+            winAnchorBefore[1] ~= nil and winAnchorBefore[1] == winAnchorAfter[1]
+            and winAnchorBefore[4] == winAnchorAfter[4]
+            and winAnchorBefore[5] == winAnchorAfter[5],
+            ("anchor %s:%s/%s -> %s:%s/%s"):format(tostring(winAnchorBefore[1]),
+                tostring(winAnchorBefore[4]), tostring(winAnchorBefore[5]),
+                tostring(winAnchorAfter[1]), tostring(winAnchorAfter[4]),
+                tostring(winAnchorAfter[5])))
+
+        -- (6) the whole cycle leaves every OTHER key byte-identical: a plain
+        -- open/close writes nothing, and the only new key in the save is the
+        -- mark's own spot. A save on the press (or per frame) fails here -- the
+        -- snapshot below is taken BEFORE the drag, so any earlier write shows.
+        btn.__scripts.OnClick(btn, "LeftButton")     -- restore
+        min.__scripts.OnClick(min)                   -- collapse again
+        local added, changed, removed = {}, {}, {}
+        for k, v in pairs(ns.db) do
+            local key = tostring(k)
+            local had, hadV
+            for kk, vv in pairs(dbCycle) do
+                if tostring(kk) == key then had, hadV = true, vv end
+            end
+            if not had then
+                added[#added + 1] = key
+            elseif serialize(hadV) ~= serialize(v) then
+                changed[#changed + 1] = key
+            end
+        end
+        for k in pairs(dbCycle) do
+            local key, gone = tostring(k), true
+            for kk in pairs(ns.db) do if tostring(kk) == key then gone = false end end
+            if gone then removed[#removed + 1] = key end
+        end
+        table.sort(added) table.sort(changed) table.sort(removed)
+        check("[11] (6) the cycle adds exactly ONE key (collapsePos), changes and removes none",
+            #added == 1 and added[1] == "collapsePos" and #changed == 0 and #removed == 0
+            and type(ns.db.collapsePos) == "table"
+            and ns.db.collapsePos.point == "TOPRIGHT",
+            ("added=[%s] changed=[%s] removed=[%s]"):format(table.concat(added, ","),
+                table.concat(changed, ","), table.concat(removed, ",")))
+    end
+
+    -- (3)+(4) the SAVE is read back on the next collapse -- a fresh session's
+    -- restored table, before any drag -- and a spot that no longer fits the
+    -- screen is clamped instead of lost.
+    do
+        local ns = openWindow(files, eight(), ROLES, true)
+        local win = _G.FacteurFrame
+        local btn = _G.FacteurCollapseButton
+        local min
+        for _, k in ipairs(kids(win)) do
+            if rawget(k, "__glyph") == "_" then min = k end
+        end
+        -- (3) a spot from the previous session wins over the window's corner.
+        ns.db.collapsePos = { point = "BOTTOMLEFT", x = 120, y = 90 }
+        min.__scripts.OnClick(min)
+        local pt, rel, rpt, x, y = firstPoint(btn)
+        check("[11] (3) a saved spot is restored on the next collapse, not the window's corner",
+            btn:IsShown() == true and pt == "BOTTOMLEFT" and rel == _G.UIParent
+            and rpt == "BOTTOMLEFT" and x == 120 and y == 90,
+            ("%s %s/%s %s %s"):format(tostring(pt), tostring(rel == _G.UIParent), tostring(rpt),
+                tostring(x), tostring(y)))
+    end
+
+    do
+        local ns = openWindow(files, eight(), ROLES, true)
+        local win = _G.FacteurFrame
+        local btn = _G.FacteurCollapseButton
+        local SW, SH = _G.STUB_SCREEN_W, _G.STUB_SCREEN_H
+        local min
+        for _, k in ipairs(kids(win)) do
+            if rawget(k, "__glyph") == "_" then min = k end
+        end
+        -- (4) a spot saved against a WIDER screen: left 5000 / top 4000 down is
+        -- off this one in both axes. The clamp keeps the corner and pulls the
+        -- rect inside: left 1280-32 = 1248, bottom 0 (top 32).
+        ns.db.collapsePos = { point = "TOPLEFT", x = 5000, y = -4000 }
+        min.__scripts.OnClick(min)
+        local pt, rel, rpt, x, y = firstPoint(btn)
+        local r = markRect(btn, SW, SH)
+        check("[11] (4) an off-screen saved spot is clamped inside the screen",
+            pt == "TOPLEFT" and rpt == "TOPLEFT" and x == 1248 and y == -688
+            and r ~= nil and r.left == 1248 and r.right == 1280
+            and r.bottom == 0 and r.top == 32,
+            ("%s %s %s rect=%s/%s..%s/%s"):format(tostring(pt), tostring(x), tostring(y),
+                tostring(r and r.left), tostring(r and r.bottom),
+                tostring(r and r.right), tostring(r and r.top)))
+        check("[11] (4) ...and the clamp says it fired (one place for the numbers)",
+            type(ns.Main.collapseClamped) == "table"
+            and ns.Main.collapseClamped.x == 1248 and ns.Main.collapseClamped.y == -688,
+            type(ns.Main.collapseClamped) == "table"
+                and ("%s %s"):format(tostring(ns.Main.collapseClamped.x),
+                    tostring(ns.Main.collapseClamped.y)) or tostring(ns.Main.collapseClamped))
+    end
+
+    do
+        -- A hand-edited table is a no-op with a reason, never a blank screen:
+        -- the mark falls back to QM-211's anchor on the window's badge.
+        local ns = openWindow(files, eight(), ROLES, true)
+        local win = _G.FacteurFrame
+        local btn = _G.FacteurCollapseButton
+        local min
+        for _, k in ipairs(kids(win)) do
+            if rawget(k, "__glyph") == "_" then min = k end
+        end
+        ns.db.collapsePos = { point = "NOWHERE", x = 1, y = 1 }
+        min.__scripts.OnClick(min)
+        local bx, by, brel = centreOn(btn)
+        local pose = ns.Main.headerMarkPose
+        check("[11] an unusable saved record falls back to the window's badge (no blank mark)",
+            brel == win and bx == pose.left + pose.px / 2
+            and by == pose.top - pose.px / 2,
+            ("%s x=%s y=%s"):format(tostring(brel == win), tostring(bx), tostring(by)))
+    end
+
+    do
+        -- The promotion path, which is the one the REAL client needs: the engine
+        -- can deliver OnDragStart before the cursor has moved 4 px, and the same
+        -- watcher that serves the rows has to promote the press later -- while
+        -- the mark is up, i.e. while the WINDOW is hidden. A watcher parented to
+        -- the window would never tick there.
+        local ns = openWindow(files, eight(), ROLES, true)
+        local win = _G.FacteurFrame
+        local btn = _G.FacteurCollapseButton
+        local min
+        for _, k in ipairs(kids(win)) do
+            if rawget(k, "__glyph") == "_" then min = k end
+        end
+        min.__scripts.OnClick(min)
+        local watcher = ns.Main.dragWatcher
+        local wparent = type(watcher) == "table"
+            and (rawget(watcher, "__parent")
+                 or (type(watcher.GetParent) == "function" and watcher:GetParent())) or nil
+        check("[11] (2) the drag watcher lives OUTSIDE the window (it must tick while the mark is up)",
+            type(watcher) == "table" and wparent == _G.UIParent and wparent ~= win,
+            tostring(wparent) .. " vs win")
+        press(btn, 300, 300)
+        btn.__scripts.OnDragStart(btn)          -- delivered before the cursor moved
+        check("[11] (2) OnDragStart under 4 px is PENDING: nothing moves yet",
+            win:IsShown() == false and rawget(btn, "__moving") ~= true
+            and btn:IsShown() == true)
+        cur.x, cur.y = 306, 300                 -- now past DRAG_PX
+        watcher.__scripts.OnUpdate(watcher)
+        check("[11] (2) ...and the watcher promotes it to a real drag at 4 px",
+            rawget(btn, "__moving") == true)
+        btn.__scripts.OnDragStop(btn)
+        check("[11] (2) ...which settles on the drop like any other drag",
+            rawget(btn, "__moving") == false and win:IsShown() == false
+            and type(ns.db.collapsePos) == "table")
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
