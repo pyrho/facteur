@@ -105,6 +105,18 @@ local function Solid(parent, layer, sub, col, alpha)
     return t
 end
 
+--- QM-218: a thin mark in DEVICE pixels. The bar rule and the active tab's
+--- underline used to be stated as 1 / 2 UI units, which is 0.64 / 1.28 device
+--- px at the player's uiScale 0.64: the rasteriser lands each on a different
+--- pixel row, so a rule reads 1 px thick here and 2 px (or nothing) there.
+local function Phys(n)
+    local skin = ns.Skin
+    if type(skin) == "table" and type(skin.PhysPx) == "function" then
+        return skin.PhysPx(n)
+    end
+    return n
+end
+
 --- Colour the tab labels / underlines for the current key.
 local function PaintButtons()
     for _, key in ipairs(Tabs.KEYS) do
@@ -241,7 +253,8 @@ local function MakeTab(bar, key, index)
     b.rule = Solid(b, "OVERLAY", 2, C.accent)
     b.rule:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 8, 0)
     b.rule:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -8, 0)
-    b.rule:SetHeight(2)
+    -- QM-218: two DEVICE pixels -- a bare 2 is 3.13 device px at uiScale 0.64.
+    b.rule:SetHeight(Phys(2))
     b.rule:Hide()
     b.__key = key
     b:SetScript("OnClick", function() Tabs.Select(key) end)
@@ -273,7 +286,8 @@ function Tabs.Install(frame, headH)
     local rule = Solid(bar, "BORDER", 1, C.divider)
     rule:SetPoint("BOTTOMLEFT", bar, "BOTTOMLEFT", 0, 0)
     rule:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", 0, 0)
-    rule:SetHeight(1)
+    -- QM-218: one DEVICE pixel (see Phys above).
+    rule:SetHeight(Phys(1))
     S.bar = bar
     for i, key in ipairs(Tabs.KEYS) do MakeTab(bar, key, i) end
 

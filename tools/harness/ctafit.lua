@@ -1505,6 +1505,67 @@ local function run(files)
         check("[scan] ...and there really are call sites (positive control)", sites >= 3, sites)
     end
 
+    -- ================= [hairline] QM-218: a thin mark is a DEVICE-pixel mark
+    -- The player runs 3840x1600 at uiScale 0.64, so a rule stated as a bare 1
+    -- UI unit draws 0.64 device px and one stated as a bare 2 draws 1.28: the
+    -- rasteriser lands each on a different pixel row, so a rule reads 1 px thick
+    -- in one place and 2 (or nothing) in the next -- the "2px on one side"
+    -- report. Two of the marks are drawn on the built window, so they are
+    -- measured here at three scales: the section header's underline (1 device
+    -- px) and the active tab's underline (2 device px). Every other hairline is
+    -- pinned by the source scan below.
+    for _, s in ipairs({ 0.5, 0.64, 1.0 }) do
+        local tag = ("%s"):format(tostring(s))
+        local ns = world(files, 3, false, s)
+        local win = _G.FacteurFrame
+        local head, tab
+        walk(win, function(w)
+            if rawget(w, "__isSectionHeader") and not head then head = w end
+            if rawget(w, "__key") and rawget(w, "rule") and not tab then tab = w end
+        end)
+        local hRule = head and rawget(head, "__qmRule")
+        local hH = hRule and rawget(hRule, "__h")
+        check((("[hairline %s] the section header's rule is ONE DEVICE pixel"):format(tag)),
+            type(hH) == "number" and math.abs(hH * s - 1) < 1e-6,
+            tostring(hH) .. " UI x " .. tag .. " = " .. tostring(hH and hH * s))
+        local tRule = tab and rawget(tab, "rule")
+        local tH = tRule and rawget(tRule, "__h")
+        check((("[hairline %s] the active tab's underline is TWO DEVICE pixels"):format(tag)),
+            type(tH) == "number" and math.abs(tH * s - 2) < 1e-6,
+            tostring(tH) .. " UI x " .. tag .. " = " .. tostring(tH and tH * s))
+        -- the item row's quality plate: (plate - icon) / 2 device px == 1
+        local row
+        walk(win, function(w)
+            if rawget(w, "iconBorder") and rawget(w, "icon") and not row then row = w end
+        end)
+        local psz = row and rawget(rawget(row, "iconBorder"), "__w")
+        local isz = row and rawget(rawget(row, "icon"), "__w")
+        local ringDev = (psz and isz) and ((psz - isz) / 2) * s or nil
+        check((("[hairline %s] the icon's quality ring is ONE DEVICE pixel a side"):format(tag)),
+            type(ringDev) == "number" and math.abs(ringDev - 1) < 1e-6,
+            tostring(ringDev) .. " device px (plate " .. tostring(psz)
+                .. ", icon " .. tostring(isz) .. ")")
+    end
+
+    -- ============ [scan] no hairline is stated in UI units anywhere in src/
+    -- A future `SetHeight(1)` is the same defect one release later, so the rule
+    -- is a text scan over the loaded files: a bare 1/2 in SetHeight/SetWidth.
+    do
+        local hits = {}
+        for _, f in ipairs(files) do
+            local i = 0
+            for line in (f.code .. "\n"):gmatch("([^\n]*)\n") do
+                i = i + 1
+                local code = line:gsub("%-%-.*$", "")
+                local n = code:match("SetHeight%s*%(%s*([12])%s*%)")
+                    or code:match("SetWidth%s*%(%s*([12])%s*%)")
+                if n then hits[#hits + 1] = f.name .. ":" .. i .. " (" .. n .. ")" end
+            end
+        end
+        check("[scan] every hairline is stated in DEVICE px (no bare 1/2 in SetHeight/SetWidth)",
+            #hits == 0, table.concat(hits, " | "))
+    end
+
     out((("\n%d passed, %d failure(s)"):format(passes, failures)))
     if failures > 0 then error("ctafit failures: " .. failures) end
 end

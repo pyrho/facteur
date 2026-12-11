@@ -1752,6 +1752,11 @@ function UI.BuildPage(parent, width, height, pageLevel)
     S.header = FS(page, "GameFontNormalSmall", "meta")
     S.header:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -(HEAD_TOP + 18))
     S.header:SetWidth(420)
+    -- QM-218: LEFT is stated, not inherited. The template's own default is
+    -- CENTER, so this line drew ~70 px indented while the SAME summary on ORDERS
+    -- (and the ITEMS summary) started at the page's left edge -- switching tabs
+    -- shifted the numbers sideways.
+    S.header:SetJustifyH("LEFT")
     ns.PaintText(S.header, Ink("textDim"))
 
     -- + ITEM: the door is a button (the player does not type commands)

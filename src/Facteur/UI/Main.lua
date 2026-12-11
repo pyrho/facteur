@@ -686,6 +686,14 @@ local function RowAt(i)
     -- widens the name column on the next draw instead of keeping 592/289.
     local rowH, labelBox, lineGap, _, topPad = Main.RowBox()
     row:SetSize(L.content, rowH)
+    -- QM-218: the quality ring is ONE DEVICE pixel on every side; derive its
+    -- plate and its left edge from the icon's own 16 and the live scale.
+    local rim = 1
+    local plate = 18
+    if ns.Skin and type(ns.Skin.IconRing) == "function" then
+        rim, plate = ns.Skin.IconRing(16)
+    end
+    row.iconBorder:SetSize(plate, plate)
     -- QM-095: the chip and the reason ride the NAME line, not the row's middle
     -- -- the label is the top of the centred two-line block, so the row's
     -- centre is (topPad + labelBox/2) above it. The reason hangs off the chip.
@@ -695,7 +703,7 @@ local function RowAt(i)
     -- centre is (topPad + labelBox/2) above it, and these three used to line up
     -- only because everything took the row's middle.
     row.iconBorder:ClearAllPoints()
-    row.iconBorder:SetPoint("LEFT", row, "LEFT", 8, rowH / 2 - topPad - labelBox / 2)
+    row.iconBorder:SetPoint("LEFT", row, "LEFT", 9 - rim, rowH / 2 - topPad - labelBox / 2)
     row.icon:ClearAllPoints()
     row.icon:SetPoint("LEFT", row, "LEFT", 9, rowH / 2 - topPad - labelBox / 2)
     row.label:ClearAllPoints()
@@ -2995,7 +3003,10 @@ local function StyleScrollBar(sf)
         thumb:SetTexture(WHITE8X8)
         thumb:SetTexCoord(0, 1, 0, 1)
         ns.PaintTex(thumb, C.thumb)
-        thumb:SetWidth(2)
+        -- QM-218: the thumb is 2 DEVICE pixels wide (4 hovering); a bare 2 is
+        -- 3.13 device px at the player's uiScale 0.64.
+        local thumbPx = (ns.Skin and type(ns.Skin.PhysPx) == "function") and ns.Skin.PhysPx(2) or 2
+        thumb:SetWidth(thumbPx)
 
         local function FitThumb()
             local view = sf.GetHeight and sf:GetHeight() or 0
@@ -3016,11 +3027,11 @@ local function StyleScrollBar(sf)
 
         if sb.HookScript then
             sb:HookScript("OnEnter", function()
-                thumb:SetWidth(4)
+                thumb:SetWidth(thumbPx * 2)
                 ns.PaintTex(thumb, C.thumbHi)
             end)
             sb:HookScript("OnLeave", function()
-                thumb:SetWidth(2)
+                thumb:SetWidth(thumbPx)
                 ns.PaintTex(thumb, C.thumb)
             end)
             sb:HookScript("OnShow", FitThumb)
@@ -3587,7 +3598,8 @@ function Main.BuildHeader()
     -- left, built by the same helper so the band's text rule holds (QM-191).
     local close = Main.HeaderButton("X", 0)
     close:SetScript("OnClick", function() frame:Hide() end)
-    Main.HeaderButton("_", 1):SetScript("OnClick", function() Main.Minimize() end)
+    local minimize = Main.HeaderButton("_", 1)
+    minimize:SetScript("OnClick", function() Main.Minimize() end)
 
     -- QM-059 + QM-064: the title band starts with the addon's BADGE, top left,
     -- sized in PHYSICAL pixels -- never a 16 UI-unit draw, which is 10 px of
@@ -3712,21 +3724,27 @@ function Main.BuildHeader()
     Main.headerMarkInk = markInk
     Main.headerMark = mark
 
+    -- QM-013: the version chip sits on the title band, left of the MINIMIZE
+    -- button; it never takes a click, so a drag on the band still moves the
+    -- window. QM-218: it is anchored to MINIMIZE, not to the close box -- QM-191
+    -- put MINIMIZE one slot left of X and the chip, still anchored to X's own
+    -- LEFT edge, covered its glyph.
+    local chip
+    if ns.Skin then chip = ns.Skin.VersionChip(frame, minimize) end
+
     -- The title starts after the mark (its own width + a 6 px gap): the band
     -- reads [badge] Facteur, never mark-over-text, at ANY ui scale.
     titleFS = Main.Px(ns.FontString(frame, "FacteurTitle", "OVERLAY", "GameFontHighlightLarge"), "title")
     titleFS:SetPoint("LEFT", frame, "TOPLEFT", 16 + markPx + 6, -HEAD_H / 2)
-    titleFS:SetPoint("RIGHT", close, "LEFT", -8, 0)
+    -- QM-218: the title's right edge stops at the FIRST control it would cross
+    -- (the chip when it exists, MINIMIZE otherwise), so it can never run under
+    -- the band's buttons.
+    titleFS:SetPoint("RIGHT", chip or minimize, "LEFT", -8, 0)
     titleFS:SetJustifyH("LEFT")
     titleFS:SetWordWrap(false)
     ns.PaintText(titleFS, C.text)
     Shadow(titleFS)
     titleFS:SetText("Facteur")
-
-    -- QM-013: the version chip sits on the title band, left of the close
-    -- button; it never takes a click, so a drag on the band still moves the
-    -- window.
-    if ns.Skin then ns.Skin.VersionChip(frame, close) end
 
     hintFS = Main.Px(ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
     hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 16, Main.Lift() + 9)

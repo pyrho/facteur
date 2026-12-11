@@ -3920,6 +3920,69 @@ local function run(files)
             check("[25] acceptance 8: no new SavedVariables -- the save is unchanged but for the row",
                 before == after, ("before[%d] vs after[%d]"):format(#before, #after))
         end
+
+    -- ================== [23] QM-218: the status line clears the header buttons
+    -- The page's status line ("N open . N units . est. Xc . N items unpriced")
+    -- used to ride the SAME band as the three header buttons with a fixed 360
+    -- width; with three buttons the group starts 400 px in from the right, so
+    -- AUCTIONATOR covered the tail of the sentence and it simply vanished. Two
+    -- independent reads per scale: the line's own anchor (resolved top) and the
+    -- lowest header button's resolved bottom (its TOPRIGHT anchor minus its own
+    -- height) -- the line must start at or below that edge and span the page's
+    -- two padded edges, on one LEFT-justified line.
+    for _, sc in ipairs({ 0.50, 0.64, 1.00 }) do
+        local tag = ("@%.2f"):format(sc)
+        local ns = world(files, { flag = true, scale = sc })
+        ns.Main:Toggle()
+        ns.Tabs.Select("orders")
+        for i = 1, 3 do newOrder(ns, "Nocturne", ARROW + i - 1, 10) end
+        ns.OrdersUI.Draw()
+        local page = ns.OrdersUI.Info().page
+        local sub, btnBottom
+        walk(page, function(w)
+            local kind = rawget(w, "__kind")
+            if kind == "FontString" then
+                local t = w:GetText()
+                if not sub and type(t) == "string"
+                    and t:find("open", 1, true) and t:find("units", 1, true) then
+                    sub = w
+                end
+            elseif kind == "Button" and w.label and type(w.label.GetText) == "function" then
+                local t = w.label:GetText() or ""
+                if t == "+ ORDER" or t:find("^ORDERS", 1, true) or t:find("^AUCTIONATOR", 1, true) then
+                    local p = (rawget(w, "__pts") or {})[1]
+                    local sz = rawget(w, "__size")
+                    if p and sz and p[5] ~= nil then
+                        local bottom = (tonumber(p[5]) or 0) - (tonumber(sz[2]) or 0)
+                        btnBottom = btnBottom and math.min(btnBottom, bottom) or bottom
+                    end
+                end
+            end
+        end)
+        local pts = (sub and (rawget(sub, "__pts") or rawget(sub, "__points"))) or {}
+        -- the base stub records a NAMED anchor ({pt,x,y}); this suite's own
+        -- instrument records an ARRAY ({pt,rel,rpt,x,y}). Read both.
+        local function anchor(i)
+            local p = pts[i]
+            if not p then return nil end
+            if p[1] ~= nil or p[5] ~= nil then
+                return p[1], tonumber(p[4]) or 0, tonumber(p[5]) or 0
+            end
+            return p.pt, tonumber(p.x) or 0, tonumber(p.y) or 0
+        end
+        local p1t, p1x, p1y = anchor(1)
+        local p2t, p2x = anchor(2)
+        local subTop = p1t and -(p1y or 0) or nil
+        check("[23] " .. tag .. " the status line sits UNDER the header buttons",
+            subTop ~= nil and btnBottom ~= nil and subTop >= -btnBottom,
+            ("sub top %s vs buttons bottom %s"):format(tostring(subTop), tostring(btnBottom)))
+        check("[23] " .. tag .. " ...and spans the page's padded edges, one LEFT line",
+            p1t == "TOPLEFT" and p1x == 12
+                and p2t == "TOPRIGHT" and p2x == -12
+                and rawget(sub, "__justifyH") == "LEFT",
+            ("%s/%s x %s/%s justifyH=%s"):format(
+                tostring(p1t), tostring(p2t), tostring(p1x), tostring(p2x),
+                tostring(sub and rawget(sub, "__justifyH"))))
     end
 
     print((("\norders: %d passed, %d failed"):format(passes, failures)))

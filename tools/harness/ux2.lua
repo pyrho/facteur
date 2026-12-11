@@ -1403,6 +1403,24 @@ local function run(files)
             check("[8] the two rects are DISJOINT (minimize ends left of the close)",
                 cl and ml and mr < cl,
                 ("min %s..%s close %s..%s"):format(tostring(ml), tostring(mr), tostring(cl), tostring(cr)))
+            -- QM-218: the version chip lives LEFT of MINIMIZE, so it must END at
+            -- or before MINIMIZE's left edge -- AND it must be anchored to
+            -- MINIMIZE itself. It was anchored to the close box's LEFT, which
+            -- put it straight over the MINIMIZE glyph; a check that only
+            -- compared numbers (chip right = close.left - 8) read that as
+            -- "left of minimize" and passed. Read the anchor's target.
+            local chip = win and win.__qmVersionChip
+            local cp2 = chip and (rawget(chip, "__pts") or {})[1]
+            -- resolve the chip's right edge against the frame it is REALLY
+            -- anchored to (the close box pre-fix, MINIMIZE after)
+            local chipRelLeft = (cp2 and (cp2[2] == min and ml or cl)) or nil
+            local chipRight = (cp2 and chipRelLeft) and (chipRelLeft + (tonumber(cp2[4]) or 0)) or nil
+            check("[8] the version chip is anchored to MINIMIZE and clears it",
+                chip ~= nil and cp2 ~= nil and cp2[1] == "RIGHT" and cp2[2] == min
+                    and chipRight ~= nil and chipRight <= ml,
+                ("chip %s -> %s x=%s (right %s) vs min left %s"):format(
+                    tostring(cp2 and cp2[1]), tostring(cp2 and cp2[2] == min and "min" or "other"),
+                    tostring(cp2 and cp2[4]), tostring(chipRight), tostring(ml)))
         end
 
         local mm = ns.MinimapButton and ns.MinimapButton()

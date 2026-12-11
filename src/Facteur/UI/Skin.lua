@@ -742,6 +742,18 @@ function Skin.Px(frame)
     return Pixel(frame)
 end
 
+--- QM-218: an item icon's quality ring, in UI units. The ring is ONE DEVICE
+--- pixel on every side, so it cannot be a 1-UI-unit margin: at the player's
+--- uiScale 0.64 one DEVICE pixel is 1.5625 UI units (0.64 device px per UI
+--- unit), and a bare 1 UI unit draws 0.64 px -- the client snaps that to 1 px
+--- on one edge and to nothing (or 2) on the other.
+--- Returns `rim` (UI units between the icon's edge and the plate's) and the
+--- plate's edge, both derived from the icon's own size in UI units.
+function Skin.IconRing(iconPx)
+    local rim = Skin.PhysPx(1)
+    return rim, (tonumber(iconPx) or 16) + 2 * rim
+end
+
 --- A one-pixel hairline on all four edges of `target`. Returns the edges.
 function Skin.Border(target, col, px)
     if not target then return {} end
@@ -886,7 +898,9 @@ function Skin.HeaderPolish(h)
     local rule = Solid(h, "BORDER", 9, T.divider)
     rule:SetPoint("BOTTOMLEFT", h, "BOTTOMLEFT", 10, 0)
     rule:SetPoint("BOTTOMRIGHT", h, "BOTTOMRIGHT", -10, 0)
-    rule:SetHeight(1)
+    -- QM-218: one DEVICE pixel, stated through the scale. A bare 1 is 1.56
+    -- device px at uiScale 0.64 and the client snaps it to 2 on some rows.
+    rule:SetHeight(Skin.PhysPx(1))
     h.__qmRule = rule
 
     if h.count then

@@ -1480,6 +1480,20 @@ local function run(files)
                         and insidePt(iconMid, rr),
                     ("icon mid %.2f border mid %.2f vs label mid %.2f")
                         :format(iconMid, borderMid, labelMid))
+                -- (c2) QM-218: the quality ring is ONE DEVICE pixel on every
+                -- side (Skin.IconRing). The plate was a flat 18 behind a 16px
+                -- icon = 1 UI UNIT, which is 0.64 device px at uiScale 0.64 --
+                -- it vanished on one edge and read 1 px on the other. Measured
+                -- from the resolved rects, so a re-anchor that moves the plate
+                -- off the icon cannot pass either.
+                local ringW = (br and ir) and ((br.w - ir.w) / 2) * scale or nil
+                local ringL = (br and ir) and (ir.left - br.left) * scale or nil
+                check(("[9] ring is one DEVICE pixel a side at %s (%d, scale %.2f)")
+                        :format(tag, i, scale),
+                    type(ringW) == "number" and math.abs(ringW - 1) < 1e-6
+                        and type(ringL) == "number" and math.abs(ringL - 1) < 1e-6,
+                    ("ring %.4f / left %.4f device px (border %.3f, icon %.3f)")
+                        :format(ringW or -1, ringL or -1, br and br.w or -1, ir and ir.w or -1))
                 -- (d2) QM-142: the name line ends at the row's INNER EDGE (its 2-unit
                 -- inset) when the row has no strip, and one STRIP_GAP before the
                 -- strip when it has one; the strip itself ends on that same edge.
