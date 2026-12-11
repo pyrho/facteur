@@ -12,6 +12,8 @@ Two cosmetic leftovers from the QM-225 renders, now pinned:
       window's bottom is the footer's top less the 4-unit gap (stockux.lua)
   M2  the MINIMIZE slot draws the "_" glyph again instead of the rule -> [8]
       ...and MINIMIZE draws ONE rule texture, no glyph string (ux2.lua)
+  M3  the footer's bottom inset goes back to 16 -> [16] at uiScale 0.64 the
+      BUY line's box clears the wrapped footer (stockux.lua)
 
 QM-227 wraps the STOCK footer at the live width and subtracts its measured box
 from the row window's height, so a second line cannot sit on the last row; and
@@ -57,6 +59,11 @@ MUTANTS = [
     ("M2 the MINIMIZE slot draws the underscore glyph again", "ux2.lua", [
         (MAIN, "    if slot == 1 then\n", "    if slot == 99 then\n"),
     ], "[8] ...and MINIMIZE draws ONE rule texture, no glyph string"),
+    # M3: round 2. The 16-unit inset put the wrapped footer's top inside the BUY
+    # line's box at 0.64; the pinned arithmetic at both scales is what catches it.
+    ("M3 the footer's bottom inset goes back to 16", "stockux.lua", [
+        (STOCK, "local FOOTER_BOTTOM = 8 ", "local FOOTER_BOTTOM = 16"),
+    ], "[16] at uiScale 0.64 the BUY line's box clears the wrapped footer"),
 ]
 
 

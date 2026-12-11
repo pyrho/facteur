@@ -1254,7 +1254,11 @@ end
 -- for the AH captions; the line count is the client's own greedy wrap on
 -- spaces, measured with GetStringWidth on a hidden scratch string that is
 -- never drawn (the page's own footer is the only thing on screen).
-local FOOTER_BOTTOM = 16    -- the footer's own bottom inset (unchanged)
+local FOOTER_BOTTOM = 8     -- the footer's own bottom inset: 16 + a 22-unit box
+                            -- (two lines at 0.64) put its top at 38, four units
+                            -- INSIDE the BUY line's box (anchored at 34); 8 keeps
+                            -- the wrapped footer clear of BUY at every scale and
+                            -- still stands 8 units off the page's edge
 local FOOTER_GAP = 4        -- air between the row window's bottom and the footer's top
 
 local function FooterClauses()
@@ -1366,7 +1370,7 @@ local function FooterBox(width)
 end
 
 --- QM-227: the row window, from ONE derivation: the page's live height, the
---- footer's measured box and its 16-unit bottom inset. `fit` is how many of the
+--- footer's measured box and its own bottom inset. `fit` is how many of the
 --- pool's rows stand above the footer; the wheel, the draw and UI.Window() all
 --- read this answer, so a wrapped footer can neither overlap a row nor leave
 --- the pool drawing one it has no room for. (Forward-declared above UI.Scroll,

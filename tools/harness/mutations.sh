@@ -275,7 +275,8 @@ SCRIPTS=(
     # QM-227: the header's MINIMIZE rule (not the "_" glyph, whose ink sits below
     # the X's optical centre) and the STOCK footer that wraps at the live width
     # with its measured box reserved in the row window. M1 drops the reserve
-    # (stockux [16]), M2 restores the glyph (ux2 [8]).
+    # (stockux [16]), M2 restores the glyph (ux2 [8]), M3 puts the footer's old
+    # 16-unit inset back so the wrapped box lands on the BUY line (stockux [16]).
     mutate-qm227.py
 )
 

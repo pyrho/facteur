@@ -3459,14 +3459,24 @@ end
 -- (QM-225 evidence, page-items.png). One button, one 24x24 rect, one hover /
 -- press pair, one `__glyph` (the pins and the version chip read it).
 --
--- THE OFFSET IS MEASURED, NOT A MAGIC NUMBER: a capital X's ink centre sits
--- ~0.02 em below its line box's centre in the header face -- 0.3 UI units at
--- the header size, i.e. 0.18 device px at 0.64 and 0.18 at 1.0 -- so the rule
--- is drawn on the button's own centre and the check pins 0 device px at BOTH
--- scales (evidence/qm227: the rule's ink rows and the X's ink rows share their
--- centre row at 0.65 and at 1.0).
+-- THE OFFSET: the rule is drawn 1 PhysPx ABOVE the button's centre, which is
+-- where a capital X's ink centre sits. A label is centred on its LINE BOX: the
+-- cap's ink ends at the baseline and the descent under it is empty, so the ink
+-- centre is ABOVE the box centre by roughly half the descent. MEASURED, not
+-- guessed: on the emulated render (page-items.png, header ink centroids,
+-- x 1586..1652) a centred rule sat 1.89 screen px BELOW the X's ink centroid --
+-- the round-1 note ("0.18 px, ink below the box") had the wrong sign and was an
+-- order of magnitude short. One PhysPx of lift moves the rule 1.9 px on that
+-- screen (the evidence profile draws 1 UI unit as ~1.22 px) and lands it 0.10
+-- px off the X's ink centroid. Skin.TextPx sizes the header font in physical
+-- px, so the lift is one device-pixel number at every scale; ux2 [8b] pins it
+-- at 0.64 and at 1.0. That pin is an ANCHOR identity, not an ink measurement --
+-- the emulator draws WHITE8X8 as its magenta placeholder, so no sprite here can
+-- certify the rule's own ink -- but it catches a dy drifting off the pair; the
+-- ink alignment itself is the render centroid quoted here.
 local HEADER_RULE_PHYS = 2        -- the rule's ink, in DEVICE pixels (1 is a hairline at 0.64)
 local HEADER_RULE_MIN_PHYS = 8    -- its width floor in DEVICE pixels (see below)
+local HEADER_RULE_LIFT_PHYS = 1   -- ink centre above the line box's centre, DEVICE px
 
 function Main.HeaderButton(glyph, slot)
     local BTN, RIGHT, TOP, GAP = 24, 8, 7, 4
@@ -3487,7 +3497,7 @@ function Main.HeaderButton(glyph, slot)
     end
     local function Shift(dy)
         if b.label then b.label:SetPoint("CENTER", b, "CENTER", 0, dy) end
-        if b.rule then b.rule:SetPoint("CENTER", b, "CENTER", 0, dy) end
+        if b.rule then b.rule:SetPoint("CENTER", b, "CENTER", 0, (b.__ruleLift or 0) + dy) end
     end
     if slot == 1 then
         -- ~half the button, floored at 8 device px: half of 24 UI units is only
@@ -3497,7 +3507,8 @@ function Main.HeaderButton(glyph, slot)
         local rule = b:CreateTexture(nil, "OVERLAY")
         rule:SetTexture(WHITE8X8)
         rule:SetSize(wide, Main.PhysPx(HEADER_RULE_PHYS))
-        rule:SetPoint("CENTER", b, "CENTER", 0, 0)
+        b.__ruleLift = Main.PhysPx(HEADER_RULE_LIFT_PHYS)
+        rule:SetPoint("CENTER", b, "CENTER", 0, b.__ruleLift)
         b.rule = rule
     else
         b.label = Main.Px(ns.FontString(b, nil, "OVERLAY", "GameFontNormal"), "header")

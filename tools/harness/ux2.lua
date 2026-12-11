@@ -1547,17 +1547,20 @@ local function run(files)
     end
 
     -- =============================== 8b QM-227: the MINIMIZE RULE, both scales
-    -- The rule's vertical centre against the X's OPTICAL centre, at the player's
-    -- 0.64 AND at 1.0. A capital X's ink centre sits ~0.02 em BELOW its line
-    -- box's centre in the header face (FRIZQT cap height vs its ascent/descent)
-    -- -- 0.3 UI units at the header size, 0.18 device px at 0.64 and 0.18 at
-    -- 1.0 -- which is INSIDE the 1 px the card allows, so the measured answer is
-    -- 0.00 device px at BOTH scales (the wowlua render, evidence/qm227, shows
-    -- the rule's ink rows and the X's ink rows sharing their centre row). The
-    -- two numbers are pinned separately: one offset that happened to fit 0.64
-    -- would be untested at 1.0, and the other way round.
+    -- What this pins: the rule's CENTER sits 1 device px above the X label's
+    -- CENTER at the player's 0.64 AND at 1.0, so a stray dy cannot lift it or
+    -- drop it off the pair. It is an ANCHOR identity, not an ink measurement --
+    -- both CENTER points are hard-coded, and the emulator draws WHITE8X8 as its
+    -- magenta placeholder -- but it catches the drift the card exists to fix.
+    -- WHY 1 px ABOVE: a label is centred on its LINE BOX, and a capital's ink
+    -- ends at the baseline with the descent empty beneath it, so the ink centre
+    -- sits ABOVE the box centre. Measured ink centroids on the evidence render
+    -- (page-items.png, x 1586..1652): a centred rule sat 1.89 screen px BELOW
+    -- the X's; one PhysPx of lift puts it 0.10 px off. The two scales are
+    -- pinned separately: one offset that happened to fit 0.64 would be untested
+    -- at 1.0, and the other way round.
     do
-        local WANT = { ["0.64"] = 0, ["1.00"] = 0 }
+        local WANT = { ["0.64"] = 1, ["1.00"] = 1 }
         for _, scale in ipairs({ 0.64, 1.0 }) do
             local ns = openWindow(files, eight(), ROLES, false, scale)
             local win = _G.FacteurFrame
@@ -1583,8 +1586,8 @@ local function run(files)
             local dx = xLabel and centreOf(xLabel) or nil
             local dr = rule and centreOf(rule) or nil
             local offset = (dr ~= nil and dx ~= nil) and (dr - dx) * live or nil
-            check("[8b] at uiScale " .. tag .. " the rule sits on the X's optical centre",
-                offset ~= nil and math.abs(offset - WANT[tag]) <= 1,
+            check("[8b] at uiScale " .. tag .. " the rule anchors 1 px above the X label's centre",
+                offset ~= nil and math.abs(offset - WANT[tag]) <= 0.05,
                 ("scale=%s x=%s rule=%s offset=%.2f px (pinned %s)"):format(
                     tag, tostring(dx), tostring(dr), offset or 0, tostring(WANT[tag])))
             local rsz = rule and rawget(rule, "__size")
