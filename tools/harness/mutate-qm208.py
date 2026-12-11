@@ -20,6 +20,12 @@ FAIL on the pin that owns it -- a named FAIL, never a load error:
   liquidyardstick the guard reads the quick-inclusive `liquid` again: a 52s
                  quick-sell over a 40s vendor sends a 51s net to the vendor
                  -> [13] QM-208 pin 1b
+  strictbar      the bar reads `>` instead of `>=`: a stack netting EXACTLY 50s
+                 00c drops back onto the 2x arm and vendors
+                 -> [13] QM-208 pin 1c
+  leequality     the loss guard reads `<=` instead of `<`: a stack netting
+                 EXACTLY the vendor price is refused as "under vendor"
+                 -> [13] QM-208 pin 1d
 
 Run:  python3 tools/harness/mutate-qm208.py [tag ...]
 CAUGHT   = the run printed a real `FAIL  <check name>` line naming the check.
@@ -70,6 +76,20 @@ LIQUID_OLD = """            if net < vendor then
 LIQUID_NEW = """            if net < liquid then   -- MUTANT liquidyardstick: quick-sell outranks the vendor
 """
 
+# 4. the bar reads `>` instead of `>=` (a stack AT 50s falls back to 2x)
+STRICT_OLD = """    local highValue = net >= HIGH_VALUE_NET
+"""
+
+STRICT_NEW = """    local highValue = net > HIGH_VALUE_NET   -- MUTANT strictbar: a stack AT 50s drops to 2x
+"""
+
+# 5. the loss guard reads `<=` instead of `<` (matching the vendor counts as a loss)
+LE_OLD = """            if net < vendor then
+"""
+
+LE_NEW = """            if net <= vendor then   -- MUTANT leequality: matching the vendor counts as a loss
+"""
+
 # (tag, file, old, new, expected FAIL label)
 MUTANTS = [
     ("noexempt", PRICES, EXEMPT_OLD, EXEMPT_NEW,
@@ -78,6 +98,10 @@ MUTANTS = [
      "[13] QM-208 pin 3: vendor 90s, net 80s -> vendor (never list at a loss)"),
     ("liquidyardstick", PRICES, LIQUID_OLD, LIQUID_NEW,
      "[13] QM-208 pin 1b: quick-sell 52s above the 40s vendor, net 51s -> auction (vendor is the yardstick)"),
+    ("strictbar", PRICES, STRICT_OLD, STRICT_NEW,
+     "[13] QM-208 pin 1c: vendor 40s, net exactly 50s 00c -> auction (the bar is >= 50s)"),
+    ("leequality", PRICES, LE_OLD, LE_NEW,
+     "[13] QM-208 pin 1d: net exactly equals the 60s vendor -> auction (matching is not a loss)"),
 ]
 
 

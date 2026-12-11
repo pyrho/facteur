@@ -595,6 +595,7 @@ do
     reset()
     local HV_LOW, HV_CLAYMORE, HV_LOSS, HV_FAT = 41010, 41011, 41012, 41013
     local HV_FLOOR, HV_MAT, HV_BOUND, HV_QUICK = 41014, 41015, 41016, 41017
+    local HV_BAR, HV_MATCH = 41018, 41019
     -- unit = the GROSS per-piece buyout; net = floor(unit * count * 0.95).
     ITEMS[HV_LOW]      = { name = "Broadsword of the Bear", classID = 2, sell = 4000,  count = 1, unit = 5369 }
     ITEMS[HV_CLAYMORE] = { name = "Whetted Claymore",       classID = 2, sell = 6372,  count = 1, unit = 6304 }
@@ -608,8 +609,16 @@ do
     -- not a price the player can bank, so it must not turn a 51s net into a
     -- vendor row: the high-value gate compares the VENDOR, not `liquid`.
     ITEMS[HV_QUICK]    = { name = "Gleaming Shortsword",    classID = 2, sell = 4000,  count = 1, unit = 5369 }
+    -- QM-208 review round 2: the two BOUNDARIES. Both numbers are exact through
+    -- the chain (net = floor(unit * count * 0.95)):
+    --   HV_BAR  5264 * 0.95 = 5000.8 -> net 5000 (EXACTLY the bar; ">= 50s")
+    --   HV_MATCH 6316 * 0.95 = 6000.2 -> net 6000 (EXACTLY the 60s vendor; a
+    --           stack that matches the vendor is not a loss)
+    ITEMS[HV_BAR]      = { name = "Runed Longsword",        classID = 2, sell = 4000,  count = 1, unit = 5264 }
+    ITEMS[HV_MATCH]    = { name = "Tempered Falchion",      classID = 2, sell = 6000,  count = 1, unit = 6316 }
     buildWorld()
-    local ids = { HV_LOW, HV_CLAYMORE, HV_LOSS, HV_FAT, HV_FLOOR, HV_MAT, HV_BOUND, HV_QUICK }
+    local ids = { HV_LOW, HV_CLAYMORE, HV_LOSS, HV_FAT, HV_FLOOR, HV_MAT, HV_BOUND, HV_QUICK,
+        HV_BAR, HV_MATCH }
     local bound = { [HV_BOUND] = true }
     override("C_Container", {
         GetContainerNumSlots = function(b) return b == 0 and #ids or 0 end,
@@ -628,7 +637,8 @@ do
     override("Auctionator", InstallAuctionator({ prices = {
         [tostring(HV_LOW)] = 5369, [tostring(HV_CLAYMORE)] = 6304, [tostring(HV_LOSS)] = 8422,
         [tostring(HV_FAT)] = 6316, [tostring(HV_FLOOR)] = 948, [tostring(HV_MAT)] = 527,
-        [tostring(HV_BOUND)] = 100000, [tostring(HV_QUICK)] = 5369 } }))
+        [tostring(HV_BOUND)] = 100000, [tostring(HV_QUICK)] = 5369,
+        [tostring(HV_BAR)] = 5264, [tostring(HV_MATCH)] = 6316 } }))
     -- QM-208 review fix: Midas carries the same 51s fair price AND a 52s quick
     -- for HV_QUICK, so `liquid` becomes 5200 while the vendor stays 4000. Only
     -- that row gets a quick value; every other high-value pin keeps liquid ==
@@ -670,6 +680,22 @@ do
             and type(quickQuote) == "table" and quickQuote.quick == 5200,
         tostring(quickRow.verdict) .. "/" .. tostring(quickRow.reason)
             .. "/quick=" .. tostring(type(quickQuote) == "table" and quickQuote.quick or nil))
+
+    -- pin 1c (review round 2): net EXACTLY 50s 00c is AT the bar, not under it.
+    -- The bar is ">= 50s"; with `>` this row falls onto the 2x arm and vendors
+    -- (40s * 2 = 80s > 50s).
+    local barRow = rowFor(rows, HV_BAR)
+    check("[13] QM-208 pin 1c: vendor 40s, net exactly 50s 00c -> auction (the bar is >= 50s)",
+        barRow.verdict == "auction" and barRow.reason == "AH 50s 0c (52s 64c ea)",
+        tostring(barRow.verdict) .. "/" .. tostring(barRow.reason))
+
+    -- pin 1d (review round 2): net EXACTLY equals the 60s vendor. Matching the
+    -- vendor is not a loss, so the stack auctions; with `<=` it would be refused
+    -- with the self-contradicting "AH nets 60s 0c - under vendor 60s 0c".
+    local matchRow = rowFor(rows, HV_MATCH)
+    check("[13] QM-208 pin 1d: net exactly equals the 60s vendor -> auction (matching is not a loss)",
+        matchRow.verdict == "auction" and matchRow.reason == "AH 60s 0c (63s 16c ea)",
+        tostring(matchRow.verdict) .. "/" .. tostring(matchRow.reason))
 
     -- pin 2: the player's own Whetted Claymore. 59s 88c against a 63s 72c vendor:
     -- high value, but listing it loses 3s 84c, so it vendors -- and says both.
