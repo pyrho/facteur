@@ -26,7 +26,7 @@ INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
            EXACTLY ONCE. An unappliable mutant is a RED (the sweep fails on
            invalid > 0), never a skip.
 Env: QM_SRC (the addon dir to copy), QM_MUT (scratch root), QM_REPO, QM_HARNESS.
--- anchors: UI/Main.lua: Main.BuildCollapseButton, Main.HideCollapse, Main.Build
+-- anchors: UI/Main.lua: Main.BuildCollapseButton, Main.HideCollapse, Main.ShowCollapse, Main:Build
 """
 import os
 import shutil
