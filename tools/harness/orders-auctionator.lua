@@ -28,6 +28,18 @@
 --       written, nothing is touched, and the refusal names the record.
 --  [10] the UI: label, the honesty sentence, and the EventBus refresh.
 --
+-- QM-212 (the press makes the list; the Ctrl+C box is the fallback):
+--  [11] acceptance 1: three open orders, no record -> ONE press creates it, the
+--       chat line reports 3, no copy box, clipboard untouched.
+--  [12] acceptance 2: the second press is byte-identical, still says 3, no box.
+--  [13] acceptance 3: Orders OFF removes our record (S.last names it); a fixture
+--       with two foreign lists proves they are byte-identical afterwards.
+--  [14] acceptance 4: zero open orders -> no record, "nothing to buy", no box.
+--  [16] acceptance 6: a name the client cannot answer -> no partial write, the
+--       fallback carries "names pending" and says there is nothing to copy.
+--  [17] acceptance 7: a recording CopyToClipboard stays empty across every press.
+--  [18] acceptance 8: /fac debug prints list="Facteur orders" present/absent/why.
+--
 -- Mutants this suite is written to kill (tools/harness/mutate-orders-auctionator.py):
 --   A  the sync deletes or edits ANOTHER list (the record is found by position,
 --      not by our name)
@@ -893,6 +905,11 @@ local function run(files)
         check("[16] ...the press went down the copy fallback",
             #chat > said and has(chat[#chat], "could not write the Auctionator list"),
             tostring(chat[#chat]))
+        -- QM-212: every ordered name is unresolved, so the batch string is EMPTY:
+        -- the fallback must say that instead of opening a box holding only the
+        -- list name (Export returning an invented payload is mutate-orderscopy's M10)
+        check("[16] ...and the fallback says there is nothing to copy",
+            #chat > said and has(chat[#chat], "nothing to copy"), tostring(chat[#chat]))
         check("[16] ...and no empty box was forced open", ns.OrdersUI.Info().copy == false)
         check("[16] ...and the clipboard was never called", #clipped == 0, tostring(#clipped))
     end

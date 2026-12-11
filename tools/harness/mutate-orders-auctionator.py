@@ -3,7 +3,7 @@
 
 -- anchors: Logic/Auctionator.lua: Sync, Wanted, Installed
 
-Five mutants, one broken tree each, one suite run -- `orders-auctionator`, the
+Seven mutants, one broken tree each, one suite run -- `orders-auctionator`, the
 suite that owns the shared list (Logic/Auctionator.lua + its UI/Orders.lua face).
 
   A  the record is found by POSITION (index 1) instead of by our name, so the
