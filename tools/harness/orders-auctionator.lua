@@ -49,6 +49,29 @@
 --  [23] acceptance 5: cancelled and filled orders are excluded (unchanged, pinned).
 --  [24] acceptance 6: an unanswerable order -> "names pending", no partial write.
 --
+-- QM-228 (quantities ride the list, and the press takes the whole trip). The
+-- worlds for these blocks carry accurate mocks of Auctionator's own source:
+-- the v1 shopping-list API, its ListManager, LibStub("LibAHTab-1-0") and the
+-- Shopping frame's ListsContainer (see ManagerMock/ApiMock/LibMock/ShopFrame
+-- above). The worlds WITHOUT `api`/`lib`/`shop` are the fallback build:
+--  [25] acceptance 1: one press writes our list through the API (one term per
+--       item, sorted, each carrying its quantity), opens the AH frame, selects
+--       the Shopping tab, expands OUR list -- in that call order -- and says it
+--       in ONE chat line. A second press is byte-identical and asks the API for
+--       no rewrite.
+--  [26] acceptance 2: order 20, held 5, 3 in transit -> the term carries 12.
+--  [27] acceptance 3: no v1 API -> the table write exactly as before, path=table.
+--  [28] acceptance 4: ORDERS off removes our record on BOTH paths (the manager
+--       is told first; the table sweep is the proof).
+--  [29] acceptance 5: not at an auctioneer -> no ShowUIPanel, no tab call, one
+--       chat line, list still refreshed.
+--  [30] an API that throws falls back to the table write and /fac debug says
+--       why (api="...").
+--  [31] no LibAHTab -> the list is still written; one line tells the player to
+--       open the Shopping tab himself.
+--  (acceptance 6 -- Auctionator absent -> nothing written, copy box, one
+--   sentence -- is [5], pinned since QM-212 and unchanged.)
+--
 -- Mutants this suite is written to kill (tools/harness/mutate-orders-auctionator.py):
 --   A  the sync deletes or edits ANOTHER list (the record is found by position,
 --      not by our name)
@@ -57,6 +80,8 @@
 --   D  quantity expressed by repeating the name (five identical rows to buy)
 --   E  an error (or a write) when Auctionator is missing
 --   H  QM-216: Deficits reads `state = "all"` again, so a keep floor leaks in
+--   I  QM-228: the term carries the raw `order` instead of the row's `buy`
+--   J  QM-228: the press writes the list but never selects the Shopping tab
 
 unpack = unpack or table.unpack
 
@@ -200,6 +225,162 @@ local function Bus()
     return bus
 end
 
+-- ------------------------------------------------- QM-228: Auctionator's mocks
+local log            -- call order: "convert", "create", "ah", "select", "expand"
+
+--- `Auctionator.Shopping.ListManager`, transcribed from
+--- Source/Shopping/Mixins/ListManager.lua: it operates on the SAVED table (its
+--- getData/setData are the SV global, Source/Variables/Main.lua:224), Create
+--- appends `{ name, items = {}, isTemporary = false }`, Delete ASSERTS on a name
+--- that is not there, GetByIndex ASSERTS on a missing index.
+local function ManagerMock()
+    local m = { deleted = {}, created = 0 }
+    local function lists()
+        local l = rawget(_G, "AUCTIONATOR_SHOPPING_LISTS")
+        if type(l) ~= "table" then l = {}; _G.AUCTIONATOR_SHOPPING_LISTS = l end
+        return l
+    end
+    function m:GetIndexForName(name)
+        local l = rawget(_G, "AUCTIONATOR_SHOPPING_LISTS")
+        if type(l) ~= "table" then return nil end
+        for i = 1, #l do if l[i].name == name then return i end end
+        return nil
+    end
+    function m:GetCount()
+        local l = rawget(_G, "AUCTIONATOR_SHOPPING_LISTS")
+        return type(l) == "table" and #l or 0
+    end
+    function m:Create(name)
+        assert(type(name) == "string")
+        local l = lists()
+        l[#l + 1] = { name = name, items = {}, isTemporary = false }
+        -- ListManagerMixin:Create ends with self:Sort(): lowercased name, the
+        -- exact spelling as the tie-break. Our record therefore lands at its
+        -- alphabetical place, not at the end.
+        table.sort(l, function(left, right)
+            local ll, lr = tostring(left.name):lower(), tostring(right.name):lower()
+            if ll == lr then return left.name < right.name end
+            return ll < lr
+        end)
+        self.created = self.created + 1
+    end
+    function m:Delete(name)
+        local i = self:GetIndexForName(name)
+        assert(i ~= nil, "List doesn't exist")
+        table.remove(lists(), i)
+        self.deleted[#self.deleted + 1] = name
+    end
+    function m:GetByIndex(i)
+        local rec = lists()[i]
+        assert(rec, "List index doesn't exist")
+        return { GetName = function() return rec.name end, rec = rec }
+    end
+    function m:GetByName(name)
+        local i = self:GetIndexForName(name)
+        if not i then return nil end
+        return self:GetByIndex(i)
+    end
+    return m
+end
+
+--- `Auctionator.API.v1`'s two shopping-list functions, transcribed from
+--- Source/API/v1/ShoppingLists.lua: ConvertToSearchString builds the 14-field
+--- term string (field 14 = quantity) and REFUSES a bad caller/term;
+--- CreateShoppingList deletes the same-named list, creates it, appends the terms
+--- and fires ListImportFinished through the EventBus.
+local function ApiMock(manager, bus)
+    local api = { calls = {}, throw = false }
+    local v1 = {}
+
+    function v1.ConvertToSearchString(callerID, term)
+        api.calls[#api.calls + 1] = { fn = "ConvertToSearchString", caller = callerID, term = term }
+        log[#log + 1] = "convert"
+        if type(callerID) ~= "string" or callerID == "" then
+            error("Invalid callerID. Use the name of your add-on.", 0)
+        end
+        if type(term) ~= "table" or type(term.searchString) ~= "string" then
+            error("Usage Auctionator.API.v1.ConvertToSearchString(table)", 0)
+        end
+        local query = term.isExact and ('"' .. term.searchString .. '"') or term.searchString
+        return table.concat({
+            query, term.categoryKey or "", "", "", "", "", "", "", "", "", "",
+            tostring(term.tier or "#"), "",
+            tostring(term.quantity ~= 0 and term.quantity or ""),
+        }, ";")
+    end
+
+    function v1.CreateShoppingList(callerID, name, searchStrings)
+        api.calls[#api.calls + 1] = { fn = "CreateShoppingList", caller = callerID,
+            name = name, terms = searchStrings }
+        log[#log + 1] = "create"
+        if type(callerID) ~= "string" or callerID == "" then
+            error("Invalid callerID. Use the name of your add-on.", 0)
+        end
+        if type(name) ~= "string" or type(searchStrings) ~= "table" then
+            error("Usage Auctionator.API.v1.CreateShoppingList(string, string, string[])", 0)
+        end
+        if api.throw then error("mutant/API exploded", 0) end
+        if manager:GetIndexForName(name) then manager:Delete(name) end
+        manager:Create(name)
+        local rec = manager:GetByName(name).rec
+        for i = 1, #searchStrings do rec.items[i] = searchStrings[i] end
+        if bus then
+            bus:RegisterSource(v1.CreateShoppingList, "Auctionator.API.v1.CreateShoppingList")
+            bus:Fire(v1.CreateShoppingList, "shopping list import finished", name)
+            bus:UnregisterSource(v1.CreateShoppingList)
+        end
+    end
+
+    api.v1 = v1
+    return api
+end
+
+--- LibStub("LibAHTab-1-0") as installed (Libs_ModernAH/LibAHTab/LibAHTab.lua):
+--- an id exists only after CreateTab, SetSelected ERRORS on an unknown id, and
+--- the selection is recorded here.
+local function LibMock()
+    local lib = { selected = nil, ids = { ["AuctionatorTabs_Shopping"] = true } }
+    function lib:DoesIDExist(tabID)
+        assert(type(tabID) == "string", "tabID should be a string")
+        return self.ids[tabID] ~= nil
+    end
+    function lib:SetSelected(tabID)
+        assert(type(tabID) == "string", "tabID should be a string")
+        if not self:DoesIDExist(tabID) then error("Tab doesn't exist", 0) end
+        self.selected = tabID
+        log[#log + 1] = "select"
+    end
+    local stub = {}
+    function stub:GetLibrary(name)
+        if name == "LibAHTab-1-0" then return lib end
+        return nil
+    end
+    return lib, stub
+end
+
+--- AuctionatorShoppingFrame, as far as the press touches it: its ListsContainer
+--- takes a list object and expands it (Source/Tabs/Shopping/Mixins/
+--- ListsContainer.lua:65 ExpandList).
+local function ShopFrame()
+    local frame = { expanded = nil }
+    frame.ListsContainer = {
+        ExpandList = function(_, list)
+            frame.expanded = type(list) == "table" and list.GetName and list:GetName() or nil
+            log[#log + 1] = "expand"
+        end,
+    }
+    return frame
+end
+
+--- The Blizzard AH frame, as far as the press touches it: IsShown, and Show via
+--- the bootstrap's ShowUIPanel (Blizzard_AuctionHouseUI_Bootstrap.lua:7).
+local function AhFrame(shown)
+    local frame = { shown = shown == true, showCalls = 0 }
+    function frame:IsShown() return self.shown end
+    function frame:Show() self.showCalls = self.showCalls + 1; self.shown = true end
+    return frame
+end
+
 --- One world. `opts`:
 ---   flag    ns.db.flags.orders before the load (nil = off)
 ---   stock   ns.db.stock rows (the orders)
@@ -208,12 +389,18 @@ end
 ---   exists  the client knows the addon but its globals are not up yet
 ---   named   { {id, name}, ... } the item cache can answer
 ---   bank    the bank alt (default Coppegate)
+---   api     (QM-228) the v1 shopping-list API + its ListManager are reachable
+---   lib     (QM-228) LibStub("LibAHTab-1-0") is there, Shopping tab registered
+---   shop    (QM-228) AuctionatorShoppingFrame with a ListsContainer
+---   ah      (QM-228) nil = no AH frame at all; "open" = frame shown;
+---           "closed" = at an auctioneer, frame closed; "far" = not at one
 local function world(files, opts)
     opts = opts or {}
     reset()
     frames = {}
     chat = {}
     clipped = {}
+    log = {}
     instrument()
     override("C_ChatInfo", { Print = function(t) chat[#chat + 1] = tostring(t) end })
     override("CopyToClipboard", function(text) clipped[#clipped + 1] = tostring(text); return true end)
@@ -237,11 +424,48 @@ local function world(files, opts)
                 Events = {
                     ListMetaChange = "shopping list meta change",
                     ListItemChange = "shopping list item change",
+                    ListImportFinished = "shopping list import finished",
                 },
             },
             EventBus = bus,
         }
         _G.__bus = bus
+    end
+
+    -- QM-228: the v1 API and the ListManager it writes through, transcribed from
+    -- Auctionator's own source; and the tab library + Shopping frame the press
+    -- drives. Each records what it was asked, in `log`, in call order.
+    if opts.api then
+        local manager = ManagerMock()
+        _G.Auctionator.Shopping.ListManager = manager
+        local api = ApiMock(manager, _G.__bus)
+        _G.Auctionator.API = { v1 = api.v1 }
+        _G.__api, _G.__manager = api, manager
+    end
+    if opts.lib then
+        local lib, stub = LibMock()
+        override("LibStub", stub)
+        _G.__lib = lib
+    end
+    if opts.shop then
+        _G.AuctionatorShoppingFrame = ShopFrame()
+        _G.__shopframe = _G.AuctionatorShoppingFrame
+    end
+    if opts.ah then
+        local frame = AhFrame(opts.ah == "open")
+        override("AuctionHouseFrame", frame)
+        _G.__ah = frame
+        override("ShowUIPanel", function(f)
+            _G.__shown = (_G.__shown or 0) + 1
+            if type(f) == "table" then f.shown = true end
+            log[#log + 1] = "ah"
+            return true
+        end)
+        override("Enum.PlayerInteractionType", { Auctioneer = 5 })
+        local near = opts.ah ~= "far"
+        override("C_PlayerInteractionManager", {
+            IsInteractingWithNpcOfType = function(kind) return near and kind == 5 end,
+        })
     end
 
     local db = { flags = opts.flag and { orders = true } or nil }
@@ -328,6 +552,20 @@ local function CountOurs(lists)
     return n
 end
 local function Joined(items) return table.concat(items or {}, "^") end
+
+--- Every record EXCEPT ours, serialized in order: the "player's lists are
+--- byte-identical" comparison, where our record may sit anywhere in the array.
+local function Others(lists)
+    local keep = {}
+    if type(lists) == "table" then
+        for i = 1, #lists do
+            if type(lists[i]) == "table" and lists[i].name ~= "Facteur orders" then
+                keep[#keep + 1] = lists[i]
+            end
+        end
+    end
+    return Serialize(keep)
+end
 
 --- The player's pre-existing lists: two, deliberately unsorted on the items so a
 --- rewrite would show.
@@ -717,8 +955,8 @@ local function run(files)
             ui.auc == "FACTEUR ORDERS \194\183 2 items", ui.auc)
         check("[10] ...and is enabled", ui.aucEnabled == true, tostring(ui.aucEnabled))
         check("[10] the honesty sentence names the limit",
-            has(ns.ShopList.TIP, "one name per open order")
-                and has(ns.ShopList.TIP, "no counts") and has(ns.ShopList.TIP, "no prices"),
+            has(ns.ShopList.TIP, "one line per open order")
+                and has(ns.ShopList.TIP, "still to buy") and has(ns.ShopList.TIP, "no prices"),
             ns.ShopList.TIP)
         local btn = aucButton(ns)
         local tipLines = {}
@@ -730,8 +968,8 @@ local function run(files)
         -- QM-212: the tooltip says a click MAKES the list, not that it copies
         local joined = table.concat(tipLines, " | ")
         check("[10] the tooltip names the list, what it holds and what a click does",
-            has(joined, "Facteur orders") and has(joined, "one name per open order")
-                and has(joined, "Click: create or refresh it in Auctionator"),
+            has(joined, "Facteur orders") and has(joined, "one line per open order")
+                and has(joined, "Click: write the list and open Auctionator's Shopping tab"),
             joined)
         check("[10] ...and says nothing about Ctrl+C", not has(joined, "Ctrl+C"), joined)
 
@@ -1127,6 +1365,231 @@ local function run(files)
             #names .. "/" .. #pending .. "/" .. distinct)
     end
 
+
+    -- ========== [25] QM-228: the press writes through the v1 API and takes the trip
+    -- One press, in this order: the list is written through Auctionator's own API
+    -- (each term carrying its quantity), the AH frame is opened where the player
+    -- stands at an auctioneer, the Shopping tab is selected through LibAHTab, and
+    -- our list is expanded in its ListsContainer. One chat line, count included.
+    do
+        local ns = world(files, { flag = true, auc = true, exists = true,
+            lists = fixtureLists(), api = true, lib = true, shop = true, ah = "closed" })
+        ns.Main:Toggle()
+        ns.Tabs.Select("orders")
+        ns.db.stock = {
+            nocturne = {
+                [tostring(ARROW)] = { order = 50, toon = "Nocturne" },
+                [tostring(CLOTH)] = { order = 10, toon = "Nocturne" },
+            },
+        }
+        local btn = aucButton(ns)
+        check("[25] the button exists", type(btn) == "table")
+        local said = #chat
+        local ok = pcall(btn.Click, btn)
+        local lists = _G.AUCTIONATOR_SHOPPING_LISTS
+        local rec = Ours(lists)
+        check("[25] the API wrote exactly ONE record named 'Facteur orders'",
+            ok and type(rec) == "table" and CountOurs(lists) == 1,
+            tostring(ok) .. " :: " .. Serialize(lists))
+        check("[25] ...one term per item, sorted, each carrying its QUANTITY",
+            type(rec) == "table" and #rec.items == 2
+                and rec.items[1] == '"Linen Cloth";;;;;;;;;;;#;;10'
+                and rec.items[2] == '"Sharp Arrow";;;;;;;;;;;#;;50',
+            (type(rec) == "table" and Joined(rec.items) or "no record")
+                .. " path=" .. tostring(ns.ShopList.Info().path)
+                .. " apiErr=" .. tostring(ns.ShopList.Info().apiErr))
+        check("[25] ...the caller id is this addon",
+            _G.__api.calls[1] and _G.__api.calls[1].caller == "Facteur",
+            _G.__api.calls[1] and tostring(_G.__api.calls[1].caller))
+        check("[25] ...and the player's lists are byte-identical",
+            Others(lists) == Serialize(fixtureLists()),
+            Others(lists) .. " vs " .. Serialize(fixtureLists()))
+        check("[25] /fac debug says path=api", has(ns.ShopList.DebugLine(), "path=api"),
+            ns.ShopList.DebugLine())
+
+        -- the trip, in order: the list, then the AH, then the tab, then the list view
+        check("[25] the AH frame was opened (ShowUIPanel) once", _G.__shown == 1,
+            tostring(_G.__shown))
+        check("[25] the call order is list -> ah -> tab -> expand",
+            table.concat(log, ",") == "convert,convert,create,ah,select,expand",
+            table.concat(log, ","))
+        check("[25] ...the Shopping tab was selected through LibAHTab",
+            _G.__lib.selected == "AuctionatorTabs_Shopping", tostring(_G.__lib.selected))
+        check("[25] ...and OUR list is the expanded one",
+            _G.__shopframe.expanded == "Facteur orders", tostring(_G.__shopframe.expanded))
+        check("[25] /fac debug says tab=selected", has(ns.ShopList.DebugLine(), "tab=selected"),
+            ns.ShopList.DebugLine())
+
+        check("[25] ONE chat line reports the count and the tab",
+            #chat == said + 1 and has(chat[#chat], 'refreshed - 2 item(s)')
+                and has(chat[#chat], "Shopping tab open"),
+            tostring(chat[#chat]))
+        check("[25] ...and the clipboard was never called", #clipped == 0, tostring(#clipped))
+
+        -- a second press is byte-identical: the terms did not change, so the API
+        -- is not asked to replace the list again (no churn in its own UI)
+        local once = Serialize(_G.AUCTIONATOR_SHOPPING_LISTS)
+        local said2 = #chat
+        _G.__api.calls = {}
+        pcall(btn.Click, btn)
+        check("[25] a second press leaves the list byte-identical",
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS) == once,
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS))
+        check("[25] ...and does not ask the API to rewrite it",
+            (function()
+                local n = 0
+                for _, c in ipairs(_G.__api.calls) do
+                    if c.fn == "CreateShoppingList" then n = n + 1 end
+                end
+                return n == 0
+            end)(), #_G.__api.calls)
+        check("[25] ...while still reporting the same count",
+            #chat == said2 + 1 and has(chat[#chat], "refreshed - 2 item(s)"),
+            tostring(chat[#chat]))
+    end
+
+    -- ============ [26] QM-228: the quantity is what is STILL NEEDED, not the order
+    -- order 20, the bank alt holds 5, 3 more are in the mail -> buy 12.
+    do
+        local ns = world(files, { flag = true, auc = true, exists = true,
+            lists = fixtureLists(), api = true })
+        ns.Main:Toggle()
+        ns.db.stock = { nocturne = { [tostring(ARROW)] = { order = 20, toon = "Nocturne" } } }
+        ns.db.counts = { coppegate = { [tostring(ARROW)] = { count = 5, at = 1000 } } }
+        ns.Credits.CreditItems("Nocturne", ARROW, 3, "order", 1000)
+        local row = ns.Orders.Deficits(nil, { state = "open" })[1]
+        check("[26] the fixture's BUY really is 12 (20 - 5 held - 3 in transit)",
+            row and row.buy == 12, row and row.buy)
+        ns.ShopList.Sync()
+        local rec = Ours(_G.AUCTIONATOR_SHOPPING_LISTS)
+        check("[26] the term carries 12",
+            type(rec) == "table" and rec.items[1] == '"Sharp Arrow";;;;;;;;;;;#;;12',
+            type(rec) == "table" and Joined(rec.items))
+        check("[26] ...NOT the raw order (20) and not what is held (5)",
+            type(rec) == "table" and not has(rec.items[1], "#;;20")
+                and not has(rec.items[1], "#;;15"), type(rec) == "table" and Joined(rec.items))
+    end
+
+    -- ============ [27] QM-228: no v1 API -> the table write, and debug says so
+    do
+        local ns = world(files, { flag = true, auc = true, exists = true, lists = fixtureLists() })
+        ns.Main:Toggle()
+        ns.Tabs.Select("orders")
+        ns.db.stock = { nocturne = { [tostring(ARROW)] = { order = 5, toon = "Nocturne" } } }
+        local btn = aucButton(ns)
+        pcall(btn.Click, btn)
+        check("[27] without v1 the record holds plain NAMES (QM-212's write)",
+            Joined(Items(_G.AUCTIONATOR_SHOPPING_LISTS)) == "Sharp Arrow",
+            Joined(Items(_G.AUCTIONATOR_SHOPPING_LISTS)))
+        check("[27] ...and /fac debug says path=table",
+            has(ns.ShopList.DebugLine(), "path=table"), ns.ShopList.DebugLine())
+        check("[27] ...with no tab attempt recorded",
+            has(ns.ShopList.DebugLine(), "tab=skipped"), ns.ShopList.DebugLine())
+    end
+
+    -- ============ [28] QM-228: ORDERS off removes the record on BOTH paths
+    do
+        -- a FRESH fixture per world: the saved table is handed in by REFERENCE,
+        -- so reusing one object would hand the second world a stripped table
+        local function staleTerms()
+            return {
+                { name = "Facteur orders", items = { '"Sharp Arrow";;;;;;;;;;;#;;5' }, isTemporary = false },
+                { name = "My mats", items = { "Silverleaf" }, isTemporary = false },
+            }
+        end
+        local theirs = Serialize({ staleTerms()[2] })
+        -- api path: the ListManager is told (it fires the delete the open tab reads)
+        local ns = world(files, { flag = nil, auc = true, exists = true, lists = staleTerms(), api = true })
+        local report = ns.ShopList.Sync()
+        check("[28] api path: no 'Facteur orders' record survives",
+            CountOurs(_G.AUCTIONATOR_SHOPPING_LISTS) == 0,
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS))
+        check("[28] ...Auctionator's own manager was asked to delete it",
+            #_G.__manager.deleted == 1 and _G.__manager.deleted[1] == "Facteur orders",
+            #_G.__manager.deleted)
+        check("[28] ...the report says one was removed", report and report.removed == true,
+            tostring(report and report.removed))
+        check("[28] ...and the player's list is byte-identical",
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS) == theirs,
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS))
+
+        -- table path: same fixture, no manager -> the sweep is the proof
+        local ns2 = world(files, { flag = nil, auc = true, exists = true, lists = staleTerms() })
+        local report2 = ns2.ShopList.Sync()
+        check("[28] table path: no 'Facteur orders' record survives either",
+            CountOurs(_G.AUCTIONATOR_SHOPPING_LISTS) == 0,
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS))
+        check("[28] ...report says one was removed", report2 and report2.removed == true,
+            tostring(report2 and report2.removed))
+        check("[28] ...and the player's list is byte-identical",
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS) == theirs,
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS))
+    end
+
+    -- ============ [29] QM-228: not at an auctioneer -> no frame call, one line
+    do
+        local ns = world(files, { flag = true, auc = true, exists = true,
+            lists = fixtureLists(), api = true, lib = true, shop = true, ah = "far" })
+        ns.Main:Toggle()
+        ns.Tabs.Select("orders")
+        ns.db.stock = { nocturne = { [tostring(ARROW)] = { order = 5, toon = "Nocturne" } } }
+        local btn = aucButton(ns)
+        local said = #chat
+        pcall(btn.Click, btn)
+        check("[29] the list is still refreshed", type(Ours(_G.AUCTIONATOR_SHOPPING_LISTS)) == "table",
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS))
+        check("[29] ...the AH frame was NOT opened", _G.__shown == nil,
+            tostring(_G.__shown))
+        check("[29] ...the Shopping tab was NOT touched",
+            _G.__lib.selected == nil and not has(table.concat(log, ","), "select"),
+            tostring(_G.__lib.selected))
+        check("[29] ...one chat line names the auctioneer",
+            #chat == said + 1 and has(chat[#chat], "not at an auctioneer"),
+            tostring(chat[#chat]))
+        check("[29] ...and debug records tab=skipped",
+            has(ns.ShopList.DebugLine(), "tab=skipped"), ns.ShopList.DebugLine())
+    end
+
+    -- ============ [30] QM-228: an API that THROWS falls back and says why
+    do
+        local ns = world(files, { flag = true, auc = true, exists = true,
+            lists = fixtureLists(), api = true })
+        ns.Main:Toggle()
+        _G.__api.throw = true
+        ns.db.stock = { nocturne = { [tostring(ARROW)] = { order = 5, toon = "Nocturne" } } }
+        local report = ns.ShopList.Sync()
+        check("[30] a throwing API still writes the list (table path)",
+            Joined(Items(_G.AUCTIONATOR_SHOPPING_LISTS)) == "Sharp Arrow",
+            Joined(Items(_G.AUCTIONATOR_SHOPPING_LISTS)))
+        check("[30] ...and /fac debug names the API's own refusal",
+            has(ns.ShopList.DebugLine(), "path=table")
+                and has(ns.ShopList.DebugLine(), 'api="'),
+            ns.ShopList.DebugLine())
+        check("[30] ...the report still counts the items", report and report.count == 1,
+            report and report.count)
+    end
+
+    -- ============ [31] QM-228: no LibAHTab -> the list is written, the tab is said
+    do
+        local ns = world(files, { flag = true, auc = true, exists = true,
+            lists = fixtureLists(), api = true, shop = true, ah = "open" })
+        ns.Main:Toggle()
+        ns.Tabs.Select("orders")
+        ns.db.stock = { nocturne = { [tostring(ARROW)] = { order = 5, toon = "Nocturne" } } }
+        local btn = aucButton(ns)
+        local said = #chat
+        pcall(btn.Click, btn)
+        check("[31] the list is written through the API anyway",
+            type(Ours(_G.AUCTIONATOR_SHOPPING_LISTS)) == "table",
+            Serialize(_G.AUCTIONATOR_SHOPPING_LISTS))
+        check("[31] /fac debug names the missing tab library",
+            has(ns.ShopList.DebugLine(), "no LibAHTab"), ns.ShopList.DebugLine())
+        check("[31] ...and one chat line tells the player to open it himself",
+            #chat == said + 1 and has(chat[#chat], "could not be selected"),
+            tostring(chat[#chat]))
+        check("[31] ...no list was expanded behind his back",
+            _G.__shopframe.expanded == nil, tostring(_G.__shopframe.expanded))
+    end
 
     print(("\norders-auctionator: %d passed, %d failed"):format(passes, failures))
     if failures > 0 then error("orders-auctionator suite: " .. failures .. " failure(s)") end
