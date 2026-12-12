@@ -2208,7 +2208,7 @@ SearchRepaint = function()
     local list = rawget(pop, "searchList")
     if type(list) ~= "table" then return end
     local query = tostring(pop.searchQuery or "")
-    local hits, pending, known = {}, 0, 0
+    local hits, pending, known, ahPool = {}, 0, 0, 0
     local index = ns.ItemIndex
     if type(index) == "table" then
         if type(index.Search) == "function" then
@@ -2220,6 +2220,7 @@ SearchRepaint = function()
             if ok and type(st) == "table" then
                 pending = tonumber(st.pending) or 0
                 known = tonumber(st.known) or 0
+                ahPool = tonumber(type(st.pools) == "table" and st.pools.ah) or 0
             end
         end
     end
@@ -2242,10 +2243,17 @@ SearchRepaint = function()
         -- QM-161: the honest limit -- a name Facteur has never seen cannot be
         -- found, and the sentence quotes HOW MANY names the index does know, so
         -- "not in my index" never reads as "not in the game".
+        -- QM-231: the pass is TERMINAL (pending hits 0 and stays there), so this
+        -- row can no longer say "indexing names..." forever; it names the AH pool
+        -- too, because the auction house's items are the half a player expects to
+        -- be searchable, and an empty pool is the one case he can fix himself.
         if pending > 0 then
             emptyText = ("indexing names... %d left"):format(pending)
+        elseif ahPool > 0 then
+            emptyText = ("no match for \"%s\" in %d known names \194\183 AH: %d items scanned by Auctionator")
+                :format(query, known, ahPool)
         else
-            emptyText = ("no match for \"%s\" in %d known names - paste a link or an id")
+            emptyText = ("no match for \"%s\" in %d known names \194\183 no Auctionator AH data: run a scan")
                 :format(query, known)
         end
         shown = 1

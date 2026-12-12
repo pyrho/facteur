@@ -291,6 +291,10 @@ SCRIPTS=(
     # restores QM-197's three 1 px hairlines (qm230 [2] geometry pin), MB removes
     # the hover (qm230 [4] alpha pin).
     mutate-qm230.py
+    # QM-231: the + ORDER search's hot loop. MA fires the list per learned name
+    # instead of one coalesced paint (itemindex [12] paint count), MB counts
+    # Auctionator's price table in the rebuild stamp again (itemindex [11] builds).
+    mutate-qm231.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

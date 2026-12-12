@@ -1275,17 +1275,25 @@ local function ItemIndexLine()
     end
     local pools = type(st.pools) == "table" and st.pools or {}
     local lines = {}
-    lines[1] = ("built=%s  indexed=%s  names=%s/%s  known=%s  pending=%s  dropped=%s  pruned=%s"):format(
+    lines[1] = ("built=%s  indexed=%s  names=%s/%s  known=%s  pending=%s  pruned=%s"):format(
         st.built and "yes" or "no", T(st.indexed), T(st.names), T(st.cap), T(st.known),
-        T(st.pending), T(st.dropped), T(st.pruned))
+        T(st.pending), T(st.pruned))
     lines[2] = ("pools  bags=%s  recipe=%s  order=%s  ah=%s  (%s)"):format(
         T(pools.bags), T(pools.recipe), T(pools.order), T(pools.ah),
         st.auc and "ah pool ON (Auctionator price keys, default)"
             or "ah pool off (itemindex_auc=false)")
-    lines[3] = ("worker  asks=%s/tick each %ss  last build=%sms  worst tick=%sms  (harness clock is not the client's)"):format(
-        T(st.perTick), T(st.tick), T(st.lastBuildMs), T(st.worstFrameMs))
+    -- QM-231: the pass's own state. `unnameable` is what the client could not
+    -- name after the WHOLE pool was asked, `exhausted` says the pass is over
+    -- (so "pending=0" is terminal, not a stall), `cursor` is where a /reload
+    -- resumes, and `builds`/`paints` are the two counters the player's CPU
+    -- report is about -- a rebuild loop or a repaint per learned name.
+    lines[3] = ("drip  cursor=%s/%s (id %s)  unnameable=%s  exhausted=%s  ah names=%s/%s  persisted=%s"):format(
+        T(st.cursor), T(st.indexed), T(st.cursorId), T(st.unnameable),
+        st.exhausted and "yes" or "no", T(st.ahNames), T(st.ahCap), T(st.cursorMark))
+    lines[4] = ("worker  asks=%s/tick each %ss  build=%sms  worst tick=%sms  builds=%s  paints=%s  (harness clock is not the client's)"):format(
+        T(st.perTick), T(st.tick), st.lastBuildMs, st.worstFrameMs, T(st.builds), T(st.paints))
     local notes = type(st.notes) == "table" and table.concat(st.notes, "; ") or ""
-    lines[4] = ("stamp  %s%s%s"):format(
+    lines[5] = ("stamp  %s%s%s"):format(
         type(st.stamp) == "string" and st.stamp or "-",
         notes ~= "" and ("  notes: " .. notes) or "",
         st.err and ("  last error: " .. T(st.err, 80)) or "")
