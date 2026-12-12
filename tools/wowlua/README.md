@@ -84,14 +84,15 @@ export const clientTextures = <true|false>
 export const pixelReason = "no client texture data — pixel truth waits on QM-224 (mount the install or copy its CASC)"
 ```
 
-It is `true` only when the path handed over in `WOWLUA_WOW_PATH` carries the client's **`Data/`**
-(the CASC the textures live in) — the install root, which `run.sh` sets. A fonts-only tree (the
-gateway's `~/.wowlua/wowpath`) is `false`: **fonts are not textures**, and judging on the
-directory's mere existence would hard-fail 12 pixel asserts on a machine that cannot see an icon.
-`stage.sh` prints the decision and which half was missing
-(`stage: client textures = false (/home/pyrho/.wowlua/wowpath has no Data/ — fonts only)`).
-`BLESS=1` is refused by both runners without `Data/`, because `-u` would write goldens with the
-magenta placeholder and DROP the ones it never compared.
+It is `true` only when the path handed over in `WOWLUA_WOW_PATH` carries the client's **CASC** —
+`<install>/Data` (a retail-family root) or `<install>/_forever_/Data` (a flavour-local one) — which
+`tools/wowlua/textures.sh` answers and both runners ask. A fonts-only tree (the gateway's
+`~/.wowlua/wowpath`) is `false`: **fonts are not textures**, and judging on the directory's mere
+existence would hard-fail 12 pixel asserts on a machine that cannot see an icon. `stage.sh` prints
+the decision and the reason
+(`stage: client textures = false (/home/pyrho/.wowlua/wowpath has no Data/ — fonts only, or a partial copy)`).
+`BLESS=1` is refused by both runners when `textures.sh` says no, because `-u` would write goldens
+with the magenta placeholder and DROP the ones it never compared.
 
 Every test that calls `toMatchScreenshot` imports that module and parks itself behind `@skip`
 with that reason where the answer is `false`:
