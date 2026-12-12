@@ -92,7 +92,12 @@ local FALLBACK = {
         accentPress = "#58a6ff2e",   -- chip pressed wash
     },
     -- text = white + alpha (EllesmereUI TEXT_WHITE / TEXT_DIM_A / TEXT_SECTION_A)
-    textAlpha   = { primary = 1.0, dim = 0.53, section = 0.41 },
+    -- QM-229: `dim` is 0.72 (was 0.53). The Orders page prints every VALUE in
+    -- this step over a row ground that is the panel plus two black washes; at
+    -- 0.53 the value ink measured ~2.6:1 against that ground and the player's
+    -- screenshot read as one grey mass (QM-229's luminance pin needs >= 4.5:1).
+    -- Same token, one number: no second alpha vocabulary was added.
+    textAlpha   = { primary = 1.0, dim = 0.72, section = 0.41 },
     -- borders = white + alpha (BORDER_A, BTN_BRD_A)
     borderAlpha = { frame = 0.05, control = 0.30 },
     -- alternating rows = a black overlay at two strengths; a SELECTED row is a
@@ -403,14 +408,23 @@ end
 local EUI_ALPHA = { dim = "TEXT_DIM_A", section = "TEXT_SECTION_A" }
 
 --- The alpha of one text step: "primary", "dim" or "section".
+--- QM-229: a FLOOR, not a passthrough. EllesmereUI's TEXT_DIM_A is tuned for
+--- EUI's own panels; Facteur's rows sit on `panelAlt` plus two black washes, so
+--- the same alpha measures far darker here (the player's dim rows, QM-229).
+--- The theme may ask for MORE than the fallback and gets it; it can never drag
+--- the dim ink under the readability floor this addon's own grounds need.
 function Skin.TextAlpha(step)
+    local base = FALLBACK.textAlpha[step] or FALLBACK.textAlpha.primary
     local key = EUI_ALPHA[step]
     local eui = rawget(_G, "EllesmereUI")
     if key and type(eui) == "table" then
         local ok, v = pcall(function() return eui[key] end)
-        if ok and IsNum(v) and v >= 0 and v <= 1 then return v end
+        if ok and IsNum(v) and v >= 0 and v <= 1 then
+            if step == "dim" and v < base then return base end
+            return v
+        end
     end
-    return FALLBACK.textAlpha[step] or FALLBACK.textAlpha.primary
+    return base
 end
 
 -- ------------------------------------------------------- deriving the tokens

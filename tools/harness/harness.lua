@@ -265,6 +265,19 @@ local function NewWidget(kind, name, parent)
                                     x = tonumber(x) or 0, y = tonumber(y) or 0 }
             end
         end
+        -- QM-229: ClearAllPoints really CLEARS. It used to fall through to the
+        -- no-op every unhandled method gets, so a widget that re-anchored on
+        -- every draw (the Orders column pass, QM-197) kept its FIRST anchor as
+        -- `__points[1]` and a suite measured an anchor the page had replaced a
+        -- hundred draws ago -- a header label read at the x of the first draw
+        -- while its cell read the build-time x, and the pair "disagreed" on a
+        -- page where both were correct. Both recorded shapes are reset.
+        if key == "ClearAllPoints" then
+            return function(s)
+                rawset(s, "__points", {})
+                rawset(s, "__pts", {})
+            end
+        end
         if key == "GetPoint" then
             return function(s, i)
                 local list = rawget(s, "__points")

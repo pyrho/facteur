@@ -82,19 +82,26 @@ local function complete()
     expect(countShownFontStrings(FacteurFrame) >= 8).toBe(true)
 end
 
-@test("the header mark has a face and a tinted plate (the exact 0.29.0 failure)")
+@test("the header mark is the 128px master art, never larger than its source")
 local function headerMark()
     mock.slash("/facteur")
-    local ink = _G["FacteurHeaderInk"]
     local plate = _G["FacteurHeaderMark"]
-    expect(ink).toBeTruthy()
     expect(plate).toBeTruthy()
-    expect(ink:GetFont()).toBeTruthy()                  -- font nil = no face ever applied
-    expect(ink:GetText()).toBe("F")
-    local r, g, b, a = plate:GetVertexColor()
-    -- 1,1,1,1 = the plate was created and never repainted: the abort happened between
-    local untouched = (r == 1 and g == 1 and b == 1 and a == 1)
-    expect(untouched).toBe(false)
+    expect(plate:GetObjectType()).toBe("Texture")
+    expect(plate:IsShown()).toBe(true)
+    -- QM-229: the badge is the mark art the player picked (the 128px master).
+    -- The plate + serif F of QM-119 are RETIRED, so the model records the ART,
+    -- not an ink word and a face name.
+    local pose = Facteur.Main.headerMarkPose
+    expect(pose ~= nil).toBe(true)
+    expect(pose.art).toBe("Interface\\AddOns\\Facteur\\Media\\FacteurIcon128")
+    -- the draw is the badge's own size and it never exceeds the 128px source
+    expect(math.abs(plate:GetWidth() - pose.px) < 0.001).toBe(true)
+    expect(pose.px <= 128).toBe(true)
+    expect(pose.px >= 16).toBe(true)
+    -- and the retired glyph is really gone (a FontString on the badge was the
+    -- thing that turned the window into a white plate in 0.29.0)
+    expect(_G["FacteurHeaderInk"] == nil).toBe(true)
     expect(#mock.errors()).toBe(0)
 end
 
@@ -114,17 +121,29 @@ local function paintsOver(a, b)
     return subA > subB          -- a tie is NOT "above": it is undefined order, so it must not count
 end
 
-@test("the F paints OVER the plate, not under it (0.29.0 drew a blank blue square)")
-local function inkOverPlate()
+@test("the badge paints OVER the header band, and its white ink clears 4.5:1")
+local function badgeOverBand()
     mock.slash("/facteur")
-    local ink, plate = _G["FacteurHeaderInk"], _G["FacteurHeaderMark"]
-    expect(paintsOver(ink, plate)).toBe(true)
-    -- the ink must also CONTRAST with the plate: black-on-black is the same blank square
-    local tr, tg, tb = ink:GetTextColor()
-    local pr, pg, pb = plate:GetVertexColor()
-    local function lum(r, g, b) return 0.2126 * r + 0.7152 * g + 0.0722 * b end
-    local hi, lo = math.max(lum(tr, tg, tb), lum(pr, pg, pb)), math.min(lum(tr, tg, tb), lum(pr, pg, pb))
-    expect((hi + 0.05) / (lo + 0.05) >= 4.5).toBe(true)  -- WCAG AA for text
+    local plate = _G["FacteurHeaderMark"]
+    local host = plate and plate:GetParent()
+    -- QM-075's coverability rule, unchanged: a texture on the window's own
+    -- ARTWORK layer is under anything a skin paints one level up, so the badge
+    -- lives on its own host and paints OVERLAY/7 (media.lua pins the same facts).
+    expect(host ~= nil and host ~= FacteurFrame).toBe(true)
+    expect(host:GetFrameLevel() > FacteurFrame:GetFrameLevel()).toBe(true)
+    local layer, sub = plate:GetDrawLayer()
+    expect(layer).toBe("OVERLAY")
+    expect(sub).toBe(7)
+    local r, g, b, a = plate:GetVertexColor()
+    expect(r == 1 and g == 1 and b == 1 and a == 1).toBe(true)   -- white art, no accent plate
+    -- the master's ink is white; the band is the panel token. WCAG AA (4.5:1)
+    local pr, pg, pb = Facteur.Skin.Panel()
+    local function lin(c)
+        if c <= 0.04045 then return c / 12.92 end
+        return ((c + 0.055) / 1.055) ^ 2.4
+    end
+    local band = 0.2126 * lin(pr) + 0.7152 * lin(pg) + 0.0722 * lin(pb)
+    expect(1.05 / (band + 0.05) >= 4.5).toBe(true)
     expect(#mock.errors()).toBe(0)
 end
 

@@ -39,10 +39,12 @@ local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
 -- drew the badge instead -- yellow plate, dark F, its own palette -- at >= 16
 -- PHYSICAL pixels (Skin.PhysPx), so it was legible at every UI scale. QM-119
 -- DRAWS the mark rather than painting it: a plate tinted with the LIVE accent
--- plus the serif italic F this addon ships (Media/EBGaramond-BoldItalic.ttf),
--- its ink chosen by WCAG contrast against that accent. The badge art is still
--- the toc icon and the minimap button's face (UI/Minimap.lua). Textures load
--- by path; the .toc lists no Media\ line (it only names loadable Lua).
+-- plus a serif italic F. QM-229 retires BOTH of those: the player picked the
+-- slab-F mark (white ink on transparent) and the badge is that art -- the 128px
+-- master (Media/FacteurIcon128.tga) drawn at ~16 device px, never upscaled, so
+-- the sampler always has more source pixels than the quad. UI/Minimap.lua owns
+-- the path (ns.MarkIcon) for the badge AND the collapsed mark. Textures load by
+-- path; the .toc lists no Media\ line (it only names loadable Lua).
 local C = {
     bg        = { 0.131, 0.137, 0.146, 0.94 }, -- #212325 @ 0.94
     panel     = { 0.150, 0.156, 0.165, 0.98 }, -- #26282A @ 0.98
@@ -2836,9 +2838,10 @@ function Main.HeaderMarkInfo()
         frameLevel = tonumber(frameLevel) or 0,
         mouse = (mouse == nil) and (pose.mouse ~= false) or (mouse and true or false),
         shown = (shown == nil) and true or (shown and true or false),
-        -- QM-119: the contrast rule's answer and whether the shipped face was
-        -- read. Both come from the pose: they are BUILD state, not geometry.
-        ink = pose.markInk, font = pose.markFont,
+        -- QM-229: the art the badge draws (the 128px master). The plate and the
+        -- serif F are retired, so the two facts a "the logo is wrong" report
+        -- needs are the PATH and the size, not an ink word and a face name.
+        art = pose.art,
     }
 end
 
@@ -3807,7 +3810,10 @@ function Main.BuildCollapseButton()
     b.__isCollapseMark = true
 
     local icon = b:CreateTexture(nil, "ARTWORK")
-    icon:SetTexture(ns.MinimapIcon)
+    -- QM-229: the MASTER, drawn at the button's own 32 device px -- the 128
+    -- source has pixels to spare, so this is a downscale, never the old upscale
+    -- of the 32px icon that read as "very pixelized" collapsed.
+    icon:SetTexture(ns.MarkIcon or ns.MinimapIcon)
     icon:SetSize(size, size)
     icon:SetPoint("CENTER", b, "CENTER", 0, 0)
     b.icon = icon
@@ -3950,92 +3956,37 @@ function Main.BuildHeader()
     local hostLevel = (type(markHost.GetFrameLevel) == "function" and markHost:GetFrameLevel())
         or (frameLevel + MARK_HOST_LEVEL)
     local mark = markHost:CreateTexture("FacteurHeaderMark", "OVERLAY", nil, MARK_SUBLEVEL)
-    -- QM-119: the plate is painted from the LIVE accent now, so the base
-    -- texture is the solid white blur (never a literal colour: the tint below
-    -- is the reader's answer, repainted on every theme change).
-    mark:SetTexture(WHITE8X8)
+    -- QM-229: the badge is the addon's MARK ART now -- the 128px master the
+    -- player picked (slab F, white ink on transparent), drawn 1:1 from that
+    -- source at ~16 device px. It used to be a solid accent plate with a serif
+    -- "F" FontString on top, which is what the player called "very ugly"; the
+    -- plate and the glyph are retired, and so is the accent repaint that used to
+    -- recolour the plate (a white-ink mark has nothing to recolour).
+    -- ONE path, exported by UI/Minimap.lua with the minimap icon, so the header
+    -- badge and the collapsed mark can never point at different art.
+    local markPath = ns.MarkIcon or "Interface\\AddOns\\Facteur\\Media\\FacteurIcon128"
+    mark:SetTexture(markPath)
     mark:SetSize(markPx, markPx)
     -- anchored to the WINDOW, not the host: window coordinates, unchanged maths
     mark:SetPoint("CENTER", frame, "TOPLEFT", 16 + markPx / 2, markY)
     mark.__name = "FacteurHeaderMark"
-    -- QM-119: the F, in the face this addon ships. Italic cannot be faked --
-    -- the client's serif (Fonts\MORPHEUS.TTF) is upright and a FontString
-    -- cannot be slanted -- so the face is a file, licence beside it in Media/.
-    -- Centred on the plate and sized in PHYSICAL pixels through the same path
-    -- the rest of the header uses: SetFont's size is UI units, so 0.64 and 0.7
-    -- draw the SAME device size.
-    local MARK_FACE = "Interface\\AddOns\\Facteur\\Media\\EBGaramond-BoldItalic.ttf"
-    local MARK_FALLBACK_FACE = "Fonts\\MORPHEUS.TTF"
-    local MARK_INK_PHYS = 16
-    local inkPx = Main.PhysPx(MARK_INK_PHYS)
-    -- 0.28.5/0.29.1: a FontString created WITHOUT a template has no font, and on
-    -- this client SetText on a font-less string RAISES "Font not set" -- inside
-    -- Build, that aborted the whole window (the blank 0.29.0: white plate, no
-    -- tabs, no rows, no error in BugSack because the throw is a Lua error the
-    -- build never caught). The template is the belt; the pcall below is the
-    -- braces, because a cosmetic mark must never be able to abort a Build.
-    --
-    -- 0.29.1: the F also has to paint ABOVE the plate. The plate is OVERLAY sublevel
-    -- 7 (QM-075, pinned), and a FontString has sublevel 0 -- so the plate covered the
-    -- F and the badge was a blank accent-coloured square (the 0.29.0 screenshot: a
-    -- blue block, no letter, with the face loaded and the ink contrast-correct).
-    -- Frame level beats sublevel outright, so the ink lives in its own child frame one
-    -- level above the plate's host instead of fighting the plate for a sublevel.
-    local inkHost = CreateFrame("Frame", nil, markHost)
-    inkHost:SetAllPoints(markHost)
-    inkHost:SetFrameLevel(hostLevel + 1)
-    inkHost:EnableMouse(false)          -- same rule as the host: never eat a title-band drag
-    local markInk = inkHost:CreateFontString("FacteurHeaderInk", "OVERLAY", "GameFontNormal")
-    markInk:SetPoint("CENTER", mark, "CENTER", 0, 0)
-    -- "thick" comes from the 700 weight in the file; an OUTLINE flag on a 16 px
-    -- glyph is mud. SetFont answers false when the face cannot be read -- only
-    -- then fall back to the client's serif, upright: a near miss, not a sans.
-    local faceOK, faceSet = pcall(markInk.SetFont, markInk, MARK_FACE, inkPx, "")
-    local markFont = "EBGaramond"
-    if not faceOK or faceSet == false then
-        pcall(markInk.SetFont, markInk, MARK_FALLBACK_FACE, inkPx, "")
-        markFont = "fallback"
-    end
-    -- text LAST: it is the call that needs the font, so it comes after the font.
-    local inkOK = pcall(markInk.SetText, markInk, "F")
-    if not inkOK then markFont = "none" end
-    -- What /fac debug prints about it: window coordinates (a screenshot's
-    -- corner), recorded once at build -- /fac debug does not re-derive them.
-    -- QM-075 adds the coverability facts (layer, sublevel, both frame levels,
-    -- the host's mouse state), so a fourth "no logo" is answered from a paste.
-    -- QM-119 adds the two facts a "the F is missing / the wrong colour" report
-    -- needs: the ink the contrast rule chose and whether the face fell back.
     Main.headerMarkPose = {
         left = 16, top = markY + markPx / 2, px = markPx,
         layer = "OVERLAY", sublevel = MARK_SUBLEVEL,
         hostLevel = hostLevel, frameLevel = frameLevel, mouse = false,
         bandTop = -bandPx, bandHeight = HEAD_H - bandPx,
-        markInk = "white", markFont = markFont,
+        art = markPath,
     }
-    -- QM-119: ONE paint for the build and for every theme change: the plate
-    -- takes the live accent, the ink is chosen by WCAG contrast against it.
-    -- Repaint, never rebuild -- this only ever recolours these two regions.
+    -- QM-229: the one paint left. A theme change no longer recolours the badge
+    -- (the art carries its own ink), but the function stays because the theme
+    -- watcher calls it and a texture that is not re-stated white could inherit a
+    -- stale vertex colour after a skin pass.
     local function PaintMark()
-        local r, g, b = 1, 1, 1
-        local skin = ns.Skin
-        if type(skin) == "table" and type(skin.GetAccentColor) == "function" then
-            local ok, ar, ag, ab = pcall(skin.GetAccentColor)
-            if ok and tonumber(ar) and tonumber(ag) and tonumber(ab) then r, g, b = ar, ag, ab end
-        end
-        ns.PaintTex(mark, { r, g, b, 1 })
-        local word = "white"
-        if type(skin) == "table" and type(skin.InkOn) == "function" then
-            local ok, w = pcall(skin.InkOn, r, g, b)
-            if ok and (w == "white" or w == "black") then word = w end
-        end
-        if word == "black" then markInk:SetTextColor(0, 0, 0, 1)
-        else markInk:SetTextColor(1, 1, 1, 1) end
-        if type(Main.headerMarkPose) == "table" then Main.headerMarkPose.markInk = word end
+        ns.PaintTex(mark, { 1, 1, 1, 1 })
     end
     PaintMark()
     Main.markPaint = PaintMark
     Main.headerMarkHost = markHost
-    Main.headerMarkInk = markInk
     Main.headerMark = mark
 
     -- QM-013: the version chip sits on the title band, left of the MINIMIZE

@@ -1943,26 +1943,28 @@ local function run(files)
                 nRows == 0 or (actFs ~= nil and actFs:IsShown()))
             if row and actR then
                 local rowRight = pageW + (tonumber((rawget(row, "__pts") or {})[2][4]) or -PAD)
-                local gl, gr, nBtn = nil, nil, 0
+                -- QM-229: the word names the X -- the group's right-hand button --
+                -- so its box centre is THAT button's centre. It used to be
+                -- centred over the whole group, which straddled BUY and X (the
+                -- player's screenshot).
+                local xb = row.cancel
+                local p = xb and (rawget(xb, "__pts") or {})[1]
+                local xsz = xb and rawget(xb, "__size")
+                local xw = (xsz and xsz[1]) or 38
+                local xr = p and (rowRight + (tonumber(p[4]) or 0)) or nil
+                local xl = xr and (xr - xw) or nil
+                local ac = (actR.l + actR.r) / 2
+                local xc = (xl and xr) and ((xl + xr) / 2) or nil
+                local nBtn = 0
                 for _, k in ipairs({ "buy", "send", "cancel" }) do
-                    local b = row[k]
-                    local p = b and (rawget(b, "__pts") or {})[1]
-                    if b and b:IsShown() and p then
-                        local sz = rawget(b, "__size")
-                        local bw = (sz and sz[1]) or 38
-                        local br = rowRight + (tonumber(p[4]) or 0)
-                        gl = gl and math.min(gl, br - bw) or (br - bw)
-                        gr = gr and math.max(gr, br) or br
-                        nBtn = nBtn + 1
-                    end
+                    if row[k] and row[k]:IsShown() then nBtn = nBtn + 1 end
                 end
-                local gc, ac = (gl + gr) / 2, (actR.l + actR.r) / 2
-                check("[19] " .. tag .. " ACTIONS is centred over the buttons that are drawn",
-                    math.abs(ac - gc) < 0.6,
-                    ("act=%.1f group=%.1f buttons=%d"):format(ac, gc, nBtn))
-                check("[19] " .. tag .. " ...and never wider than the group",
-                    actR.w <= (gr - gl) + 0.01,
-                    ("label=%.1f group=%.1f"):format(actR.w, gr - gl))
+                check("[19] " .. tag .. " ACTIONS sits over the X (the drawn right-hand button)",
+                    xc ~= nil and math.abs(ac - xc) < 0.6,
+                    ("act=%.1f x=%.1f buttons=%d"):format(ac, xc or -1, nBtn))
+                check("[19] " .. tag .. " ...and is no wider than one button",
+                    actR.w <= xw + 0.01,
+                    ("label=%.1f x=%.1f"):format(actR.w, xw))
             end
 
             -- (f) the subtitle does not repeat the title
@@ -2174,8 +2176,9 @@ local function run(files)
             return nil
         end
         --- The data's left edge for a header word: a CELL key resolves the
-        --- row's own fontstring; the ACTION group has no cell -- its data is
-        --- the leftmost button that is really drawn.
+        --- row's own fontstring; the ACTION group has no cell -- QM-229 anchors
+        --- its word over the X (the group's RIGHT-hand button), so its data is
+        --- the RIGHT-most drawn button's left edge, not the leftmost.
         local function dataLeftOf(row, rowLeft, rowW, rowRight, key)
             if key then
                 local v = rawget(row, CELL[key])
@@ -2189,7 +2192,7 @@ local function run(files)
                 if b and b:IsShown() and pt then
                     local bw = (rawget(b, "__size") or {})[1] or 38
                     local bl = rowRight + (tonumber(pt[4]) or 0) - bw
-                    gl = gl and math.min(gl, bl) or bl
+                    gl = gl and math.max(gl, bl) or bl
                 end
             end
             return gl
@@ -2302,8 +2305,15 @@ local function run(files)
                     local v1 = want.line1 and rawget(row, CELL[want.line1])
                     local v2 = want.line2 and rawget(row, CELL[want.line2])
                     local cx = liveX(c, info)
+                    -- QM-229: the ACT column's tier-1 word names the X, not the
+                    -- column box, so its expected edge is that button's left --
+                    -- the same expression the data check uses.
+                    local h1x = PAD + cx
+                    if want.key == "act" then
+                        h1x = dataLeftOf(row, rowLeft, rowW, rowRight, nil) or h1x
+                    end
                     local cells = {
-                        { fs = h1, x = PAD + cx, o = pageW },
+                        { fs = h1, x = h1x, o = pageW },
                         { fs = v1, x = rowLeft + cx, o = rowW, row = true },
                         { fs = h2, x = PAD + cx, o = pageW },
                         { fs = v2, x = rowLeft + cx, o = rowW, row = true },
@@ -2323,12 +2333,18 @@ local function run(files)
             check("[22] " .. tag .. " header and cells both resolve to the table's own x",
                 shape and row ~= nil and #drift == 0, table.concat(drift, " | "))
 
-            -- (e) the SHIPPED defect: tier 2 sits DIRECTLY under tier 1
+            -- (e) the SHIPPED defect: tier 2 sits DIRECTLY under tier 1. QM-229
+            -- exempts the ACT column: its two words name two different things by
+            -- the card's own rule -- ACTIONS over the X, COST over the money --
+            -- so only the cell columns are tiered.
             local stacked = {}
             for _, want in ipairs(WANT) do
                 local h1 = headOf(info, want.line1 or want.key)
                 local h2 = info.headFs and info.headFs[want.line2]
-                if h1 and h2 then
+                if want.key == "act" then
+                    -- the act pair is checked where it belongs: COST on the money
+                    -- (block c) and ACTIONS over the X (below).
+                elseif h1 and h2 then
                     local a, b = resolvedLeft(h1, pageW), resolvedLeft(h2, pageW)
                     tierLine[#tierLine + 1] = ("%s/%s=%s/%s"):format(want.head1, want.head2,
                         a and ("%.2f"):format(a) or "-", b and ("%.2f"):format(b) or "-")
@@ -2368,19 +2384,15 @@ local function run(files)
                     end
                 end
                 if info.actionsHead and info.actionsHead:IsShown() then
+                    -- QM-229: ACTIONS names the X, so it starts on the X's own
+                    -- left edge -- not the group's leftmost drawn button.
                     local al = resolvedLeft(info.actionsHead, pageW)
-                    local gl
-                    for _, k in ipairs({ "buy", "send", "cancel" }) do
-                        local b = row[k]
-                        local p = b and (rawget(b, "__pts") or {})[1]
-                        if b and b:IsShown() and p then
-                            local bw = (rawget(b, "__size") or {})[1] or 38
-                            local bl = rowRight + (tonumber(p[4]) or 0) - bw
-                            gl = gl and math.min(gl, bl) or bl
-                        end
-                    end
-                    if al == nil or gl == nil or math.abs(al - gl) * sc > 1.0001 then
-                        spill[#spill + 1] = ("ACTIONS label=%s group=%s"):format(tostring(al), tostring(gl))
+                    local xb = row.cancel
+                    local p = xb and (rawget(xb, "__pts") or {})[1]
+                    local bw = (xb and rawget(xb, "__size") or {})[1] or 38
+                    local xl = (p and xb:IsShown()) and (rowRight + (tonumber(p[4]) or 0) - bw) or nil
+                    if al == nil or xl == nil or math.abs(al - xl) * sc > 1.0001 then
+                        spill[#spill + 1] = ("ACTIONS label=%s X=%s"):format(tostring(al), tostring(xl))
                     end
                 else
                     spill[#spill + 1] = "no ACTIONS label over drawn rows"
@@ -2424,7 +2436,7 @@ local function run(files)
             if b and b:IsShown() and pt then
                 local bw = (rawget(b, "__size") or {})[1] or 38
                 local bl = rowRightN + (tonumber(pt[4]) or 0) - bw
-                gl = gl and math.min(gl, bl) or bl
+                gl = gl and math.max(gl, bl) or bl     -- QM-229: the RIGHT-hand button (the X)
             end
         end
         local tolN = 1.0 / 0.64
@@ -2433,13 +2445,15 @@ local function run(files)
             :format(actN, la or -1, lh or -1, lv or -1, tostring(gl)))
         check("[22] @0.64 a fully held page draws SEND + X, so the right column is 80 wide",
             math.abs(actN - actW2) < 0.01, ("actW=%g want=%g"):format(actN, actW2))
-        check("[22] @0.64 ...and COST still starts on the ACTIONS word's edge there",
-            lh ~= nil and la ~= nil and lv ~= nil
-                and math.abs(lh - la) <= tolN and math.abs(lv - la) <= tolN,
-            ("costH=%s actions=%s costV=%s"):format(tostring(lh), tostring(la), tostring(lv)))
-        check("[22] @0.64 ...and ACTIONS starts on the leftmost of the two buttons it names",
+        -- QM-229: COST names the MONEY, so it starts on the cost cell's edge --
+        -- in the narrow group too (that is the state the player's screenshot
+        -- caught: a COST that only lined up in the widest group).
+        check("[22] @0.64 ...and COST still starts on the money's own edge there",
+            lh ~= nil and lv ~= nil and math.abs(lh - lv) <= tolN,
+            ("costH=%s costV=%s"):format(tostring(lh), tostring(lv)))
+        check("[22] @0.64 ...and ACTIONS starts on the X it names",
             la ~= nil and gl ~= nil and math.abs(gl - la) <= tolN,
-            ("actions=%s group=%s"):format(tostring(la), tostring(gl)))
+            ("actions=%s X=%s"):format(tostring(la), tostring(gl)))
     end
 
     -- ================================================= [20] QM-123: the ITEM
@@ -3995,6 +4009,157 @@ local function run(files)
             ("%s/%s x %s/%s justifyH=%s"):format(
                 tostring(p1t), tostring(p2t), tostring(p1x), tostring(p2x),
                 tostring(sub and rawget(sub, "__justifyH"))))
+    end
+
+    -- ====================== [24] QM-229: the header over its own cells, and the
+    -- row ground the value ink is measured against. The player's 0.29.39
+    -- screenshot: PRICE sat ~10 px right of its values and COST floated at the
+    -- page's right edge while the money sat 138 px left -- two labels over the
+    -- wrong column, and three rows of dim grey that did not separate.
+    do
+        local PAD = 12
+        local CELL = { name = "fsName", need = "fsNeed", state = "fsState",
+            have = "fsHave", buy = "fsBuy", price = "fsPrice", cost = "fsCost" }
+        local PAIRS = {
+            { word = "ITEM", key = "name" }, { word = "HAVE", key = "have" },
+            { word = "NEED", key = "need" }, { word = "BUY", key = "buy" },
+            { word = "STATE", key = "state" }, { word = "PRICE", key = "price" },
+            { word = "COST", key = "cost" },
+        }
+        local function firstPt(w)
+            local p = (rawget(w, "__points") or {})[1]
+            if p then return p.pt, tonumber(p.x) or 0 end
+            local q = (rawget(w, "__pts") or {})[1]
+            if q then return q[1], tonumber(q[4]) or 0 end
+            return nil
+        end
+        local function aRow(page)
+            local row
+            walk(page, function(w)
+                if not row and rawget(w, "__kind") == "Button" and w.fsBuy and w.fsName
+                    and w:IsShown() then row = w end
+            end)
+            return row
+        end
+        --- Every header label's left edge against the CELL it names. Both are
+        --- placed from one box by construction (a TOPLEFT anchor + the column's
+        --- width), so an anchor-family mismatch is a failure too: a TOPRIGHT
+        --- branch creeping back is exactly the 0.29.39 defect.
+        local function alignChecks(nsX, tag)
+            local info = nsX.OrdersUI.Info()
+            local page = info.page
+            local row = aRow(page)
+            local rowL = tonumber(((rawget(row or {}, "__pts") or {})[1] or {})[4]) or PAD
+            local bad = {}
+            for _, pair in ipairs(PAIRS) do
+                local h = info.headFs and info.headFs[pair.key]
+                local v = row and row[CELL[pair.key]]
+                local ht, hx, vt, vx
+                if h then ht, hx = firstPt(h) end
+                if v then vt, vx = firstPt(v) end
+                if not (ht and vt) then
+                    bad[#bad + 1] = pair.word .. " missing"
+                else
+                    if ht ~= "TOPLEFT" or vt ~= "TOPLEFT" then
+                        bad[#bad + 1] = ("%s anchor %s/%s"):format(pair.word,
+                            tostring(ht), tostring(vt))
+                    end
+                    -- the label's x is already page-relative (LayoutHeader
+                    -- anchors it at PAD + the column box); the cell's is row-
+                    -- relative, so the row's own left edge is added to it.
+                    local hl, vl = hx, rowL + vx
+                    if math.abs(hl - vl) > 0.5 then
+                        bad[#bad + 1] = ("%s %.2f/%.2f"):format(pair.word, hl, vl)
+                    end
+                end
+            end
+            -- the X the row draws is the ACTIONS word's own cell: both are
+            -- right-anchored boxes one button wide, so their LEFT edges must be
+            -- the same number (pageW - PAD - buttonW).
+            local pageW = tonumber(page:GetWidth()) or 618
+            local xb = row and row.cancel
+            local xt, xx, at, ax
+            if xb then xt, xx = firstPt(xb) end
+            if info.actionsHead then at, ax = firstPt(info.actionsHead) end
+            local xs = xb and rawget(xb, "__size")
+            if not (xt and at and xs) then
+                bad[#bad + 1] = "ACTIONS/X missing"
+            else
+                local bw = (xs and xs[1]) or 38
+                local xLeft = (pageW - PAD) + (xx or 0) - bw
+                local aLeft = pageW + (ax or 0) - bw
+                if at ~= "TOPRIGHT" or xt ~= "TOPRIGHT"
+                    or math.abs(aLeft - xLeft) > 0.5 then
+                    bad[#bad + 1] = ("ACTIONS %.2f/X %.2f"):format(aLeft, xLeft)
+                end
+            end
+            check("[24] " .. tag .. " every label's left edge is its own cell's (<= 0.5 px)",
+                #bad == 0, table.concat(bad, " | "))
+        end
+
+        local ns29 = world(files, { flag = true, scale = 0.64 })
+        ns29.Main:Toggle()
+        ns29.Tabs.Select("orders")
+        for i = 1, 3 do newOrder(ns29, "Nocturne", ARROW + i - 1, 10) end
+        ns29.OrdersUI.Draw()
+        alignChecks(ns29, "@the page's own width")
+        -- the same pair at 900 px: the bug was a FIXED right-edge offset, so a
+        -- width that is not the build width is where it shows.
+        local page29 = ns29.OrdersUI.Info().page
+        ns29.OrdersUI.Relayout(page29, 900)
+        ns29.OrdersUI.Draw()
+        alignChecks(ns29, "@900px")
+
+        -- ---- the ground the value ink is measured against, computed not eyeballed
+        local function lin(c)
+            c = tonumber(c) or 0
+            if c <= 0.04045 then return c / 12.92 end
+            return ((c + 0.055) / 1.055) ^ 2.4
+        end
+        local function lum3(r, g, b)
+            return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        end
+        --- `c` at its own alpha over `b` (straight alpha, sRGB space -- the
+        --- client composites in gamma space, and so does this).
+        local function over(b, c)
+            local a = tonumber(c[4]) or 1
+            return { b[1] * (1 - a) + (c[1] or 0) * a,
+                     b[2] * (1 - a) + (c[2] or 0) * a,
+                     b[3] * (1 - a) + (c[3] or 0) * a }
+        end
+        local T = ns29.Skin.T
+        local info29 = ns29.OrdersUI.Info()
+        local grounds, ratios, worst = {}, {}, 99
+        for i, s in ipairs(info29.shown) do
+            local g = over({ T.bg[1], T.bg[2], T.bg[3] },
+                { s.ground.wash[1], s.ground.wash[2], s.ground.wash[3], s.ground.wash[4] })
+            g = over(g, { s.ground.stripe[1], s.ground.stripe[2], s.ground.stripe[3], s.ground.stripe[4] })
+            local ink = over(g, { 1, 1, 1, s.inkDim[4] })
+            local ratio = (lum3(ink[1], ink[2], ink[3]) + 0.05) / (lum3(g[1], g[2], g[3]) + 0.05)
+            grounds[i] = g
+            ratios[i] = ratio
+            if ratio < worst then worst = ratio end
+        end
+        check("[24] every row's value ink clears 4.5:1 against its OWN ground",
+            #ratios > 0 and worst >= 4.5,
+            ("worst %.2f:1 over %d rows"):format(worst, #ratios))
+        check("[24] ...and the dim step it rides is >= 0.70 alpha",
+            tonumber(T.textDim[4]) >= 0.70, tostring(T.textDim[4]))
+        local same = {}
+        for i = 2, #grounds do
+            local a, b = grounds[i - 1], grounds[i]
+            if math.abs(a[1] - b[1]) < 0.005 and math.abs(a[2] - b[2]) < 0.005
+                and math.abs(a[3] - b[3]) < 0.005 then
+                same[#same + 1] = ("rows %d/%d"):format(i - 1, i)
+            end
+        end
+        check("[24] consecutive rows never share the same ground (a striped list)",
+            #grounds >= 3 and #same == 0, table.concat(same, " "))
+        local gline = {}
+        for i, g in ipairs(grounds) do
+            gline[#gline + 1] = ("row%d=%.3f/%.3f/%.3f"):format(i, g[1], g[2], g[3])
+        end
+        out("QM229 grounds: " .. table.concat(gline, " "))
     end
 
     print((("\norders: %d passed, %d failed"):format(passes, failures)))

@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""mutate-qm119.py -- prove the drawn header mark's two rules, on purpose.
+"""mutate-qm119.py -- prove the badge-ART sharing rules (re-aimed by QM-229).
 
-QM-119: the plate wears the LIVE accent, and the F's ink is the higher-contrast
-of white/black against it. The suite that owns the behaviour (qm119) must print
-a real `FAIL  <check name>` line that NAMES the check below.
+QM-229 retired QM-119's subject (an accent plate + a serif F whose ink flips by
+WCAG contrast); qm119 now owns the art that ships: the 128px master the player
+picked, drawn 1:1, with the collapsed mark on that same master and the toc's
+list icon on the 64px derivate. The plate/accent/upscale mutants live in
+mutate-qm229.py; these three are the SHARING rules:
 
-  MA  Skin.InkOn always answers WHITE            -> a light accent keeps white
-                                                    ink (1.21:1, unreadable): the
-                                                    bug the card exists to fix
-  MB  PaintMark paints a hardcoded accent        -> the plate stops following
-                                                    the theme (a literal hides
-                                                    behind the "live accent" line)
-  MC  the fallback still records "EBGaramond"    -> /fac debug claims the shipped
-                                                    face while MORPHEUS is drawn
+  QA  headerMarkPose stops recording the art        -> /fac debug answers a
+                                                       "wrong logo" report with
+                                                       nothing
+  QB  the collapsed mark uses the 64px icon         -> the pixelated collapse the
+                                                       player reported comes back
+  QC  the toc's IconTexture names the 128px master  -> the addon list draws a
+                                                       source four times the size
+                                                       the client needs
 
 Run:  python tools/harness/mutate-qm119.py [tag ...]
 CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
@@ -21,48 +23,54 @@ INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
            EXACTLY ONCE. An unappliable mutant is a RED (the sweep fails on
            invalid > 0), never a skip.
 
--- anchors: UI/Skin.lua: Skin.InkOn
--- anchors: UI/Main.lua: PaintMark, Main.markPaint
+-- anchors: UI/Main.lua: BuildHeader (headerMarkPose.art), BuildCollapseButton
+-- anchors: Facteur.toc: IconTexture
 """
 import os
 import shutil
 import subprocess
 import sys
 
-REPO = os.environ.get("QM_REPO", "C:/Users/black/wow-addons/quartermaster")
+REPO = os.environ.get("QM_REPO") or ("C:/Users/black/wow-addons/quartermaster"
+                                     if os.name == "nt" else
+                                     os.path.dirname(os.path.dirname(os.path.dirname(
+                                         os.path.abspath(__file__)))))
 HARNESS = os.environ.get("QM_HARNESS", REPO + "/tools/harness")
 SRC = os.environ.get("QM_SRC", REPO + "/src/Facteur")
 MUT = os.path.join(os.environ.get("QM_MUT", REPO + "/scratch/qm-mut-qm119"), "qm119")
-NODE = os.environ.get("QM_NODE", "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe")
-NODE_PATH = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-tooling/node_modules")
+NODE = (os.environ.get("QM_NODE") or shutil.which("node")
+        or "C:/Users/black/AppData/Local/hermes/tools/node-26.12.1-win32-x64/node.exe")
+NODE_PATH = (os.environ.get("QM_NODE_MODULES")
+             or os.environ.get("NODE_PATH")
+             or ("C:/Users/black/.local/facteur-tooling/node_modules"
+                 if os.name == "nt" else "/home/pyrho/.local/facteur-tooling/node_modules"))
 
 SKIN = "UI/Skin.lua"
 MAIN = "UI/Main.lua"
+TOC = "Facteur.toc"
 
-# Skin.InkOn's two answers, exactly as they ship (must occur exactly once).
-INK_BODY = ('    if onWhite > onBlack then return "white", onWhite, onBlack end\n'
-            '    return "black", onWhite, onBlack')
-INK_WHITE_ALWAYS = '    return "white", onWhite, onBlack'
-
-# The panel tint: the reader's answer, or a literal.
-TINT = "        ns.PaintTex(mark, { r, g, b, 1 })"
-TINT_LITERAL = "        ns.PaintTex(mark, { 0.24, 0.65, 1.0, 1 })"
-
-# The fallback record, or a lie about which face was read.
-FALLBACK_LIE = '        markFont = "fallback"'
-FALLBACK_CLAIMS_FACE = '        markFont = "EBGaramond"'
+# QM-229 re-aimed this script: the plate/ink/face of QM-119 are retired (the
+# mutate-qm229.py script proves those rules now). What qm119 still owns is the
+# ONE-MASTER sharing: the pose records the art, the collapsed mark draws the
+# 128px master, and the toc's list icon is the 64px derivate.
+POSE_ART = "        art = markPath,"
+POSE_ART_GONE = "        art = nil,"
+COLLAPSE_ART = "    icon:SetTexture(ns.MarkIcon or ns.MinimapIcon)"
+COLLAPSE_ICON64 = "    icon:SetTexture(ns.MinimapIcon)"
+TOC_LINE = "## IconTexture: Interface\\AddOns\\Facteur\\Media\\FacteurIcon64"
+TOC_MASTER = "## IconTexture: Interface\\AddOns\\Facteur\\Media\\FacteurIcon128"
 
 # (tag, what, file, old, new, needle that must appear in a FAIL line of qm119)
 MUTANTS = [
-    ("MA", "InkOn always answers white (a light accent keeps unreadable ink)",
-     SKIN, INK_BODY, INK_WHITE_ALWAYS,
-     "[2] a light accent gets BLACK ink"),
-    ("MB", "PaintMark paints a hardcoded accent (the plate stops following the theme)",
-     MAIN, TINT, TINT_LITERAL,
-     "[2] the plate moved to the light accent, channel for channel"),
-    ("MC", "the fallback still records EBGaramond (/fac debug lies about the face)",
-     MAIN, FALLBACK_LIE, FALLBACK_CLAIMS_FACE,
-     "[5] headerMarkPose.markFont says fallback"),
+    ("QA", "headerMarkPose stops recording the art (/fac debug cannot answer)",
+     MAIN, POSE_ART, POSE_ART_GONE,
+     "[4] ...and the recorded art IS the master"),
+    ("QB", "the collapsed mark goes back to the minimap's 64px icon (pixelated)",
+     MAIN, COLLAPSE_ART, COLLAPSE_ICON64,
+     "[5] the collapsed mark draws the SAME master as the badge"),
+    ("QC", "the toc's IconTexture points at the 128px master instead of the 64px one",
+     TOC, TOC_LINE, TOC_MASTER,
+     "and the toc's ## IconTexture is that same 64px file"),
 ]
 
 

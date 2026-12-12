@@ -100,19 +100,32 @@ local COLUMNS = {
 -- the x values are recomputed by LayoutColumns from the same COLUMNS table the
 -- header and the rows both read. A load-time computation is what would let a
 -- header label slide off its column the moment the window grew.
-local function PlaceColumns()
+--
+-- QM-229: ONE function answers a column's box -- left edge and width -- from the
+-- live table width and the live button group, and BOTH the header label and the
+-- row cell are placed from that box with a single TOPLEFT anchor. That is the
+-- structural fix for the player's 0.29.39 screenshot (PRICE ~10 px right of its
+-- values, COST parked at the page's right edge while the money sat 138 px left):
+-- the old reader gave the label a TOPRIGHT anchor plus a width and the cell a
+-- TOPRIGHT anchor of its own, so any client that resolves one of the two
+-- differently splits the pair. Two LEFT edges from one number cannot drift.
+local function PlaceColumns(tableW, actW)
     local cursor = 0
     for _, c in ipairs(COLUMNS) do
         if c.right then
-            c.x = TABLE_W - c.w
+            -- the right column's width IS the drawn button group (X always,
+            -- SEND/BUY when they are up), so COST starts on ACTIONS' edge in
+            -- every state -- not only in the widest one.
+            c.w = tonumber(actW) or ACT_GROUP_W
+            c.x = (tonumber(tableW) or TABLE_W) - c.w
         else
             c.x = cursor
-            cursor = cursor + c.w + COL_GAP
+            cursor = c.x + c.w + COL_GAP
         end
     end
-    return TABLE_W
+    return tableW
 end
-PlaceColumns()
+PlaceColumns(TABLE_W, ACT_GROUP_W)
 -- The row's own field name per cell key: PaintRow and the suite address a cell
 -- by its column key, the row keeps the historical `fs<Name>` fields too.
 local CELLFS = {
@@ -251,6 +264,16 @@ local function MakeRow(page, i)
     -- on the page, and an order row is the LEAST important data on it.
     row.wash = Solid(row, "BACKGROUND", -6, C.panelAlt or C.panel, 0.5)
     row.wash:SetAllPoints(row)
+    -- QM-229: two ADJACENT rows must separate -- with `panelAlt` alone every row
+    -- wore the same ground and a list of three read as one slab. The stripe is
+    -- the skin's own alternating wash (stripeOdd 0.10 / stripeEven 0.20) over
+    -- that rung: no new colour, no second vocabulary, and the alternation is the
+    -- row's pool slot, which is the order the list draws in.
+    local stripe = ((i % 2) == 0) and (C.stripeEven or { 0, 0, 0, 0.20 })
+        or (C.stripeOdd or { 0, 0, 0, 0.10 })
+    row.stripe = Solid(row, "BACKGROUND", -5, stripe)
+    row.stripe:SetAllPoints(row)
+    row.__ground = { wash = C.panelAlt or C.panel, stripe = stripe, parity = i % 2 }
 
     -- QM-149: every cell comes from the ONE anchor table, so a header label and
     -- the value it names cannot disagree about x. A column carries one cell per
@@ -640,31 +663,29 @@ local function LayoutHeader()
     local top2 = top1 + line + HDR_TIER_GAP
     for _, h in ipairs(S.headTier1) do
         h.fs:ClearAllPoints()
-        if h.right then
-            h.fs:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -top1)
-            h.fs:SetWidth(S.actW or h.w)
-        else
-            h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top1)
-            h.fs:SetWidth(h.w)
-        end
+        -- QM-229: one TOPLEFT anchor from the column's own box, for every
+        -- column -- including the right one (its box already starts at the
+        -- drawn button group's left edge). No TOPRIGHT branch survives here:
+        -- that asymmetry is what let a label and its cell disagree.
+        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top1)
+        h.fs:SetWidth(h.w)
     end
     for _, h in ipairs(S.headTier2) do
         h.fs:ClearAllPoints()
-        if h.right then
-            -- QM-149: the right column hangs off the page's own right edge, the
-            -- same edge the buttons and the cost cell use, so its width is the
-            -- drawn button group and its left edge is COST's.
-            h.fs:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -top2)
-            h.fs:SetWidth(S.actW or h.w)
-        else
-            h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top2)
-            h.fs:SetWidth(h.w)
-        end
+        -- QM-149/229: COST hangs under the ACTIONS word because both are the
+        -- same column box; the money cell below reads that same box.
+        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top2)
+        h.fs:SetWidth(h.w)
     end
     local hdr2Bottom = top2 + line
     if S.actionsHead then
+        -- QM-229: ACTIONS names the row's own controls, so it is anchored over
+        -- the button it names -- the X, the group's right-hand button -- not a
+        -- centred word straddling BUY and X (the player's screenshot). Its box
+        -- is one button wide, ending on the group's right edge.
         S.actionsHead:ClearAllPoints()
         S.actionsHead:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -top1)
+        S.actionsHead:SetWidth(ACT_W)
     end
     if S.banner then
         S.banner:ClearAllPoints()
@@ -675,10 +696,10 @@ local function LayoutHeader()
 end
 
 --- QM-197: one cell, re-placed from the CURRENT COLUMNS entry. The creation
---- rules live here as well, so a resize cannot leave a cell on the old x: line 1
---- at the column's left edge (the name cell one pixel up, as MakeRow draws it),
---- line 2 either under it or hung off the row's own RIGHT edge (the ACTIONS
---- column, whose left edge is the drawn button group's).
+--- rules live here as well, so a resize cannot leave a cell on the old x: every
+--- cell -- the right column's money included -- is anchored TOPLEFT on the
+--- column's own box (QM-229: the money used to hug the row's RIGHT edge while
+--- its header hug the page's, so the pair could split; now both read c.x).
 local function PlaceCell(row, c, key)
     local fs = row.__cells and row.__cells[key]
     if not fs then return end
@@ -686,8 +707,6 @@ local function PlaceCell(row, c, key)
     if key == c.line1 then
         local y = (c.line1 == "name") and LINE1 or (LINE1 + 1)
         fs:SetPoint("TOPLEFT", row, "TOPLEFT", c.x, y)
-    elseif c.right then
-        fs:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, LINE2)
     else
         fs:SetPoint("TOPLEFT", row, "TOPLEFT", c.x, LINE2)
     end
@@ -708,7 +727,9 @@ local function LayoutColumns()
         if tableW < 240 then tableW = 240 end
         TABLE_W = tableW
     end
-    PlaceColumns()
+    -- QM-229: the box depends on the button group the page WILL draw, so the
+    -- actW the row pass used and the one the header used are the same number.
+    PlaceColumns(TABLE_W, S.actW or ACT_GROUP_W)
     for _, list in ipairs({ S.headTier1 or {}, S.headTier2 or {} }) do
         for _, h in ipairs(list) do
             for _, c in ipairs(COLUMNS) do
@@ -716,12 +737,10 @@ local function LayoutColumns()
             end
         end
     end
-    local actW = S.actW or ACT_GROUP_W
     for _, row in ipairs(S.pool or {}) do
         for _, c in ipairs(COLUMNS) do
             if c.line1 then PlaceCell(row, c, c.line1) end
             if c.line2 then PlaceCell(row, c, c.line2) end
-            if c.key == "act" and row.fsCost then row.fsCost:SetWidth(actW) end
         end
     end
     return TABLE_W
@@ -751,9 +770,6 @@ function UI.Draw()
     local page = S.frame
     if not page then return 0 end
     S.draws = S.draws + 1
-    -- QM-197: the columns come from the page's LIVE width, so a draw after a
-    -- resize lands on the new x. Cheap (four entries) and idempotent.
-    LayoutColumns()
     -- QM-082: the page is `O.Page`'s ordered entries (each recipe group's header
     -- above its reagent rows, then every manual order). Plain manual orders give
     -- the same order and the same positions QM-080 drew; a group only adds a
@@ -781,6 +797,11 @@ function UI.Draw()
     -- from the model BEFORE the header is placed -- so the ACTIONS word and the
     -- COST column under it share one edge in every state.
     S.actW = ActGroupWidth(entries)
+    -- QM-197/229: the columns come from the page's LIVE width AND the button
+    -- group this draw will paint, and they are computed BEFORE the header is
+    -- placed -- otherwise a draw that changes the group (SEND appears) re-places
+    -- the cells with the previous draw's width. Cheap (four entries), idempotent.
+    LayoutColumns()
     LayoutHeader()
 
     -- header: `ORDERS · N open · M units · est. Xg Ys` (+ the honesty counters)
@@ -856,6 +877,11 @@ function UI.Draw()
                     recipe = e.row.recipe, detached = e.row.detached,
                     orText = e.row.orText,
                     send = row.send:IsShown(), buyButton = row.buy:IsShown(),
+                    -- QM-229: the ground this row actually painted (the suite
+                    -- composes ink-over-ground from these tokens and requires
+                    -- neighbours to differ) -- read off the frame, not a copy.
+                    ground = row.__ground,
+                    inkDim = Ink("textDim"),
                 }
             end
             y = y + ROW_H + ROW_GAP
@@ -870,12 +896,15 @@ function UI.Draw()
     -- QM-140: ACTIONS follows the buttons that are really drawn on the rows: X
     -- always, SEND when a row is ready, BUY when there is something to buy.
     -- QM-149: that number is S.actW, computed from the model BEFORE the draw, so
-    -- the word, the buttons and the COST column under it all read one width.
-    local groupW = S.actW or ACT_W
+    -- QM-140/149: that number is S.actW, computed from the model BEFORE the draw,
+    -- so the word, the buttons and the COST column under it all read one width.
     -- QM-140: ACTIONS labels buttons, so it is hidden while no row draws them.
+    -- QM-229: it is ONE BUTTON WIDE and sits over the X (the group's right-hand
+    -- button) -- a centred word over the whole group straddles BUY and X, which
+    -- is what the player photographed.
     if S.actionsHead then
         if rn > 0 then
-            S.actionsHead:SetWidth(groupW)
+            S.actionsHead:SetWidth(ACT_W)
             S.actionsHead:Show()
         else
             S.actionsHead:Hide()
