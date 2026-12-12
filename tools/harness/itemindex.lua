@@ -39,6 +39,19 @@
 --       no-match count quotes the SNAPSHOT's known names; the search issues NO
 --       auction-house query (a C_AuctionHouse bomb), and an ah-only name is not
 --       persisted into the 3000-row cache.
+--   [11] QM-231: no rebuild churn -- a MOVING Auctionator table (a key added
+--       every simulated second for 30 s) rebuilds nothing; Refresh() does.
+--   [12] QM-231: coalesced repaints -- 500 learned names cost <= 4 paints, and
+--       Stop() leaves nothing scheduled and bumps the token.
+--   [13] QM-231: Search is O(page) -- a 15k no-match query returns {} with no
+--       Held call, 2000 cached calls stay under 2 s, and a 15k-NAME pool with 12
+--       DISTINCT many-match queries (the memo can answer none of them) never
+--       hands table.sort more rows than one page.
+--   [14] QM-231: the drip ENDS -- a query that names an item that exists nowhere
+--       leaves pending 0 + exhausted true + the unnameable count.
+--   [15] QM-231: the AH half starts warm (`ns.db.itemNamesAh` answers a cold
+--       session with no client request) and a /reload resumes at the persisted
+--       cursor instead of asking id #1 again.
 
 unpack = unpack or table.unpack
 
@@ -760,9 +773,10 @@ local function run(files)
             st.indexed >= 1200 + 15000 and #built == 8, ("indexed=%s hits=%d"):format(
                 tostring(st.indexed), #built))
         check("[9] the ah pool collapses gr: keys to ids", st.pools.ah == 15000, st.pools.ah)
-        check("[9] name requests for 15000 cold keys are bounded by the queue cap",
-            st.pending <= 500 and st.dropped > 0,
-            ("pending=%s dropped=%s"):format(tostring(st.pending), tostring(st.dropped)))
+        check("[9] the pass OWNS the whole pool: 15000 cold keys are owed an ask (QM-231)",
+            st.pending >= 15000 - st.perTick and st.exhausted == false and st.cursor > 1,
+            ("pending=%s cursor=%s/%s exhausted=%s"):format(tostring(st.pending),
+                tostring(st.cursor), tostring(st.indexed), tostring(st.exhausted)))
         check("[9] the build measured a number (the harness clock, not the client's)",
             type(st.lastBuildMs) == "number" and st.lastBuildMs > 0, tostring(st.lastBuildMs))
         check("[9] ...and so did the drain tick", st.worstFrameMs > 0, tostring(st.worstFrameMs))
@@ -892,6 +906,364 @@ local function run(files)
         local full = I2.Search("linen scrap")
         check("[10] (c) ...and the SAME query gains the row while the box is open",
             #full == 1 and full[1].itemID == SCRAP and I2.Status().known == 2, names(full))
+    end
+
+    -- ============================= [11] QM-231: the loop is dead (no churn)
+    -- The player's CPU report: Auctionator's price table moves while it scans
+    -- and prices, and the rebuild stamp counted every key of it on every probe
+    -- (2 s), so the snapshot was thrown away, 400 names re-resolved and the pool
+    -- re-queued on a loop. The stamp must be blind to that table: the counter is
+    -- the pin, not a timing.
+    do
+        local rows = {}
+        for i = 1, 200 do rows[tostring(60000 + i)] = { m = i } end
+        local ns = world({ auc = rows, trade = false, db = { flags = {} },
+                           synd = { chars = { "Amelia-Forever" },
+                                    records = { ["Amelia-Forever"] = { bags = bagOf({ 2589 }) } },
+                                    held = {} } })
+        local I = ns.ItemIndex
+        I.Search("lin")                        -- the first keystroke builds
+        local first = I.Status().builds
+        check("[11] the first Search builds the snapshot exactly once",
+            first == 1, tostring(first))
+        local auc = rawget(_G, "Auctionator")
+        for i = 1, 30 do
+            auc.Database.db[tostring(70000 + i)] = { m = i }   -- the neighbour moves
+            CLOCK.now = CLOCK.now + 1                          -- one simulated second
+            I.Search("lin")                                    -- a keystroke / a repaint
+        end
+        local st = I.Status()
+        check("[11] 30 s of a MOVING Auctionator table rebuilds nothing (builds stays 1)",
+            st.builds == 1, ("builds=%s stamp=%s"):format(tostring(st.builds), tostring(st.stamp)))
+        check("[11] ...and the ah pool is still the one the first build read",
+            st.pools.ah == 200, tostring(st.pools.ah))
+        I.Refresh()
+        local after = I.Status()
+        check("[11] ...while an explicit Refresh() DOES re-read it (builds 2, 230 keys)",
+            after.builds == 2 and after.pools.ah == 230,
+            ("builds=%s ah=%s"):format(tostring(after.builds), tostring(after.pools.ah)))
+    end
+
+    -- ========================== [12] QM-231: one repaint per window, not per name
+    do
+        local cold, ids = {}, {}
+        for i = 1, 500 do
+            cold[40000 + i] = true
+            ids[i] = 40000 + i
+            NAME[40000 + i] = ("Pressed Linen %d"):format(i)
+        end
+        local ns = world({ cold = cold, trade = false, db = { flags = {} },
+                           synd = { chars = { "Amelia-Forever" },
+                                    records = { ["Amelia-Forever"] = { bags = bagOf(ids) } },
+                                    held = {} } })
+        local I = ns.ItemIndex
+        local painted = 0
+        I.OnReady(function() painted = painted + 1 end)
+        I.Search("pressed linen")              -- builds; 500 cold ids sit on the cursor
+        check("[12] 500 cold ids are owed an ask and nothing has landed yet",
+            I.Status().pending == 500 and I.Status().paints == 0,
+            ("pending=%s paints=%s"):format(tostring(I.Status().pending),
+                tostring(I.Status().paints)))
+        local guard = 0
+        while #TIMERS > 0 and guard < 5000 do
+            local fn = table.remove(TIMERS, 1)
+            pcall(fn)
+            guard = guard + 1
+        end
+        check("[12] the pass asked the whole pool and ended (no answer yet)",
+            I.Status().exhausted == true and I.Status().pending == 0
+                and I.Status().unnameable == 500,
+            ("exhausted=%s pending=%s unnameable=%s"):format(tostring(I.Status().exhausted),
+                tostring(I.Status().pending), tostring(I.Status().unnameable)))
+        check("[12] ...and a pass that learned nothing painted nothing",
+            I.Status().paints == 0 and painted == 0,
+            ("paints=%s callbacks=%s"):format(tostring(I.Status().paints), tostring(painted)))
+        -- 500 names land in one burst, the way the client answers a scan
+        for i = 1, #ids do answerLoad(ns, ids[i], true) end
+        local armed = #TIMERS
+        while #TIMERS > 0 do
+            local fn = table.remove(TIMERS, 1)
+            pcall(fn)
+        end
+        local st = I.Status()
+        check("[12] 500 learned names cost at most 4 repaints (coalescing, not per name)",
+            st.paints >= 1 and st.paints <= 4,
+            ("paints=%s armed=%d known=%s"):format(tostring(st.paints), armed,
+                tostring(st.known)))
+        check("[12] ...and the list's own callback ran once per paint, no more",
+            painted == st.paints, ("painted=%d paints=%s"):format(painted, tostring(st.paints)))
+        check("[12] ...every learned name is in the snapshot and searchable",
+            st.known == 500 and #I.Search("pressed linen 7") >= 1, tostring(st.known))
+
+        -- Stop() kills the drain AND an armed repaint, on the same token
+        NAME[41001] = "Stop Watch"
+        local ns2 = world({ cold = { [41001] = true }, trade = false, db = { flags = {} },
+                            synd = { chars = { "Amelia-Forever" },
+                                     records = { ["Amelia-Forever"] = { bags = bagOf({ 41001 }) } },
+                                     held = {} } })
+        local I2 = ns2.ItemIndex
+        local late = 0
+        I2.OnReady(function() late = late + 1 end)
+        I2.Search("stop watch")
+        step(1)                                 -- asks 41001 once
+        answerLoad(ns2, 41001, true)            -- the name lands: ONE repaint armed
+        local armedSt = I2.Status()
+        check("[12] a landed name arms exactly one repaint",
+            armedSt.paintDue == true, tostring(armedSt.paintDue))
+        local tok0 = armedSt.tok
+        I2.Stop()
+        local stopped = I2.Status()
+        check("[12] Stop() leaves nothing scheduled and bumps the token",
+            stopped.scheduled == false and stopped.paintDue == false
+                and stopped.tok == tok0 + 1 and stopped.pending == 0,
+            ("scheduled=%s paintDue=%s tok=%s->%s"):format(tostring(stopped.scheduled),
+                tostring(stopped.paintDue), tostring(tok0), tostring(stopped.tok)))
+        while #TIMERS > 0 do
+            local fn = table.remove(TIMERS, 1)
+            pcall(fn)
+        end
+        check("[12] ...and the repaint armed before it never fires", late == 0,
+            tostring(late))
+    end
+
+    -- ============================ [13] QM-231: Search is O(page), not O(pool)
+    do
+        local records, ids = {}, {}
+        for i = 1, 200 do
+            ids[i] = 300000 + i
+            NAME[300000 + i] = ("Search Cloth %d"):format(i)
+        end
+        records["Amelia-Forever"] = { bags = bagOf(ids) }
+        local rows = {}
+        for i = 1, 15000 do rows[tostring(500000 + i)] = { m = i } end
+        local ns = world({ synd = { chars = { "Amelia-Forever" }, records = records,
+                                    held = {} },
+                           auc = rows, trade = false, db = { flags = {} } })
+        local I = ns.ItemIndex
+        local stock = 0
+        local realStock = ns.Synd.Stock
+        ns.Synd.Stock = function(...) stock = stock + 1 return realStock(...) end
+        local none = I.Search("zzzz")           -- builds; no name can match
+        local st = I.Status()
+        check("[13] a 15k snapshot answers a no-match query with {}",
+            #none == 0 and st.indexed >= 15200,
+            ("hits=%d indexed=%s"):format(#none, tostring(st.indexed)))
+        check("[13] ...and resolved units held for NO page it did not return",
+            stock == 0, tostring(stock))
+        -- the scan is memoised on (query, generation): 2000 calls must not walk
+        -- the pool again. os.clock is the HARNESS's CPU clock, not the client's.
+        local t0 = os.clock()
+        for _ = 1, 2000 do I.Search("zzzz") end
+        local dt = os.clock() - t0
+        out(("perf: 2000 Search calls over %d ids = %.3fs  (the harness's CPU clock, not the client's)")
+            :format(st.indexed, dt))
+        check("[13] 2000 no-match Search calls over 15k ids stay under 2 s (harness clock)",
+            dt < 2, ("%.3fs"):format(dt))
+        check("[13] ...and the page is still exactly the empty answer", #I.Search("zzzz") == 0)
+        -- the cache dies with the snapshot: a matching query still ranks and
+        -- returns, and its rows are the ones it resolved
+        local match = I.Search("search cloth 7")
+        check("[13] a matching query still returns its row after 2000 cached calls",
+            #match >= 1 and match[1].itemID == 300007, names(match))
+        check("[13] ...and a returned page is where Held is resolved (8 rows, 1 ask each)",
+            stock <= 8, tostring(stock))
+    end
+
+    -- --------- [13b] the SAME 15k ids, NAMED, and DISTINCT many-match queries.
+    -- The (query, gen, want) memo cannot answer a query it has never seen, so
+    -- each of these calls really walks the pool. This is the state the review
+    -- reproduced the pre-QM-231 candidate array in: both implementations return
+    -- the same page, so a hit-list check cannot tell them apart -- what differs
+    -- is the SELECTION's cost. The top-K scan sorts the returned page only; the
+    -- candidate array sorts every match. Pin the structure (the longest table
+    -- handed to table.sort) AND the cost ratio against plain no-match scans.
+    do
+        local rows = {}
+        for i = 1, 15000 do
+            rows[tostring(500000 + i)] = { m = i }
+            NAME[500000 + i] = ("Auction Cloth %05d"):format(i)
+        end
+        local ns = world({ auc = rows, trade = false, db = { flags = {} },
+                           synd = { chars = {}, records = {}, held = {} } })
+        local I = ns.ItemIndex
+        I.Search("zzzz")                       -- build
+        flush(20000)                           -- the cursor names the whole pool
+        local st = I.Status()
+        check("[13] the 15k AH pool is fully NAMED before the cost probe",
+            st.known >= 15000 and st.indexed >= 15000 and st.exhausted == true,
+            ("known=%s indexed=%s exhausted=%s"):format(tostring(st.known),
+                tostring(st.indexed), tostring(st.exhausted)))
+        -- Distinct and many-match: each is a substring of every name ("auction
+        -- cloth 00001..15000"), so every one matches the WHOLE pool and none of
+        -- them is in the memo. A candidate-array selection builds and sorts a
+        -- 15k-row candidate list on every call; top-K sorts 8.
+        local queries = {}
+        local stem = "auction cloth"
+        for k = 1, #stem - 1 do queries[#queries + 1] = stem:sub(k) end
+        local realSort, worst = table.sort, 0
+        table.sort = function(t, cmp)
+            if #t > worst then worst = #t end
+            return realSort(t, cmp)
+        end
+        local pages, t0 = 0, os.clock()
+        local okLoop, errLoop = pcall(function()
+            for i = 1, #queries do
+                local page = I.Search(queries[i])
+                if #page == 8 then pages = pages + 1 end
+            end
+        end)
+        local dt = os.clock() - t0
+        table.sort = realSort
+        -- The clock pin has to be LOAD-PROOF: the harness's os.clock is wall
+        -- time, and countall runs eight node processes at once, which inflated
+        -- an absolute 3.3 s to 9.1 s on the fixed tree. So compare like with
+        -- like: the same number of distinct NO-match scans (the bare pool walk)
+        -- against the many-match ones. The top-K selection adds a handful of
+        -- comparisons per match; a candidate array builds AND sorts every match.
+        local misses = {}
+        for k = 1, #queries do misses[k] = ("zzzzq%d"):format(k) end
+        local empty, t1 = 0, os.clock()
+        local okMiss, errMiss = pcall(function()
+            for k = 1, #misses do
+                if #I.Search(misses[k]) == 0 then empty = empty + 1 end
+            end
+        end)
+        local dtNone = os.clock() - t1
+        local ratio = (okLoop and okMiss and dtNone > 0) and (dt / dtNone) or 0
+        out(("perf: %d distinct many-match Search calls over %d NAMED ids = %.3fs, longest table.sort = %d rows; same count of no-match = %.3fs, ratio = %.2fx")
+            :format(#queries, st.indexed, dt, worst, dtNone, ratio))
+        check("[13] every distinct many-match query answered a full page of 8",
+            okLoop and pages == #queries,
+            okLoop and ("pages=%d/%d"):format(pages, #queries) or tostring(errLoop))
+        check("[13] ...and no distinct no-match query answered anything",
+            okMiss and empty == #misses,
+            okMiss and ("empty=%d/%d"):format(empty, #misses) or tostring(errMiss))
+        check("[13] ...and no selection sorts a candidate array (longest sort = the page)",
+            okLoop and worst <= 8, okLoop and ("worst=%d"):format(worst) or tostring(errLoop))
+        check("[13] ...many-match scans cost at most 5x the same count of no-match scans",
+            okLoop and okMiss and ratio > 0 and ratio < 5,
+            okLoop and okMiss and ("ratio=%.2fx (%.3fs / %.3fs)"):format(ratio, dt, dtNone)
+                or tostring(errLoop or errMiss))
+    end
+
+    -- ====================== [14] QM-231: the drip ENDS (the player's case)
+    do
+        local rows = {}
+        for i = 1, 3000 do rows[tostring(800000 + i)] = { m = i } end
+        local db = { flags = {} }
+        local ns = world({ auc = rows, trade = false, db = db,
+                           synd = { chars = {}, records = {}, held = {} } })
+        local I = ns.ItemIndex
+        I.Search("no such item")                -- the player's exact query
+        local st = I.Status()
+        check("[14] a huge unnameable pool starts as pending, not exhausted",
+            st.pending > 0 and st.exhausted == false,
+            ("pending=%s exhausted=%s"):format(tostring(st.pending),
+                tostring(st.exhausted)))
+        local ticks = 0
+        while #TIMERS > 0 and ticks < 5000 do
+            local fn = table.remove(TIMERS, 1)
+            pcall(fn)
+            ticks = ticks + 1
+        end
+        st = I.Status()
+        check("[14] the pass ENDS: pending 0, exhausted true (never 'indexing names...' forever)",
+            st.pending == 0 and st.exhausted == true,
+            ("pending=%s exhausted=%s ticks=%d"):format(tostring(st.pending),
+                tostring(st.exhausted), ticks))
+        check("[14] ...and it counts what the client could not name",
+            st.unnameable == 3000 and st.known == 0,
+            ("unnameable=%s known=%s"):format(tostring(st.unnameable), tostring(st.known)))
+        check("[14] ...the persisted cursor is a real id, so the next session resumes",
+            tonumber(db.itemNamesCursor) ~= nil
+                and db.itemNamesCursor == st.order[st.indexed],
+            tostring(db.itemNamesCursor))
+        check("[14] ...and the pool size the empty state quotes is the ah pool's",
+            st.pools.ah == 3000, tostring(st.pools.ah))
+    end
+
+    -- ================== [15] QM-231: the AH half starts warm, and so does the pass
+    do
+        local AH = 950000
+        NAME[AH] = "Auction Tabard"             -- the client CAN name this one
+        local rows = { [tostring(AH)] = { m = 100 } }
+        local db = { flags = {} }
+        local ns = world({ auc = rows, trade = false, db = db,
+                           synd = { chars = {}, records = {}, held = {} } })
+        local I = ns.ItemIndex
+        local hits = I.Search("auction tabard")
+        check("[15] the first session names the ah-only id",
+            #hits == 1 and hits[1].itemID == AH, names(hits))
+        check("[15] ...and persists it in its OWN book, never the inventory one",
+            type(db.itemNamesAh) == "table" and db.itemNamesAh[AH] == "Auction Tabard"
+                and (type(db.itemNames) ~= "table" or db.itemNames[AH] == nil),
+            ser(db.itemNamesAh))
+        -- a SECOND session: the same saved db, an EMPTY snapshot, the client
+        -- cache cold. The AH book must answer without another client request.
+        local ns2 = world({ auc = rows, trade = false, db = db, cold = { [AH] = true },
+                            synd = { chars = {}, records = {}, held = {} } })
+        local I2 = ns2.ItemIndex
+        local again = I2.Search("auction tabard")
+        check("[15] the next session answers from the AH book with NO RequestLoadItemDataByID",
+            #again == 1 and again[1].itemID == AH and ASKS[AH] == nil, ser(ASKS))
+
+        -- the cursor: a /reload mid-pass CONTINUES instead of restarting
+        local cold, ids = {}, {}
+        for i = 1, 60 do
+            cold[960000 + i] = true
+            ids[i] = 960000 + i
+            NAME[960000 + i] = ("Reload Cloth %d"):format(i)
+        end
+        local synd = { chars = { "Amelia-Forever" },
+                       records = { ["Amelia-Forever"] = { bags = bagOf(ids) } },
+                       held = {} }
+        local db3 = { flags = {} }
+        local ns3 = world({ cold = cold, synd = synd, trade = false, db = db3 })
+        local I3 = ns3.ItemIndex
+        I3.Search("reload cloth")
+        step(1)                                 -- 8 asks
+        step(1)                                 -- 8 more: the pass is 16 ids in
+        local mark = db3.itemNamesCursor
+        check("[15] a mid-pass session persisted its cursor", tonumber(mark) ~= nil,
+            tostring(mark))
+        -- the /reload: same saved db, fresh snapshot, the client answering
+        -- NOTHING, so the walk can only continue by resuming at the cursor
+        local ns4 = world({ cold = cold, synd = synd, trade = false, db = db3 })
+        local I4 = ns4.ItemIndex
+        I4.Search("reload cloth")
+        local stB = I4.Status()
+        local ord = stB.order
+        local at
+        for i = 1, #ord do
+            if ord[i] == mark then
+                at = i
+                break
+            end
+        end
+        local expected = at and ord[at + 1] or nil
+        step(1)
+        check("[15] ...and it RESUMES at the persisted id, not id #1",
+            at ~= nil and stB.cursor == at + 1 and expected ~= nil
+                and ASKS[expected] == 1 and ASKS[ord[1]] == nil,
+            ("cursor=%s at=%s expected=%s first=%s"):format(tostring(stB.cursor),
+                tostring(at), tostring(expected), tostring(ord[1])))
+        check("[15] ...and nothing before the cursor was asked again",
+            ASKS[ord[1]] == nil and ASKS[mark] == nil, ser(ASKS))
+
+        -- the book's other half: a 20k cap that never drops a pooled row
+        local db5 = { flags = {} }
+        db5.itemNamesAh = {}
+        for i = 1, 20005 do db5.itemNamesAh[970000 + i] = ("Stale Cloth %d"):format(i) end
+        local ns5 = world({ auc = rows, trade = false, db = db5,
+                            synd = { chars = {}, records = {}, held = {} } })
+        local I5 = ns5.ItemIndex
+        local capped = I5.Search("auction tabard")
+        local st5 = I5.Status()
+        check("[15] the AH book is capped at 20k, stale rows first, pooled rows kept",
+            st5.ahCap == 20000 and st5.ahNames <= 20000 and db5.itemNamesAh[AH] ~= nil
+                and #capped == 1,
+            ("ahNames=%s cap=%s kept=%s"):format(tostring(st5.ahNames), tostring(st5.ahCap),
+                tostring(db5.itemNamesAh[AH])))
     end
 
     out(("checks_ok=%d fail=%d"):format(passes, failures))

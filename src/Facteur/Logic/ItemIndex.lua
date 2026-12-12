@@ -16,18 +16,50 @@
 -- Nothing here writes into a foreign table, and no auction-house API call exists
 -- in this file (it never posts, bids or scans).
 --
--- Names: the item cache first (`ns.db.itemNames`, account-wide `id -> name`,
--- written only when it changes, so the next session starts warm), then
--- `C_Item.GetItemNameByID`. An id the client cannot name yet is QUEUED and asked
--- through `C_Item.RequestLoadItemDataByID`, at most Q.perTick per tick, and the
--- answer (ITEM_DATA_LOAD_RESULT / GET_ITEM_INFO_RECEIVED) fills the name in.
+-- QM-231 (player report 2026-12-12): the + ORDER search rebuilt itself in a hot
+-- loop and could not see the auction house. Four rules now hold:
+--
+--   * Auctionator is EVENTLESS. Its price table changes while it scans and
+--     prices, so counting its keys in the rebuild stamp rebuilt the snapshot on
+--     every probe (Q.recheck) -- and with a query that matched nothing, that
+--     rebuild WAS the CPU the player saw. The stamp is now built from counts
+--     Facteur already holds (character, recipe and order rows), never from a
+--     `pairs()` walk of a foreign table.
+--     The Q.aucEvery clock inside Ensure (>= 60 s, probed from Search/Resolve)
+--     is the ONLY refresh door in production today: no shipped file calls
+--     `I.Refresh()` or `I.Stop()` -- only the fixtures do -- and the stamp
+--     deliberately does not watch bag contents. So a bag swap, a loot or an
+--     Auctionator scan that lands between two builds stays invisible for up to
+--     Q.aucEvery seconds. `I.Refresh()` is the cheap door for whoever wires a
+--     caller; until then the clock is the guarantee.
+--   * A rebuild never throws work away: attempts (`S.asks`) and the names the
+--     client already answered carry into the new snapshot, so no id is ever
+--     re-asked from zero.
+--   * Repaints are COALESCED: Notify() marks the list dirty and arms ONE paint
+--     per Q.paint seconds (cancelled by the same token as the drain), so 160
+--     learned names a second cost at most 4 repaints instead of 160 full scans.
+--   * The drip is a CURSOR over the pool, not a bounded queue that resets. It is
+--     persisted (`ns.db.itemNamesCursor`) so a /reload continues where the client
+--     left off, and a 15k AH pool eventually gets named. When the cursor reaches
+--     the last id the index is TERMINAL (`S.exhausted`): the box says "no match"
+--     plus the names it knows and the size of the AH pool, instead of
+--     "indexing names..." forever.
+--
+-- Names live in two bounded books. `ns.db.itemNames` (Q.namesCap) holds the
+-- inventory/recipe/order names a player re-meets every session; QM-231 added
+-- `ns.db.itemNamesAh` (Q.ahCap) for the AH-only ones -- the old rule refused to
+-- persist them, which left the AH half cold every session -- with an LRU by the
+-- build that last saw them (`ns.db.itemNamesAhSeen`). The client's own cache is
+-- asked next, and an id it cannot name yet is asked through
+-- `C_Item.RequestLoadItemDataByID`, at most Q.perTick per tick.
+--
 -- Never a guess: `I.Resolve` answers a typed name only when exactly one indexed
 -- item carries it.
 --
--- Build lazily: the first Search/Resolve builds, a pool stamp that moved
--- rebuilds (probed at most every Q.recheck seconds), and `I.Refresh()` forces
--- one (QM-123 opens the search box with it). Nothing runs at file scope except
--- the event frame.
+-- Build lazily: the first Search/Resolve builds; `I.Refresh()` forces one (the
+-- harness calls it; nothing in production does yet -- the Q.aucEvery clock is
+-- the production door).
+-- Nothing runs at file scope except the event frame.
 
 local _, ns = ...
 
@@ -40,11 +72,13 @@ local Q = {
     pageMax   = 50,
     perTick   = 8,      -- RequestLoadItemDataByID calls one tick may make
     tick      = 0.05,   -- seconds between drains (160 asks/s with perTick=8)
-    sync      = 400,    -- names Build resolves inline; the rest drip through the queue
-    qmax      = 500,    -- ids waiting for the client's item cache
+    sync      = 400,    -- names Build resolves inline; the rest drip through the cursor
     tries     = 2,      -- asks per id per session
     namesCap  = 3000,   -- ns.db.itemNames entries (~100 KB at 30 B a row)
+    ahCap     = 20000,  -- QM-231: ns.db.itemNamesAh entries (the AH-only names)
     recheck   = 2,      -- seconds between stamp probes inside Search
+    paint     = 0.25,   -- QM-231: at most one repaint per this many seconds
+    aucEvery  = 60,     -- QM-231: re-read Auctionator's table at most this often
 }
 
 local S = {
@@ -52,26 +86,40 @@ local S = {
     ids       = {},     -- [itemID] = { bags=?, recipe=?, order=?, ah=? }
     order     = {},     -- itemIDs, in the order the pools produced them
     names     = {},     -- [itemID] = name, this snapshot's answer
+    fold      = {},     -- [itemID] = folded name, computed once (QM-231)
     known     = 0,      -- how many of those names the search can match (QM-161)
-    more      = false,  -- a refill pass left unnamed ids behind (QM-161)
+    gen       = 0,      -- bumped whenever the snapshot's names change (Search cache)
     held      = {},     -- [itemID] = units | false (asked, unknown)
     info      = {},     -- [itemID] = { link, quality, icon }
     pools     = {},     -- bags / recipe / order / ah -> how many ids
     notes     = {},     -- per-pool failure sentences, for /fac debug
-    queue     = {},     -- itemIDs waiting for the client
-    qset      = {},     -- [itemID] = true while queued
-    asks      = {},     -- [itemID] = attempts this session
+    asks      = {},     -- [itemID] = attempts this session (SURVIVES rebuilds)
+    spent     = {},     -- [itemID] = its asks are used up and it is still nameless
     failed    = {},     -- [itemID] = the client said it cannot load it
+    pending   = 0,      -- ids ahead of the cursor the pass still means to ask
+    pendingSet = {},    -- [itemID] = true while it is counted in `pending`
+    unnamed   = 0,      -- indexed ids with no name yet
+    unnameable = 0,     -- unnamed after the WHOLE pool was asked (terminal)
+    cursor    = 1,      -- index into S.order: the next id the pass considers
+    exhausted = false,  -- the pass reached the end of the pool
+    askedLast = nil,    -- the last id the pass asked (persisted as the cursor)
     ready     = {},     -- repaint callbacks (QM-123's open result list)
-    tok       = 0,      -- scheduler token: an old callback is dead on arrival
+    tok       = 0,      -- cancel token: a tick or a paint armed before a Stop/
+                        -- rebuild is dead on arrival
     scheduled = false,
+    paintDue  = false,  -- one coalesced repaint is armed
+    dirty     = false,  -- names landed since that repaint
+    paints    = 0,      -- repaints actually delivered (a coalescing counter)
+    builds    = 0,      -- snapshots built (a churn counter, for /fac debug)
+    cache     = nil,    -- { q, gen, want, page }: Search's last answer (QM-231)
     stamp     = "-",
     checked   = nil,
+    aucAt     = nil,    -- when the ah pool was last re-read (QM-231)
     lastBuildMs = 0,
     worstFrameMs = 0,
-    dropped   = 0,      -- ids refused because the queue was full
-    pruned    = 0,      -- names evicted by the cap
+    pruned    = 0,      -- names evicted by the inventory cap
     namesSize = nil,    -- cached size of ns.db.itemNames (nil = count it once)
+    ahSize    = nil,    -- cached size of ns.db.itemNamesAh
     err       = nil,
 }
 
@@ -137,16 +185,27 @@ local function Rank(name, query)
     return seen and 4 or nil
 end
 
--- --------------------------------------------------------------- the name cache
+--- The client's timer, or nil: the harness has its own and the client always has
+--- C_Timer, so a missing one disables the drip/paint rather than erroring.
+local function Timers()
+    local timer = rawget(_G, "C_Timer")
+    local after = type(timer) == "table" and rawget(timer, "After")
+    if type(after) ~= "function" then return nil end
+    return after
+end
 
-local function NamesTable(create)
+-- --------------------------------------------------------------- the name books
+
+--- One saved-variable book, shape-checked. A junk value is "no book" (or a fresh
+--- one on write), never a crash: the player's SV is not ours to trust.
+local function Book(key, create)
     local db = type(ns.db) == "table" and ns.db or nil
     if not db then return nil end
-    local book = db.itemNames
+    local book = db[key]
     if type(book) ~= "table" then
         if not create then return nil end
         book = {}
-        db.itemNames = book
+        db[key] = book
     end
     return book
 end
@@ -182,16 +241,62 @@ local function Prune(book)
     return dropped
 end
 
+--- QM-231: the AH-only book's cap. Stale rows go first (an id the current
+--- snapshot no longer produces), then the oldest generation, and a prune is rare
+--- (only past 20k) so the full walk is fine here and nowhere else.
+local function PruneAh(book, seen)
+    local n = S.ahSize or Count(book)
+    local drop = n - Q.ahCap
+    if drop <= 0 then return 0 end
+    local cand = {}
+    for id in pairs(book) do cand[#cand + 1] = id end
+    table.sort(cand, function(a, b)
+        local pa = S.ids[a] and 1 or 0
+        local pb = S.ids[b] and 1 or 0
+        if pa ~= pb then return pa < pb end
+        local ga = (seen and tonumber(seen[a])) or 0
+        local gb = (seen and tonumber(seen[b])) or 0
+        if ga ~= gb then return ga < gb end
+        return tostring(a) < tostring(b)
+    end)
+    local dropped = 0
+    for i = 1, #cand do
+        if dropped >= drop then break end
+        book[cand[i]] = nil
+        if seen then seen[cand[i]] = nil end
+        dropped = dropped + 1
+    end
+    S.ahSize = Count(book)
+    return dropped
+end
+
+--- Write one name into the AH book (QM-231), stamped with this build's
+--- generation so PruneAh can tell the oldest rows apart.
+local function WriteAhName(id, name)
+    local book = Book("itemNamesAh", true)
+    if not book then return false end
+    local seen = Book("itemNamesAhSeen", true)
+    if book[id] == name and (not seen or seen[id] == S.builds) then return false end
+    if not S.ahSize then S.ahSize = Count(book) end
+    if book[id] == nil then S.ahSize = S.ahSize + 1 end
+    book[id] = name
+    if seen then seen[id] = S.builds end
+    if S.ahSize > Q.ahCap then PruneAh(book, seen) end
+    return true
+end
+
 --- Write one name, only when it changed, and only for an id a pool produced.
 local function WriteName(id, name)
-    if not S.ids[id] then return false end
-    -- QM-161: an id the AH pool ALONE produced is not persisted. The price table
-    -- carries ~15k keys and the 3000-row budget exists for the inventory names a
-    -- player re-meets every session; an auction name still answers through this
-    -- snapshot and is re-derived from the client's own cache on the next build.
     local rec = S.ids[id]
-    if rec and rec.ah and not (rec.bags or rec.recipe or rec.order) then return false end
-    local book = NamesTable(true)
+    if not rec then return false end
+    -- QM-231: an id the AH pool ALONE produced goes to its OWN book. The 3000-row
+    -- inventory budget stays for the names a player re-meets every session; the
+    -- auction house's ~15k get their own cap so the next session starts warm
+    -- instead of re-asking the client for all of them.
+    if rec.ah and not (rec.bags or rec.recipe or rec.order) then
+        return WriteAhName(id, name)
+    end
+    local book = Book("itemNames", true)
     if not book then return false end
     if book[id] == name then return false end
     -- Counting the whole cache on every write is O(n) per name: a 5000-row
@@ -204,12 +309,22 @@ local function WriteName(id, name)
     return true
 end
 
---- The client-side name for one id, cached: the saved table, then
+--- A saved name for one id, from either book. Junk rows are ignored.
+local function SavedName(id)
+    local inv = Book("itemNames", false)
+    local name = inv and inv[id]
+    if type(name) == "string" and name ~= "" then return name end
+    local ah = Book("itemNamesAh", false)
+    name = ah and ah[id]
+    if type(name) == "string" and name ~= "" then return name end
+    return nil
+end
+
+--- The client-side name for one id, cached: a saved book, then
 --- C_Item.GetItemNameByID, then C_Item.GetItemInfo's first return. nil = cold.
 local function CachedName(id)
-    local book = NamesTable(false)
-    local saved = book and book[id]
-    if type(saved) == "string" and saved ~= "" then return saved end
+    local saved = SavedName(id)
+    if saved then return saved end
     local name = ns.Call({ "C_Item.GetItemNameByID" }, id)
     if type(name) ~= "string" or name == "" then
         name = ns.Call({ "C_Item.GetItemInfo", "GetItemInfo" }, id)
@@ -319,6 +434,7 @@ end
 --- Auctionator's own price table, read-only and shape-checked. Its keys are
 --- `tostring(itemID)` or `gr:<itemID>:<suffixLabel>` (Source/Database/Mixin.lua;
 --- QM-107's link rule is the same split), so the id is the part this pool keeps.
+--- QM-231: this is the ONLY walk of the price table, and it runs once per build.
 local function AucSet()
     if not I.AucOn() then return nil, "off" end
     local auc = rawget(_G, "Auctionator")
@@ -370,107 +486,145 @@ local function Merge(pool, order, set, src)
     return n
 end
 
--- ------------------------------------------------------------------ the queue
+-- ------------------------------------------------------------- the pass's state
 
---- Put one id in the load queue. The queue is BOUNDED (Q.qmax): past it the id
---- is counted and dropped, and the NEXT build asks again, so a huge pool makes
---- progress across builds instead of growing a table without a ceiling.
-local function Queue(id)
-    if S.names[id] or S.qset[id] then return false end
-    if S.asks[id] and S.asks[id] >= Q.tries then return false end
-    if #S.queue >= Q.qmax then
-        S.dropped = S.dropped + 1
-        return false
+local Build, Ensure, Schedule, Step, Notify
+
+--- One id leaves the "still to ask" count: it was named, asked, or spent.
+local function LeavePending(id)
+    if S.pendingSet[id] then
+        S.pendingSet[id] = nil
+        if S.pending > 0 then S.pending = S.pending - 1 end
     end
-    S.queue[#S.queue + 1] = id
-    S.qset[id] = true
+end
+
+--- Put one name into the snapshot, keeping `S.known` (what the + ORDER search can
+--- match, and the number its empty state quotes) in step with `S.names`, and the
+--- folded form the search compares against (QM-231: computed ONCE per name).
+local function Remember(id, name)
+    local had = S.names[id]
+    if had == name then return false end
+    S.names[id] = name
+    S.fold[id] = Fold(name)
+    S.gen = S.gen + 1
+    if had == nil then
+        S.known = S.known + 1
+        if S.unnamed > 0 then S.unnamed = S.unnamed - 1 end
+        if S.exhausted and S.unnameable > 0 then S.unnameable = S.unnameable - 1 end
+        LeavePending(id)
+    end
     return true
 end
 
---- Wake the repaint callbacks an open result list installed. Each is pcall'd: a
---- UI that throws must not take the drain (or Blizzard's dispatch) with it.
-local function Notify()
+--- Deliver one coalesced repaint. Dead on arrival when a Stop or a rebuild bumped
+--- the token (the same token the drain dies on).
+local function PaintFire(tok)
+    if tok ~= S.tok then return end
+    S.paintDue = false
+    if not S.dirty then return end
+    S.dirty = false
+    S.paints = S.paints + 1
     local list = S.ready
-    if type(list) ~= "table" or #list == 0 then return 0 end
-    local ran = 0
+    if type(list) ~= "table" or #list == 0 then return end
     for i = 1, #list do
         local fn = list[i]
         if type(fn) == "function" then
             local ok, err = pcall(fn)
-            if ok then ran = ran + 1 else S.err = tostring(err) end
+            if not ok then S.err = tostring(err) end
         end
     end
-    return ran
 end
 
-local Build, Ensure, Schedule, Step
-
---- Put one name into the snapshot, keeping `S.known` (what the + ORDER search can
---- match, and the number its empty state quotes) in step with `S.names`.
-local function Remember(id, name)
-    if S.names[id] == name then return false end
-    if S.names[id] == nil then S.known = S.known + 1 end
-    S.names[id] = name
+--- QM-231: a name landed. Mark the list dirty and arm ONE repaint per Q.paint
+--- seconds. At Q.perTick = 8 / Q.tick = 0.05 a per-name repaint was a full pool
+--- scan ~160 times a second -- the player's high-CPU report.
+Notify = function()
+    S.dirty = true
+    if S.paintDue then return false end
+    local list = S.ready
+    if type(list) ~= "table" or #list == 0 then return false end
+    local after = Timers()
+    if not after then return false end
+    S.paintDue = true
+    local tok = S.tok
+    local ok = pcall(after, Q.paint, function() PaintFire(tok) end)
+    if not ok then
+        S.paintDue = false
+        return false
+    end
     return true
 end
 
---- QM-161: the queue is capped (Q.qmax), so a 15k-name AH pool leaves ids
---- REFUSED after one build. Refill the queue from what the pools produced and
---- the client has not answered yet, once the drain empties: each id still gets
---- at most Q.tries asks, so a pool the client cannot name costs one scan.
-local function Refill()
-    S.dropped = 0
-    local queued = 0
-    for i = 1, #S.order do
-        if queued >= Q.qmax then break end
-        local id = S.order[i]
-        if not S.names[id] and not S.qset[id] and (S.asks[id] or 0) < Q.tries then
-            S.queue[#S.queue + 1] = id
-            S.qset[id] = true
-            queued = queued + 1
-        end
-    end
-    -- A pass that filled the queue may have work left; a pass that queued
-    -- nothing ends the drip (every id is named, or out of Q.tries asks).
-    S.more = (queued >= Q.qmax)
-    return queued
-end
-
---- One drain tick: at most Q.perTick load requests, then reschedule while the
---- queue still holds anything. `tok` is the cancel token: a callback left over
---- from an earlier schedule (a Stop, a forced rebuild, a /reload) is dead.
+--- One drain tick: walk the cursor, at most Q.perTick load requests, then
+--- reschedule while the pool has ids left. `tok` is the cancel token: a callback
+--- left over from an earlier schedule (a Stop, a forced rebuild, a /reload) is
+--- dead. QM-231: the cursor never resets, so a 15k pool is walked ONCE and every
+--- id the client answers is remembered for good.
 Step = function(tok)
     if tok ~= S.tok then return end
     S.scheduled = false
     local t0 = Ms()
-    local n, learned = 0, 0
-    while #S.queue > 0 and n < Q.perTick do
-        local id = table.remove(S.queue, 1)
-        S.qset[id] = nil
-        local name = CachedName(id)
-        if name then
-            if Remember(id, name) then learned = learned + 1 end
-        elseif not S.failed[id] and (S.asks[id] or 0) < Q.tries then
-            S.asks[id] = (S.asks[id] or 0) + 1
-            ns.PCall("C_Item.RequestLoadItemDataByID", id)
+    local asked, visits = 0, 0
+    -- `visits` bounds a tick that is only SKIPPING ids the client already named
+    -- (a warm pool after a rebuild its cursor could not resume): 256 visits a
+    -- tick keeps one frame short whatever the snapshot looks like.
+    while S.cursor <= #S.order and asked < Q.perTick and visits < Q.perTick * 32 do
+        visits = visits + 1
+        local id = S.order[S.cursor]
+        local name = S.names[id]
+        if name ~= nil then
+            LeavePending(id)
+            S.cursor = S.cursor + 1
+        elseif (S.asks[id] or 0) >= Q.tries then
+            -- Its asks are spent and the client never answered: counted once.
+            if not S.spent[id] then
+                S.spent[id] = true
+                S.unnameable = S.unnameable + 1
+            end
+            LeavePending(id)
+            S.cursor = S.cursor + 1
+        else
+            local got = CachedName(id)
+            if got then
+                Remember(id, got)
+                LeavePending(id)
+                S.cursor = S.cursor + 1
+            else
+                S.asks[id] = (S.asks[id] or 0) + 1
+                ns.PCall("C_Item.RequestLoadItemDataByID", id)
+                S.askedLast = id
+                asked = asked + 1
+                LeavePending(id)
+                S.cursor = S.cursor + 1
+            end
         end
-        n = n + 1
     end
     local t1 = Ms()
     if t0 and t1 and (t1 - t0) > S.worstFrameMs then S.worstFrameMs = t1 - t0 end
-    if learned > 0 then Notify() end
-    if #S.queue == 0 and (S.dropped > 0 or S.more) then Refill() end
-    if #S.queue > 0 then Schedule() end
+    -- Persist WHERE the pass is (one integer per tick, not per ask), so a /reload
+    -- continues instead of asking a 15k pool from the top again.
+    if S.askedLast then
+        local db = type(ns.db) == "table" and ns.db or nil
+        if db then db.itemNamesCursor = S.askedLast end
+    end
+    if S.cursor > #S.order then
+        -- TERMINAL: the whole pool has been asked. Whatever is still nameless is
+        -- what THIS client cannot name, and the box says so instead of
+        -- "indexing names..." forever (QM-231).
+        S.exhausted = true
+        S.pending, S.pendingSet = 0, {}
+        S.unnameable = S.unnamed
+        return
+    end
+    Schedule()
 end
 
 --- Arm the next tick. ONE scheduled callback at a time (`S.scheduled` is the
---- guard), so a second build can never stack a second chain.
+--- guard) and the token carried in: a Stop or a rebuild kills the chain.
 Schedule = function()
     if S.scheduled then return true end
-    local timer = rawget(_G, "C_Timer")
-    local after = type(timer) == "table" and rawget(timer, "After")
-    if type(after) ~= "function" then return false end
-    S.tok = S.tok + 1
+    local after = Timers()
+    if not after then return false end
     local tok = S.tok
     S.scheduled = true
     local ok = pcall(after, Q.tick, function() Step(tok) end)
@@ -482,8 +636,9 @@ Schedule = function()
 end
 
 --- The client finished caching an item (ITEM_DATA_LOAD_RESULT or
---- GET_ITEM_INFO_RECEIVED): a name that lands goes into the snapshot and wakes
---- the open list; anything still queued resumes.
+--- GET_ITEM_INFO_RECEIVED): a name that lands goes into the snapshot and the
+--- open list is repainted (coalesced, Q.paint); anything still ahead of the
+--- cursor resumes.
 local function Learn(id)
     id = tonumber(id)
     if not id then return false end
@@ -491,13 +646,12 @@ local function Learn(id)
     -- guard), so an event about somebody else's item costs one cache read.
     local name = CachedName(id)
     if not name then
-        if #S.queue > 0 then Schedule() end
+        if S.cursor <= #S.order then Schedule() end
         return false
     end
-    if S.ids[id] and S.names[id] == nil then S.known = S.known + 1 end
-    if S.ids[id] and S.names[id] ~= name then S.names[id] = name end
-    Notify()
-    if #S.queue > 0 then Schedule() end
+    local learned = S.ids[id] and Remember(id, name) or false
+    if learned then Notify() end
+    if S.cursor <= #S.order then Schedule() end
     return true
 end
 
@@ -505,10 +659,15 @@ end
 
 --- What a rebuild is allowed to react to. Syndicator publishes no update stamp
 --- (its API/Main.lua has none), so its character COUNT is the only part of its
---- state visible here; the recipe and order counts are Facteur's own. The exact
---- trigger is `I.Refresh()` (QM-123 calls it when the search box opens).
+--- state visible here; the recipe and order counts are Facteur's own.
+---
+--- QM-231: Auctionator's price table is NOT part of this stamp. Its ~15k keys
+--- move while the neighbour scans and prices, and counting them here rebuilt the
+--- whole snapshot every probe -- the search box's own hot loop. Its pool is
+--- re-read only by the Q.aucEvery clock in Ensure (the sole production door) or
+--- an explicit `I.Refresh()`, never by this probe.
 local function Stamp()
-    local chars, recipes, orders, keys = 0, 0, 0, 0
+    local chars, recipes, orders = 0, 0, 0
     local synd = ns.Synd
     if type(synd) == "table" and type(synd.Names) == "function" then
         local ok, list = pcall(synd.Names)
@@ -524,22 +683,19 @@ local function Stamp()
         local ok, rows = pcall(O.Rows)
         if ok and type(rows) == "table" then orders = #rows end
     end
-    if I.AucOn() then
-        local auc = rawget(_G, "Auctionator")
-        local okDb, db = pcall(function() return type(auc) == "table" and auc.Database or nil end)
-        local book = okDb and type(db) == "table" and rawget(db, "db") or nil
-        if type(book) == "table" then
-            for _ in pairs(book) do keys = keys + 1 end
-        end
-    end
-    return ("chars=%d recipes=%d orders=%d ah=%d"):format(chars, recipes, orders, keys)
+    return ("chars=%d recipes=%d orders=%d"):format(chars, recipes, orders)
 end
 
 --- Build the snapshot from the pools, resolving what names the cache already
---- knows and queueing the rest. Every pool is isolated: one that is absent,
---- throws or answers a shape we do not know costs its own rows, nothing else.
+--- knows and leaving the rest to the cursor. Every pool is isolated: one that is
+--- absent, throws or answers a shape we do not know costs its own rows, nothing
+--- else. QM-231: names, asks and the cursor SURVIVE a rebuild.
 Build = function(stamp)
     local t0 = Ms()
+    -- The generation the AH book's LRU keys on: a name written by THIS build is
+    -- the newest, so a prune can never evict what the player is looking at.
+    S.builds = S.builds + 1
+    S.gen = S.gen + 1
     local pool, order = {}, {}
     local sizes, notes = {}, {}
     local function read(name, reader)
@@ -560,45 +716,106 @@ Build = function(stamp)
     -- `ns.db.itemNames` through WriteName, which refuses an id no pool produced,
     -- and Prune evicts against the pool. Resolving first would leave the cache
     -- cold for a whole session on the first build (QM-122's suite caught it).
+    local oldNames, oldFold = S.names, S.fold
     S.ids, S.order = pool, order
-    local names, pending = {}, 0
-    S.names = names
-    S.known = 0
-    -- QM-161: the ah pool can be 15k ids, and this Build runs on the + ORDER
-    -- box's FIRST keystroke. Resolve the head of the order inline (bags, recipes
-    -- and orders come first) and let the rest drip through the worker's 8/tick
-    -- queue -- the box answers from the partial snapshot meanwhile.
+    local names, fold = {}, {}
+    S.names, S.fold = names, fold
+    S.known, S.unnamed, S.unnameable, S.spent = 0, 0, 0, {}
+    S.pending, S.pendingSet = 0, {}
+    S.cache = nil
+
+    -- Walk 1: carry over every name this snapshot still contains. A rebuild is a
+    -- re-read of the POOLS, never a reason to re-ask the client for a name it
+    -- already answered (QM-231).
+    if type(oldNames) == "table" then
+        for id, name in pairs(oldNames) do
+            if pool[id] then
+                names[id] = name
+                fold[id] = oldFold and oldFold[id] or Fold(name)
+                S.known = S.known + 1
+            end
+        end
+    end
+
+    -- Walk 2: resolve the head of the order inline (bags, recipes and orders come
+    -- first) so the box answers on the first keystroke, and let the tail drip
+    -- through the cursor -- the box answers from the partial snapshot meanwhile.
     local inline = 0
     for i = 1, #order do
         local id = order[i]
-        local name
-        if inline < Q.sync then
+        if names[id] == nil then
+            if inline >= Q.sync then break end
             inline = inline + 1
-            name = CachedName(id)
+            local name = CachedName(id)
+            if name then
+                names[id] = name
+                fold[id] = Fold(name)
+                S.known = S.known + 1
+            end
         end
-        if name then
-            names[id] = name
-            S.known = S.known + 1
-        else
-            Queue(id)
-            pending = pending + 1
+    end
+
+    -- Where the pass resumes: the persisted id is the last one the previous
+    -- session asked, so the walk continues AFTER it and never from id #1 again.
+    S.cursor, S.exhausted, S.askedLast = 1, false, nil
+    local db = type(ns.db) == "table" and ns.db or nil
+    local mark = db and tonumber(db.itemNamesCursor) or nil
+    if mark then
+        for i = 1, #order do
+            if order[i] == mark then
+                S.cursor = i + 1
+                break
+            end
         end
+    end
+    if S.cursor < 1 then S.cursor = 1 end
+    while S.cursor <= #order and names[order[S.cursor]] ~= nil do
+        S.cursor = S.cursor + 1
+    end
+    for i = 1, #order do
+        local id = order[i]
+        if names[id] == nil then
+            S.unnamed = S.unnamed + 1
+            if i >= S.cursor then
+                if (S.asks[id] or 0) >= Q.tries then
+                    S.spent[id] = true
+                else
+                    S.pending = S.pending + 1
+                    S.pendingSet[id] = true
+                end
+            end
+        end
+    end
+    if S.cursor > #order then
+        S.exhausted = true
+        S.pending, S.pendingSet = 0, {}
+        S.unnameable = S.unnamed
     end
 
     S.pools, S.notes = sizes, notes
     S.stamp = stamp or Stamp()
     S.built = true
+    S.aucAt = (type(ns.Now) == "function" and ns.Now()) or 0
     local t1 = Ms()
     S.lastBuildMs = (t0 and t1) and (t1 - t0) or 0
-    if pending > 0 then Schedule() end
+    -- A rebuild restarts the pass on a fresh token: every callback armed before it
+    -- (a tick, a pending repaint) is dead on arrival.
+    S.tok = S.tok + 1
+    S.scheduled, S.paintDue = false, false
+    if S.pending > 0 then Schedule() end
+    if S.dirty then Notify() end
     return S
 end
 
---- The lazy door: build on the first question, rebuild when a pool's stamp
---- moved -- probed at most every Q.recheck seconds, never per keystroke.
+--- The lazy door: build on the first question, rebuild when a pool's stamp moved
+--- (probed at most every Q.recheck seconds, never per keystroke), and re-read
+--- Auctionator's table at most once per Q.aucEvery seconds (QM-231).
 Ensure = function(force)
     if force or not S.built then return Build() end
     local now = type(ns.Now) == "function" and ns.Now() or 0
+    if now > 0 and S.aucAt and now >= S.aucAt and (now - S.aucAt) >= Q.aucEvery then
+        return Build()
+    end
     if now > 0 and S.checked and (now - S.checked) < Q.recheck then return S end
     S.checked = now
     local stamp = Stamp()
@@ -608,19 +825,25 @@ end
 
 -- ---------------------------------------------------------------------- API
 
---- Force a rebuild (the search box opening, a bag change just seen) and restart
---- the drain. Old callbacks die on the token.
+--- Force a rebuild (the harness calls it; nothing in production does yet -- the
+--- Q.aucEvery clock in Ensure is the production door). Restarts the pass; old
+--- callbacks die on the token.
 function I.Refresh()
     return Build()
 end
 
---- Cancel the drain and forget the queue. Called on the flag going off and by
---- the fixtures; nothing else can stack a ticker after it.
+--- Cancel the pass and the pending repaint. The fixtures call it; nothing in
+--- production does, so a drain ticker can only end by reaching the last id (the
+--- terminal state), by a rebuild's token bump, or by /reload.
 function I.Stop()
     S.tok = S.tok + 1
     S.scheduled = false
-    S.queue = {}
-    S.qset = {}
+    S.paintDue = false
+    S.dirty = false
+    S.pending, S.pendingSet = 0, {}
+    S.cursor = #S.order + 1
+    S.exhausted = true
+    S.unnameable = S.unnamed
     return true
 end
 
@@ -628,6 +851,7 @@ end
 function I.OnReady(fn)
     if type(fn) ~= "function" then return false end
     S.ready[#S.ready + 1] = fn
+    if S.dirty then Notify() end
     return true
 end
 
@@ -656,13 +880,62 @@ local function Row(id, name)
     }
 end
 
---- The one comparison both the candidate sort and the returned page use:
---- rank, then units held (bigger first), then name.
+--- The one comparison the candidate SELECTION uses (no Held call: units held are
+--- resolved for the returned page only): rank, then name.
+local function CompareSel(a, b)
+    if a.rank ~= b.rank then return a.rank < b.rank end
+    return tostring(a.name) < tostring(b.name)
+end
+
+--- The one comparison the returned PAGE uses: rank, then units held (bigger
+--- first), then name.
 local function Compare(a, b)
     if a.rank ~= b.rank then return a.rank < b.rank end
     local ha, hb = tonumber(a.held) or 0, tonumber(b.held) or 0
     if ha ~= hb then return ha > hb end
     return tostring(a.name) < tostring(b.name)
+end
+
+--- QM-231: the scan. A bounded top-K insert (K = want) instead of a candidate
+--- array the size of the pool, with each name's folded form already cached by
+--- Remember, so a no-match query walks 15k table hits and never allocates a row.
+local function Scan(query, want)
+    local page, n = {}, 0
+    for i = 1, #S.order do
+        local id = S.order[i]
+        local name = S.names[id]
+        if name ~= nil then
+            local folded = S.fold[id]
+            if folded == nil then
+                folded = Fold(name)
+                S.fold[id] = folded
+            end
+            local rank = Rank(folded, query)
+            if rank then
+                local item = { id = id, rank = rank, name = name }
+                if n < want then
+                    local at = n + 1
+                    while at > 1 and CompareSel(item, page[at - 1]) do
+                        page[at] = page[at - 1]
+                        at = at - 1
+                    end
+                    page[at] = item
+                    n = n + 1
+                elseif CompareSel(item, page[want]) then
+                    local at = want
+                    while at > 1 and CompareSel(item, page[at - 1]) do
+                        page[at] = page[at - 1]
+                        at = at - 1
+                    end
+                    page[at] = item
+                end
+            end
+        end
+    end
+    -- Ties by units held, then name -- resolved for the RETURNED page only.
+    for i = 1, #page do page[i].held = Held(page[i].id) end
+    if #page > 1 then table.sort(page, Compare) end
+    return page
 end
 
 --- Search the index. `{}` for a query shorter than Q.minChars, and `{}` when
@@ -671,8 +944,12 @@ end
 ---
 --- QM-161: this is the + ORDER box's door, so the FIRST keystroke builds the
 --- index (Ensure) and answers from whatever names are resolved; ids still
---- waiting for the client drain in at most Q.perTick per tick and the open list
+--- waiting for the client drain at Q.perTick per tick and the open list
 --- repaints through OnReady, so a cold index is never a dead box.
+---
+--- QM-231: O(page), not O(pool) per call -- a cache keyed on (query, generation,
+--- page size) answers a repaint from the last scan, and a changed snapshot only
+--- costs one new scan per query.
 function I.Search(query, limit)
     local fq = Fold(Trim(query))
     if #fq < Q.minChars then return {} end
@@ -681,22 +958,14 @@ function I.Search(query, limit)
     if want < 1 then want = Q.limit end
     if want > Q.pageMax then want = Q.pageMax end
 
-    local cands = {}
-    for i = 1, #S.order do
-        local id = S.order[i]
-        local name = S.names[id]
-        if name then
-            local rank = Rank(Fold(name), fq)
-            if rank then cands[#cands + 1] = { id = id, rank = rank, name = name } end
-        end
+    local cache = S.cache
+    local page
+    if cache and cache.q == fq and cache.gen == S.gen and cache.want == want then
+        page = cache.page
+    else
+        page = Scan(fq, want)
+        S.cache = { q = fq, gen = S.gen, want = want, page = page }
     end
-    if #cands == 0 then return {} end
-    table.sort(cands, Compare)
-
-    local page = {}
-    for i = 1, math.min(want, #cands) do page[i] = cands[i] end
-    for i = 1, #page do page[i].held = Held(page[i].id) end
-    if #page > 1 then table.sort(page, Compare) end
     local out = {}
     for i = 1, #page do out[i] = Row(page[i].id, page[i].name) end
     return out
@@ -719,7 +988,14 @@ function I.Resolve(text)
     for i = 1, #S.order do
         local item = S.order[i]
         local name = S.names[item]
-        if name and Fold(name) == fq then hits[#hits + 1] = item end
+        if name ~= nil then
+            local folded = S.fold[item]
+            if folded == nil then
+                folded = Fold(name)
+                S.fold[item] = folded
+            end
+            if folded == fq then hits[#hits + 1] = item end
+        end
     end
     if #hits == 1 then return hits[1] end
     if #hits > 1 then
@@ -730,24 +1006,49 @@ end
 
 --- Everything /fac debug needs, READ-ONLY: it never builds, never asks the
 --- client, never moves a counter, so two dumps in a row are identical.
+--- QM-231 adds the pass's own state -- pool sizes, unnameable/exhausted, the
+--- cursor, and the paint/build counters -- so the next report is one paste.
 function I.Status()
-    local names = 0
-    local book = NamesTable(false)
-    if type(book) == "table" then names = Count(book) end
+    local names, ahNames = 0, 0
+    local book = Book("itemNames", false)
+    if type(book) == "table" then
+        if not S.namesSize then S.namesSize = Count(book) end
+        names = S.namesSize
+    end
+    local ahBook = Book("itemNamesAh", false)
+    if type(ahBook) == "table" then
+        if not S.ahSize then S.ahSize = Count(ahBook) end
+        ahNames = S.ahSize
+    end
     local function size(name) return tonumber(S.pools[name]) or 0 end
+    local cursor = S.cursor or 1
     return {
         built = S.built == true,
         pools = { bags = size("bags"), recipe = size("recipe"),
                   order = size("order"), ah = size("ah") },
         names = names,
+        ahNames = ahNames,
         known = S.known or 0,
         cap = Q.namesCap,
+        ahCap = Q.ahCap,
         indexed = #S.order,
-        pending = #S.queue,
+        pending = S.pending or 0,
         perTick = Q.perTick,
         tick = Q.tick,
-        dropped = S.dropped,
         pruned = S.pruned,
+        unnamed = S.unnamed or 0,
+        unnameable = S.unnameable or 0,
+        exhausted = S.exhausted == true,
+        cursor = cursor,
+        cursorId = S.order[cursor],
+        cursorMark = type(ns.db) == "table" and tonumber(ns.db.itemNamesCursor) or nil,
+        order = S.order,
+        builds = S.builds or 0,
+        paints = S.paints or 0,
+        gen = S.gen or 0,
+        scheduled = S.scheduled == true,
+        paintDue = S.paintDue == true,
+        tok = S.tok or 0,
         lastBuildMs = S.lastBuildMs,
         worstFrameMs = S.worstFrameMs,
         stamp = S.stamp,
@@ -773,4 +1074,3 @@ frame:SetScript("OnEvent", function(_, event, id, success)
     local ok, err = pcall(Learn, n)
     if not ok then S.err = tostring(err) end
 end)
-

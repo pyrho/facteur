@@ -296,6 +296,10 @@ SCRIPTS=(
     # creates the grip frame and hides it (a hidden frame still eats the mouse).
     # Both are caught by qm232 [1], which asserts no FacteurResizeGrip exists.
     mutate-qm232.py
+    # QM-231: the + ORDER search's hot loop. MA fires the list per learned name
+    # instead of one coalesced paint (itemindex [12] paint count), MB counts
+    # Auctionator's price table in the rebuild stamp again (itemindex [11] builds).
+    mutate-qm231.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

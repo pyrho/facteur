@@ -2791,6 +2791,12 @@ local function run(files)
         local idxFrame = _G.FacteurItemIndexFrame
         local idxEvent = idxFrame and rawget(idxFrame, "__scripts") and rawget(idxFrame, "__scripts").OnEvent
         if type(idxEvent) == "function" then pcall(idxEvent, idxFrame, "ITEM_DATA_LOAD_RESULT", COLD_ID, true) end
+        -- QM-231: the repaint is COALESCED (one per Q.paint), so the row is filled
+        -- by the armed paint rather than inside the event call itself.
+        while #TIMERS > 0 do
+            local fn = table.remove(TIMERS, 1)
+            pcall(fn)
+        end
         check("[20d] ...and when the name lands the list fills WITHOUT a keystroke",
             shownNames()[1] == "Cold Widget", table.concat(shownNames(), " | "))
 
@@ -3006,12 +3012,26 @@ local function run(files)
             nsAH.ItemIndex.Status().known == 8, tostring(nsAH.ItemIndex.Status().known))
         check("[20k] (d) ...and the unnamed price key is no longer pending",
             nsAH.ItemIndex.Status().pending == 0, tostring(nsAH.ItemIndex.Status().pending))
+        -- QM-231: the pass is TERMINAL -- pending 0 with the whole pool asked is
+        -- `exhausted`, so the row below can never say "indexing names..." forever.
+        check("[20k] (d) ...and the pass is terminal (exhausted, 1 item unnameable)",
+            nsAH.ItemIndex.Status().exhausted == true
+                and nsAH.ItemIndex.Status().unnameable == 1,
+            ("exhausted=%s unnameable=%s"):format(
+                tostring(nsAH.ItemIndex.Status().exhausted),
+                tostring(nsAH.ItemIndex.Status().unnameable)))
         retypeAH("zzzz")
         local emptyAH = popAH.searchRows and popAH.searchRows[1]
-        local wantAH = 'no match for "zzzz" in 8 known names - paste a link or an id'
+        -- QM-231: the sentence names the AH pool as well as the known names -- the
+        -- player's report asked for "ALL the items in the AH", so an empty result
+        -- says how big that half is (4 priced keys in this fixture).
+        local wantAH = "no match for \"zzzz\" in 8 known names \194\183 AH: 4 items scanned by Auctionator"
         check("[20k] (d) ...and the no-match row IS that sentence, verbatim",
             emptyAH ~= nil and emptyAH.__empty == true
                 and emptyAH.fsName:GetText() == wantAH,
+            emptyAH and tostring(emptyAH.fsName:GetText()))
+        check("[20k] (d) ...and it never says 'indexing names...' once the pass ended",
+            emptyAH ~= nil and not has(emptyAH.fsName:GetText(), "indexing names"),
             emptyAH and tostring(emptyAH.fsName:GetText()))
         check("[20k] (d) ...the empty row is not clickable (it is a sentence, not a row)",
             rawget(emptyAH or {}, "__mouse") == false,
