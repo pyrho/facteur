@@ -60,15 +60,19 @@ Delete `wowlua-0.13.17-linux-x64` to force a fresh, digest-checked fetch.
 
 `stage.sh` sets `"test": {"blizzard-ui": true}`, which makes wowlua pull Blizzard's **camelot**
 FrameXML/Globals from its own cache (`~/.wowlua/cache/blizzard-ui`, fetched from
-`Gethe/wow-ui-source`) — so a full game client is **not** required and `WOWLUA_WOW_PATH` is left
-unset on Linux.
+`Gethe/wow-ui-source`) — so a full game client is **not** required.
 
-What is NOT in that cache is **texture data**: item icons render as the emulator's magenta
-"missing texture" placeholder. A golden blessed on the player's Windows machine (real client on
-disk) therefore differs here on every icon, and the version string / tab set differ whenever the
-addon moved since that golden was blessed. Pixel-exact parity would need the client's `Data/data`
-read through `wowlua data pull --wow <install>` on the Windows box and its cache copied over —
-until then, treat a Linux pixel diff as advisory, not as a regression (QM-220 owns the real data).
+What the gateway DOES have since 2026-12-12 is the player's own **fonts**: 20 TTFs staged at
+`~/.wowlua/wowpath` (his client's `Fonts/`), which `run-linux.sh` hands to wowlua as
+`WOWLUA_WOW_PATH` when no path was given. Every font **measurement** on this machine is then the
+one his Windows client makes — that is why a body test that compares text widths can be trusted
+here.
+
+What is NOT in either is **texture data**: item icons render as the emulator's magenta "missing
+texture" placeholder. A golden blessed on the player's Windows machine (real client on disk)
+therefore differs here on every icon. Pixel-exact parity would need the client's `Data/data` read
+through `wowlua data pull --wow <install>` on the Windows box and its cache copied over — until
+then, treat a Linux pixel diff as advisory, not as a regression (QM-224/QM-220 own the real data).
 
 ## A pixel assert this machine cannot judge is a SKIP, never a pass
 
@@ -77,12 +81,17 @@ until then, treat a Linux pixel diff as advisory, not as a regression (QM-220 ow
 
 ```lua
 export const clientTextures = <true|false>
-export const pixelReason = "no client texture data — pixel truth waits on QM-220"
+export const pixelReason = "no client texture data — pixel truth waits on QM-224 (mount the install or copy its CASC)"
 ```
 
-It is `true` when the runner handed wowlua a game install (`WOWLUA_WOW_PATH`, which `run.sh`
-sets and `run-linux.sh` leaves unset on purpose) and `false` otherwise; `stage.sh` prints the
-decision (`stage: client textures = false (WOWLUA_WOW_PATH=unset)`).
+It is `true` only when the path handed over in `WOWLUA_WOW_PATH` carries the client's **`Data/`**
+(the CASC the textures live in) — the install root, which `run.sh` sets. A fonts-only tree (the
+gateway's `~/.wowlua/wowpath`) is `false`: **fonts are not textures**, and judging on the
+directory's mere existence would hard-fail 12 pixel asserts on a machine that cannot see an icon.
+`stage.sh` prints the decision and which half was missing
+(`stage: client textures = false (/home/pyrho/.wowlua/wowpath has no Data/ — fonts only)`).
+`BLESS=1` is refused by both runners without `Data/`, because `-u` would write goldens with the
+magenta placeholder and DROP the ones it never compared.
 
 Every test that calls `toMatchScreenshot` imports that module and parks itself behind `@skip`
 with that reason where the answer is `false`:
@@ -119,5 +128,19 @@ QM-221 re-aimed this corpus at 0.29.35: the tab bar is **ITEMS / STOCK / SETTING
 retired GOLD, QM-177 added STOCK), the AH rows carry no trend strip / bars / market line
 (QM-174) and the Orders page has no SUGGESTED block (QM-148). Those retirements are asserted, not
 just deleted — `findButton(..., "GOLD") == nil`, `row.market == nil`, `Info().suggestCount == nil`.
-The PNGs in `tests/__screenshots__/` predate that pass; they are re-blessed on the game PC with
-`BLESS=1 bash tools/wowlua/run.sh`, and on the gateway they are `SKIPPED` (see above).
+
+Round 2 (2026-12-13) re-aimed it at **0.29.43** and made the lookups survive real fonts:
+
+- the AUCTIONATOR button is found by the **head of `ShopList.Label()`**, not an exact painted
+  string — QM-212 renamed the label to the LIST's name, and an exact compare died the moment the
+  player's real fonts made the same button measure differently (his run: nil at `expect(btn)`);
+- the Orders header is read as QM-233 draws it: one line, one label per column keyed by the CELL
+  it names (`name/need/have/price/cap/total`), the row found by its `__ordersRow` marker, the ITEM
+  label compared with the state DOT it sits over, the verb read off the verb BUTTON (`BuyText` is
+  retired and asserted `nil`), and ACTIONS' box is the word's ink (centred on the X) rather than
+  one X wide — one-button width wrapped the word at uiScale 0.64.
+
+The PNGs in `tests/__screenshots__/` are blessed on the game PC (`BLESS=1 bash tools/wowlua/run.sh`)
+and compared against the player's own client pixels; on the gateway they are `SKIPPED` (see above).
+A UI card that changes a page ships with its corpus re-aim; a golden is only re-blessed on the
+game PC, with the player's eyes on the PNG.
