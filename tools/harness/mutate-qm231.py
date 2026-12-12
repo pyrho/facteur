@@ -13,6 +13,11 @@ real `FAIL  <check name>` naming it:
       -- CAUGHT by [12] "500 learned names cost at most 4 repaints"
   MB  Stamp() counts Auctionator's price table again -- CAUGHT by [11] "30 s of
       a MOVING Auctionator table rebuilds nothing"
+  MC  Scan() goes back to the pre-QM-231 candidate array (every match pushed,
+      then sorted) with the query memo INTACT -- CAUGHT by [13] "and no
+      selection sorts a candidate array". The memo answers a repeated query, so
+      the suite uses 12 DISTINCT many-match queries over a 15 000-NAME pool;
+      without that the memo hides the scan and this mutant survives.
 
 The unmutated tree is scored FIRST: a red baseline refuses to score, because
 from a red baseline a survivor and a broken check read the same.
@@ -22,7 +27,7 @@ CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
 SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = the suite never ran, or the pattern is not in the file EXACTLY ONCE.
            An unappliable mutant is a RED, never a skip.
--- anchors: Logic/ItemIndex.lua: Notify, Stamp
+-- anchors: Logic/ItemIndex.lua: Notify, Stamp, Scan
 """
 import os
 import shutil
@@ -77,6 +82,12 @@ AUCTIONATOR_STAMP = """    local keys = 0
     end
     return ("chars=%d recipes=%d orders=%d ah=%d"):format(chars, recipes, orders, keys)"""
 
+# The top-K selection (QM-231): a bounded page, sorted only after the walk.
+SCAN_TOP_K = 'local function Scan(query, want)\n    local page, n = {}, 0\n    for i = 1, #S.order do\n        local id = S.order[i]\n        local name = S.names[id]\n        if name ~= nil then\n            local folded = S.fold[id]\n            if folded == nil then\n                folded = Fold(name)\n                S.fold[id] = folded\n            end\n            local rank = Rank(folded, query)\n            if rank then\n                local item = { id = id, rank = rank, name = name }\n                if n < want then\n                    local at = n + 1\n                    while at > 1 and CompareSel(item, page[at - 1]) do\n                        page[at] = page[at - 1]\n                        at = at - 1\n                    end\n                    page[at] = item\n                    n = n + 1\n                elseif CompareSel(item, page[want]) then\n                    local at = want\n                    while at > 1 and CompareSel(item, page[at - 1]) do\n                        page[at] = page[at - 1]\n                        at = at - 1\n                    end\n                    page[at] = item\n                end\n            end\n        end\n    end\n    -- Ties by units held, then name -- resolved for the RETURNED page only.\n    for i = 1, #page do page[i].held = Held(page[i].id) end\n    if #page > 1 then table.sort(page, Compare) end\n    return page\nend\n'
+
+# The pre-QM-231 selection: every match in a candidate array, sorted whole.
+CANDIDATE_ARRAY_SCAN = 'local function Scan(query, want)\n    local cands = {}\n    for i = 1, #S.order do\n        local id = S.order[i]\n        local name = S.names[id]\n        if name ~= nil then\n            local folded = S.fold[id]\n            if folded == nil then\n                folded = Fold(name)\n                S.fold[id] = folded\n            end\n            local rank = Rank(folded, query)\n            if rank then\n                cands[#cands + 1] = { id = id, rank = rank, name = name }\n            end\n        end\n    end\n    table.sort(cands, CompareSel)\n    local page = {}\n    for i = 1, math.min(want, #cands) do page[i] = cands[i] end\n    for i = 1, #page do page[i].held = Held(page[i].id) end\n    if #page > 1 then table.sort(page, Compare) end\n    return page\nend\n'
+
 MUTANTS = [
     ("MA", "Notify fires the list per learned name (no coalescing)",
      INDEX, COALESCED, PER_NAME,
@@ -84,6 +95,9 @@ MUTANTS = [
     ("MB", "Stamp counts Auctionator's price table again (the rebuild loop)",
      INDEX, CHEAP_STAMP, AUCTIONATOR_STAMP,
      SUITE, "[11] 30 s of a MOVING Auctionator table rebuilds nothing"),
+    ("MC", "Scan builds and sorts a candidate array again (memo intact)",
+     INDEX, SCAN_TOP_K, CANDIDATE_ARRAY_SCAN,
+     SUITE, "[13] ...and no selection sorts a candidate array"),
 ]
 
 

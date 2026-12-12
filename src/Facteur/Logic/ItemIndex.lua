@@ -24,10 +24,14 @@
 --     every probe (Q.recheck) -- and with a query that matched nothing, that
 --     rebuild WAS the CPU the player saw. The stamp is now built from counts
 --     Facteur already holds (character, recipe and order rows), never from a
---     `pairs()` walk of a foreign table; the ah pool is re-read on an explicit
---     `I.Refresh()` (a bag change, the UI's own refresh) or at most once per
---     Q.aucEvery seconds -- so opening the box a minute later re-reads it, and
---     a keystroke never does.
+--     `pairs()` walk of a foreign table.
+--     The Q.aucEvery clock inside Ensure (>= 60 s, probed from Search/Resolve)
+--     is the ONLY refresh door in production today: no shipped file calls
+--     `I.Refresh()` or `I.Stop()` -- only the fixtures do -- and the stamp
+--     deliberately does not watch bag contents. So a bag swap, a loot or an
+--     Auctionator scan that lands between two builds stays invisible for up to
+--     Q.aucEvery seconds. `I.Refresh()` is the cheap door for whoever wires a
+--     caller; until then the clock is the guarantee.
 --   * A rebuild never throws work away: attempts (`S.asks`) and the names the
 --     client already answered carry into the new snapshot, so no id is ever
 --     re-asked from zero.
@@ -52,7 +56,9 @@
 -- Never a guess: `I.Resolve` answers a typed name only when exactly one indexed
 -- item carries it.
 --
--- Build lazily: the first Search/Resolve builds; `I.Refresh()` forces one.
+-- Build lazily: the first Search/Resolve builds; `I.Refresh()` forces one (the
+-- harness calls it; nothing in production does yet -- the Q.aucEvery clock is
+-- the production door).
 -- Nothing runs at file scope except the event frame.
 
 local _, ns = ...
@@ -657,8 +663,9 @@ end
 ---
 --- QM-231: Auctionator's price table is NOT part of this stamp. Its ~15k keys
 --- move while the neighbour scans and prices, and counting them here rebuilt the
---- whole snapshot every probe -- the search box's own hot loop. It is re-read by
---- `I.Refresh()` and by the Q.aucEvery clock in Ensure, never by this probe.
+--- whole snapshot every probe -- the search box's own hot loop. Its pool is
+--- re-read only by the Q.aucEvery clock in Ensure (the sole production door) or
+--- an explicit `I.Refresh()`, never by this probe.
 local function Stamp()
     local chars, recipes, orders = 0, 0, 0
     local synd = ns.Synd
@@ -818,14 +825,16 @@ end
 
 -- ---------------------------------------------------------------------- API
 
---- Force a rebuild (the search box opening, a bag change just seen) and restart
---- the pass. Old callbacks die on the token.
+--- Force a rebuild (the harness calls it; nothing in production does yet -- the
+--- Q.aucEvery clock in Ensure is the production door). Restarts the pass; old
+--- callbacks die on the token.
 function I.Refresh()
     return Build()
 end
 
---- Cancel the pass and the pending repaint. Called on the flag going off and by
---- the fixtures; nothing else can stack a ticker after it.
+--- Cancel the pass and the pending repaint. The fixtures call it; nothing in
+--- production does, so a drain ticker can only end by reaching the last id (the
+--- terminal state), by a rebuild's token bump, or by /reload.
 function I.Stop()
     S.tok = S.tok + 1
     S.scheduled = false

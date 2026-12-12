@@ -44,7 +44,9 @@
 --   [12] QM-231: coalesced repaints -- 500 learned names cost <= 4 paints, and
 --       Stop() leaves nothing scheduled and bumps the token.
 --   [13] QM-231: Search is O(page) -- a 15k no-match query returns {} with no
---       Held call, 2000 cached calls stay under 2 s (the harness's own clock).
+--       Held call, 2000 cached calls stay under 2 s, and a 15k-NAME pool with 12
+--       DISTINCT many-match queries (the memo can answer none of them) never
+--       hands table.sort more rows than one page.
 --   [14] QM-231: the drip ENDS -- a query that names an item that exists nowhere
 --       leaves pending 0 + exhausted true + the unnameable count.
 --   [15] QM-231: the AH half starts warm (`ns.db.itemNamesAh` answers a cold
@@ -1065,6 +1067,83 @@ local function run(files)
             #match >= 1 and match[1].itemID == 300007, names(match))
         check("[13] ...and a returned page is where Held is resolved (8 rows, 1 ask each)",
             stock <= 8, tostring(stock))
+    end
+
+    -- --------- [13b] the SAME 15k ids, NAMED, and DISTINCT many-match queries.
+    -- The (query, gen, want) memo cannot answer a query it has never seen, so
+    -- each of these calls really walks the pool. This is the state the review
+    -- reproduced the pre-QM-231 candidate array in: both implementations return
+    -- the same page, so a hit-list check cannot tell them apart -- what differs
+    -- is the SELECTION's cost. The top-K scan sorts the returned page only; the
+    -- candidate array sorts every match. Pin the structure (the longest table
+    -- handed to table.sort) AND the cost ratio against plain no-match scans.
+    do
+        local rows = {}
+        for i = 1, 15000 do
+            rows[tostring(500000 + i)] = { m = i }
+            NAME[500000 + i] = ("Auction Cloth %05d"):format(i)
+        end
+        local ns = world({ auc = rows, trade = false, db = { flags = {} },
+                           synd = { chars = {}, records = {}, held = {} } })
+        local I = ns.ItemIndex
+        I.Search("zzzz")                       -- build
+        flush(20000)                           -- the cursor names the whole pool
+        local st = I.Status()
+        check("[13] the 15k AH pool is fully NAMED before the cost probe",
+            st.known >= 15000 and st.indexed >= 15000 and st.exhausted == true,
+            ("known=%s indexed=%s exhausted=%s"):format(tostring(st.known),
+                tostring(st.indexed), tostring(st.exhausted)))
+        -- Distinct and many-match: each is a substring of every name ("auction
+        -- cloth 00001..15000"), so every one matches the WHOLE pool and none of
+        -- them is in the memo. A candidate-array selection builds and sorts a
+        -- 15k-row candidate list on every call; top-K sorts 8.
+        local queries = {}
+        local stem = "auction cloth"
+        for k = 1, #stem - 1 do queries[#queries + 1] = stem:sub(k) end
+        local realSort, worst = table.sort, 0
+        table.sort = function(t, cmp)
+            if #t > worst then worst = #t end
+            return realSort(t, cmp)
+        end
+        local pages, t0 = 0, os.clock()
+        local okLoop, errLoop = pcall(function()
+            for i = 1, #queries do
+                local page = I.Search(queries[i])
+                if #page == 8 then pages = pages + 1 end
+            end
+        end)
+        local dt = os.clock() - t0
+        table.sort = realSort
+        -- The clock pin has to be LOAD-PROOF: the harness's os.clock is wall
+        -- time, and countall runs eight node processes at once, which inflated
+        -- an absolute 3.3 s to 9.1 s on the fixed tree. So compare like with
+        -- like: the same number of distinct NO-match scans (the bare pool walk)
+        -- against the many-match ones. The top-K selection adds a handful of
+        -- comparisons per match; a candidate array builds AND sorts every match.
+        local misses = {}
+        for k = 1, #queries do misses[k] = ("zzzzq%d"):format(k) end
+        local empty, t1 = 0, os.clock()
+        local okMiss, errMiss = pcall(function()
+            for k = 1, #misses do
+                if #I.Search(misses[k]) == 0 then empty = empty + 1 end
+            end
+        end)
+        local dtNone = os.clock() - t1
+        local ratio = (okLoop and okMiss and dtNone > 0) and (dt / dtNone) or 0
+        out(("perf: %d distinct many-match Search calls over %d NAMED ids = %.3fs, longest table.sort = %d rows; same count of no-match = %.3fs, ratio = %.2fx")
+            :format(#queries, st.indexed, dt, worst, dtNone, ratio))
+        check("[13] every distinct many-match query answered a full page of 8",
+            okLoop and pages == #queries,
+            okLoop and ("pages=%d/%d"):format(pages, #queries) or tostring(errLoop))
+        check("[13] ...and no distinct no-match query answered anything",
+            okMiss and empty == #misses,
+            okMiss and ("empty=%d/%d"):format(empty, #misses) or tostring(errMiss))
+        check("[13] ...and no selection sorts a candidate array (longest sort = the page)",
+            okLoop and worst <= 8, okLoop and ("worst=%d"):format(worst) or tostring(errLoop))
+        check("[13] ...many-match scans cost at most 5x the same count of no-match scans",
+            okLoop and okMiss and ratio > 0 and ratio < 5,
+            okLoop and okMiss and ("ratio=%.2fx (%.3fs / %.3fs)"):format(ratio, dt, dtNone)
+                or tostring(errLoop or errMiss))
     end
 
     -- ====================== [14] QM-231: the drip ENDS (the player's case)
