@@ -3072,6 +3072,21 @@ end
 -- header, label and page reads, and `resizeInfo` is the one line /fac debug
 -- prints so a player report ("it did not resize") has an answer.
 --
+-- QM-232 KILL SWITCH: the whole path below is behind ONE flag,
+-- `ns.db.flags.resize`, read at call time and OFF unless it is exactly `true`.
+-- While it is off there is no grip frame, no client bounds stated and no way to
+-- size the window at all -- the code stays (it is the QM-197/QM-230 path, not a
+-- deleted feature), the path does not exist. Re-enable with:
+--   /run FacteurDB.flags = FacteurDB.flags or {}; FacteurDB.flags.resize = true
+--   then /reload
+-- (nil-safe: `ns.BindDB` never creates `db.flags`, so the short line
+-- `/run FacteurDB.flags.resize = true` throws on a pristine save.)
+-- The GRIP and the client bounds are stated when the frame is BUILT, so a flip
+-- to ON lands on the next /reload; nothing hot-adds the grip into a live window.
+-- A flip to OFF is answered by the very next layout pass (the derivation stops
+-- measuring the frame and a stray size is put straight back); the grip already
+-- built stays until /reload and a drag of it snaps back.
+--
 -- Session-only by design: a resize is display state like `collapsed` or the
 -- selected tab, so it resets on /reload and never enters SavedVariables (the
 -- card's v1 default; persisting it would need a per-character key and a place
@@ -3083,6 +3098,21 @@ local resizeInfo = {
     clamped = nil, drags = 0, layouts = 0,
 }
 Main.resizeInfo = resizeInfo
+
+--- Is the QM-197 resize path switched on? QM-232: OFF by default -- the player
+--- asked for it gone ("it's buggy af"), so the grip, the client bounds and the
+--- StartSizing path exist only on an explicit `true`:
+---   /run FacteurDB.flags = FacteurDB.flags or {}; FacteurDB.flags.resize = true
+---   (then /reload)
+--- Read at CALL time in the ItemIndex.AucOn style (never cached in a local, so
+--- a flag written by hand during a session is answered by every later caller),
+--- and read from nowhere else: this function is the one reader of the flag.
+function Main.ResizeOn()
+    local db = type(ns.db) == "table" and ns.db or nil
+    local flags = db and db.flags
+    if type(flags) ~= "table" then return false end
+    return flags.resize == true
+end
 
 -- The grip's own size in PHYSICAL pixels: one control, the same 16 px corner at
 -- 0.64 / 0.7 / 1.0 (a UI-unit draw would be 10 px of nothing at 0.64).
@@ -3115,7 +3145,23 @@ end
 --- what fits the screen now. `SetResizeBounds` is the Camelot client's call
 --- (SimpleFrameAPI); a build that ever lacks it leaves `bounds=false` here and
 --- the OnSizeChanged clamp below is still the floor -- never a silent no-op.
+---
+--- QM-232: while the flag is OFF this states NOTHING to the client. The
+--- tempting shortcut -- `SetResizeBounds(WIN_W, WIN_H, WIN_W, WIN_H)` to pin the
+--- size -- is exactly what not to do: it hands the client a min == max and an
+--- error path when anything asks. Leave the client's own default bounds alone and
+--- simply never offer a path to size (no grip, no StartSizing); the reported
+--- floor/roof are the default size because nothing can grow.
 function Main.ApplyBounds()
+    if not Main.ResizeOn() then
+        -- OFF: nothing is stated to the client and nothing claims to be
+        -- resizable; the reported floor/roof are the default size.
+        resizeInfo.resizable = false
+        resizeInfo.bounds = false
+        resizeInfo.minW, resizeInfo.minH = WIN_W, WIN_H
+        resizeInfo.maxW, resizeInfo.maxH = WIN_W, WIN_H
+        return WIN_W, WIN_H, WIN_W, WIN_H
+    end
     local minW, minH, maxW, maxH = Main.Bounds()
     resizeInfo.minW, resizeInfo.minH = minW, minH
     resizeInfo.maxW, resizeInfo.maxH = maxW, maxH
@@ -3135,10 +3181,19 @@ end
 --- anchored to the frame's bottom, so it shows more rows by itself.
 function Main.ApplyLayout()
     if not frame then return end
-    local w = tonumber(frame:GetWidth()) or WIN_W
-    local h = tonumber(frame:GetHeight()) or WIN_H
-    if w < WIN_W then w = WIN_W end
-    if h < WIN_H then h = WIN_H end
+    -- QM-232: with the resize path off the window's size is a constant, so the
+    -- derivation reads WIN_W/WIN_H and nothing else -- a live frame left at
+    -- another size (a session that resized before the flag went off) can never
+    -- leak into the layout. With it on, today's path: measure what it is now.
+    local w, h
+    if Main.ResizeOn() then
+        w = tonumber(frame:GetWidth()) or WIN_W
+        h = tonumber(frame:GetHeight()) or WIN_H
+        if w < WIN_W then w = WIN_W end
+        if h < WIN_H then h = WIN_H end
+    else
+        w, h = WIN_W, WIN_H
+    end
     L.w, L.h = w, h
     L.content = w - GUTTER
     L.label = L.content - 33 - 8 - REASON_W - 8 - CHIP_W - 10
@@ -3189,15 +3244,29 @@ end
 --- OnSizeChanged: the floor is applied HERE as well as through the client's own
 --- bounds, because "never below 620x560" must hold on a build whose
 --- SetResizeBounds call is refused (that is the named reason /fac debug carries).
+---
+--- QM-232: with the flag OFF the clamp is the whole size, not just the floor --
+--- a stray SetSize (another addon, a leftover drag, a probe) is put back to
+--- WIN_W x WIN_H and named in resizeInfo. The layout must never see a width the
+--- kill switch does not own. With it ON this is today's floor-only clamp.
 function Main.OnSize(_, w, h)
     if not frame then return end
+    local on = Main.ResizeOn()
     local cw = tonumber(w) or tonumber(frame:GetWidth()) or L.w
     local ch = tonumber(h) or tonumber(frame:GetHeight()) or L.h
     local fw, fh = cw, ch
-    if fw < WIN_W then fw = WIN_W end
-    if fh < WIN_H then fh = WIN_H end
+    if on then
+        if fw < WIN_W then fw = WIN_W end
+        if fh < WIN_H then fh = WIN_H end
+    else
+        fw, fh = WIN_W, WIN_H
+    end
     if fw ~= cw or fh ~= ch then
-        resizeInfo.clamped = ("min %dx%d"):format(WIN_W, WIN_H)
+        if on then
+            resizeInfo.clamped = ("min %dx%d"):format(WIN_W, WIN_H)
+        else
+            resizeInfo.clamped = ("fixed %dx%d (resize off)"):format(WIN_W, WIN_H)
+        end
         if not sizingGuard then
             sizingGuard = true
             pcall(frame.SetSize, frame, fw, fh)
@@ -3224,8 +3293,14 @@ end
 --- only SIZING handle in the window. One glyph: a solid STEPPED WEDGE (QM-230)
 --- painted from the control-border token, with the header buttons' own hover
 --- pair as its two states.
+---
+--- QM-232: with the flag OFF this creates NOTHING -- no `FacteurResizeGrip`
+--- frame exists at all. A frame that is built and hidden is the classic miss:
+--- it still eats the mouse (a hidden frame keeps its hit rect on this client)
+--- and a probe reads `_G.FacteurResizeGrip ~= nil` as "the grip is there".
 function Main.BuildGrip(px)
     if not frame then return nil end
+    if not Main.ResizeOn() then return nil end
     px = tonumber(px) or Pixel(frame)
     local size = Main.PhysPx(GRIP_PHYS)
     -- QM-230: a whole number of PHYSICAL pixels as UI units. The physical value
@@ -3320,6 +3395,9 @@ end
 function Main:Build()
     if frame then return frame end
     frame = CreateFrame("Frame", "FacteurFrame", UIParent, "BackdropTemplate")
+    -- QM-232: the open size is the constant, whatever any other state says. No
+    -- size is restored from the save (there is no such key) and with the resize
+    -- path off nothing can move it: OnSize puts a stray size straight back.
     frame:SetSize(WIN_W, WIN_H)
     frame:SetPoint("CENTER")
     frame:SetMovable(true)
@@ -3335,7 +3413,11 @@ function Main:Build()
     -- function and from nothing else. `SetResizable`/`SetResizeBounds` are the
     -- Camelot client's (SimpleFrameAPI, verified in the API dump); the floor is
     -- this addon's 620x560 and the roof is the screen at the live UI scale.
-    if type(frame.SetResizable) == "function" then
+    -- QM-232: behind the kill switch. While it is off the frame is never made
+    -- resizable and no bounds are stated (ApplyBounds' OFF branch -- the client
+    -- keeps its own defaults); the grip below is not built either, so there is
+    -- no path to a size.
+    if Main.ResizeOn() and type(frame.SetResizable) == "function" then
         local ok = pcall(frame.SetResizable, frame, true)
         resizeInfo.resizable = ok and true or false
     end

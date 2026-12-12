@@ -283,7 +283,7 @@ end
 local shift = false          -- what IsShiftKeyDown() answers
 local bootFrames             -- QM-088: frames created at LOAD (the boot frame's OnEvent)
 local scaleCvar             -- QM-095: nil = the stub's own answer; a string = C_CVar uiScale
-local function openWindow(files, contents, roles, withPrices, keepFolds)
+local function openWindow(files, contents, roles, withPrices, keepFolds, resizeOn)
     reset()
     override("IsShiftKeyDown", function() return shift end)
     -- Skin.Scale caches per load, so a scale is set BEFORE the files load and
@@ -309,6 +309,13 @@ local function openWindow(files, contents, roles, withPrices, keepFolds)
         end)
     end
     local ns = loadFresh(files)
+    -- QM-232: the resize path is behind ns.db.flags.resize (OFF unless exactly
+    -- true). Only the QM-197 block [18] asks for it; every other block runs the
+    -- shipped default. qm232.lua pins both sides of the switch.
+    if resizeOn then
+        ns.db.flags = ns.db.flags or {}
+        ns.db.flags.resize = true
+    end
     for key, toon in pairs(roles or {}) do ns.Alts:Set(key, toon) end
     -- QM-034: quest items are never drawn (qm016.lua pins that rule), and this
     -- fixture's keep row is a bound trinket so every index below keeps its place.
@@ -1765,7 +1772,10 @@ local function run(files)
         local function settle()
             if type(_G.RUN_TIMERS) == "function" then _G.RUN_TIMERS(50) end
         end
-        local ns = openWindow(files, EIGHT, ROLES, false)
+        -- QM-232: this block pins the QM-197 path in the mode it still exists --
+        -- the kill switch re-enabled. The shipped default (no grip, no bounds,
+        -- 620x560) is qm232.lua's [1]/[2].
+        local ns = openWindow(files, EIGHT, ROLES, false, nil, true)
         local win = _G.FacteurFrame
         local grip = _G.FacteurResizeGrip
         check("[18] the window is resizable and states its floor", win and win:IsResizable() == true
@@ -1984,7 +1994,7 @@ local function run(files)
         -- suite's own scale blocks use) and resizes it there. The window's own
         -- numbers are UI units, so the table/inset pair must come back the same.
         scaleCvar = "0.64"
-        local ns64 = openWindow(files, EIGHT, ROLES, false)
+        local ns64 = openWindow(files, EIGHT, ROLES, false, nil, true)
         local win64 = _G.FacteurFrame
         local stock64 = ns64.StockUI
         win64:SetSize(820, 700, win64)

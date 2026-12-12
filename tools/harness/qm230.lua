@@ -196,6 +196,11 @@ local function world(files, scale)
     collectFrames()
     local ns = loadFresh(files)
     ns.db.roles = { bank = "Coppergate" }
+    -- QM-232: this suite pins the QM-197 resize path itself, so it runs with the
+    -- kill switch ON (`ns.db.flags.resize = true` = the one line a player would
+    -- run). The shipped default -- no grip frame at all -- is qm232.lua's job.
+    ns.db.flags = ns.db.flags or {}
+    ns.db.flags.resize = true
     instrument()
     ns.Main:Toggle()
     return ns

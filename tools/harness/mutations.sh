@@ -291,6 +291,11 @@ SCRIPTS=(
     # restores QM-197's three 1 px hairlines (qm230 [2] geometry pin), MB removes
     # the hover (qm230 [4] alpha pin).
     mutate-qm230.py
+    # QM-232: the resize path is a kill switch (ns.db.flags.resize, OFF unless
+    # exactly true). MA ignores the flag (every install resizable again), MB
+    # creates the grip frame and hides it (a hidden frame still eats the mouse).
+    # Both are caught by qm232 [1], which asserts no FacteurResizeGrip exists.
+    mutate-qm232.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
