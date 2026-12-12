@@ -4180,9 +4180,14 @@ local function run(files)
             ratios[i] = ratio
             if ratio < worst then worst = ratio end
         end
-        check("[24] every row's value ink clears 4.5:1 against its OWN ground",
-            #ratios > 0 and worst >= 4.5,
-            ("worst %.2f:1 over %d rows"):format(worst, #ratios))
+        -- The card's floor is 4.5:1, but 4.5 does not DISCRIMINATE: at the old
+        -- 0.53 the suite's own grounds still score 5.85:1, so a 4.5 pin stays
+        -- green through the exact regression this card fixes (round-2 review).
+        -- The shipped 0.72 scores 10.0:1; the pin sits between the two, above
+        -- everything 0.53 can reach and under what ships.
+        check("[24] every row's value ink clears 7.0:1 against its OWN ground",
+            #ratios > 0 and worst >= 7.0,
+            ("worst %.2f:1 over %d rows (0.53 would score 5.85)"):format(worst, #ratios))
         check("[24] ...and the dim step it rides is >= 0.70 alpha",
             tonumber(T.textDim[4]) >= 0.70, tostring(T.textDim[4]))
         local same = {}

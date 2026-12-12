@@ -10,8 +10,9 @@ an accent plate drawn from a 32px icon. The suites that own the behaviour are
       shape, COST-only so the log names the word the card names)
       -> kills "[24] ... every label's left edge is its own cell's"
   MB  the dim step goes back to 0.53
-      -> kills "[24] ... the dim step it rides is >= 0.70 alpha"
-         (and the >= 4.5:1 luminance ratio, which is computed from that number)
+      -> kills "clears 7.0:1" (the ratio that step produces is 5.85:1, under the
+         pin's floor -- a 4.5 floor would have stayed green; round-2 review)
+         and "[24] ... the dim step it rides is >= 0.70 alpha"
   MC  the row stripe stops alternating (every row the same ground)
       -> kills "[24] consecutive rows never share the same ground"
   MD  the badge goes back to a plain solid plate instead of the mark art
@@ -32,7 +33,7 @@ INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
 Env: QM_SRC (the addon dir to copy), QM_MUT (scratch root), QM_REPO, QM_HARNESS.
 -- anchors: UI/Orders.lua: LayoutHeader, MakeRow
 -- anchors: UI/Skin.lua: FALLBACK.textAlpha
--- anchors: UI/Main.lua: BuildHeader (mark:SetTexture, PaintMark, markPx)
+-- anchors: UI/Main.lua: BuildHeader, markPx, PaintMark, mark
 """
 import os
 import shutil
@@ -91,7 +92,10 @@ MARK_PX = '    local markPx = math.ceil(Main.PhysPx(MARK_PHYS) - 1e-9)'
 MARK_PX_BIG = '    local markPx = 200'
 
 ALIGN = "every label's left edge is its own cell's"
-CONTRAST = "the dim step it rides is >= 0.70 alpha"
+# MB must redden BOTH the discriminating ratio pin and the alpha floor. The
+# ratio is the one the card named; before round 3 its floor (4.5) sat under the
+# 5.85:1 that 0.53 scores, so only the alpha check ever fired.
+CONTRAST = ("clears 7.0:1", "the dim step it rides is >= 0.70 alpha")
 STRIPED = "consecutive rows never share the same ground"
 ART = "[1] the badge asks for the 128px master"
 NORECOLOUR = "[2] a light accent does NOT recolour the badge"
@@ -103,7 +107,7 @@ MUTANTS = [
     ("MA", "the COST header keeps a literal offset of its own (the defect shape)",
      ORDERS, TIER2, TIER2_FIXED, (ALIGN,), "orders.lua"),
     ("MB", "the dim step goes back to 0.53 (dim grey on near-black)",
-     SKIN, DIM, DIM_OLD, (CONTRAST,), "orders.lua"),
+     SKIN, DIM, DIM_OLD, CONTRAST, "orders.lua"),
     ("MC", "the row stripe stops alternating (every row the same ground)",
      ORDERS, STRIPE, STRIPE_FLAT, (STRIPED,), "orders.lua"),
     ("MD", "the badge goes back to a plain solid plate",
