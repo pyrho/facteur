@@ -49,7 +49,7 @@ HEADS = '            S.headTier2[#S.headTier2 + 1] = { fs = fs2, col = c.x, w = 
 HEADS_BAD = '            S.headTier1[#S.headTier1 + 1] = { fs = fs2, col = c.x, w = c.w, right = c.right, key = c.key }'
 BUYTEXT = ('    if plan == "" then return n end\n'
            '    return n .. " (" .. plan .. ")"')
-ACTIONS = '        S.actionsHead:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -top1)'
+ACTIONS = '        S.actionsHead:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD + (w - ACT_W) / 2, -top1)'
 SUBTITLE = '    t = t:gsub("^ORDERS%s*\\194\\183%s*", "", 1)'
 WASH = '    row.wash = Solid(row, "BACKGROUND", -6, C.panelAlt or C.panel, 0.5)'
 
@@ -65,7 +65,7 @@ MUTANTS = [
      "the BUY column says `0` when there is nothing to buy"),
     ("MD", "ACTIONS left-aligned at the page's left edge", UI, ACTIONS,
      '        S.actionsHead:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -top1)',
-     "ACTIONS is centred over the buttons that are drawn"),
+     "ACTIONS sits over the X"),
     ("ME", "the `ORDERS · ` prefix restored on the subtitle", UI, SUBTITLE,
      "    t = t",
      "the subtitle does not say ORDERS twice"),

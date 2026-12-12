@@ -60,18 +60,22 @@ def native(p):
 
 SRC, HARNESS = native(SRC), native(HARNESS)
 
-# MA: the tier-2 band, one column nudged by a literal of its own.
-TIER2 = ("        else\n"
-         "            h.fs:SetPoint(\"TOPLEFT\", page, \"TOPLEFT\", PAD + h.col, -top2)\n"
-         "            h.fs:SetWidth(h.w)\n"
-         "        end")
+# MA: the tier-2 band, one column nudged by a literal of its own. QM-229 round 2
+# re-aimed this at the ONE placement line both tiers now read (the per-anchor
+# branch it used to patch is gone); `h.right` marks the COST column, so the
+# defect is named on the word the card names.
+TIER2 = ("        h.fs:SetPoint(\"TOPLEFT\", page, \"TOPLEFT\", PAD + h.col, -top2)\n"
+         "        h.fs:SetWidth(h.w)")
 TIER2_BAD = TIER2.replace("PAD + h.col, -top2",
-                          "PAD + h.col + ((h.col == 340) and 18 or 0), -top2")
+                          "PAD + h.col + ((h.right and -40) or 0), -top2")
 
-# MB: one row cell back on a per-row literal (the second list).
-CELL2 = ("            else\n"
-         "                fs:SetPoint(\"TOPLEFT\", row, \"TOPLEFT\", c.x, LINE2)\n"
-         "            end")
+# MB: one row cell back on a per-row literal (the second list). QM-229 round 2
+# re-aimed this at PlaceCell -- the line that actually PLACES a cell on every
+# Draw. The creation-time copy in MakeRow was dead code (PlaceCell clears it),
+# which is why this mutant used to survive.
+CELL2 = ("    else\n"
+         "        fs:SetPoint(\"TOPLEFT\", row, \"TOPLEFT\", c.x, LINE2)\n"
+         "    end")
 CELL2_BAD = CELL2.replace("c.x, LINE2",
                           "(c.line2 == \"price\") and 348 or c.x, LINE2")
 

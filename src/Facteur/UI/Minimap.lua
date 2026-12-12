@@ -5,14 +5,23 @@
 --
 -- Self-contained on purpose: no LibDataBroker, no borrowed icon, no
 -- dependency on any other addon's minimap handling. The mark ships with the
--- addon (Media\FacteurIcon32.tga, drawn by path -- textures are never listed
--- in the toc, which only names loadable Lua).
+-- addon (Media\FacteurIcon64.tga for this button, Media\FacteurIcon128.tga for
+-- the header badge and the collapsed mark -- both drawn by path; textures are
+-- never listed in the toc, which only names loadable Lua).
 
 local _, ns = ...
 
-local ICON = "Interface\\AddOns\\Facteur\\Media\\FacteurIcon32"
--- QM-211: ONE path, two marks. The floating collapse button draws this same
--- texture, so the export is the owner -- never a second copy of the string.
+-- QM-229: TWO paths, one master. `MARK` is the 128px master the header badge
+-- and the collapsed mark draw (1:1 physical pixels, never upscaled); `ICON` is
+-- the minimap button's art, box-filtered down from that same master at 64px --
+-- the smallest source that survives a 32 px draw without the sampler inventing
+-- pixels. The 32px icon and the 16px white glyph of QM-059/064 are retired.
+local MARK = "Interface\\AddOns\\Facteur\\Media\\FacteurIcon128"
+local ICON = "Interface\\AddOns\\Facteur\\Media\\FacteurIcon64"
+-- QM-211: ONE path, two marks. The floating collapse button draws the MASTER
+-- (it is drawn at 32 device px, so the 128 source has pixels to spare), and the
+-- export is the owner -- never a second copy of the string.
+ns.MarkIcon = MARK
 ns.MinimapIcon = ICON
 local BORDER = "Interface\\Minimap\\MiniMap-TrackingBorder"
 local RING = "Interface\\Minimap\\UI-Minimap-Background"

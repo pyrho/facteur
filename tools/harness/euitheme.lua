@@ -558,8 +558,8 @@ local function run(files)
         check("[1] primary text is white at alpha 1.00",
             lc ~= nil and sameRGB(lc, { 1, 1, 1 }) and math.abs((lc[4] or 0) - 1.0) < 1e-6, fmt(lc))
         local rc = row and rawget(row.reason, "__tc")
-        check("[1] dim text (the row's reason line) is white at alpha .53",
-            rc ~= nil and sameRGB(rc, { 1, 1, 1 }) and math.abs((rc[4] or 0) - 0.53) < 1e-6, fmt(rc))
+        check("[1] dim text (the row's reason line) is white at alpha .72",
+            rc ~= nil and sameRGB(rc, { 1, 1, 1 }) and math.abs((rc[4] or 0) - 0.72) < 1e-6, fmt(rc))
         local win_border = win and texturesIn(win, { 1, 1, 1, 0.05 }, true)
         check("[1] the window outline is white at alpha .05",
             win_border ~= nil and #win_border >= 4, win_border and #win_border)
@@ -740,17 +740,19 @@ local function run(files)
         end
         check("[2] the Item tooltip switch's on-square is the accent (an on-state)",
             swBox ~= nil and swFill ~= nil, swBox and fmt(swFill and rawget(swFill, "__vc")))
-        -- QM-119: the title-band mark is a DRAWN logo now -- a plate painted
-        -- from the LIVE accent (the F's ink flips by contrast, pinned in
-        -- qm119). It is an accent job, not brand art with its own palette.
+        -- QM-229: the title-band mark is the MARK ART now (white ink on
+        -- transparent, the player's pick), so it never wears the accent. That IS
+        -- the rule: a badge that went back to an accent plate would be QM-119's
+        -- retired design.
         local hdrMark
         for _, f in ipairs(frames) do
             for _, k in ipairs(kids(f)) do
                 if rawget(k, "__name") == "FacteurHeaderMark" then hdrMark = k end
             end
         end
-        check("[2] the header mark's plate wears the live accent (a drawn logo)",
-            hdrMark ~= nil and sameRGB(rawget(hdrMark, "__vc"), { 1, 0, 0 }),
+        check("[2] the header mark is WHITE brand art (never the accent)",
+            hdrMark ~= nil and sameRGB(rawget(hdrMark, "__vc"), { 1, 1, 1 })
+            and not sameRGB(rawget(hdrMark, "__vc"), { 1, 0, 0 }),
             hdrMark and fmt(rawget(hdrMark, "__vc")) or "no FacteurHeaderMark")
     end
 
@@ -806,16 +808,17 @@ local function run(files)
         check("[3] [header] the section header did NOT follow the accent change (it is textSection)",
             hc3 ~= nil and not sameRGB(hc3, { 0, 1, 0 }) and sameRGB(hc3, { 1, 1, 1 })
             and math.abs((hc3[4] or 0) - 0.41) < 1e-6, fmt(hc3))
-        -- QM-119: the header mark is a drawn logo -- its plate follows the
-        -- accent on purpose now (it used to be the badge art, which did not).
+        -- QM-229: the header mark is the brand art -- a live accent change does
+        -- NOT recolour it (it used to be a plate painted from the accent).
         local hdr3
         for _, f in ipairs(frames) do
             for _, k in ipairs(kids(f)) do
                 if rawget(k, "__name") == "FacteurHeaderMark" then hdr3 = k end
             end
         end
-        check("[3] the header mark's plate followed the accent change (it is accent-painted)",
-            hdr3 ~= nil and sameRGB(rawget(hdr3, "__vc"), { 0, 1, 0 }),
+        check("[3] the header mark did NOT follow the accent change (brand art stays white)",
+            hdr3 ~= nil and sameRGB(rawget(hdr3, "__vc"), { 1, 1, 1 })
+            and not sameRGB(rawget(hdr3, "__vc"), { 0, 1, 0 }),
             hdr3 and fmt(rawget(hdr3, "__vc")) or "no FacteurHeaderMark")
         local ground = texturesIn(win, { 0.2, 0.3, 0.4, 0.8 }, true)
         check("[3] the window ground followed the panel change",
@@ -926,15 +929,15 @@ local function run(files)
             sameRGB({ ns.Skin.Accent() }, hex("#58a6ff"))
             and same({ ns.Skin.Panel() }, { WARM[1], WARM[2], WARM[3], 0.94 })
             and ns.Skin.FontPath() == nil)
-        check("[5] text ramp: primary 1.00 / dim .53 / section .41, all white",
-            T.text[4] == 1 and math.abs(T.textDim[4] - 0.53) < 1e-6 and math.abs(T.textMuted[4] - 0.53) < 1e-6
+        check("[5] text ramp: primary 1.00 / dim .72 / section .41, all white",
+            T.text[4] == 1 and math.abs(T.textDim[4] - 0.72) < 1e-6 and math.abs(T.textMuted[4] - 0.72) < 1e-6
             and math.abs(T.textSection[4] - 0.41) < 1e-6 and sameRGB(T.textSection, { 1, 1, 1 }),
             fmt(T.text) .. " " .. fmt(T.textDim) .. " " .. fmt(T.textSection))
         check("[5] border ramp .05 frame / .30 control; stripes black .1 / .2",
             math.abs(T.border[4] - 0.05) < 1e-6 and math.abs(T.borderControl[4] - 0.30) < 1e-6
             and same(T.stripeOdd, { 0, 0, 0, 0.1 }) and same(T.stripeEven, { 0, 0, 0, 0.2 }))
         check("[5] TextAlpha(step) answers the ramp without EUI",
-            ns.Skin.TextAlpha("primary") == 1 and ns.Skin.TextAlpha("dim") == 0.53
+            ns.Skin.TextAlpha("primary") == 1 and ns.Skin.TextAlpha("dim") == 0.72
             and ns.Skin.TextAlpha("section") == 0.41)
         -- the report: where the ramps moved 0.24.0 on purpose
         for name, h in pairs(V024_MOVED) do
@@ -948,12 +951,20 @@ local function run(files)
         local tab = tabButton("items")
         check("[5] ...with the 0.24.0 blue tab bar", sameRGB(rawget(tab.rule, "__vc"), hex("#58a6ff")),
             fmt(rawget(tab.rule, "__vc")))
-        -- EUI constants for the text ramp, when EUI publishes them
+        -- EUI constants for the text ramp, when EUI publishes them.
+        -- QM-229: the dim step is a FLOOR now -- the theme may raise it, never
+        -- drag it below the 0.72 this addon's own row grounds need (EUI's
+        -- constant is tuned for EUI's panels, not for Facteur's black stripes).
         local W2 = world(files, true)
         _G.EllesmereUI.TEXT_DIM_A = 0.6
         _G.EllesmereUI.TEXT_SECTION_A = "loud"
-        check("[5] TextAlpha reads EllesmereUI.TEXT_DIM_A when it is a number...",
-            W2.ns.Skin.TextAlpha("dim") == 0.6, W2.ns.Skin.TextAlpha("dim"))
+        check("[5] TextAlpha raises the dim step to the floor when EUI asks for less",
+            W2.ns.Skin.TextAlpha("dim") == 0.72, W2.ns.Skin.TextAlpha("dim"))
+        _G.EllesmereUI.TEXT_DIM_A = 0.85
+        local W3 = world(files, true)
+        _G.EllesmereUI.TEXT_DIM_A = 0.85
+        check("[5] ...and takes EUI's number when it is ABOVE the floor",
+            W3.ns.Skin.TextAlpha("dim") == 0.85, W3.ns.Skin.TextAlpha("dim"))
         check("[5] ...and ignores one that is not (falls back to .41)",
             W2.ns.Skin.TextAlpha("section") == 0.41, W2.ns.Skin.TextAlpha("section"))
     end
@@ -1236,7 +1247,7 @@ local function run(files)
         local function lin(c) if c <= 0.04045 then return c / 12.92 end return ((c + 0.055) / 1.055) ^ 2.4 end
         local function lum(r, g, b) return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b) end
         local Lg = lum(WARM[1], WARM[2], WARM[3])
-        for _, a in ipairs({ 0.53, 0.41 }) do
+        for _, a in ipairs({ 0.72, 0.41 }) do
             local r = WARM[1] + (1 - WARM[1]) * a
             local g = WARM[2] + (1 - WARM[2]) * a
             local b = WARM[3] + (1 - WARM[3]) * a

@@ -5,7 +5,7 @@
 ## Version: 0.29.39
 ## SavedVariables: FacteurDB
 ## OptionalDeps: EllesmereUI, Syndicator, Pawn, Midas
-## IconTexture: Interface\AddOns\Facteur\Media\FacteurIcon32
+## IconTexture: Interface\AddOns\Facteur\Media\FacteurIcon64
 
 Core\Core.lua
 Core\Rules.lua

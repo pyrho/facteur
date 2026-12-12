@@ -1836,12 +1836,15 @@ local function run(files)
         local mine, ring = nil, nil
         if btn and btn.icon then mine = rawget(btn.icon, "__tex") end
         if mm and mm.icon then ring = rawget(mm.icon, "__tex") end
-        check("[10] the mark draws the minimap ring's own Facteur texture",
-            mine ~= nil and ring ~= nil and mine == ring,
+        check("[10] the mark and the minimap button draw the SAME master (badge = 128, icon = 64)",
+            mine ~= nil and ring ~= nil
+            and mine == ns.MarkIcon and ring == ns.MinimapIcon
+            and mine ~= ring,
             tostring(mine) .. " vs " .. tostring(ring))
-        check("[10] ...which is the addon's shipped badge, not a generated circle",
-            type(mine) == "string" and mine:find("Media\\FacteurIcon32", 1, true) ~= nil,
-            tostring(mine))
+        check("[10] ...which is the addon's shipped mark art, not a generated circle",
+            type(mine) == "string" and mine:find("FacteurIcon128", 1, true) ~= nil
+            and type(ring) == "string" and ring:find("FacteurIcon64", 1, true) ~= nil,
+            tostring(mine) .. " / " .. tostring(ring))
 
         -- (1) sized through the pixel helpers: 28-32 PHYSICAL px, art 1:1.
         local sz = btn and rawget(btn, "__size")
@@ -1849,7 +1852,7 @@ local function run(files)
         check("[10] the mark is 28-32 PHYSICAL px (32 at uiScale 0.64)", phys ~= nil
             and phys >= 28 and phys <= 32, tostring(phys))
         local isz = btn and btn.icon and rawget(btn.icon, "__size")
-        check("[10] ...and the 32x32 art is drawn 1:1 inside it",
+        check("[10] ...and the mark art is drawn at the button's own size (source 128 >= draw)",
             isz ~= nil and sz ~= nil and isz[1] == sz[1] and isz[2] == sz[2],
             isz and (tostring(isz[1]) .. "x" .. tostring(isz[2])))
 

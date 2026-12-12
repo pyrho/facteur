@@ -276,6 +276,10 @@ SCRIPTS=(
     # and clamps it on screen. A write outside the drop, a dropped clamp and a
     # drag that still fires the restore click each fail a named ux2 [11] pin.
     mutate-qm226.py
+    # QM-229: the Orders header over its own cells (one column box, both TOPLEFT),
+    # the row ground's contrast + stripe, and the badge drawn from the 128px
+    # master. MA-MC fail orders [24], MD-MF fail qm119 [1]/[2].
+    mutate-qm229.py
     # QM-227: the header's MINIMIZE rule (not the "_" glyph, whose ink sits below
     # the X's optical centre) and the STOCK footer that wraps at the live width
     # with its measured box reserved in the row window. M1 drops the reserve

@@ -72,13 +72,17 @@ local function has(text, needle)
     return type(text) == "string" and text:find(needle, 1, true) ~= nil
 end
 
-local MARK = "Interface\\AddOns\\Facteur\\Media\\FacteurIcon32"
--- QM-119: the WINDOW mark is a solid plate tinted with the live accent (the
--- badge art stays the toc icon and the minimap button's face).
+-- QM-229: TWO shipped files, one master. MARK is the 128px master the header
+-- badge and the collapsed mark draw (never upscaled); ICON is the 64px
+-- minimap icon, box-filtered down from that same master (the client draws it at
+-- 32 device px, and a 64px source is the smallest that survives that draw).
+local MARK = "Interface\\AddOns\\Facteur\\Media\\FacteurIcon128"
+local ICON = "Interface\\AddOns\\Facteur\\Media\\FacteurIcon64"
+-- QM-064 -> QM-229: the window header's badge is the MARK ART now (the player
+-- picked it), drawn at >= 16 PHYSICAL pixels and never larger than its source.
+-- QM-119's solid accent plate + serif F is retired; SOLID stays here only as
+-- the NEGATIVE control (a badge that went back to a plain plate must fail).
 local SOLID = "Interface\\Buttons\\WHITE8X8"
--- QM-064: the window header's badge is the same art (Media/FacteurIcon32), drawn
--- at >= 16 PHYSICAL pixels -- the old 16-unit white line glyph was ~10 device px
--- at uiScale 0.64 and the player could not see it.
 
 -- ----------------------------------------------------------------- the world
 local baseline = {}
@@ -469,8 +473,8 @@ local function run(files)
         local icon = markTexture(button)
         check("[1] (positive control: the button carries textures at all)",
             #texturesOf(button) >= 3, #texturesOf(button))
-        check("[1] the icon texture asks for the addon's own mark",
-            icon and rawget(icon, "__tex") == MARK, icon and tostring(rawget(icon, "__tex")))
+        check("[1] the icon texture asks for the addon's minimap icon (the 64px art)",
+            icon and rawget(icon, "__tex") == ICON, icon and tostring(rawget(icon, "__tex")))
         check("[1] ...forward slashed path, addon folder Facteur, Media\\ subdirectory",
             icon and (function(p)
                 return type(p) == "string" and not p:find("/", 1, true)
@@ -493,10 +497,13 @@ local function run(files)
             folder == "Facteur" and icon ~= nil
             and rawget(icon, "__tex"):find("AddOns\\" .. folder .. "\\", 1, true) ~= nil,
             tostring(tocName))
-        -- drawn 1:1: the art is 32x32 and the button is 32x32
+        -- drawn at 32: the art is 64x64 and the button is 32x32, so the client
+        -- box-filters DOWN to the quad -- a downscale always has pixels to spare.
+        -- (The 32px icon it replaced was drawn 1:1; QM-229's 64 source is the
+        -- smallest that survives the draw, and an UPSCALE is what the card bans.)
         local bsz = { rawget(button, "__w"), rawget(button, "__h") }
         local isz = { icon and rawget(icon, "__w"), icon and rawget(icon, "__h") }
-        check("[1] the mark is drawn 1:1 at 32x32 (no shrinking inside the button)",
+        check("[1] the mark is drawn at 32x32 from a bigger source (downscale, never an upscale)",
             isz[1] == 32 and isz[2] == 32 and bsz[1] == 32 and bsz[2] == 32,
             ("icon %sx%s, button %sx%s"):format(tostring(isz[1]), tostring(isz[2]),
                 tostring(bsz[1]), tostring(bsz[2])))
@@ -535,7 +542,7 @@ local function run(files)
             if t:IsShown() then
                 local p = rawget(t, "__tex") or ""
                 if p:find("Interface\\Minimap\\", 1, true) then drawnBlizzard = drawnBlizzard + 1 end
-                if p == MARK then drawnMark = drawnMark + 1 end
+                if p == ICON then drawnMark = drawnMark + 1 end
             end
         end
         check("[2] one visible border owner: the mark, never a Blizzard ring on top of it",
@@ -543,10 +550,10 @@ local function run(files)
             ("mark=%d blizzard(glow only)=%d"):format(drawnMark, drawnBlizzard))
     end
 
-    -- ============================================== [3] the shipped file
+    -- ============================================== [3] the shipped files
     do
-        local hex = (_G.MEDIA_HEX or {})["Media/FacteurIcon32.tga"]
-        check("[3] src/Facteur/Media/FacteurIcon32.tga is shipped", type(hex) == "string" and #hex > 0,
+        local hex = (_G.MEDIA_HEX or {})["Media/FacteurIcon128.tga"]
+        check("[3] src/Facteur/Media/FacteurIcon128.tga is shipped", type(hex) == "string" and #hex > 0,
             tostring(hex == nil and "missing" or #tostring(hex)))
         local h = tgaHeader(hex)
         check("[3] its TGA header parses", h ~= nil)
@@ -554,28 +561,32 @@ local function run(files)
             check("[3] ...imageType 2 (uncompressed true colour)", h.imageType == 2, h.imageType)
             check("[3] ...no colour map, no image id", h.colorMapType == 0 and h.idLength == 0,
                 h.colorMapType .. "/" .. h.idLength)
-            check("[3] ...32x32 pixels", h.width == 32 and h.height == 32,
+            check("[3] ...128x128 pixels (the master)", h.width == 128 and h.height == 128,
                 h.width .. "x" .. h.height)
             check("[3] ...32 bits per pixel (BGRA)", h.bits == 32, h.bits)
             check("[3] ...descriptor 0x28 (top-left origin, 8 alpha bits)", h.descriptor == 0x28,
                 ("0x%02X"):format(h.descriptor))
-            check("[3] ...and a body of exactly 32*32*4 = 4096 bytes after the header",
-                h.body == 4096 and h.body == h.expectedBody,
+            check("[3] ...and a body of exactly 128*128*4 = 65536 bytes after the header",
+                h.body == 65536 and h.body == h.expectedBody,
                 ("body=%d expected=%d total=%d"):format(h.body, h.expectedBody, h.bytes))
         end
         -- (a) and (b) meet: the path the code asks for is the file that ships.
         local rel = MARK:gsub("^Interface\\AddOns\\[^\\]+\\", ""):gsub("\\", "/") .. ".tga"
-        check("[3] ...and it is the very file the icon path names",
-            rel == "Media/FacteurIcon32.tga" and (_G.MEDIA_HEX or {})[rel] ~= nil, rel)
-        -- the 64px is optional; if it ever ships, it must be a valid one too
+        check("[3] ...and it is the very file the badge path names",
+            rel == "Media/FacteurIcon128.tga" and (_G.MEDIA_HEX or {})[rel] ~= nil, rel)
+        -- the minimap icon: the same master, downsampled -- a real 64x64 file
         local hex64 = (_G.MEDIA_HEX or {})["Media/FacteurIcon64.tga"]
-        if hex64 then
-            local h64 = tgaHeader(hex64)
-            check("[3] the optional 64x64 mark is a 64x64/32-bit type-2 TGA too",
-                h64 ~= nil and h64.imageType == 2 and h64.width == 64 and h64.height == 64
-                and h64.bits == 32 and h64.body == 64 * 64 * 4,
-                h64 and (h64.width .. "x" .. h64.height .. "/" .. h64.bits))
-        end
+        check("[3] src/Facteur/Media/FacteurIcon64.tga is shipped (the minimap icon)",
+            type(hex64) == "string" and #hex64 > 0,
+            tostring(hex64 == nil and "missing" or #tostring(hex64)))
+        local h64 = tgaHeader(hex64)
+        check("[3] the 64x64 mark is a 64x64/32-bit type-2 TGA with a full body",
+            h64 ~= nil and h64.imageType == 2 and h64.width == 64 and h64.height == 64
+            and h64.bits == 32 and h64.descriptor == 0x28 and h64.body == 64 * 64 * 4,
+            h64 and (h64.width .. "x" .. h64.height .. "/" .. h64.bits .. "/" .. h64.body))
+        local rel64 = ICON:gsub("^Interface\\AddOns\\[^\\]+\\", ""):gsub("\\", "/") .. ".tga"
+        check("[3] ...and it is the very file the minimap icon names",
+            rel64 == "Media/FacteurIcon64.tga" and (_G.MEDIA_HEX or {})[rel64] ~= nil, rel64)
         check("[3] (positive control: the header reader is not vacuous)",
             (function()
                 local bad = tgaHeader("000003000000000000000000100010002020")
@@ -601,8 +612,7 @@ local function run(files)
         check("[4] the toc was read too (it is part of the shipped tree)", toc ~= nil)
         if toc then
             local iconLine = toc:match("##[ \t]*IconTexture:[ \t]*([^\r\n]*)")
-            check("[4] the toc's own list icon is the mark as well",
-                iconLine == MARK, tostring(iconLine))
+            check("[4] the toc's own list icon is the minimap icon (64px art)", iconLine == ICON, tostring(iconLine))
             local medium
             for line in toc:gmatch("[^\r\n]+") do
                 -- load lines only: the ## IconTexture header legitimately names
@@ -663,12 +673,13 @@ local function run(files)
         -- a RUN error on the first rawget.
         local m = mark or {}
         local tfs = title or {}
-        -- QM-119: the window mark is DRAWN now -- a solid plate tinted with the
-        -- LIVE accent plus an italic F (EB Garamond Bold Italic) on top. The
-        -- badge art (Media/FacteurIcon32) is still the toc icon and the minimap
-        -- button; the in-window mark is not that file any more.
-        check("[6] it asks for a solid plate (WHITE8X8), not the badge art",
-            mark ~= nil and rawget(m, "__tex") == SOLID, tostring(rawget(m, "__tex")))
+        -- QM-229: the window mark is the MARK ART now -- the 128px master the
+        -- player picked, drawn at 16 physical px (a downscale, never an upscale).
+        -- QM-119's solid accent plate and its serif F are RETIRED: SOLID is the
+        -- negative control here (a badge that went back to a plain plate fails).
+        check("[6] it asks for the 128px mark art, not a plain plate",
+            mark ~= nil and rawget(m, "__tex") == MARK and rawget(m, "__tex") ~= SOLID,
+            tostring(rawget(m, "__tex")))
         check("[6] ...and no SetTexCoord crop (the rim is part of the art)",
             mark ~= nil and rawget(m, "__tc") == nil)
         check("[6] it sits on OVERLAY, sublevel 7, of its own host frame (QM-075)",
@@ -699,10 +710,10 @@ local function run(files)
             and math.abs(((mr.top + mr.bottom) / 2) - ((band.top + band.bottom) / 2)) < 1e-6,
             band.top and ("mark centre %.2f, band centre %.2f"):format(
                 (mr.top + mr.bottom) / 2, (band.top + band.bottom) / 2) or "no band recorded")
-        -- QM-119: the plate is painted from the LIVE accent token, so a theme
-        -- change recolours it in place (the F's ink flips with it -- that rule
-        -- is qm119's).
-        local T = ns.Skin.T
+        -- QM-229: the art carries its own ink (white, on transparent), so the
+        -- texture is painted WHITE and a live accent change cannot recolour it.
+        -- That IS the rule now: a plate that followed the accent would be the
+        -- retired design creeping back.
         local vc = rawget(m, "__vc")
         local function same3(a, b, tol)
             if type(a) ~= "table" or type(b) ~= "table" then return false end
@@ -711,19 +722,22 @@ local function run(files)
             end
             return true
         end
-        check("[6] its vertex colour IS the live accent token (the plate is accent-painted)",
-            vc ~= nil and same3(vc, T.accent),
+        check("[6] its vertex colour is WHITE (the art owns its ink, no accent plate)",
+            vc ~= nil and same3(vc, { 1, 1, 1 }),
             vc and table.concat({ vc[1], vc[2], vc[3] }, ",") or "nil")
-        -- (c) a live accent change repaints the plate
+        -- (c) a live accent change does NOT recolour the badge
         local GREEN = { 0.10, 0.90, 0.40 }
+        local before = rawget(m, "__vcn") or 0
         ns.Eui.S = {
             GetAccentColor = function() return GREEN[1], GREEN[2], GREEN[3] end,
             GetPanelColor = function() return 0.07, 0.07, 0.07, 1 end,
         }
         local okR, errR = pcall(ns.Skin.RefreshTheme, ns.Skin)
         local after = rawget(m, "__vc")
-        check("[6] a live accent change REPAINTS the plate (it is the accent now)",
-            okR and after ~= nil and same3(after, GREEN),
+        check("[6] a live accent change repaints the badge WHITE (never the accent)",
+            okR and after ~= nil and same3(after, { 1, 1, 1 })
+            and (rawget(m, "__vcn") or 0) > before
+            and rawget(m, "__tex") == MARK,
             errR or (after and table.concat({ after[1], after[2], after[3] }, ",")))
         -- (d) no overlap: the title starts to the right of the mark
         local tp = (rawget(tfs, "__pts") or {})[1]
@@ -738,21 +752,21 @@ local function run(files)
             and tp[5] <= band.top + 1e-6 and tp[5] >= band.bottom - 1e-6,
             tp and ("title y=%s, mark centre=%.2f, band %.2f..%.2f"):format(
                 tostring(tp[5]), (mr.top + mr.bottom) / 2, band.top or 0, band.bottom or 0))
-        -- (e) the shipped file: the badge is a 32x32 / 32-bit / type-2 TGA
-        local hex = (_G.MEDIA_HEX or {})["Media/FacteurIcon32.tga"]
-        check("[6] src/Facteur/Media/FacteurIcon32.tga is shipped",
+        -- (e) the shipped file: the badge art is the 128px master
+        local hex = (_G.MEDIA_HEX or {})["Media/FacteurIcon128.tga"]
+        check("[6] src/Facteur/Media/FacteurIcon128.tga is shipped",
             type(hex) == "string" and #hex > 0,
             tostring(hex == nil and "missing" or #tostring(hex)))
         local h = tgaHeader(hex)
         check("[6] its TGA header parses", h ~= nil)
         if h then
             check("[6] ...imageType 2 (uncompressed true colour)", h.imageType == 2, h.imageType)
-            check("[6] ...32x32 pixels (downscaled to 16 by the client)", h.width == 32 and h.height == 32,
-                h.width .. "x" .. h.height)
+            check("[6] ...128x128 pixels (downscaled to 16 by the client)",
+                h.width == 128 and h.height == 128, h.width .. "x" .. h.height)
             check("[6] ...32 bits per pixel (BGRA), descriptor 0x28",
                 h.bits == 32 and h.descriptor == 0x28, h.bits .. "/" .. ("0x%02X"):format(h.descriptor))
-            check("[6] ...body of exactly 32*32*4 = 4096 bytes",
-                h.body == 4096 and h.body == h.expectedBody,
+            check("[6] ...body of exactly 128*128*4 = 65536 bytes",
+                h.body == 65536 and h.body == h.expectedBody,
                 ("body=%d expected=%d"):format(h.body, h.expectedBody))
         end
     end
@@ -970,6 +984,17 @@ local function run(files)
         check("[8] /fac debug prints the coverability line: " .. want,
             okD and type(dump) == "string" and has(dump, "\nheader     : " .. want),
             okD and tostring(dump:match("header     : ([^\n]*)")) or dump)
+        -- (5c) QM-229: the art the badge draws is on the line -- the plate and
+        -- the serif face are retired, so an ink/font pair would answer about a
+        -- badge that no longer exists.
+        check("[8] ...and names the art it draws (art=FacteurIcon128)",
+            okD and type(dump) == "string" and has(dump, ", art=FacteurIcon128"),
+            okD and tostring(dump) or "no dump")
+        check("[8] ...and it is the file the badge texture asks for",
+            type(ns.Main.headerMarkPose) == "table"
+            and ns.Main.headerMarkPose.art == MARK
+            and rawget(mark or {}, "__tex") == MARK,
+            tostring(type(ns.Main.headerMarkPose) == "table" and ns.Main.headerMarkPose.art))
         -- (5b) ...and that line is not a constant: it follows the pose the
         -- window actually recorded (a moved mark must move the line).
         local pose = ns.Main.headerMarkPose

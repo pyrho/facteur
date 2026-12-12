@@ -378,7 +378,9 @@ local function ordersPageLayout()
     for _, key in ipairs(COLS) do
         local hl = info.headFs[key]:GetRect()
         local vl = row[ROWFS[key]]:GetRect()
-        if math.abs(hl - vl) > 4 then off[#off + 1] = key end
+        -- QM-229: 0.5 px, not 4 -- the pair is placed from ONE column box now
+        -- (both TOPLEFT anchored), so a 3 px slack would hide a real drift.
+        if math.abs(hl - vl) > 0.5 then off[#off + 1] = key end
     end
     expect(table.concat(off, ",")).toBe("")
 
@@ -388,20 +390,14 @@ local function ordersPageLayout()
     expect(Facteur.OrdersUI.BuyText(3, nil)).toBe("3")
     expect(Facteur.OrdersUI.BuyText(3, "1 stack")).toBe("3 (1 stack)")
 
-    -- (e) ACTIONS sits on the buttons that are drawn, never wider than them
+    -- (e) QM-229: ACTIONS names the X, so it is one button wide and centred on
+    -- the X -- never a word straddling BUY and X (the player's screenshot)
     local act = info.actionsHead
     expect(act).toBeVisible()
-    local gl, gr
-    for _, b in ipairs({ row.buy, row.send, row.cancel }) do
-        if b:IsShown() then
-            local bl, _, bw = b:GetRect()
-            gl = gl and math.min(gl, bl) or bl
-            gr = gr and math.max(gr, bl + bw) or (bl + bw)
-        end
-    end
+    local xl, _, xw = row.cancel:GetRect()
     local al, _, aw = act:GetRect()
-    expect(math.abs((al + aw / 2) - (gl + gr) / 2) < 0.6).toBe(true)
-    expect(aw <= (gr - gl) + 0.01).toBe(true)
+    expect(math.abs((al + aw / 2) - (xl + xw / 2)) < 0.6).toBe(true)
+    expect(aw <= xw + 0.01).toBe(true)
 
     -- (f) the title already says ORDERS
     expect(info.header:find("ORDERS", 1, true) == nil).toBe(true)
