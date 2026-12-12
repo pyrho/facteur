@@ -3,7 +3,7 @@
 
 QM-232 put QM-197's resize path behind one flag, ns.db.flags.resize, OFF unless
 it is exactly `true`: while it is off there is no grip FRAME at all, the window
-stays 620x560 and nothing states client bounds. Two mutants break one promise
+stays 620x560 and nothing states client bounds. Four mutants break one promise
 each and qm232.lua must print a real `FAIL  <check name>` naming it:
 
   MA  the flag is IGNORED -- Main.ResizeOn() always answers true, so a player
@@ -12,6 +12,13 @@ each and qm232.lua must print a real `FAIL  <check name>` naming it:
   MB  the grip is CREATED BUT HIDDEN -- the classic miss: `_G.FacteurResizeGrip`
       exists and keeps a hit rect, so a probe (and the mouse) still finds it --
       CAUGHT by [1], which asserts the frame does not exist at all
+  MC  the flag is read the AucOn way (`flags.resize ~= false`, default ON) --
+      invisible to [1] and [2]; only an install that HAS a flags table but no
+      `resize` key sees it -- CAUGHT by [3] (that world)
+  MD  ApplyLayout always measures the LIVE frame, even with the switch off --
+      invisible to every fresh-load check, because a fresh window is 620x560
+      anyway; only a mid-session flip over an 820x700 frame sees it -- CAUGHT
+      by [5] (that world)
 
 The unmutated tree is scored FIRST: a red baseline refuses to score, because
 from a red baseline a survivor and a broken check read the same.
@@ -21,7 +28,7 @@ CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
 SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = the suite never ran, or the pattern is not in the file EXACTLY ONCE.
            An unappliable mutant is a RED, never a skip.
--- anchors: UI/Main.lua: ResizeOn, BuildGrip
+-- anchors: UI/Main.lua: ResizeOn, BuildGrip, ApplyLayout
 """
 import os
 import shutil
@@ -58,6 +65,22 @@ GRIP_HIDDEN = """    if not frame then return nil end
         return nil
     end"""
 
+# The same reader with the ItemIndex.AucOn DEFAULT (present = ON): the shape the
+# real installs expose, because they have a flags table and no `resize` key.
+FLAG_AUCON = """    local flags = db and db.flags
+    if type(flags) ~= "table" then return false end
+    return flags.resize ~= false"""
+
+# ApplyLayout's OFF branch: the derivation must NOT measure the live frame.
+APPLY_OFF = """    else
+        w, h = WIN_W, WIN_H
+    end"""
+# The regression a fresh-load pin cannot see: a live 820x700 frame leaks into L.
+APPLY_LIVE = """    else
+        w = tonumber(frame:GetWidth()) or WIN_W
+        h = tonumber(frame:GetHeight()) or WIN_H
+    end"""
+
 MUTANTS = [
     ("MA", "the flag is ignored (ResizeOn always true -- every install resizable)",
      MAIN, FLAG, FLAG_ALWAYS_ON,
@@ -65,6 +88,12 @@ MUTANTS = [
     ("MB", "the grip is created but hidden (a frame that still eats the mouse)",
      MAIN, GRIP_GUARD, GRIP_HIDDEN,
      SUITE, "[1] flag absent: NO FacteurResizeGrip frame"),
+    ("MC", "the flag is read default-ON (AucOn shape: flags.resize ~= false)",
+     MAIN, FLAG, FLAG_AUCON,
+     SUITE, "[3] flags table without a `resize` key: still NO FacteurResizeGrip frame"),
+    ("MD", "ApplyLayout measures the live frame even with the switch off",
+     MAIN, APPLY_OFF, APPLY_LIVE,
+     SUITE, "[5] flip OFF mid-session: ApplyLayout re-derives at 620x560"),
 ]
 
 

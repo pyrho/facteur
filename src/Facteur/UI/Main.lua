@@ -3077,9 +3077,15 @@ end
 -- While it is off there is no grip frame, no client bounds stated and no way to
 -- size the window at all -- the code stays (it is the QM-197/QM-230 path, not a
 -- deleted feature), the path does not exist. Re-enable with:
---   /run FacteurDB.flags.resize = true     then /reload
--- The state is read when the frame is BUILT, so a flip lands on the next
--- /reload; nothing hot-adds the grip into a live window.
+--   /run FacteurDB.flags = FacteurDB.flags or {}; FacteurDB.flags.resize = true
+--   then /reload
+-- (nil-safe: `ns.BindDB` never creates `db.flags`, so the short line
+-- `/run FacteurDB.flags.resize = true` throws on a pristine save.)
+-- The GRIP and the client bounds are stated when the frame is BUILT, so a flip
+-- to ON lands on the next /reload; nothing hot-adds the grip into a live window.
+-- A flip to OFF is answered by the very next layout pass (the derivation stops
+-- measuring the frame and a stray size is put straight back); the grip already
+-- built stays until /reload and a drag of it snaps back.
 --
 -- Session-only by design: a resize is display state like `collapsed` or the
 -- selected tab, so it resets on /reload and never enters SavedVariables (the
@@ -3096,7 +3102,8 @@ Main.resizeInfo = resizeInfo
 --- Is the QM-197 resize path switched on? QM-232: OFF by default -- the player
 --- asked for it gone ("it's buggy af"), so the grip, the client bounds and the
 --- StartSizing path exist only on an explicit `true`:
----   /run FacteurDB.flags.resize = true   (then /reload)
+---   /run FacteurDB.flags = FacteurDB.flags or {}; FacteurDB.flags.resize = true
+---   (then /reload)
 --- Read at CALL time in the ItemIndex.AucOn style (never cached in a local, so
 --- a flag written by hand during a session is answered by every later caller),
 --- and read from nowhere else: this function is the one reader of the flag.

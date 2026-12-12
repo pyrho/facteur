@@ -5,7 +5,8 @@
 -- bounds, the derived-width layout) stays in the code -- it is off, not deleted
 -- -- and ONE flag brings it back:
 --
---   /run FacteurDB.flags.resize = true        then /reload
+--   /run FacteurDB.flags = FacteurDB.flags or {}; FacteurDB.flags.resize = true
+--   then /reload
 --
 -- This suite pins the switch from both sides. The rule being defended: with the
 -- flag absent or false there is NO path to a size -- not a hidden grip, not a
@@ -18,15 +19,23 @@
 --       620x560 after the layout pass, a stray SetSize is put straight back
 --       and named, and no client bounds were ever stated
 --   [2] OFF with an explicit `false`: same answer -- only `true` re-enables
---   [3] ON: grip exists, sits above the pages, StartSizing("BOTTOMRIGHT") on
+--   [3] OFF with a flags TABLE that has no `resize` key at all -- the shape of
+--       every install that ever toggled orders/bank/recorder. This is the case
+--       an AucOn-style `flags.resize ~= false` (default ON) gets wrong, so it
+--       gets its own world
+--   [4] ON: grip exists, sits above the pages, StartSizing("BOTTOMRIGHT") on
 --       drag start, bounds stated (620x560), the QM-230 wedge is still three
 --       bars, a larger size is accepted and the layout follows
---   [4] a session that RESIZED (the [3] world, left at 820x700) comes back at
---       620x560 on the next load with the flag off -- the stored/live size is
---       ignored, never restored
---   [5] /fac debug leads with `off (flag)` and drags=0 in OFF mode
---   [6] /fac debug keeps v0.29.40's whole resize line in ON mode
---   [7] the ITEMS and STOCK pages derive the same widths as v0.29.40 in both
+--   [5] FLIP to OFF mid-session: a live ON window already at 820x700 (the state
+--       a player is in when they set the flag false) is re-derived at 620x560,
+--       content 592, by the next layout pass -- the live size is never measured
+--       while the switch is off; the already-built grip stays until /reload and
+--       a stray SetSize snaps back
+--   [6] a fresh load after a resized session opens at 620x560 with no grip --
+--       no size is saved anywhere, so nothing is restored
+--   [7] /fac debug leads with `off (flag)` and drags=0 in OFF mode
+--   [8] /fac debug keeps v0.29.40's whole resize line in ON mode
+--   [9] the ITEMS and STOCK pages derive the same widths as v0.29.40 in both
 --       modes (592 content, 594 stock table) -- the switch moves no page
 --
 -- Run AFTER harness.lua (it replaces RUN):
@@ -130,9 +139,12 @@ end
 
 --- A built window. `flag` is what ns.db.flags.resize reads: nil (the key is
 --- never written -- the shape of a fresh install), false (an explicit opt-out)
---- or true (the QM-197 path re-enabled). `scale` is set BEFORE the files load
---- because Skin caches the live scale per LOAD.
-local function world(files, flag, scale)
+--- or true (the QM-197 path re-enabled). `flags` replaces the whole table when
+--- given, which is how the real installs look: `flags` exists (orders, bank,
+--- recorder were toggled at some point) and `resize` is simply not in it.
+--- `scale` is set BEFORE the files load because Skin caches the live scale per
+--- LOAD.
+local function world(files, flag, scale, flags)
     reset()
     scaleCvar = tostring(scale or 1)
     installEmptyBags()
@@ -145,7 +157,10 @@ local function world(files, flag, scale)
     })
     local ns = loadFresh(files)
     ns.db.roles = { bank = "Coppergate" }
-    if flag ~= nil then
+    if type(flags) == "table" then
+        ns.db.flags = {}
+        for k, v in pairs(flags) do ns.db.flags[k] = v end
+    elseif flag ~= nil then
         ns.db.flags = ns.db.flags or {}
         ns.db.flags.resize = flag and true or false
     end
@@ -219,7 +234,29 @@ local function run(files)
         ("grip=%s frame=%sx%s"):format(tostring(rawget(_G, "FacteurResizeGrip")),
             tostring(fw), tostring(fh)))
 
-    -- ==================================================== 3 ON: today's path
+    -- ============ 3 OFF: a flags TABLE with no `resize` key (a real install)
+    -- The switch is `ns.db.flags.resize == true`, NOT ItemIndex.AucOn's
+    -- `flags.resize ~= false`. The difference is invisible to [1] and [2] and
+    -- shows up exactly here: an install that once toggled orders/bank/recorder
+    -- HAS a flags table, but has never written this key -- and a default-ON
+    -- reading would hand that player the grip and the old window back.
+    local nsOther = world(files, nil, 0.64, { itemindex_auc = true })
+    local owin = win()
+    nsOther.Main.ApplyLayout()
+    local ow2, oh2 = sizeOf(owin)
+    local riOther = nsOther.Main.resizeInfo
+    check("[3] flags table without a `resize` key: still NO FacteurResizeGrip frame",
+        rawget(_G, "FacteurResizeGrip") == nil and nsOther.Main.grip == nil,
+        ("global=%s Main.grip=%s"):format(tostring(rawget(_G, "FacteurResizeGrip")),
+            tostring(nsOther.Main.grip)))
+    check("[3] flags table without a `resize` key: the window is still 620x560 and drags=0",
+        near(ow2, 620) and near(oh2, 560) and near(riOther.w, 620) and near(riOther.h, 560)
+            and near(contentW(), 592) and riOther.drags == 0,
+        ("frame=%sx%s resizeInfo=%sx%s content=%s drags=%s"):format(tostring(ow2), tostring(oh2),
+            tostring(riOther.w), tostring(riOther.h), tostring(contentW()),
+            tostring(riOther.drags)))
+
+    -- ==================================================== 4 ON: today's path
     local nsOn = world(files, true, 0.64)
     local winOn = win()
     local grip = rawget(_G, "FacteurResizeGrip")
@@ -229,14 +266,14 @@ local function run(files)
     -- that instruments its own __pts list records the bare arguments. Accept
     -- both shapes rather than pin the stub's spelling.
     local firstPtName = firstPt and (firstPt.pt or firstPt[1])
-    check("[3] flag true: the grip frame exists, on the window, BOTTOMRIGHT",
+    check("[4] flag true: the grip frame exists, on the window, BOTTOMRIGHT",
         grip ~= nil and nsOn.Main.grip == grip and rawget(grip, "__parent") == winOn
             and firstPtName == "BOTTOMRIGHT",
         ("grip=%s registered=%s parent=%s pt=%s"):format(tostring(grip),
             tostring(grip ~= nil and nsOn.Main.grip == grip),
             tostring(grip and rawget(grip, "__parent") == winOn),
             tostring(firstPtName)))
-    check("[3] flag true: the client's floor is stated again (620x560)",
+    check("[4] flag true: the client's floor is stated again (620x560)",
         winOn:IsResizable() == true and (rawget(winOn, "__resizeBounds") or {})[1] == 620
             and (rawget(winOn, "__resizeBounds") or {})[2] == 560,
         ("resizable=%s bounds=%s"):format(tostring(winOn:IsResizable()),
@@ -247,13 +284,13 @@ local function run(files)
     local page = _G.FacteurSettings
     local gl = grip and tonumber(grip:GetFrameLevel()) or 0
     local pl = page and tonumber(page:GetFrameLevel()) or 0
-    check("[3] flag true: the grip sits ABOVE the pages", grip ~= nil and page ~= nil and gl > pl,
+    check("[4] flag true: the grip sits ABOVE the pages", grip ~= nil and page ~= nil and gl > pl,
         ("grip=%s page=%s"):format(tostring(gl), tostring(pl)))
     local riOn = nsOn.Main.resizeInfo
     local dragsBefore = riOn.drags
     local gs = grip and rawget(grip, "__scripts") or {}
     if gs.OnDragStart then gs.OnDragStart(grip) end
-    check("[3] flag true: a grip drag starts SIZING from the bottom-right corner",
+    check("[4] flag true: a grip drag starts SIZING from the bottom-right corner",
         type(rawget(winOn, "__sizing")) == "table"
             and rawget(winOn, "__sizing").point == "BOTTOMRIGHT"
             and riOn.drags == dragsBefore + 1,
@@ -264,41 +301,77 @@ local function run(files)
     winOn:SetSize(820, 700, winOn)
     settle()
     local nw, nh = sizeOf(winOn)
-    check("[3] flag true: a larger size is accepted and the layout follows (820x700, 792 content)",
+    check("[4] flag true: a larger size is accepted and the layout follows (820x700, 792 content)",
         near(nw, 820) and near(nh, 700) and near(riOn.w, 820) and near(riOn.h, 700)
             and near(contentW(), 792),
         ("frame=%sx%s resizeInfo=%sx%s content=%s"):format(tostring(nw), tostring(nh),
             tostring(riOn.w), tostring(riOn.h), tostring(contentW())))
     local rows = grip and rawget(grip, "__rows") or {}
-    check("[3] flag true: the QM-230 wedge is still three solid bars", #rows == 3, tostring(#rows))
+    check("[4] flag true: the QM-230 wedge is still three solid bars", #rows == 3, tostring(#rows))
 
-    -- ================== 4 a session that RESIZED comes back at the default
-    -- The world above is left at 820x700 -- the state a player is in when the
-    -- flag is switched off. The next load (flag off) must NOT restore it: there
-    -- is no saved size, and the one live size there is must be ignored.
+    -- ============ 5 the FLIP: ON window already resized, flag false, NO reload
+    -- This is the state [6] alone cannot see: a LIVE frame at 820x700 with the
+    -- switch now off, same ns, same frame -- not a rebuild. The only thing that
+    -- can put the derivation back at the default is ApplyLayout's OFF branch;
+    -- if that branch ever measures frame:GetWidth() instead, `L` follows the
+    -- stale 820 (content 792) and the "fixed" window draws the old width.
+    local nsFlip = world(files, true, 0.64)
+    local winFlip = win()
+    local gripFlip = rawget(_G, "FacteurResizeGrip")
+    winFlip:SetSize(820, 700, winFlip)
+    settle()
+    local fw0, fh0 = sizeOf(winFlip)
+    check("[5] flip OFF mid-session: the ON world really is live at 820x700 first",
+        near(fw0, 820) and near(fh0, 700) and near(contentW(), 792),
+        ("frame=%sx%s content=%s"):format(tostring(fw0), tostring(fh0), tostring(contentW())))
+    nsFlip.db.flags.resize = false          -- what the player types; NO /reload
+    nsFlip.Main.ApplyLayout()
+    local riFlip = nsFlip.Main.resizeInfo
+    check("[5] flip OFF mid-session: ApplyLayout re-derives at 620x560 over a live 820x700 frame",
+        near(riFlip.w, 620) and near(riFlip.h, 560) and near(contentW(), 592),
+        ("resizeInfo=%sx%s content=%s frame=%sx%s"):format(tostring(riFlip.w), tostring(riFlip.h),
+            tostring(contentW()), tostring(rawget(winFlip, "__w")), tostring(rawget(winFlip, "__h"))))
+    check("[5] flip OFF mid-session: the already-built grip stays until /reload (no hot removal)",
+        gripFlip ~= nil and rawget(_G, "FacteurResizeGrip") == gripFlip
+            and nsFlip.Main.grip == gripFlip,
+        tostring(rawget(_G, "FacteurResizeGrip")))
+    winFlip:SetSize(900, 760, winFlip)
+    settle()
+    local fw1, fh1 = sizeOf(winFlip)
+    check("[5] flip OFF mid-session: a stray SetSize(900,760) snaps back to 620x560, named",
+        near(fw1, 620) and near(fh1, 560) and near(riFlip.w, 620) and near(riFlip.h, 560)
+            and near(contentW(), 592) and has(riFlip.clamped, "resize off"),
+        ("frame=%sx%s resizeInfo=%sx%s content=%s clamped=%s"):format(tostring(fw1), tostring(fh1),
+            tostring(riFlip.w), tostring(riFlip.h), tostring(contentW()), tostring(riFlip.clamped)))
+
+    -- ============ 6 a fresh load after a resized session opens at the default
+    -- The code saves NO size (resizeInfo is session-only, db.panelPos carries
+    -- point/x/y only), so the honest pin of acceptance 3 is the pair: [5] the
+    -- live frame stops being measured the moment the flag is off, and here a
+    -- load that follows a resized world opens at 620x560 with no grip.
     local nsBack = world(files, nil, 0.64)
     local bw, bh = sizeOf(win())
     local riBack = nsBack.Main.resizeInfo
     nsBack.Main.ApplyLayout()
-    check("[4] a session that resized (820x700) comes back at 620x560 with the flag off",
+    check("[6] a fresh load after a resized session opens at 620x560 with no grip",
         near(bw, 620) and near(bh, 560) and near(riBack.w, 620) and near(riBack.h, 560)
             and near(contentW(), 592) and rawget(_G, "FacteurResizeGrip") == nil,
         ("frame=%sx%s resizeInfo=%sx%s content=%s grip=%s"):format(tostring(bw), tostring(bh),
             tostring(riBack.w), tostring(riBack.h), tostring(contentW()),
             tostring(rawget(_G, "FacteurResizeGrip"))))
 
-    -- ================================================== 5/6 the debug answer
+    -- ================================================== 7/8 the debug answer
     local dumpOff = dumpOf(nsBack)
     local riLineOff = type(dumpOff) == "string" and dumpOff:match("resize     : [^\n]*") or nil
-    check("[5] /fac debug OFF: the resize line leads with `off (flag)`",
+    check("[7] /fac debug OFF: the resize line leads with `off (flag)`",
         has(riLineOff, "off (flag)"), tostring(riLineOff))
-    check("[5] /fac debug OFF: ...and it still carries drags=0 and the window",
+    check("[7] /fac debug OFF: ...and it still carries drags=0 and the window",
         has(riLineOff, "window 620x560") and has(riLineOff, "drags=0")
             and riBack.drags == 0,
         tostring(riLineOff))
     local dumpOn = dumpOf(nsOn)
     local riLineOn = type(dumpOn) == "string" and dumpOn:match("resize     : [^\n]*") or nil
-    check("[6] /fac debug ON: v0.29.40's whole resize line is unchanged",
+    check("[8] /fac debug ON: v0.29.40's whole resize line is unchanged",
         has(riLineOn, "window 820x700 min 620x560 max 1264x704")
             and has(riLineOn, "resizable=yes bounds=yes grip=yes"),
         tostring(riLineOn))
@@ -307,12 +380,12 @@ local function run(files)
     out("QM232 debug OFF: " .. tostring(riLineOff))
     out("QM232 debug ON : " .. tostring(riLineOn))
 
-    -- ============================================ 7 no page moved its numbers
+    -- ============================================ 9 no page moved its numbers
     -- The ITEMS page draws from `L` (window less the 28 px gutter) and STOCK
     -- derives its own column table from the live page width; both must answer
     -- v0.29.40's numbers in EITHER mode, because the switch changes no layout
     -- arithmetic -- it changes whether a size can happen at all. Each mode is a
-    -- FRESH load at the default size, so neither reading inherits [3]'s resize.
+    -- FRESH load at the default size, so neither reading inherits [4]'s resize.
     local function pageWidths(ns, w)
         w:SetSize(620, 560, w)
         settle()
@@ -328,7 +401,7 @@ local function run(files)
     local offTable, offContent = pageWidths(nsPagesOff, win())
     local nsPagesOn = world(files, true, 0.64)
     local onTable, onContent = pageWidths(nsPagesOn, win())
-    check("[7] STOCK/ITEMS derive v0.29.40's widths in both modes (594 table, 592 content)",
+    check("[9] STOCK/ITEMS derive v0.29.40's widths in both modes (594 table, 592 content)",
         near(offTable, 594) and near(offContent, 592)
             and near(onTable, 594) and near(onContent, 592),
         ("off table=%s content=%s | on table=%s content=%s"):format(
