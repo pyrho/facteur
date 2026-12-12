@@ -14,10 +14,16 @@
 # floor (Debian 13 = 2.41, wowlua wants 2.43+), hands back a wrapper that side-loads a pinned
 # libc6. Extra arguments are passed to wowlua as test filters (`path::name` selects one test).
 #
-# WOWLUA_WOW_PATH is LEFT UNSET: that variable points wowlua at a Windows game install. With
-# `test.blizzard-ui = true` (stage.sh sets it) wowlua pulls Blizzard's camelot FrameXML from its
-# own cache (~/.wowlua/cache/blizzard-ui), so no game client is needed for UI screenshots. Set it
-# yourself only to render with the player's real fonts/textures.
+# WOWLUA_WOW_PATH: QM-221 -- the gateway now renders with the player's own FONTS
+# (20 TTFs staged at ~/.wowlua/wowpath on 2026-12-12), so that tree is handed to
+# wowlua when it is there and no path was given: every font MEASUREMENT is then
+# the one the player's Windows client makes. It changes nothing about pixel
+# truth -- stage.sh answers clientTextures by whether the path carries the
+# client's Data/ (CASC), and a fonts-only tree does not -- so the 12 pixel
+# asserts stay SKIPPED with their reason. A real install (Data/ present) is
+# used as given; there the asserts RUN. `test.blizzard-ui = true` still lets
+# wowlua pull Blizzard's camelot FrameXML from its own cache
+# (~/.wowlua/cache/blizzard-ui), so no game client is needed for screenshots.
 #
 # Prints PASS / FAIL / SKIPPED counts and exits 1 unless: >= 1 test ran, 0 failed, no compile
 # error. (House rule 1: count lines, never trust an exit code -- a run that executed ZERO tests
@@ -33,7 +39,11 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 SRC="${1:-$REPO/src/Facteur}"; [ $# -gt 0 ] && shift
 FILTERS=("$@")
-unset WOWLUA_WOW_PATH
+# QM-221: fonts, when the player's own are staged here, never textures. stage.sh
+# decides pixel truth from the path carrying Data/ (see its machine-facts block).
+if [ -z "${WOWLUA_WOW_PATH:-}" ] && [ -d "$HOME/.wowlua/wowpath/Fonts" ]; then
+  export WOWLUA_WOW_PATH="$HOME/.wowlua/wowpath"
+fi
 
 WOWLUA="$(bash "$HERE/ensure-wowlua.sh")" || { echo "FAIL wowlua: could not install the pinned binary (see above)"; exit 2; }
 STAGE="$(bash "$HERE/stage.sh" "$SRC" "${STAGE_DIR:-$REPO/scratch/wowlua-stage}")" || { echo "FAIL wowlua: staging failed"; exit 2; }

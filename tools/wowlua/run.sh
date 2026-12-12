@@ -16,11 +16,12 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 SRC="${1:-$REPO/src/Facteur}"
 export WOWLUA_WOW_PATH="${WOWLUA_WOW_PATH:-C:/Program Files (x86)/Battle.net/World of Warcraft}"
-# QM-221: BLESS needs the client's real pixels. With no install at that path stage.sh
-# writes clientTextures=false, every golden test would SKIP, and `-u` would DROP the
-# goldens it never compared -- a bless that deletes instead of blessing. Refuse it.
-if [ "${BLESS:-0}" = "1" ] && [ ! -d "$WOWLUA_WOW_PATH" ]; then
-  echo "REFUSED: BLESS=1 wants the game install at '$WOWLUA_WOW_PATH' (not there) -- -u would drop every golden."
+# QM-221: BLESS needs the client's real PIXELS. `-d` is not enough -- the gateway
+# has the player's FONTS staged at ~/.wowlua/wowpath, which is not a client; a
+# bless there would write goldens with the magenta icon placeholder and DROP the
+# ones it never compared. The install root is the tree with Data/ (its CASC).
+if [ "${BLESS:-0}" = "1" ] && [ ! -d "$WOWLUA_WOW_PATH/Data" ]; then
+  echo "REFUSED: BLESS=1 wants the game install at '$WOWLUA_WOW_PATH' (no Data/ there) -- -u would drop every golden."
   exit 2
 fi
 WOWLUA="$(bash "$HERE/ensure-wowlua.sh")" || { echo "FAIL wowlua: could not install the pinned binary"; exit 2; }
