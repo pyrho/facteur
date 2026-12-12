@@ -293,15 +293,15 @@ local function MakeRow(page, i)
             row.__cells[c.line1] = fs
         end
         if c.line2 then
+            -- QM-229 round 2: ONE creation rule for every cell, the right
+            -- column's money included -- TOPLEFT on the column's own x, the
+            -- same anchor PlaceCell re-states on every Draw. The TOPRIGHT
+            -- branch that used to live here was dead the moment PlaceCell
+            -- cleared it, and it was the split this card exists to remove: a
+            -- cell hugging the row's right edge cannot follow a live page
+            -- width, so it drifts off a header that reads the column box.
             local fs = FS(row, "GameFontNormalSmall", "meta")
-            if c.right then
-                -- QM-149: the right column hangs off the row's own right edge (the
-                -- same edge the buttons use); only its WIDTH moves with the drawn
-                -- button group, so its left edge is the ACTIONS word's.
-                fs:SetPoint("TOPRIGHT", row, "TOPRIGHT", 0, LINE2)
-            else
-                fs:SetPoint("TOPLEFT", row, "TOPLEFT", c.x, LINE2)
-            end
+            fs:SetPoint("TOPLEFT", row, "TOPLEFT", c.x, LINE2)
             fs:SetWidth(c.w)
             fs:SetJustifyH("LEFT")
             row[CELLFS[c.line2]] = fs
@@ -645,6 +645,17 @@ local function ActGroupWidth(entries)
     return w
 end
 
+--- QM-229 round 2: the ACTIONS box's width -- the X's own width, or the word's
+--- ink, whichever is wider. A box narrower than its ink is what the client
+--- wraps ("ACTI ONS") or overruns; GetStringWidth is the same measure the
+--- suite pins, so the fix and the check cannot disagree.
+local function HeadActionsW()
+    local w = ACT_W
+    local ink = S.actionsHead and tonumber(S.actionsHead:GetStringWidth()) or 0
+    if ink and ink > w then w = ink end
+    return w
+end
+
 --- QM-140: place the header tiers and every band that hangs off them. Tier 1 is
 --- over the row's first line, tier 2 over the second; tier 1 clears the subtitle's
 --- band by HDR_GAP and the row table starts one ROW_GAP under tier 2. Called from
@@ -679,13 +690,16 @@ local function LayoutHeader()
     end
     local hdr2Bottom = top2 + line
     if S.actionsHead then
-        -- QM-229: ACTIONS names the row's own controls, so it is anchored over
-        -- the button it names -- the X, the group's right-hand button -- not a
-        -- centred word straddling BUY and X (the player's screenshot). Its box
-        -- is one button wide, ending on the group's right edge.
+        -- QM-229: ACTIONS names the row's own controls, so it is centred over
+        -- the button it names -- the X, the group's right-hand button -- never
+        -- a centred word straddling BUY and X (the player's screenshot).
+        -- QM-229 round 2: the box is at least the word's INK. One button wide
+        -- (38) wrapped the 42.1 px ink at uiScale 0.64; the box grows to the
+        -- ink and is re-centred on the X, so it still names that button.
+        local w = HeadActionsW()
         S.actionsHead:ClearAllPoints()
-        S.actionsHead:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -top1)
-        S.actionsHead:SetWidth(ACT_W)
+        S.actionsHead:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD + (w - ACT_W) / 2, -top1)
+        S.actionsHead:SetWidth(w)
     end
     if S.banner then
         S.banner:ClearAllPoints()
@@ -904,7 +918,7 @@ function UI.Draw()
     -- is what the player photographed.
     if S.actionsHead then
         if rn > 0 then
-            S.actionsHead:SetWidth(ACT_W)
+            S.actionsHead:SetWidth(HeadActionsW())
             S.actionsHead:Show()
         else
             S.actionsHead:Hide()
@@ -1122,6 +1136,10 @@ function UI.BuildPage(parent, width, height, pageLevel)
                 -- centred box exactly as wide as the group; LayoutHeader anchors
                 -- it to the page's right edge, the group's own edge.
                 fs1:SetJustifyH("CENTER")
+                -- QM-229 round 2: one line, stated -- the box is the ink's own
+                -- width or the X's, and a wrapped header is the failure the
+                -- reviewer measured (box 38, ink 42.11 at 0.64).
+                fs1:SetWordWrap(false)
                 fs1:SetWidth(ACT_W * 2 + ACT_GAP)
                 S.actionsHead = fs1
             end

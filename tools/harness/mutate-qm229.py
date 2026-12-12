@@ -6,10 +6,9 @@ column, three rows of dim grey did not separate, and the badge was a serif F on
 an accent plate drawn from a 32px icon. The suites that own the behaviour are
 `orders.lua` block [24] (alignment + ground maths) and `qm119.lua` (the art).
 
-  MA  the COST header goes back to a fixed RIGHT-edge anchor (the 0.29.39 form)
+  MA  the COST header goes back to a literal offset of its own (the 0.29.39
+      shape, COST-only so the log names the word the card names)
       -> kills "[24] ... every label's left edge is its own cell's"
-         (a TOPRIGHT label is an anchor-family mismatch, and a right-anchored
-         label cannot follow the live column box)
   MB  the dim step goes back to 0.53
       -> kills "[24] ... the dim step it rides is >= 0.70 alpha"
          (and the >= 4.5:1 luminance ratio, which is computed from that number)
@@ -21,6 +20,8 @@ an accent plate drawn from a 32px icon. The suites that own the behaviour are
       -> kills "[2] a light accent does NOT recolour the badge" (qm119)
   MF  the badge is drawn at twice the 128px source (an upscale)
       -> kills "[1] drawn at 16 PHYSICAL px at uiScale 0.64" (qm119)
+  MG  the ACTIONS box shrinks back to one button wide under a 42 px word
+      -> kills "[19] ... and its word fits the box it draws in" (orders)
 
 Run:  python3 tools/harness/mutate-qm229.py [tag ...]
 CAUGHT   = the run printed real `FAIL  ` lines naming EVERY expected check.
@@ -61,8 +62,16 @@ MAIN = "UI/Main.lua"
 # the tier-2 placement, as it ships: one TOPLEFT anchor from the column box
 TIER2 = ('        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top2)\n'
          '        h.fs:SetWidth(h.w)')
-TIER2_FIXED = ('        h.fs:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD, -top2)\n'
-               '        h.fs:SetWidth(S.actW or h.w)')
+# QM-229 round 2: COST-only (`h.right` is that column's own flag), so the FAIL
+# line proves the word the card names instead of burying it under HAVE's.
+TIER2_FIXED = ('        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col + ((h.right and -40) or 0), -top2)\n'
+               '        h.fs:SetWidth(h.w)')
+
+# the ACTIONS box's width: the X's, or the word's ink. Mutating the MEASURE
+# (not one call site) is what both the layout and the draw read, so the box
+# really is one button wide when the mutant lands.
+ACTIONS_W = '    local ink = S.actionsHead and tonumber(S.actionsHead:GetStringWidth()) or 0'
+ACTIONS_BOX = '    local ink = 0'
 
 # the dim step of the text ramp
 DIM = "    textAlpha   = { primary = 1.0, dim = 0.72, section = 0.41 },"
@@ -87,10 +96,11 @@ STRIPED = "consecutive rows never share the same ground"
 ART = "[1] the badge asks for the 128px master"
 NORECOLOUR = "[2] a light accent does NOT recolour the badge"
 PHYSPX = "[1] drawn at 16 PHYSICAL px at uiScale 0.64"
+ACTFIT = "its word fits the box it draws in"
 
 # (tag, what, file, old, new, needles, suite)
 MUTANTS = [
-    ("MA", "the COST header goes back to a fixed RIGHT-edge anchor",
+    ("MA", "the COST header keeps a literal offset of its own (the defect shape)",
      ORDERS, TIER2, TIER2_FIXED, (ALIGN,), "orders.lua"),
     ("MB", "the dim step goes back to 0.53 (dim grey on near-black)",
      SKIN, DIM, DIM_OLD, (CONTRAST,), "orders.lua"),
@@ -102,6 +112,8 @@ MUTANTS = [
      MAIN, PAINT_WHITE, PAINT_ACCENT, (NORECOLOUR,), "qm119.lua"),
     ("MF", "the badge is drawn at twice its 128px source (an upscale)",
      MAIN, MARK_PX, MARK_PX_BIG, (PHYSPX,), "qm119.lua"),
+    ("MG", "the ACTIONS box shrinks back to one button wide under a 42 px word",
+     ORDERS, ACTIONS_W, ACTIONS_BOX, (ACTFIT,), "orders.lua"),
 ]
 
 

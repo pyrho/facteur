@@ -23,7 +23,7 @@ INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
            EXACTLY ONCE. An unappliable mutant is a RED (the sweep fails on
            invalid > 0), never a skip.
 
--- anchors: UI/Main.lua: BuildHeader (headerMarkPose.art), BuildCollapseButton
+-- anchors: UI/Main.lua: BuildHeader, BuildCollapseButton
 -- anchors: Facteur.toc: IconTexture
 """
 import os

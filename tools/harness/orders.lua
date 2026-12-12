@@ -1962,9 +1962,16 @@ local function run(files)
                 check("[19] " .. tag .. " ACTIONS sits over the X (the drawn right-hand button)",
                     xc ~= nil and math.abs(ac - xc) < 0.6,
                     ("act=%.1f x=%.1f buttons=%d"):format(ac, xc or -1, nBtn))
-                check("[19] " .. tag .. " ...and is no wider than one button",
-                    actR.w <= xw + 0.01,
-                    ("label=%.1f x=%.1f"):format(actR.w, xw))
+                -- QM-229 round 2: the box is the X's width OR the word's ink,
+                -- whichever is wider -- a one-button box wrapped the 42.1 px
+                -- word at 0.64 (the reviewer's probe). What must hold is that
+                -- the ink FITS the box the client lays out, and that the box is
+                -- never narrower than the button it names.
+                check("[19] " .. tag .. " ...and its word fits the box it draws in",
+                    actFs ~= nil and (actFs:GetStringWidth() or 0) <= actR.w + 0.01
+                        and actR.w >= xw - 0.01,
+                    ("ink=%.2f box=%.2f x=%.1f"):format(
+                        actFs and (actFs:GetStringWidth() or 0) or -1, actR.w, xw))
             end
 
             -- (f) the subtitle does not repeat the title
@@ -2269,14 +2276,27 @@ local function run(files)
                     local h1 = headOf(info, want.line1 or want.key)
                     local h2 = info.headFs and info.headFs[want.line2]
                     local cellsHere = {
-                        { word = want.head1, h = h1, key = want.line1 },
+                        { word = want.head1, h = h1, key = want.line1,
+                          centre = (want.key == "act") },
                         { word = want.head2, h = h2, key = want.line2 },
                     }
                     for _, e in ipairs(cellsHere) do
                         local hl = e.h and resolvedLeft(e.h, pageW)
                         local vl = dataLeftOf(row, rowLeft, rowW, rowRight, e.key)
-                        if hl and vl then
-                            local d = math.abs(hl - vl) * sc
+                        local d
+                        if hl and vl then d = math.abs(hl - vl) end
+                        if e.centre and hl and vl then
+                            -- QM-229 round 2: the ACTIONS box is at least the
+                            -- word's ink, so its LEFT edge is no longer the
+                            -- invariant -- the CENTRE it shares with the X is.
+                            -- The line still prints both LEFT edges (the render
+                            -- and a human read them), and `d` is the centre gap.
+                            local xsz = rawget(row.cancel or {}, "__size") or {}
+                            d = math.abs((hl + (tonumber(e.h:GetWidth()) or 0) / 2)
+                                - (vl + (tonumber(xsz[1]) or 38) / 2))
+                        end
+                        if hl and vl and d then
+                            d = d * sc
                             lines[#lines + 1] = ("QM149 %s %-7s head=%7.2f data=%7.2f d=%.2fpx")
                                 :format(tag, e.word, hl, vl, d)
                             if d > 1.0001 then
@@ -2306,11 +2326,15 @@ local function run(files)
                     local v2 = want.line2 and rawget(row, CELL[want.line2])
                     local cx = liveX(c, info)
                     -- QM-229: the ACT column's tier-1 word names the X, not the
-                    -- column box, so its expected edge is that button's left --
-                    -- the same expression the data check uses.
+                    -- column box. QM-229 round 2: its box is at least the ink,
+                    -- so the shared invariant is the X's CENTRE.
                     local h1x = PAD + cx
+                    local h1mid
                     if want.key == "act" then
-                        h1x = dataLeftOf(row, rowLeft, rowW, rowRight, nil) or h1x
+                        local xl = dataLeftOf(row, rowLeft, rowW, rowRight, nil)
+                        local xsz = rawget(row.cancel or {}, "__size") or {}
+                        h1mid = xl and (xl + (tonumber(xsz[1]) or 38) / 2) or nil
+                        h1x = h1mid and (h1mid - (tonumber(h1 and h1:GetWidth()) or 0) / 2) or h1x
                     end
                     local cells = {
                         { fs = h1, x = h1x, o = pageW },
@@ -2384,21 +2408,27 @@ local function run(files)
                     end
                 end
                 if info.actionsHead and info.actionsHead:IsShown() then
-                    -- QM-229: ACTIONS names the X, so it starts on the X's own
-                    -- left edge -- not the group's leftmost drawn button.
+                    -- QM-229 round 2: ACTIONS names the X, and its box is at
+                    -- least the word's ink (a one-button box wrapped it), so the
+                    -- invariant is that both CENTRES agree.
+                    -- (resolvedLeft is in scope here; boxRect is not -- the
+                    -- label stays TOPRIGHT, so its left is width-resolved)
                     local al = resolvedLeft(info.actionsHead, pageW)
+                    local aw = tonumber(info.actionsHead:GetWidth()) or 0
+                    al = al and (al + aw / 2) or nil
                     local xb = row.cancel
                     local p = xb and (rawget(xb, "__pts") or {})[1]
                     local bw = (xb and rawget(xb, "__size") or {})[1] or 38
-                    local xl = (p and xb:IsShown()) and (rowRight + (tonumber(p[4]) or 0) - bw) or nil
+                    local xl = (p and xb:IsShown())
+                        and (rowRight + (tonumber(p[4]) or 0) - bw + bw / 2) or nil
                     if al == nil or xl == nil or math.abs(al - xl) * sc > 1.0001 then
-                        spill[#spill + 1] = ("ACTIONS label=%s X=%s"):format(tostring(al), tostring(xl))
+                        spill[#spill + 1] = ("ACTIONS mid=%s X mid=%s"):format(tostring(al), tostring(xl))
                     end
                 else
                     spill[#spill + 1] = "no ACTIONS label over drawn rows"
                 end
             end
-            check("[22] " .. tag .. " every drawn cell fits its column; ACTIONS starts on its group",
+            check("[22] " .. tag .. " every drawn cell fits their column; ACTIONS is centred on its X",
                 row ~= nil and #spill == 0, table.concat(spill, " | "))
         end
 
@@ -2429,6 +2459,8 @@ local function run(files)
         local lh = costH and resolvedLeft(costH, pageWN)
         local lv = costV and (rowRightN - (tonumber(costV:GetWidth()) or 0))
         local la = resolvedLeft(infoN.actionsHead, pageWN)
+        local awN = infoN.actionsHead and (tonumber(infoN.actionsHead:GetWidth()) or 0) or 0
+        local laMid = la and (la + awN / 2) or nil
         local gl
         for _, k in ipairs({ "buy", "send", "cancel" }) do
             local b = rowN and rowN[k]
@@ -2451,9 +2483,13 @@ local function run(files)
         check("[22] @0.64 ...and COST still starts on the money's own edge there",
             lh ~= nil and lv ~= nil and math.abs(lh - lv) <= tolN,
             ("costH=%s costV=%s"):format(tostring(lh), tostring(lv)))
-        check("[22] @0.64 ...and ACTIONS starts on the X it names",
-            la ~= nil and gl ~= nil and math.abs(gl - la) <= tolN,
-            ("actions=%s X=%s"):format(tostring(la), tostring(gl)))
+        -- QM-229 round 2: the word's box is at least its ink, so the label and
+        -- the X share a CENTRE, not a left edge.
+        check("[22] @0.64 ...and ACTIONS is centred on the X it names",
+            laMid ~= nil and gl ~= nil
+                and math.abs((gl + (nsN.OrdersUI.ACT_W or 38) / 2) - laMid) <= tolN,
+            ("actions mid=%s X mid=%s"):format(tostring(laMid),
+                tostring(gl and (gl + (nsN.OrdersUI.ACT_W or 38) / 2))))
     end
 
     -- ================================================= [20] QM-123: the ITEM
@@ -4074,8 +4110,9 @@ local function run(files)
                 end
             end
             -- the X the row draws is the ACTIONS word's own cell: both are
-            -- right-anchored boxes one button wide, so their LEFT edges must be
-            -- the same number (pageW - PAD - buttonW).
+            -- right-anchored boxes, and QM-229 round 2 makes the label's box at
+            -- least its ink (a one-button box wrapped the word at 0.64), so the
+            -- shared invariant is the CENTRE, not the left edge.
             local pageW = tonumber(page:GetWidth()) or 618
             local xb = row and row.cancel
             local xt, xx, at, ax
@@ -4087,10 +4124,13 @@ local function run(files)
             else
                 local bw = (xs and xs[1]) or 38
                 local xLeft = (pageW - PAD) + (xx or 0) - bw
-                local aLeft = pageW + (ax or 0) - bw
+                local aw = tonumber(info.actionsHead:GetWidth()) or bw
+                local aMid = pageW + (ax or 0) - aw / 2
+                local xMid = xLeft + bw / 2
                 if at ~= "TOPRIGHT" or xt ~= "TOPRIGHT"
-                    or math.abs(aLeft - xLeft) > 0.5 then
-                    bad[#bad + 1] = ("ACTIONS %.2f/X %.2f"):format(aLeft, xLeft)
+                    or aw < bw - 0.01
+                    or math.abs(aMid - xMid) > 0.5 then
+                    bad[#bad + 1] = ("ACTIONS mid %.2f/X mid %.2f w=%.2f"):format(aMid, xMid, aw)
                 end
             end
             check("[24] " .. tag .. " every label's left edge is its own cell's (<= 0.5 px)",

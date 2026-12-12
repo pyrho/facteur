@@ -1,12 +1,34 @@
-"""QM-229 render: the Orders header row + the collapsed mark, BEFORE (0.29.39
-tokens) and AFTER, at uiScale 0.64 and 1.0.
+"""QM-229 render: the Orders header row + the collapsed mark, BEFORE (0.29.39)
+and AFTER, at uiScale 0.64 and 1.0.
 
-Honest labels: the LAYOUT numbers are the harness's own print (orders.lua block
-[22] `QM149 <scale> <word> head=.. data=..`, i.e. the page's real anchors at that
-scale), the ink alphas are Skin's retired (0.53, no stripe) and shipped (0.72,
-stripeOdd/Even) numbers, and the F bitmap is the shipped 32-bit TGA composited at
-the draw's own device size. It is a schematic of measured geometry, not a
-screenshot: this host has no client texture data (tools/wowlua/README.md).
+Every number is taken, not invented:
+
+* the LAYOUT is the harness's own print (`orders.lua` block [22]
+  `QM149 <scale> <word> head=.. data=..`, the page's real anchors at that
+  scale) -- the BEFORE images are drawn from a log of **main@91f6ec4's** own
+  suite (a `git archive` export, run with its own harness), the AFTER images
+  from this branch's, so the pair really shows two different trees;
+* the ink alphas are Skin's retired (0.53, flat) and shipped (0.72,
+  stripeOdd/Even) numbers;
+* the F bitmap is the shipped 32-bit TGA (Media/FacteurIcon128.tga -- the 128px
+  master) composited at the draw's own DEVICE size: 16 px for the header badge,
+  32 px for the collapsed mark (Main.COLLAPSE_PHYS);
+
+It is a schematic of measured geometry, not a screenshot: this host has no
+client texture data (tools/wowlua/README.md). Two deliberate limits, so nobody
+reads more out of the picture than is in it:
+
+* ACTIONS is drawn as a centred word inside its own box, because that is where
+  0.29.39 put it (a `ACT_W * 2 + ACT_GAP` box over the whole group) and where
+  this branch puts it (a box as wide as the X or the word's ink, centred on the
+  X). The BEFORE box width is that old constant; the AFTER box width is read
+  back from the log -- `38 + 2 * (data - head)` is the label's box, since the
+  log prints its left edge and the X's left edge.
+* PRICE/COST keep the log's own edges on BOTH trees: the harness measured box
+  edges then as now, and the player's own drift came from a page whose rows
+  drew a narrower button group than the widest. That defect is pinned by
+  `[22]/[24]` (label edge == cell edge at two widths, COST over the money), not
+  by this picture.
 """
 import os
 import re
@@ -17,6 +39,11 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 S = 3           # supersample: 3 device px per drawn px keeps the text blocks clean
+ACT_W = 38      # Orders.lua ACT_W -- the X's own width
+ACT_GAP = 4
+OLD_ACT_BOX = ACT_W * 2 + ACT_GAP   # 0.29.39's ACTIONS box: the whole group
+BADGE_PX = 16   # Main.MARK_PHYS
+COLLAPSE_PX = 32  # Main.COLLAPSE_PHYS
 
 
 def read_tga(path):
@@ -51,7 +78,7 @@ def over(dst, i, rgb, a):
 
 
 def parse(path):
-    """scale -> {word: (head, data)} plus the page width, from the harness print."""
+    """scale -> {word: (head, data)} from the harness print (the page's anchors)."""
     out = {}
     for line in open(path, encoding='utf-8', errors='replace'):
         m = re.match(r'QM149 (@[\d.]+)\s+(\S+)\s+head=\s*([\d.]+) data=\s*([\d.]+)', line)
@@ -60,27 +87,51 @@ def parse(path):
     return out
 
 
-def draw(scale, words, master, dim, striped, path):
-    pageW = 618 * scale / scale       # UI units (the page's own width)
+def act_box(words, before):
+    """The ACTIONS box's width in UI units, and the word's left edge.
+
+    BEFORE (0.29.39): one box over the whole button group, word centred.
+    AFTER (this branch): the box is the X's width or the word's ink, centred on
+    the X -- both numbers are in the log as `head` (box left) and `data` (the X's
+    left edge), so the width is recovered rather than guessed.
+    """
+    head, data = words['ACTIONS']
+    if before:
+        return OLD_ACT_BOX, head
+    return ACT_W + 2 * max(0.0, data - head), head
+
+
+def draw(scale, words, master, dim, striped, path, before):
     devW = int(round(618 * scale))
-    devH = int(round(120 * scale))
+    devH = int(round(160 * scale))
     W, H = devW * S, devH * S
     buf = [(0.07, 0.065, 0.055)] * (W * H)          # Skin fallback ground
     k = scale * S                                   # UI unit -> buffer px
 
-    # the two header tiers: words at their head x, on tiers 1 and 2
+    # the header band: the strip the badge sits in (Skin.HeaderBar's rect)
+    for y in range(int(2 * k), int(36 * k)):
+        for x in range(0, W):
+            over(buf, y * W + x, (0.117, 0.107, 0.097), 0.6)
+
+    # the two header tiers: words at their anchor, on tiers 1 and 2
     tier1 = {'ITEM', 'NEED', 'STATE', 'ACTIONS'}
+    actW, actLeft = act_box(words, before)
     for word, (head, data) in words.items():
         ty = 26 if word in tier1 else 44
-        for dx in range(0, int(len(word) * 7.4 * scale * S * 0.6), 2):
+        ink = int(len(word) * 7.4 * scale * S * 0.6)
+        left = head
+        if word == 'ACTIONS':
+            # a CENTRED word inside its box -- that is the label's own JustifyH
+            left = head + (actW - ink / k) / 2
+        for dx in range(0, ink, 2):
             for dy in range(0, int(6 * k)):
-                x = int(12 * k + head * k) + dx
+                x = int(12 * k + left * k) + dx
                 y = int(ty * k) + dy
                 if 0 <= x < W and 0 <= y < H:
                     over(buf, y * W + x, (1, 1, 1), 0.72)
         # the data's left edge: a 1 px witness line down the row
         xd = int(12 * k + data * k)
-        for y in range(int(56 * k), int(96 * k)):
+        for y in range(int(52 * k), int(96 * k)):
             if 0 <= xd < W:
                 over(buf, y * W + xd, (0.35, 0.65, 1.0), 0.9)
 
@@ -103,15 +154,35 @@ def draw(scale, words, master, dim, striped, path):
                     if 0 <= x < W and 0 <= y < H:
                         over(buf, y * W + x, (1, 1, 1), dim)
 
-    # the badge: 16 physical px from the 128px master
-    bmp = box(master, 16)
+    # the header badge: MARK_PHYS device px from the 128px master, 1:1
+    bmp = box(master, BADGE_PX)
     mx, my = int(3 * S), int(4 * S)
-    for y in range(16 * S):
-        for x in range(16 * S):
+    for y in range(BADGE_PX * S):
+        for x in range(BADGE_PX * S):
             b, g, r, a = bmp[y // S][x // S]
             idx = (my + y) * W + (mx + x)
             if a and 0 <= idx < len(buf):
                 over(buf, idx, (r / 255, g / 255, b / 255), a / 255)
+
+    # the collapsed mark: COLLAPSE_PHYS device px from the same master, 1:1.
+    # Main.BuildCollapseButton sizes it `ceil(PhysPx(COLLAPSE_PHYS))` UI units,
+    # i.e. exactly 32 device px at every uiScale -- the same quad the player sees
+    # when the window is collapsed, drawn here on its own ground so the pair can
+    # be compared without the page behind it.
+    mark = box(master, COLLAPSE_PX)
+    base = int(112 * k)
+    for y in range(int(COLLAPSE_PX * k), int((COLLAPSE_PX + 2) * k)):
+        for x in range(int(20 * k), int((20 + COLLAPSE_PX + 40) * k)):
+            if 0 <= x < W and 0 <= y < H:
+                over(buf, y * W + x, (0.10, 0.10, 0.10), 0.85)
+    for y in range(COLLAPSE_PX):
+        for x in range(COLLAPSE_PX):
+            b, g, r, a = mark[y][x]
+            for sy in range(S):
+                for sx in range(S):
+                    idx = (base + y * S + sy) * W + (int(24 * k) + x * S + sx)
+                    if a and 0 <= idx < len(buf):
+                        over(buf, idx, (r / 255, g / 255, b / 255), a / 255)
 
     raw = bytearray()
     for y in range(H):
@@ -134,18 +205,27 @@ def draw(scale, words, master, dim, striped, path):
 
 
 def main():
-    log = sys.argv[1] if len(sys.argv) > 1 else '/tmp/orders.log'
-    words = parse(log)
-    if not words:
-        raise SystemExit('no QM149 lines in ' + log)
+    if len(sys.argv) < 3:
+        raise SystemExit(
+            'usage: render-orders.py <after.log> <before.log>\n'
+            '  after  = this branch:  node run.js <src> harness.lua orders.lua\n'
+            '  before = a 0.29.39 tree (git archive <release>) run the same way;\n'
+            '           the pair is only honest with TWO trees.')
+    after = parse(sys.argv[1])
+    before = parse(sys.argv[2])
+    if not after:
+        raise SystemExit('no QM149 lines in ' + sys.argv[1])
+    if not before:
+        raise SystemExit('no QM149 lines in ' + sys.argv[2])
     master = read_tga(os.path.join(REPO, 'src/Facteur/Media/FacteurIcon128.tga'))
     out = os.path.join(HERE, 'qm229')
     os.makedirs(out, exist_ok=True)
     for tag, scale in (('064', 0.64), ('100', 1.00)):
         key = '@%.2f' % scale
-        w = words.get(key) or next(iter(words.values()))
-        draw(scale, w, master, 0.53, False, os.path.join(out, 'qm229-before-%s.png' % tag))
-        draw(scale, w, master, 0.72, True, os.path.join(out, 'qm229-after-%s.png' % tag))
+        wb = before.get(key) or next(iter(before.values()))
+        wa = after.get(key) or next(iter(after.values()))
+        draw(scale, wb, master, 0.53, False, os.path.join(out, 'qm229-before-%s.png' % tag), True)
+        draw(scale, wa, master, 0.72, True, os.path.join(out, 'qm229-after-%s.png' % tag), False)
 
 
 if __name__ == '__main__':

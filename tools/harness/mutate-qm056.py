@@ -15,7 +15,7 @@ four promises. One mutant each:
       -- judged by the script's exit code, not by a suite PASS count.
   M3  the Blizzard ring is drawn again (Hide() removed): [2] must FAIL -- the
       doubled ring the player reported on the close button.
-  M4  the shipped .tga is deleted: [3] must FAIL by name (the code would ask
+  M4  the shipped minimap .tga is deleted: [3] must FAIL by name (the code would ask
       for a texture that is not there).
 
 A mutant counts as CAUGHT only when a real FAIL line naming the expected check
@@ -73,23 +73,23 @@ MUTROOT = native(MUTROOT)
 MINIMAP = os.path.join("UI", "Minimap.lua")
 TOC = "Facteur.toc"
 
-NEW_ICON = 'local ICON = "Interface\\\\AddOns\\\\Facteur\\\\Media\\\\FacteurIcon32"\n'
+NEW_ICON = 'local ICON = "Interface\\\\AddOns\\\\Facteur\\\\Media\\\\FacteurIcon64"\n'
 OLD_ICON = 'local ICON = "Interface\\\\Icons\\\\INV_Misc_Bag_08"\n'
 
 # (name, [(file, original, replacement)], expected FAIL text, what it breaks)
 MUTANTS = [
     ("M1 ICON back to the Blizzard bag icon", [
         (MINIMAP, NEW_ICON, OLD_ICON),
-    ], "[1] the icon texture asks for the addon's own mark",
+    ], "[1] the icon texture asks for the addon's minimap icon",
      "the button draws INV_Misc_Bag_08 again"),
     ("M3 the Blizzard ring is drawn on top again", [
         (MINIMAP, 'ring:SetPoint("CENTER", 0, 0)\n    ring:Hide()\n',
          'ring:SetPoint("CENTER", 0, 0)\n'),
     ], "[2] Blizzard's minimap ring is hidden",
      "two rings around the mark (the doubled-glyph shape the player reported)"),
-    ("M4 the shipped .tga is gone", [
-        (os.path.join("Media", "FacteurIcon32.tga"), None, None),
-    ], "[3] src/Facteur/Media/FacteurIcon32.tga is shipped",
+    ("M4 the shipped minimap .tga is gone", [
+        (os.path.join("Media", "FacteurIcon64.tga"), None, None),
+    ], "[3] src/Facteur/Media/FacteurIcon64.tga is shipped (the minimap icon)",
      "the code asks for a texture that does not ship"),
 ]
 
