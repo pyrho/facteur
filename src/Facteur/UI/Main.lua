@@ -3221,12 +3221,20 @@ end
 
 --- The grab corner: its own Button, created LAST so it outranks the pages
 --- (which sit at Tabs.PAGE_LEVEL). The title band's drag stays MOVE; this is the
---- only SIZING handle in the window. One glyph: three hairlines stepping out of
---- the corner, painted from the border token.
+--- only SIZING handle in the window. One glyph: a solid STEPPED WEDGE (QM-230)
+--- painted from the control-border token, with the header buttons' own hover
+--- pair as its two states.
 function Main.BuildGrip(px)
     if not frame then return nil end
     px = tonumber(px) or Pixel(frame)
     local size = Main.PhysPx(GRIP_PHYS)
+    -- QM-230: a whole number of PHYSICAL pixels as UI units. The physical value
+    -- is rounded FIRST -- a scale-derived 3.9999 px must not become a half row
+    -- -- and then converted; flooring the UI-unit value instead is the classic
+    -- bug (at 0.711 a floored 16 UI units draws 11.376 device px).
+    local function PhysInt(n)
+        return Main.PhysPx(math.floor((tonumber(n) or 0) + 0.5))
+    end
     local level = (tonumber(frame.GetFrameLevel and frame:GetFrameLevel()) or 1)
     local pageLevel = tonumber(ns.Tabs and ns.Tabs.PAGE_LEVEL) or 0
     local grip = CreateFrame("Button", "FacteurResizeGrip", frame)
@@ -3252,20 +3260,58 @@ function Main.BuildGrip(px)
         -- Immediate: the drag is over, so the last size is the one to draw.
         Main.Relayout(true)
     end)
-    -- The glyph: three hairlines, longest at the bottom, stepping into the
-    -- corner. Whole PHYSICAL pixels, one token -- a 45-degree SetRotation on a
-    -- 1 px hairline is filtered to mush at this size (QM-061's rule).
+    -- QM-230: the glyph is a SOLID STEPPED WEDGE, not three hairlines. Three
+    -- bars, 2 whole physical px tall each, widths stepping DOWN as they rise out
+    -- of the corner (12 / 8 / 4 inside the 16 px box, 4 px per step = a
+    -- 45-degree staircase), right edges flush against the box's right edge less
+    -- one 2 px pad. Three 1 px rows at 0.30 alpha eight px apart read as debris
+    -- beside the corner and said nothing about dragging (the player's report);
+    -- a filled wedge is the standard resize handle. QM-061's rule still holds:
+    -- no rotation, nothing a rasteriser filters to mush, and every offset is
+    -- stated in WHOLE physical pixels so no bar lands on a half row.
     local ink = (C.borderControl) or { 1, 1, 1, 0.30 }
-    for i = 1, 3 do
-        local len = Main.PhysPx(GRIP_PHYS - 2 - (i - 1) * 4)
-        local line = Solid(grip, "OVERLAY", 1, ink)
-        line:SetPoint("BOTTOMRIGHT", grip, "BOTTOMRIGHT", -px, px + Main.PhysPx((i - 1) * 5))
-        line:SetSize(len, px)
-        rawset(line, "__name", "FacteurResizeGripLine" .. i)
+    -- The ink's two states are the TITLE BAND'S OWN PAIR (QM-230): its
+    -- MINIMIZE / CLOSE buttons wear the dim text step at rest and the primary
+    -- one while the cursor is over them (their Paint(C.textDim) / Paint(C.text)
+    -- scripts below). Same white, same ramp, so the grip brightens the way the
+    -- header's buttons already do -- no new colour and no new number. A theme
+    -- that publishes a flat ramp cannot flatten the handle's feedback (the
+    -- fallback pair then stands), and rest never drops under the 0.45 floor a
+    -- solid handle needs.
+    local rest, hot = 0.72, 1.00
+    if type(C.textDim) == "table" and tonumber(C.textDim[4]) then rest = C.textDim[4] end
+    if type(C.text) == "table" and tonumber(C.text[4]) then hot = C.text[4] end
+    -- rest never drops under the 0.45 floor a solid handle needs, and the pair
+    -- must BRIGHTEN: a theme publishing a flat ramp (or a dim step at the floor)
+    -- cannot leave the grip with no feedback -- the fallback pair then stands.
+    if rest < 0.45 then rest = 0.45 end
+    if not (hot > rest) then rest, hot = 0.72, 1.00 end
+    local GRIP_ROWS = 3
+    local GRIP_PAD_PHYS = 2       -- air between the wedge and the window's corner
+    local GRIP_ROW_PHYS = 2       -- each bar: TWO physical px tall
+    local GRIP_STEP_PHYS = 4      -- 2 tall + 2 gap, so the wedge rises at 45 deg
+    local rows = {}
+    for i = 1, GRIP_ROWS do
+        local wide = GRIP_PHYS - 2 * GRIP_PAD_PHYS - (i - 1) * GRIP_STEP_PHYS
+        local lift = GRIP_PAD_PHYS + (i - 1) * GRIP_STEP_PHYS
+        local bar = Solid(grip, "OVERLAY", 1, ink, rest)
+        bar:SetPoint("BOTTOMRIGHT", grip, "BOTTOMRIGHT", -PhysInt(GRIP_PAD_PHYS), PhysInt(lift))
+        bar:SetSize(PhysInt(wide), PhysInt(GRIP_ROW_PHYS))
+        rawset(bar, "__name", "FacteurResizeGripRow" .. i)
+        rows[i] = bar
     end
-    grip:SetScript("OnEnter", function(self)
-        self:SetAlpha(1)
-    end)
+    rawset(grip, "__rows", rows)
+    rawset(grip, "__ink", ink)
+    rawset(grip, "__rest", rest)
+    rawset(grip, "__hot", hot)
+    -- Hover: the three bars repaint together, so the wedge never flickers row
+    -- by row; OnLeave puts the resting state back.
+    local function PaintRows(self, alpha)
+        local list = rawget(self, "__rows") or {}
+        for i = 1, #list do ns.PaintTex(list[i], ink, alpha) end
+    end
+    grip:SetScript("OnEnter", function(self) PaintRows(self, hot) end)
+    grip:SetScript("OnLeave", function(self) PaintRows(self, rest) end)
     Main.grip = grip
     return grip
 end

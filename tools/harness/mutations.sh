@@ -286,6 +286,11 @@ SCRIPTS=(
     # (stockux [16]), M2 restores the glyph (ux2 [8]), M3 puts the footer's old
     # 16-unit inset back so the wrapped box lands on the BUY line (stockux [16]).
     mutate-qm227.py
+    # QM-230: the resize grip is a solid stepped wedge (three 2-physical-px bars,
+    # widths 12/8/4) with the title band's hover pair as its two states. MA
+    # restores QM-197's three 1 px hairlines (qm230 [2] geometry pin), MB removes
+    # the hover (qm230 [4] alpha pin).
+    mutate-qm230.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
