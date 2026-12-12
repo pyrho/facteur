@@ -2881,7 +2881,7 @@ function UI.AuctionatorTip(owner)
     GameTooltip:AddLine("Facteur orders", 1, 1, 1)
     if installed then
         GameTooltip:AddLine(shop.TIP, 0.75, 0.75, 0.75, true)
-        GameTooltip:AddLine("Click: create or refresh it in Auctionator",
+        GameTooltip:AddLine("Click: write the list and open Auctionator's Shopping tab",
             0.75, 0.75, 0.75, true)
     else
         GameTooltip:AddLine("Auctionator is not installed - nothing is written.",
@@ -2891,27 +2891,49 @@ function UI.AuctionatorTip(owner)
     return true
 end
 
+--- QM-228: the tail of the press sentence -- what the trip did, in the player's
+--- own words. "" when the module did not attempt a trip at all (nothing to buy,
+--- Auctionator absent, or the write was refused and the copy box took over).
+function UI.AuctionatorTrip(trip)
+    if type(trip) ~= "table" or not trip.attempted then return "" end
+    if trip.tab == "selected" then return " - Shopping tab open" end
+    if trip.ah == "not at an auctioneer" then
+        return " - not at an auctioneer, open the AH to buy"
+    end
+    if trip.ah ~= "open" and trip.ah ~= "opened" then
+        return (" - the auction house would not open (%s), the list is ready")
+            :format(tostring(trip.ah))
+    end
+    return (" - the Shopping tab could not be selected (%s), open it yourself")
+        :format(tostring(trip.tab or "unknown"))
+end
+
 --- The player's click. QM-212: the list IS the result -- the sync creates or
 --- refreshes `Facteur orders` and one chat line says which, with the count. The
 --- batch-string box is the FALLBACK only, for a write that could not take
 --- (Auctionator absent, shape refused, names still pending, feature off), and
 --- the chat line carries the module's own reason. The clipboard call is the
 --- client's to refuse and it does (see UI.CopyOpen), so it is never made.
---- Staging only -- nothing is bought and no list but ours moves.
+--- QM-228: the press is the WHOLE trip. The module refreshes the list first,
+--- then -- only when the list holds something and Auctionator is here -- opens
+--- the AH frame where the player stands at an auctioneer, selects Auctionator's
+--- Shopping tab and expands our list in it. Still ONE chat line: the count, and
+--- the one thing the player may still have to do with his own hands.
 function UI.AuctionatorClick()
     local shop = ns.ShopList
-    if type(shop) ~= "table" or type(shop.Sync) ~= "function" then
+    if type(shop) ~= "table" or type(shop.Trip) ~= "function" then
         return false, "module missing"
     end
-    local ranSync, report = pcall(shop.Sync)
-    local last = ranSync and type(report) == "table" and report or nil
+    local ranTrip, report = pcall(shop.Trip)
+    local last = ranTrip and type(report) == "table" and report or nil
 
     -- the write path answered (`why` is only set by a refusal): the list is live
     if last and last.why == nil then
         local count = tonumber(last.count) or 0
         if count > 0 then
-            ns.Print(('orders: Auctionator list "%s" refreshed - %d item(s) - Auctionator > Buy > %s')
-                :format(tostring(shop.NAME), count, tostring(shop.NAME)))
+            ns.Print(('orders: Auctionator list "%s" refreshed - %d item(s) - Auctionator > Buy > %s%s')
+                :format(tostring(shop.NAME), count, tostring(shop.NAME),
+                    UI.AuctionatorTrip(last.trip)))
         else
             ns.Print("orders: nothing to buy - no open order, the list was removed")
         end

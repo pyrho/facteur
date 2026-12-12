@@ -44,6 +44,31 @@
 -- (Source/Shopping/ImportExport.lua:GetBatchExportString), for the case where
 -- the table write cannot take (another machine) or the player wants to merge it
 -- into a list of their own.
+--
+-- QM-228 -- counts AND the trip. Two things changed under the same contract:
+--
+--   1. A shopping list CAN carry a quantity. Auctionator's own format has a
+--      quantity field (its v1 API: `ConvertToSearchString{ ..., quantity = n }`
+--      -> a term string, `CreateShoppingList(callerID, name, terms)` -> the
+--      list; Source/API/v1/ShoppingLists.lua, and the Shopping row hands
+--      `quantity` to the buy screen's amount -- Source_ModernAH/Tabs/Buying/
+--      Commodity/Mixins/Main.lua:66 `rowData.purchaseQuantity or 1`). So the
+--      list is written through that API when the build HAS it, and each term
+--      carries the row's own BUY number (`requested - held - in transit`, the
+--      same number the ORDERS page draws) -- never the raw `order`: buying 20
+--      when the bank alt already holds 5 is a bug the player feels.
+--      The direct `AUCTIONATOR_SHOPPING_LISTS` write stays as the fallback for
+--      a build without v1 (and for a term the API refuses to build), so
+--      QM-212/216's contract is untouched: created on press, refreshed when the
+--      orders change, removed when ORDERS is off or nothing is open, other
+--      lists never touched.
+--
+--   2. One press does the trip: refresh the list, open the AH frame when the
+--      player is at an auctioneer, select Auctionator's Shopping tab through
+--      its bundled LibAHTab-1-0, and expand our list in its ListsContainer
+--      (Source/Tabs/Shopping/Mixins/ListsContainer.lua:ExpandList). Every step
+--      is probed and guarded: no LibAHTab, no Shopping frame, or no auctioneer
+--      is a sentence in chat, never a silent no-op and never an invented API.
 
 local _, ns = ...
 
@@ -55,8 +80,20 @@ A.NAME = "Facteur orders"
 
 --- The Auctionator build this file was written against. Reported, not gated on:
 --- the real gate is the record SHAPE (Shape below), which is what the write
---- actually depends on.
+--- actually depends on -- plus, since QM-228, the v1 API probe (Api below).
 A.VERSION = 357
+
+--- QM-228: the Shopping tab's id in Auctionator's tab library. It is
+--- "AuctionatorTabs_" .. details.name with `name = "Shopping"`
+--- (Source_ModernAH/Tabs/Main.lua:20 registers it, TabContainer.lua:31 builds
+--- the id: `local buttonFrameName = "AuctionatorTabs_" .. details.name`).
+--- Never a frame name guessed from memory: the id exists only once that
+--- registration ran, which is why SelectTab asks LibAHTab whether it exists.
+A.TABID = "AuctionatorTabs_Shopping"
+
+--- The caller id every Auctionator API call carries (its own contract:
+--- "Use the name of your add-on", Source/API/Internal.lua).
+A.CALLER = "Facteur"
 
 -- Session state. All of it read-only for /fac debug and the suite.
 local S = {
@@ -70,6 +107,13 @@ local S = {
     last = nil,
     why = nil,
     hook = nil,
+    -- QM-228: which path the last sync took, why the API path was not taken,
+    -- and what the last trip managed (read by /fac debug).
+    path = nil,        -- "api" | "table" | nil (nothing written this session)
+    apiErr = nil,      -- the API path was tried and fell back: why
+    tab = nil,         -- "selected" | the reason the tab was not selected
+    ah = nil,          -- "open" | "opened" | the reason the AH was not opened
+    trip = nil,        -- the last Trip() report (the UI's sentence)
 }
 
 local function Lower(text) return tostring(text or ""):lower() end
@@ -159,13 +203,19 @@ end
 ---   names    sorted, one entry per distinct item with an open order
 ---   pending  sorted item ids whose name the client cannot answer yet
 ---   distinct how many distinct items have an open order
+---   qty      (QM-228) name -> the row's BUY number: requested - (held + in
+---            transit), floored at 0. The ORDERS page's own column, so the
+---            Auctionator list asks for what is still MISSING, not for the raw
+---            order. Two rows that collapse to one name (the same item ordered
+---            by two toons) keep the FIRST row's number -- today's dedupe rule,
+---            unchanged: this card adds a quantity, it does not re-model orders.
 --- QM-216: read the page's OWN rule -- `state = "open"` keeps a row only when
 --- `requested > 0` and it is not filled/cancelled (Logic/Orders.lua). A keep
 --- floor (`hold` with no `order`) is a minimum, not an order, so it never enters
 --- this list -- the `state = "all"` this used to pass kept every saved floor and
 --- inflated the button with items nobody ordered.
 function A.Wanted()
-    local names, pending = {}, {}
+    local names, pending, qty = {}, {}, {}
     local seen, seenName = {}, {}
     local distinct = 0
     local orders = ns.Orders
@@ -185,6 +235,7 @@ function A.Wanted()
             if name and not seenName[name] then
                 seenName[name] = true
                 names[#names + 1] = name
+                qty[name] = math.max(0, math.floor(tonumber(row.buy) or 0))
             elseif not name then
                 pending[#pending + 1] = id
             end
@@ -192,7 +243,7 @@ function A.Wanted()
     end
     SortNames(names)
     table.sort(pending)
-    return names, pending, distinct
+    return names, pending, distinct, qty
 end
 
 --- The copyable batch string, in Auctionator's own format:
@@ -242,24 +293,131 @@ local function Notify()
     return ok and true or false
 end
 
---- QM-212: delete OUR record -- the exact `A.NAME`, shape-checked -- and
---- nothing else. Used when the feature is OFF, so the list cannot outlive it.
+--- Our record in a saved-table-shaped array, or nil. Exact name only.
+local function Find(lists)
+    if type(lists) ~= "table" then return nil end
+    for i = 1, #lists do
+        local rec = lists[i]
+        if type(rec) == "table" and rec.name == A.NAME then return rec, i end
+    end
+    return nil
+end
+
+--- Auctionator's shopping ListManager, when this build exposes it. Read, never
+--- assumed: it is an INTERNAL object (Source/Shopping/Mixins/ListManager.lua),
+--- so every call site is pcall'd and a shape change means "not reachable",
+--- never a crash and never a guessed method name.
+local function Manager()
+    local addon = rawget(_G, "Auctionator")
+    local shopping = type(addon) == "table" and rawget(addon, "Shopping") or nil
+    local manager = type(shopping) == "table" and rawget(shopping, "ListManager") or nil
+    if type(manager) ~= "table" then return nil end
+    return manager
+end
+
+--- QM-228: Auctionator's public v1 API, when the installed build HAS the two
+--- shopping-list functions. A function probe, not a version compare: a build
+--- that kept the names keeps working, and one that dropped them answers nil ->
+--- the table path. Never invent a C_/API name: both are from its own source
+--- (Source/API/v1/ShoppingLists.lua).
+local function Api()
+    local addon = rawget(_G, "Auctionator")
+    local api = type(addon) == "table" and rawget(addon, "API") or nil
+    local v1 = type(api) == "table" and rawget(api, "v1") or nil
+    if type(v1) ~= "table" then return nil end
+    if type(rawget(v1, "ConvertToSearchString")) ~= "function" then return nil end
+    if type(rawget(v1, "CreateShoppingList")) ~= "function" then return nil end
+    return v1
+end
+
+--- The list as TERM STRINGS, one per name, each carrying its quantity:
+---   '"Sharp Arrow";;;;;;;;;;;;12'
+--- which is exactly what Auctionator's own API test asserts its converter
+--- returns (Source/API/v1/ShoppingLists.lua:195). nil + why when the build
+--- refuses to build one -- a half-written list is worse than the fallback.
+local function Terms(v1, names, qty)
+    local out = {}
+    for _, name in ipairs(names) do
+        local want = tonumber(qty and qty[name]) or 0
+        local ok, term = pcall(v1.ConvertToSearchString, A.CALLER, {
+            searchString = name, isExact = true, quantity = want,
+        })
+        if not ok or type(term) ~= "string" or term == "" then
+            return nil, tostring(term)
+        end
+        out[#out + 1] = term
+    end
+    return out
+end
+
+--- Same items, same order? The API path's idempotency: an unchanged list is not
+--- re-created, so a bag scan cannot churn Auctionator's UI every time.
+local function Same(left, right)
+    if type(left) ~= "table" or type(right) ~= "table" then return false end
+    if #left ~= #right then return false end
+    for i = 1, #right do
+        if left[i] ~= right[i] then return false end
+    end
+    return true
+end
+
+-- forward: the API path's empty-list case is OUR removal, defined below.
+local RemoveOurs
+
+--- Write the list through the v1 API. Returns wrote, why:
+---   true        the record changed (created or replaced)
+---   false       it was already identical (no call made)
+---   nil, why    the API refused / threw / did not write -> the caller falls
+---               back to the table path and /fac debug names the reason.
+local function ApiWrite(v1, terms, lists)
+    -- nothing open: the API has no delete, so OUR record goes the same way the
+    -- table path removes it (ListManager first, the table sweep as the proof).
+    if #terms == 0 then return RemoveOurs() end
+    local rec = Find(lists)
+    if rec and Same(rec.items, terms) then return false end
+    local ok, err = pcall(v1.CreateShoppingList, A.CALLER, A.NAME, terms)
+    if not ok then return nil, tostring(err) end
+    -- the API answered, but did it write? Its own contract replaces the list; a
+    -- build whose ListManager is not initialised can silently do nothing.
+    local now = Find(rawget(_G, "AUCTIONATOR_SHOPPING_LISTS"))
+    if not now or not Same(now.items, terms) then
+        return nil, "the API answered but the list does not hold the terms"
+    end
+    return true
+end
+
+
+--- QM-212: delete OUR record -- the exact `A.NAME`, shape-checked -- and nothing
+--- else. Used when the feature is OFF, so the list cannot outlive it.
 --- Returns true when a record was removed. Never creates the table and never
 --- guesses: no Auctionator, no table, or a shape this build does not understand
 --- all mean "touch nothing" (the same fail-closed rule as the write path).
-local function RemoveOurs()
+--- QM-228: when Auctionator's own ListManager is reachable it is told FIRST, so
+--- a Shopping tab that is open drops the row on the event it fires; the table
+--- sweep below is then the proof the record is gone (both paths, one guarantee).
+RemoveOurs = function()
     if not A.Installed() then return false end
     local lists = rawget(_G, "AUCTIONATOR_SHOPPING_LISTS")
     if type(lists) ~= "table" then return false end
     if not Shape(lists) then return false end
-    local removed = false
+    local had = false
+    for i = 1, #lists do
+        if lists[i].name == A.NAME then had = true break end
+    end
+    local manager = Manager()
+    if manager and had
+        and type(rawget(manager, "GetIndexForName")) == "function"
+        and type(rawget(manager, "Delete")) == "function" then
+        local ok, idx = pcall(manager.GetIndexForName, manager, A.NAME)
+        if ok and idx ~= nil then pcall(manager.Delete, manager, A.NAME) end
+    end
     for i = #lists, 1, -1 do
         if lists[i].name == A.NAME then
             table.remove(lists, i)
-            removed = true
+            had = true
         end
     end
-    return removed
+    return had
 end
 
 --- Bring `Facteur orders` in line with the open orders. Idempotent: a second
@@ -277,13 +435,14 @@ function A.Sync(now)
             if Notify() then S.notified = S.notified + 1 end
         end
         S.why = "orders off"
+        S.path = nil
         S.last = {
             wrote = false, why = S.why, count = 0, pending = 0, distinct = 0,
             removed = removed,
         }
         return S.last
     end
-    local names, pending, distinct = A.Wanted()
+    local names, pending, distinct, qty = A.Wanted()
     S.pending, S.pendingSet = pending, {}
     for _, id in ipairs(pending) do S.pendingSet[id] = true end
 
@@ -321,6 +480,38 @@ function A.Sync(now)
     if type(lists) ~= "table" then
         lists = {}
         _G.AUCTIONATOR_SHOPPING_LISTS = lists     -- assign back: the SV exists now
+    end
+
+    -- QM-228: the API path, when this build has it. A function probe decides
+    -- (Api), never a version compare; a build without v1 -- or a term its own
+    -- converter refuses to build, or an API that throws -- falls through to the
+    -- direct table write below, and /fac debug says which path ran and why.
+    local v1 = Api()
+    if v1 then
+        local terms, termWhy = Terms(v1, names, qty)
+        local wrote, apiWhy
+        if terms then
+            wrote, apiWhy = ApiWrite(v1, terms, lists)
+        else
+            apiWhy = "ConvertToSearchString refused: " .. tostring(termWhy)
+        end
+        if wrote ~= nil then
+            S.syncs = S.syncs + 1
+            local removed = (#names == 0)
+            if wrote then
+                S.writes = S.writes + 1
+                if removed then S.removed = S.removed + 1 end
+                if Notify() then S.notified = S.notified + 1 end
+            end
+            S.path, S.apiErr, S.why = "api", nil, nil
+            S.last = {
+                at = tonumber(now) or ns.Now(), path = "api", wrote = wrote,
+                count = #names, pending = #pending, distinct = distinct,
+                removed = removed,
+            }
+            return S.last
+        end
+        S.apiErr = tostring(apiWhy)
     end
 
     -- the record we own: exact name. A duplicate of OUR name collapses to the
@@ -363,9 +554,9 @@ function A.Sync(now)
         S.writes = S.writes + 1
         if Notify() then S.notified = S.notified + 1 end
     end
-    S.why = nil
+    S.path, S.why = "table", nil
     S.last = {
-        at = tonumber(now) or ns.Now(), wrote = wrote, count = #names,
+        at = tonumber(now) or ns.Now(), path = "table", wrote = wrote, count = #names,
         pending = #pending, distinct = distinct, removed = (#names == 0),
     }
     return S.last
@@ -386,24 +577,43 @@ end
 --- not what the model wants. `list="Facteur orders" present=N items` / `absent` /
 --- `unreadable (<why>)`, plus `(orders off)` while the flag is off, so a stale
 --- list is visible instead of inferred. READ-ONLY: it never writes or fixes.
+--- QM-228 adds the two things a bug report about the press needs: `path=api|table`
+--- (which write path ran, `-` = nothing written this session and why) and
+--- `tab=selected|<reason>|-` (whether the Shopping tab switch was attempted and
+--- how it ended), plus `api="<why>"` when the API path was tried and fell back.
 function A.DebugLine()
     local head = 'list="' .. A.NAME .. '" '
-    if not A.Installed() then return head .. "absent (Auctionator not installed)" end
-    local lists = rawget(_G, "AUCTIONATOR_SHOPPING_LISTS")
-    if lists == nil then return head .. "absent" end
-    local shapeOk, shapeWhy = Shape(lists)
-    if not shapeOk then return head .. "unreadable (" .. tostring(shapeWhy) .. ")" end
-    local rec
-    for i = 1, #lists do
-        if lists[i].name == A.NAME then rec = lists[i] break end
+    local text
+    if not A.Installed() then
+        text = head .. "absent (Auctionator not installed)"
+    else
+        local lists = rawget(_G, "AUCTIONATOR_SHOPPING_LISTS")
+        local rec
+        if lists == nil then
+            text = head .. "absent"
+        else
+            local shapeOk, shapeWhy = Shape(lists)
+            if not shapeOk then
+                text = head .. "unreadable (" .. tostring(shapeWhy) .. ")"
+            else
+                for i = 1, #lists do
+                    if lists[i].name == A.NAME then rec = lists[i] break end
+                end
+                if not rec then
+                    text = head .. "absent"
+                else
+                    local count = #rec.items
+                    text = head .. ("present=%d item%s"):format(count, count == 1 and "" or "s")
+                    local orders = ns.Orders
+                    if type(orders) ~= "table" or type(orders.On) ~= "function" or not orders.On() then
+                        text = text .. " (orders off)"
+                    end
+                end
+            end
+        end
     end
-    if not rec then return head .. "absent" end
-    local count = #rec.items
-    local text = head .. ("present=%d item%s"):format(count, count == 1 and "" or "s")
-    local orders = ns.Orders
-    if type(orders) ~= "table" or type(orders.On) ~= "function" or not orders.On() then
-        text = text .. " (orders off)"
-    end
+    text = text .. (" path=%s tab=%s"):format(tostring(S.path or "-"), tostring(S.tab or "-"))
+    if S.apiErr then text = text .. ' api="' .. tostring(S.apiErr) .. '"' end
     return text
 end
 
@@ -423,7 +633,141 @@ end
 --- The tooltip's honesty sentence -- the card's wording, in ONE place.
 --- (The em dash is written escaped so the file stays ASCII, like the `\194\183`
 --- separator above.)
-A.TIP = "What it holds: one name per open order (no counts, no prices)."
+--- QM-228: the counts ARE in the list now (the same BUY number the page draws),
+--- so the sentence stops claiming the opposite.
+A.TIP = "What it holds: one line per open order, with the number still to buy (no prices)."
+
+-- --------------------------------------------------- QM-228: the one-click trip
+-- Press order, exactly: refresh/create the list (Sync, above), open the AH frame
+-- when the player is AT an auctioneer, select Auctionator's Shopping tab, and
+-- expand our list in its ListsContainer. Every step is a probe + pcall: an
+-- unreachable step is a reason in the report, never an error and never an
+-- invented method. Source for each call site:
+--   TabContainer.lua:31  -- tab id "AuctionatorTabs_" .. details.name
+--   LibAHTab.lua         -- lib:GetLibrary("LibAHTab-1-0"), lib:SetSelected(id), lib:DoesIDExist(id)
+--   Shopping/Mixins/Main.lua:315-328 -- ContainerTabs:SetView(Lists) + ListsContainer:ExpandList(list)
+--   and Expansion itself: ListsContainer.lua:65 ExpandList(list)
+--   Blizzard's own bootstrap (Blizzard_AuctionHouseUI_Bootstrap.lua:7) opens the
+--   frame with ShowUIPanel(AuctionHouseFrame).
+
+--- Is the player AT an auctioneer (AH frame open, or interacting with one)?
+--- True + "open"/"interacting", or false + "not at an auctioneer".
+function A.AtAuctioneer()
+    local frame = rawget(_G, "AuctionHouseFrame")
+    if type(frame) == "table" and type(rawget(frame, "IsShown")) == "function" then
+        local ok, shown = pcall(frame.IsShown, frame)
+        if ok and shown == true then return true, "open" end
+    end
+    local api = rawget(_G, "C_PlayerInteractionManager")
+    local enum = rawget(_G, "Enum")
+    local types = type(enum) == "table" and rawget(enum, "PlayerInteractionType") or nil
+    local kind = type(types) == "table" and rawget(types, "Auctioneer") or nil
+    if type(api) == "table" and type(rawget(api, "IsInteractingWithNpcOfType")) == "function"
+        and kind ~= nil then
+        local ok, yes = pcall(api.IsInteractingWithNpcOfType, kind)
+        if ok and yes == true then return true, "interacting" end
+    end
+    return false, "not at an auctioneer"
+end
+
+--- Open the AH frame when needed. NOT when the player is nowhere near an
+--- auctioneer: the frame would come up empty, and the card's rule is one honest
+--- sentence instead (the list is still refreshed by Sync).
+function A.OpenAH()
+    local here, how = A.AtAuctioneer()
+    if not here then return false, "not at an auctioneer" end
+    if how == "open" then return true, "open" end
+    local frame = rawget(_G, "AuctionHouseFrame")
+    if type(frame) ~= "table" then return false, "the auction house frame is not loaded" end
+    local show = rawget(_G, "ShowUIPanel")
+    local ok = type(show) == "function" and pcall(show, frame) or false
+    if not ok and type(rawget(frame, "Show")) == "function" then
+        ok = pcall(frame.Show, frame)
+    end
+    -- say "opened" only if it IS shown: a call that returned without drawing
+    -- would otherwise make the chat line claim an auction house the player
+    -- cannot see.
+    if ok and type(rawget(frame, "IsShown")) == "function" then
+        local okShown, shown = pcall(frame.IsShown, frame)
+        if not okShown or shown ~= true then ok = false end
+    end
+    if not ok then return false, "the auction house frame would not open" end
+    return true, "opened"
+end
+
+--- Select Auctionator's Shopping tab. Its tab library answers whether the id
+--- exists, so a build with no Shopping tab (or one that has not created its
+--- tabs yet) refuses here instead of throwing SetSelected's own error.
+function A.SelectTab()
+    local stub = rawget(_G, "LibStub")
+    if type(stub) ~= "table" or type(rawget(stub, "GetLibrary")) ~= "function" then
+        return false, "no LibAHTab"
+    end
+    local ok, lib = pcall(stub.GetLibrary, stub, "LibAHTab-1-0")
+    if not ok or type(lib) ~= "table" or type(rawget(lib, "SetSelected")) ~= "function" then
+        return false, "no LibAHTab"
+    end
+    if type(rawget(lib, "DoesIDExist")) == "function" then
+        local okId, exists = pcall(lib.DoesIDExist, lib, A.TABID)
+        if not okId or exists ~= true then return false, "the Shopping tab is not registered" end
+    end
+    local okSet, err = pcall(lib.SetSelected, lib, A.TABID)
+    if not okSet then return false, tostring(err) end
+    return true, "selected"
+end
+
+--- Expand OUR list in the Shopping tab's list view, so the player lands on rows
+--- instead of a collapsed header. The manager is Auctionator's own; the list
+--- object is what ExpandList takes (`self.expandedList = list; Populate()`).
+function A.ExpandList()
+    local frame = rawget(_G, "AuctionatorShoppingFrame")
+    local container = type(frame) == "table" and rawget(frame, "ListsContainer") or nil
+    if type(container) ~= "table" or type(rawget(container, "ExpandList")) ~= "function" then
+        return false, "the Shopping tab's list view is not built"
+    end
+    local manager = Manager()
+    if not manager or type(rawget(manager, "GetIndexForName")) ~= "function"
+        or type(rawget(manager, "GetByIndex")) ~= "function" then
+        return false, "Auctionator's list manager is not reachable"
+    end
+    local okIdx, idx = pcall(manager.GetIndexForName, manager, A.NAME)
+    if not okIdx or idx == nil then return false, "our list is not in Auctionator's manager" end
+    local okRec, list = pcall(manager.GetByIndex, manager, idx)
+    if not okRec or type(list) ~= "table" then return false, "our list could not be read" end
+    local okEx, err = pcall(container.ExpandList, container, list)
+    if not okEx then return false, tostring(err) end
+    return true, "expanded"
+end
+
+--- The press: Sync, then the trip. Returns the sync report with `trip` added:
+---   trip = { attempted, ah = "open"|"opened"|<why>, tab = "selected"|<why>,
+---            list = "expanded"|<why> }
+--- Nothing to buy (count 0) or Auctionator absent: no trip at all -- the chat
+--- line already says what happened to the list.
+function A.Trip(now)
+    local report = A.Sync(now)
+    local trip = { attempted = false }
+    report.trip = trip
+    S.trip, S.tab, S.ah = report, nil, nil
+    if not A.Installed() or (tonumber(report.count) or 0) == 0 or report.why ~= nil then
+        return report
+    end
+    trip.attempted = true
+    local here, ahWhy = A.OpenAH()
+    trip.ah, S.ah = tostring(ahWhy), tostring(ahWhy)
+    if not here then
+        trip.tab, S.tab = "skipped", "skipped"
+        return report
+    end
+    local selected, tabWhy = A.SelectTab()
+    trip.tab = selected and "selected" or tostring(tabWhy)
+    S.tab = trip.tab
+    if selected then
+        local expanded, listWhy = A.ExpandList()
+        trip.list = expanded and "expanded" or tostring(listWhy)
+    end
+    return report
+end
 
 -- --------------------------------------------------------------- the events
 
@@ -457,6 +801,7 @@ function A.Info()
         fails = S.fails, notified = S.notified,
         pending = S.pending, last = S.last, why = S.why,
         hooked = S.hook ~= nil,
+        path = S.path, apiErr = S.apiErr, tab = S.tab, ah = S.ah,
     }
 end
 

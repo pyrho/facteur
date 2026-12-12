@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """mutate-orders-auctionator.py -- prove the QM-081 Auctionator suite is not vacuous.
 
--- anchors: Logic/Auctionator.lua: Sync, Wanted, Installed
+-- anchors: Logic/Auctionator.lua: Sync, Wanted, Installed, SelectTab
 
-Seven mutants, one broken tree each, one suite run -- `orders-auctionator`, the
+Ten mutants, one broken tree each, one suite run -- `orders-auctionator`, the
 suite that owns the shared list (Logic/Auctionator.lua + its UI/Orders.lua face).
-QM-216 added H, so eight mutants.
+QM-216 added H, so eight mutants; QM-228 added I and J.
 
   A  the record is found by POSITION (index 1) instead of by our name, so the
      sync rewrites a list the player owns -- mutant (a).
@@ -32,6 +32,12 @@ QM-216 added H, so eight mutants.
      (`hold` with no `order`, requested == 0) leaks into the Auctionator list --
      mutant (h).
         -> must FAIL: [19] a floor-only row is NOT written into the list
+  I  QM-228: the term carries the raw ORDER instead of the row's BUY number, so
+     the player is sent to buy 20 when the bank alt already holds 5 -- mutant (i).
+        -> must FAIL: [26] the term carries 12
+  J  QM-228: the press writes the list but never selects the Shopping tab -- the
+     half-trip the card exists to kill -- mutant (j).
+        -> must FAIL: [25] ...the Shopping tab was selected through LibAHTab
 
 Run:  python tools/harness/mutate-orders-auctionator.py
 CAUGHT   = the run printed the ASSERTION the mutant was aimed at.
@@ -80,6 +86,11 @@ PENDING_GUARD = "    if distinct > 0 and #names == 0 then"
 # brings every saved keep floor back in.
 WANTED_CALL = '        local ok, got = pcall(orders.Deficits, nil, { state = "open" })'
 
+# QM-228: the quantity a term carries, and the tab switch the press performs.
+QUANTITY = "                qty[name] = math.max(0, math.floor(tonumber(row.buy) or 0))"
+
+SELECT_TAB = "    local selected, tabWhy = A.SelectTab()"
+
 MUTANTS = [
     ("A-other-list-rewritten", [
         (A, FIND,
@@ -117,6 +128,13 @@ MUTANTS = [
         (A, WANTED_CALL,
          '        local ok, got = pcall(orders.Deficits, nil, { state = "all" })'),
     ], "[19] a floor-only row is NOT written into the list"),
+    ("I-order-instead-of-buy", [
+        (A, QUANTITY,
+         "                qty[name] = math.max(0, math.floor(tonumber(row.requested) or 0))"),
+    ], "[26] the term carries 12"),
+    ("J-no-tab-switch", [
+        (A, SELECT_TAB, '    local selected, tabWhy = false, "the mutant skipped it"'),
+    ], "[25] ...the Shopping tab was selected through LibAHTab"),
 ]
 
 
