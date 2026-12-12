@@ -1,0 +1,103 @@
+-- QM-235: the four pages at the player's OWN UI scale, 0.64, for
+-- tools/media/render-qm235.sh.
+--
+-- Why the CVars and not `config({ screen = { uiScale = ... } })`: the world
+-- profile only accepts a value the game's UI Scale SLIDER has (0.65 to 1.15 in
+-- steps of 0.01, wowlua-manifest model.rs `ui_scale_problem`), so 0.64 cannot be
+-- written there. `SetCVar("uiScale", "0.64")` is the client's own path for it
+-- (wowlua-engine-core framescript.rs: the uiScale/useUiScale CVars re-place
+-- UIParent and fire UI_SCALE_CHANGED), and the ORDERS test asserts the result
+-- -- so a render that silently stayed at another scale is a red run, not a
+-- screenshot someone reads as the player's.
+--
+-- This file draws and asserts nothing about pixels: it OPENS each page through
+-- the player's own path (/facteur, then a hit-tested tab click) and leaves that
+-- page on screen for `wowlua screenshot --frame FacteurFrame --test <PAGE>`.
+-- Every test also asserts the page switched and raised no Lua error, so a page
+-- that fails to build is a red run, not a blank PNG.
+import test, expect, config, beforeEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+
+config({ profile = "orders", screen = { width = 2560, height = 1440 } })
+
+local KEY = { ORDERS = "orders", STOCK = "stock", ITEMS = "items", SETTINGS = "settings" }
+
+local function walk(root, fn, depth)
+    depth = depth or 0
+    if fn(root) then return root end
+    if depth > 6 then return nil end
+    for _, c in ipairs({ root:GetChildren() }) do
+        local r = walk(c, fn, depth + 1)
+        if r then return r end
+    end
+end
+
+local function buttonWhere(root, pred)
+    return walk(root, function(f)
+        return f:GetObjectType() == "Button" and f.label and f.label.GetText
+            and pred(f.label:GetText() or "")
+    end)
+end
+
+--- The player's scale, through the client's own CVars. Called in every test
+--- because `wowlua screenshot --test <PAGE>` runs ONE test per PNG.
+local function playerScale()
+    SetCVar("useUiScale", "1")
+    SetCVar("uiScale", "0.64")
+    return UIParent:GetEffectiveScale()
+end
+
+@beforeEach
+local function closed()
+    local f = _G["FacteurFrame"]
+    if f and f:IsShown() then f:Hide() end
+end
+
+local function openPage(label)
+    mock.slash("/facteur")
+    local b = buttonWhere(FacteurFrame, function(t) return t == label end)
+    expect(b).toBeVisible()
+    mock.click(b)
+    expect(Facteur.Tabs.Current()).toBe(KEY[label])
+end
+
+@test("ORDERS")
+local function ordersPage()
+    -- three rows in the player's shapes: one missing (amber dot + `?`), one held
+    -- in part, one held whole. Enough text to judge the face by eye.
+    mock.defineItem(2589, { name = "Linen Cloth" })
+    mock.defineItem(2770, { name = "Copper Ore" })
+    mock.defineItem(6451, { name = "Heavy Silk Bandage" })
+    _G["Auctionator"] = _G["Auctionator"] or {}
+    Facteur.db.known = nil
+    Facteur.Synd.Invalidate()
+    for _, id in ipairs({ 2589, 2770, 6451 }) do
+        Facteur.Orders.Add("Brinwen", id, 20)
+    end
+    openPage("ORDERS")
+    expect(#Facteur.OrdersUI.Info().shown).toBe(3)
+    -- the scale this PNG is drawn at is the player's, not the emulator's default
+    expect(math.abs(playerScale() - 0.64) < 0.001).toBe(true)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("STOCK")
+local function stockPage()
+    playerScale()
+    openPage("STOCK")
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("ITEMS")
+local function itemsPage()
+    playerScale()
+    openPage("ITEMS")
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("SETTINGS")
+local function settingsPage()
+    playerScale()
+    openPage("SETTINGS")
+    expect(#mock.errors()).toBe(0)
+end

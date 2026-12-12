@@ -88,10 +88,25 @@ end
 -- wears the word AUCTIONATOR, it wears the LIST's own name (ns.ShopList.Label(),
 -- "FACTEUR ORDERS · N item(s)"). Find it by the label the module publishes, so a
 -- wording change is read from the source of truth, never hard-coded here.
+--
+-- QM-221: QM-223 matched the painted text EXACTLY, which holds only while the
+-- emulator draws every glyph as a box. On the player's client (real fonts) the
+-- same label measures wider, and the painted string is not guaranteed to survive
+-- verbatim: an elided face, or a count one draw behind the module's, both leave a
+-- button that IS the list's button and still `~= shop.Label()`. So compare on the
+-- HEAD of the label -- the published words, first SHOP_HEAD chars -- and let the
+-- count tail vary. That still fails when a different feature owns the header, and
+-- it still fails when the label stops being the list's name.
+local SHOP_HEAD = 14                      -- "FACTEUR ORDERS" plus air
 local function shopButton()
     local shop = Facteur.ShopList
     if type(shop) ~= "table" or type(shop.Label) ~= "function" then return nil end
-    return buttonWhere(FacteurFrame, function(t) return t == shop.Label() end)
+    local full = shop.Label()
+    local head = full:sub(1, SHOP_HEAD)
+    return buttonWhere(FacteurFrame, function(t)
+        if t == full then return true end
+        return t ~= "" and t:sub(1, #head) == head
+    end)
 end
 
 -- Open the ORDERS page with one open order and Auctionator present or absent, return
@@ -302,11 +317,13 @@ local function noSuggestedRow()
 end
 
 -- QM-140: the page the player photographed at 0.65 -- THREE open orders at once.
--- The header is two tiers over a two-line row (a row's line 1 is ITEM/NEED/STATE,
--- line 2 HAVE/BUY/PRICE/COST), ACTIONS labels the buttons it names, and BUY never
--- prints an empty pair of parentheses. QM-148's SUGGESTED block used to add three
--- more rows to this picture; it is retired, so the three floors planted below add
--- nothing -- and that absence is asserted, not assumed.
+-- QM-233 re-aimed the header: ONE line, one label per column (ITEM/NEED/HAVE/
+-- PRICE / unit/CAP/TOTAL/ACTIONS), the state as a dot before the name, the verb as
+-- a button and TOTAL where COST was. The cells the row paints are
+-- name/need/have/price/cap/total; ACTIONS names the row's controls and is centred
+-- over the X. QM-148's SUGGESTED block used to add three more rows to this
+-- picture; it is retired, so the three floors planted below add nothing -- and
+-- that absence is asserted, not assumed.
 @test("the Orders page's header and rows, as drawn (3 open orders, no SUGGESTED block)")
 local function ordersPageLayout()
     mock.defineItem(LINEN, { name = "Linen Cloth" })
@@ -347,14 +364,26 @@ local function ordersPageLayout()
     expect(info.suggestChip).toBe(nil)
     expect(#mock.errors()).toBe(0)
 
-    -- (a) no two header labels' rects intersect (the photographed overprint)
-    local COLS = { "name", "need", "state", "have", "buy", "price", "cost" }
+    -- (a) no two header labels' rects intersect (the photographed overprint).
+    -- QM-233 collapsed the band to ONE line, one label per column, keyed by the
+    -- CELL the column paints (the row field it names). ACTIONS has no cell -- it
+    -- names the row's own controls -- so it is read from its own handle and is
+    -- included here: the word that straddled BUY and X is the defect this keeps
+    -- out. The 0.29.40 keys (state / buy / cost) are gone: those columns are a dot,
+    -- a verb button and TOTAL now.
+    local COLS = { "name", "need", "have", "price", "cap", "total" }
     local labels = {}
     for _, key in ipairs(COLS) do
         local fs = info.headFs[key]
         expect(fs).toBeTruthy()
         local l, b, w, h = fs:GetRect()
         labels[#labels + 1] = { key = key, l = l, r = l + w, bb = b, t = b + h }
+    end
+    local act = info.actionsHead
+    expect(act).toBeVisible()
+    do
+        local l, b, w, h = act:GetRect()
+        labels[#labels + 1] = { key = "act", l = l, r = l + w, bb = b, t = b + h }
     end
     local hits = {}
     for i = 1, #labels do
@@ -367,37 +396,49 @@ local function ordersPageLayout()
     end
     expect(table.concat(hits, ",")).toBe("")
 
-    -- (b) each label starts on its own column's left edge (the row's fonts)
+    -- (b) each label starts on its own column's left edge (the row's fonts).
+    -- QM-233: the row is found by the marker it carries (`__ordersRow`), not by a
+    -- field of one state (the old probe asked for fsBuy, which is a BUTTON now);
+    -- the name cell is inset by the state dot, so the ITEM label is compared with
+    -- the DOT it sits over -- that alignment IS the design.
     local row = walk(_G["FacteurOrders"], function(f)
-        return f:GetObjectType() == "Button" and f.fsBuy and f.fsName and f:IsShown()
+        return f:GetObjectType() == "Button" and f.__ordersRow and f.fsName and f:IsShown()
     end)
     expect(row).toBeTruthy()
-    local ROWFS = { name = "fsName", need = "fsNeed", state = "fsState",
-        have = "fsHave", buy = "fsBuy", price = "fsPrice", cost = "fsCost" }
+    local ROWFS = { name = "fsName", need = "fsNeed", have = "fsHave",
+        price = "fsPrice", cap = "fsCap", total = "fsTotal" }
     local off = {}
     for _, key in ipairs(COLS) do
         local hl = info.headFs[key]:GetRect()
-        local vl = row[ROWFS[key]]:GetRect()
+        local anchor = (key == "name") and row.dot or row[ROWFS[key]]
+        expect(anchor).toBeTruthy()
+        local vl = anchor:GetRect()
         -- QM-229: 0.5 px, not 4 -- the pair is placed from ONE column box now
-        -- (both TOPLEFT anchored), so a 3 px slack would hide a real drift.
+        -- (both LEFT-family anchored), so a 3 px slack would hide a real drift.
         if math.abs(hl - vl) > 0.5 then off[#off + 1] = key end
     end
     expect(table.concat(off, ",")).toBe("")
 
-    -- (d) BUY: no empty parentheses, and the three shapes
-    expect(row.fsBuy:GetText():find("()", 1, true) == nil).toBe(true)
-    expect(Facteur.OrdersUI.BuyText(0, nil)).toBe("0")
-    expect(Facteur.OrdersUI.BuyText(3, nil)).toBe("3")
-    expect(Facteur.OrdersUI.BuyText(3, "1 stack")).toBe("3 (1 stack)")
+    -- (d) QM-233 retired BuyText with the BUY cell: the state now decides ONE verb
+    -- word on a BUTTON (BUY / SEND / SENT n/m), so the 0.29.39 "BUY ()" shape
+    -- cannot come back and the retired formatter is asserted GONE, not forgotten.
+    -- These three orders are `requested`, so their verb is BUY.
+    expect(row.verb).toBeTruthy()
+    expect(row.verb.label:GetText()).toBe("BUY")
+    expect(row.verb.label:GetText():find("()", 1, true) == nil).toBe(true)
+    expect(Facteur.OrdersUI.BuyText).toBe(nil)
 
-    -- (e) QM-229: ACTIONS names the X, so it is one button wide and centred on
-    -- the X -- never a word straddling BUY and X (the player's screenshot)
-    local act = info.actionsHead
-    expect(act).toBeVisible()
+    -- (e) QM-229/QM-233: ACTIONS names the X, so it is CENTRED on the X -- never
+    -- a word straddling BUY and X (the player's screenshot). Its box is the
+    -- word's own INK (42 px for ACTIONS > the X's 26): QM-229 round 2 found that
+    -- one-button width WRAPPED the word at uiScale 0.64, so "narrower than the
+    -- X" is the retired rule -- the ink fitting its box with no wrap is the live
+    -- one, and the centre is what keeps it over the X.
     local xl, _, xw = row.cancel:GetRect()
     local al, _, aw = act:GetRect()
     expect(math.abs((al + aw / 2) - (xl + xw / 2)) < 0.6).toBe(true)
-    expect(aw <= xw + 0.01).toBe(true)
+    expect(aw >= act:GetStringWidth() - 0.01).toBe(true)   -- one line, never wrapped
+    expect(aw >= xw - 0.01).toBe(true)                     -- at least the X it names
 
     -- (f) the title already says ORDERS
     expect(info.header:find("ORDERS", 1, true) == nil).toBe(true)
