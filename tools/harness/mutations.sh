@@ -304,6 +304,11 @@ SCRIPTS=(
     # field (a wrong-field ceiling), MB paints every state dot index 1 (one ink
     # for five states). Caught by orders [26] pins 3 and 4.
     mutate-qm233.py
+    # QM-236: the bank panel's TAKE OUT verb -- the bank -> bags withdrawal for
+    # another toon's demand. MA takes the bank count instead of the demand (80
+    # for a need of 20), MB swaps the exact take's split for a whole-stack
+    # pickup. Both are named failures in bankpanel [15].
+    mutate-qm236.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

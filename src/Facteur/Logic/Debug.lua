@@ -1409,18 +1409,26 @@ local function BankPanelLine()
     -- EllesmereUI reparents Blizzard's BankFrame, so "none-shown" is informative.
     local win = info.frameName
     if type(win) ~= "string" or win == "" then win = info.bankOpen and "?" or "none" end
-    local line = ("shown=%s side=%s frame=%s bankOpen=%s bags=%s store=%s bank=%s moved=%s kept=%s clicks=%s blocked=%s cache=%s/%s"):format(
+    local line = ("shown=%s side=%s frame=%s bankOpen=%s bags=%s store=%s bank=%s take=%s items/%s units moved=%s kept=%s clicks=%s blocked=%s cache=%s/%s"):format(
         B(info.shown), T(info.side or "none"), T(win), B(info.bankOpen),
         #bags > 0 and table.concat(bags, ",") or "none",
-        T(info.store), T(info.retrieve), T(info.moved), T(info.kept), T(info.clicks),
+        T(info.store), T(info.retrieve), T(info.take), T(info.takeUnits),
+        T(info.moved), T(info.kept), T(info.clicks),
         T(info.lastBlock or "-", 60), T(info.cacheHits), T(info.cacheScans))
     local last = type(info.lastMove) == "table" and info.lastMove or nil
     if last then
         line = line .. ("  lastMove: %s x%s -> %s left=%s"):format(
             T(last.name, 32), T(last.count), T(last.side), T(last.left))
     end
-    return { line }, ("shown=%s store=%s bank=%s"):format(
-        B(info.shown), T(info.store), T(info.retrieve))
+    -- QM-236: the third pile's only click, so the next paste answers "did the
+    -- take fire, and for whom" without a second question.
+    local took = type(info.lastTake) == "table" and info.lastTake or nil
+    if took then
+        line = line .. ("  lastTake: %s x%s -> bags for %s left=%s"):format(
+            T(took.name, 32), T(took.count), T(took.toon or "-"), T(took.left))
+    end
+    return { line }, ("shown=%s store=%s bank=%s take=%s items/%s units"):format(
+        B(info.shown), T(info.store), T(info.retrieve), T(info.take), T(info.takeUnits))
 end
 
 --- QM-197: the RESIZE answer -- the live window size, the floor/ceiling the
