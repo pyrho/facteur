@@ -1419,10 +1419,23 @@ end
 --- addon stated to the client, whether SetResizeBounds was accepted, whether the
 --- grip exists, and the last clamp that fired. One line, so "it will not resize"
 --- names which of the four refused. Read-only: it never resizes or redraws.
+--- QM-232: with the kill switch off the line LEADS with `off (flag)` and prints
+--- only what is still true (the window, the drag counter -- which stays 0 -- and
+--- the layout count): resizable/bounds/grip are not facts worth asking about
+--- when there is no path to a size at all.
 local function ResizeLine()
     local main = ns.Main
     local info = type(main) == "table" and type(main.resizeInfo) == "table" and main.resizeInfo or nil
     if not info then return { "(no Main module - the window is not built)" }, "no Main module" end
+    local on = type(main.ResizeOn) == "function" and main.ResizeOn() and true or false
+    if not on then
+        local off = ("off (flag), window %sx%s drags=%d layouts=%d"):format(
+            Floor(info.w), Floor(info.h), Floor(info.drags), Floor(info.layouts))
+        if type(info.clamped) == "string" and info.clamped ~= "" then
+            off = off .. (", clamped=%s"):format(T(info.clamped, 32))
+        end
+        return { off }, off
+    end
     local line = ("window %sx%s min %sx%s max %sx%s"):format(
         Floor(info.w), Floor(info.h), Floor(info.minW), Floor(info.minH),
         Floor(info.maxW), Floor(info.maxH))

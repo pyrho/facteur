@@ -327,6 +327,11 @@ local function run(files)
         instrument()
         local ns = loadFresh(files)
         ns.db.roles = { bank = "Coppergate" }
+        -- QM-232: this block pins QM-197's named exception -- the grip must sit
+        -- ABOVE a page -- so it opens the window with the resize path switched
+        -- on. The shipped default (no grip frame at all) is qm232.lua's [1]/[2].
+        ns.db.flags = ns.db.flags or {}
+        ns.db.flags.resize = true
         local function topLevel()
             local set = {}
             for _, f in ipairs(frames) do
