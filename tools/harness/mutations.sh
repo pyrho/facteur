@@ -300,6 +300,10 @@ SCRIPTS=(
     # instead of one coalesced paint (itemindex [12] paint count), MB counts
     # Auctionator's price table in the rebuild stamp again (itemindex [11] builds).
     mutate-qm231.py
+    # QM-233: proposal A on the ORDERS row. MA points the CAP cell at the price
+    # field (a wrong-field ceiling), MB paints every state dot index 1 (one ink
+    # for five states). Caught by orders [26] pins 3 and 4.
+    mutate-qm233.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

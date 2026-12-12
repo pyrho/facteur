@@ -196,6 +196,9 @@ end
 
 local ARROW = 2515           -- Sharp Arrow, a 200 stack (the fixture below)
 local CLOTH = 2589           -- Linen Cloth, a 20 stack (harness fixture)
+-- QM-233: the em dash an empty coin/cap/total cell wears. The shipped faces prove
+-- the middot and the em dash, so the cell can say "there is no number" in ONE glyph.
+local DASH = "\226\128\148"
 
 -- QM-130: one Syndicator character record, in the shape its API answers with
 -- (the same helper ux4's stock fixtures use).
@@ -544,13 +547,17 @@ local function run(files)
             has(total.text, "1 item unpriced") and has(total.text, "1 open"),
             total.text)
         local ui = rowText(ns)
-        check("[5] UI: need 500 / have '-' / buy '500 (2 x 200 + 100)'",
-            ui and ui.need == "500" and ui.have == "-"
-            and ui.buy == "500 (2 x 200 + 100)", ui and (ui.need .. "|" .. ui.have .. "|" .. ui.buy))
-        check("[5] UI: price '-' and cost '-'",
-            ui and ui.price == "-" and ui.cost == "-", ui and (ui.price .. "|" .. ui.cost))
-        check("[5] UI: the state column carries the sentence",
-            ui and ui.stateText == "no readings yet", ui and ui.stateText)
+        check("[5] UI: need 500 / have '?' / price, cap and total all the em dash",
+            ui and ui.need == "500" and ui.have == "?"
+            and ui.price == DASH and ui.cap == DASH and ui.total == DASH,
+            ui and (tostring(ui.need) .. "|" .. tostring(ui.have) .. "|" ..
+                tostring(ui.price) .. "|" .. tostring(ui.cap) .. "|" .. tostring(ui.total)))
+        check("[5] UI: the one action button says BUY and the dot reads no-reading",
+            ui and ui.verb == "BUY" and ui.verbShown == true and ui.dot == "missing"
+                and ui.dotInk == "amber",
+            ui and (tostring(ui.verb) .. "/" .. tostring(ui.dot) .. "/" .. tostring(ui.dotInk)))
+        check("[5] UI: the state sentence moved to the dot (verbatim, not reworded)",
+            ui and ui.stateTip == "no readings yet", ui and tostring(ui.stateTip))
     end
 
     -- ================= [6] acceptance 2: bags + mail are TWO numbers
@@ -572,9 +579,17 @@ local function run(files)
         check("[6] the 80 is the ONE credit book's answer",
             ns.Credits.ItemsFor("Nocturne", ARROW) == 80)
         local ui = rowText(ns)
-        check("[6] UI: have '120 + 80 in the mail', buy starts with 300",
-            ui and ui.have == "120 + 80 in the mail" and ui.buy:sub(1, 3) == "300",
-            ui and (ui.have .. "|" .. ui.buy))
+        check("[6] UI: HAVE is the bank alt's 120 -- the mail is the verb's fact, not HAVE's",
+            ui and ui.have == "120" and ui.buy == 300,
+            ui and (tostring(ui.have) .. "|" .. tostring(ui.buy)))
+        check("[6] UI: the verb reads SENT 80/380 (sent of the 380 that had to move), disabled",
+            ui and ui.verb == "SENT 80/380" and ui.verbShown == true
+                and ui.verbEnabled == false,
+            ui and (tostring(ui.verb) .. "/" .. tostring(ui.verbEnabled)))
+        check("[6] UI: the dot is the in-transit ink and its tooltip is the model's sentence",
+            ui and ui.dot == "in_transit" and ui.dotInk == "blue"
+                and ui.stateTip == "sent 80 of 500",
+            ui and (tostring(ui.dot) .. "/" .. tostring(ui.dotInk) .. "/" .. tostring(ui.stateTip)))
     end
 
     -- ====================== [7] acceptance 3: over the cap, never buyable
@@ -602,14 +617,14 @@ local function run(files)
         local total = ns.Orders.Total(rows)
         check("[7] the total EXCLUDES the over-cap order", total.cost == 5000, total.cost)
         check("[7] ...and says '1 item over cap'", has(total.text, "1 item over cap"), total.text)
-        -- amber: the price string wears the badge token, the in-cap one does not
+        -- amber: the PRICE cell wears the warn ink, the in-cap one does not
         local page = ns.OrdersUI.Frame()
         local amber, normal
         walk(page, function(w)
             if rawget(w, "__kind") == "FontString" then
                 local t = w:GetText()
-                if t == "14s ea > 12s cap" then amber = rawget(w, "__col") end
-                if t == "5s ea" then normal = rawget(w, "__col") end
+                if t == "14s" then amber = rawget(w, "__col") end
+                if t == "5s" then normal = rawget(w, "__col") end
             end
         end)
         local badge = ns.OrdersUI.AMBER
@@ -618,12 +633,24 @@ local function run(files)
             return math.abs(col[1] - badge[1]) < 0.01 and math.abs(col[2] - badge[2]) < 0.01
                 and math.abs(col[3] - badge[3]) < 0.01
         end
-        check("[7] the over-cap price is drawn in the amber (badge) token",
+        check("[7] the over-cap unit price is drawn in the amber warn token",
             amber and isBadge(amber),
             amber and table.concat(amber, ",") or "nil")
         check("[7] ...and an in-cap price is not",
             normal and not isBadge(normal),
             normal and table.concat(normal, ",") or "nil")
+        -- QM-233: the cap is on the row now, exactly as the player typed it, and
+        -- an over-cap order never draws a guessed total.
+        local overUI, insideUI
+        for _, sh in ipairs(ns.OrdersUI.Info().shown or {}) do
+            if sh.itemID == ARROW then overUI = sh else insideUI = sh end
+        end
+        check("[7] UI: the CAP cell carries the order's own 12s; TOTAL stays a dash (never a guessed cost)",
+            overUI and overUI.cap == "12s" and overUI.total == DASH,
+            overUI and (tostring(overUI.cap) .. "|" .. tostring(overUI.total)))
+        check("[7] UI: ...and the row with no ceiling typed draws the em dash in CAP",
+            insideUI and insideUI.cap == DASH and insideUI.price == "5s",
+            insideUI and (tostring(insideUI.cap) .. "|" .. tostring(insideUI.price)))
     end
 
     -- ============ [8] acceptance 4: ready -> FILL -> in_transit, credits
@@ -1765,11 +1792,14 @@ local function run(files)
         -- defects are pinned as ABSENCES (`the retired suggested block draws
         -- nothing`), not as measurements.
         local PAD = 12
-        local ROW_H_WANT, ROW_PITCH = 40, 42      -- the 0.29.14 values (no change)
+        -- QM-233: the row is ONE line now, so its height/pitch are the new
+        -- constants (26/28) -- the pin's job is unchanged: every row the same
+        -- height and the same pitch, measured off the frames.
+        local ROW_H_WANT, ROW_PITCH = 26, 28
         local ROW_GAP_WANT = 2
-        local COLS = { "name", "need", "state", "have", "buy", "price", "cost" }
-        local ROWFS = { name = "fsName", need = "fsNeed", state = "fsState",
-            have = "fsHave", buy = "fsBuy", price = "fsPrice", cost = "fsCost" }
+        local COLS = { "name", "need", "have", "price", "cap", "total" }
+        local ROWFS = { name = "fsName", need = "fsNeed", have = "fsHave",
+            price = "fsPrice", cap = "fsCap", total = "fsTotal" }
 
         -- The first anchor a widget set, in ONE shape: the suite's instrument()
         -- records an ARRAY on the frames it wraps ([pt, rel, rpt, x, y]) while the
@@ -1819,7 +1849,7 @@ local function run(files)
         local function orderRowsOf(page)
             local out = {}
             walk(page, function(w)
-                if rawget(w, "__kind") == "Button" and w.fsBuy and w.fsName and w:IsShown() then
+                if rawget(w, "__ordersRow") and w:IsShown() then
                     out[#out + 1] = w
                 end
             end)
@@ -1906,7 +1936,10 @@ local function run(files)
                 local rowW = rowRight - rowLeft
                 for _, key in ipairs(COLS) do
                     local hr = info.headFs and info.headFs[key] and inkRect(info.headFs[key], pageW)
-                    local v = row[ROWFS[key]]
+                    -- QM-233: the ITEM cell's drawn origin is the state DOT (the
+                    -- name is inset by the dot + its gap), so the label is
+                    -- compared to the dot, never to the shifted name.
+                    local v = (key == "name") and row.dot or row[ROWFS[key]]
                     local vr = v and inkRect(v, rowW)
                     if hr and vr then
                         local vx = rowLeft + vr.x
@@ -1919,17 +1952,17 @@ local function run(files)
             check("[19] " .. tag .. " every label starts within 4 px of its column",
                 #rows == 0 or #wrong == 0, table.concat(wrong, " "))
 
-            -- (c) the row table starts one ROW_GAP under the header; and QM-148:
-            -- the RETIRED suggested block draws nothing in EITHER mode -- a real
-            -- shortfall may not add a row, a chip or a band.
-            local tier2 = info.headFs and info.headFs.have and inkRect(info.headFs.have, pageW)
+            -- (c) the row table starts one ROW_GAP under the ONE header line; and
+            -- QM-148: the RETIRED suggested block draws nothing in EITHER mode --
+            -- a real shortfall may not add a row, a chip or a band.
+            local headLast = info.headFs and info.headFs.total and inkRect(info.headFs.total, pageW)
             check("[19] " .. tag .. " the retired suggested block draws nothing",
                 suggestRowOf(page) == nil and info.suggestChip == nil
                     and info.suggestBand == nil and info.suggestCount == nil,
                 ("row=%s chip=%s band=%s count=%s"):format(
                     tostring(suggestRowOf(page) ~= nil), tostring(info.suggestChip),
                     tostring(info.suggestBand), tostring(info.suggestCount)))
-            local wantTop = tier2 and (tier2.t + tier2.h + ROW_GAP_WANT)
+            local wantTop = headLast and (headLast.t + headLast.h + ROW_GAP_WANT)
             local seenTop = row and rowTop(row) or info.rowsTop
             check("[19] " .. tag .. " the row table starts one ROW_GAP under the header",
                 wantTop ~= nil and seenTop ~= nil
@@ -1945,18 +1978,18 @@ local function run(files)
                 local rowRight = pageW + (tonumber((rawget(row, "__pts") or {})[2][4]) or -PAD)
                 -- QM-229: the word names the X -- the group's right-hand button --
                 -- so its box centre is THAT button's centre. It used to be
-                -- centred over the whole group, which straddled BUY and X (the
+                -- centred over the whole group, which straddled the buttons (the
                 -- player's screenshot).
                 local xb = row.cancel
                 local p = xb and (rawget(xb, "__pts") or {})[1]
                 local xsz = xb and rawget(xb, "__size")
-                local xw = (xsz and xsz[1]) or 38
+                local xw = (xsz and xsz[1]) or 26
                 local xr = p and (rowRight + (tonumber(p[4]) or 0)) or nil
                 local xl = xr and (xr - xw) or nil
                 local ac = (actR.l + actR.r) / 2
                 local xc = (xl and xr) and ((xl + xr) / 2) or nil
                 local nBtn = 0
-                for _, k in ipairs({ "buy", "send", "cancel" }) do
+                for _, k in ipairs({ "verb", "cancel" }) do
                     if row[k] and row[k]:IsShown() then nBtn = nBtn + 1 end
                 end
                 check("[19] " .. tag .. " ACTIONS sits over the X (the drawn right-hand button)",
@@ -1979,10 +2012,10 @@ local function run(files)
                 type(info.header) == "string" and not has(info.header, "ORDERS")
                     and has(info.header, "open"), tostring(info.header))
 
-            -- (d) the BUY cell as drawn
+            -- (d) the verb cell as drawn: no empty parentheses, ever
             if row then
-                local bt = row.fsBuy:GetText() or ""
-                check("[19] " .. tag .. " the drawn BUY cell carries no empty parentheses",
+                local bt = row.verb.label:GetText() or ""
+                check("[19] " .. tag .. " the drawn action cell carries no empty parentheses",
                     not has(bt, "()"), bt)
             end
 
@@ -2000,7 +2033,7 @@ local function run(files)
                     col and ("%g/%g/%g"):format(col[1], col[2], col[3]) or "no ground")
             end
 
-            -- (i) row heights and pitch are the 0.29.14 values (no regression)
+            -- (i) row heights and pitch are the page's own two constants
             if #rows > 0 then
                 local bad = {}
                 for i, w in ipairs(rows) do
@@ -2013,7 +2046,7 @@ local function run(files)
                         end
                     end
                 end
-                check("[19] " .. tag .. " row heights and pitch are the 0.29.14 values",
+                check("[19] " .. tag .. " every row is the same height and pitch (26 / 28)",
                     #bad == 0, table.concat(bad, " "))
             end
         end
@@ -2049,9 +2082,10 @@ local function run(files)
                     for i, sh in ipairs(shown) do
                         if sh.state == "ready" then ready = drew[i] end
                     end
-                    check("[19] a ready row's BUY cell reads `0`, not `0 ()`",
-                        ready ~= nil and ready.fsBuy:GetText() == "0",
-                        ready and tostring(ready.fsBuy:GetText()) or "no ready row")
+                    check("[19] a ready row's ONE action button says SEND",
+                        ready ~= nil and ready.verb:IsShown()
+                            and ready.verb.label:GetText() == "SEND",
+                        ready and tostring(ready.verb.label:GetText()) or "no ready row")
                 end
             end
         end
@@ -2069,48 +2103,53 @@ local function run(files)
         nsS.OrdersUI.Draw()
         layoutChecks(nsS, "@0.64 3 rows + shortfall", 3, true)
 
-        -- (d) the three shapes of the BUY column, through the one helper
+        -- (d) QM-233: the row's one verb, through the one helper -- the retired
+        -- BUY column's `N (plan)` shape is gone with the cell (the stack plan is
+        -- still the model's, and the mail path reads it).
         local nsD = world(files, { flag = true })
-        local BuyText = nsD.OrdersUI.BuyText
-        check("[19] the BUY column says `0` when there is nothing to buy",
-            BuyText and BuyText(0, nil) == "0",
-            (BuyText and tostring(BuyText(0, nil))) or "no helper")
-        check("[19] ...`3` when there is no stack plan",
-            BuyText and BuyText(3, nil) == "3",
-            (BuyText and tostring(BuyText(3, nil))) or "no helper")
-        check("[19] ...`3 (1 stack)` when the plan is there",
-            BuyText and BuyText(3, "1 stack") == "3 (1 stack)",
-            (BuyText and tostring(BuyText(3, "1 stack"))) or "no helper")
-        check("[19] ...and never an empty pair of parentheses",
-            BuyText and not has(BuyText(0, ""), "()") and not has(BuyText(3, ""), "()"),
-            (BuyText and (tostring(BuyText(0, "")) .. " / " .. tostring(BuyText(3, "")))) or "no helper")
+        local VerbOf = nsD.OrdersUI.VerbOf
+        check("[19] the verb is BUY while the order is requested",
+            VerbOf and VerbOf({ state = "requested" }) == "BUY",
+            (VerbOf and tostring(VerbOf({ state = "requested" }))) or "no helper")
+        check("[19] ...SEND when it is ready",
+            VerbOf and VerbOf({ state = "ready" }) == "SEND",
+            (VerbOf and tostring(VerbOf({ state = "ready" }))) or "no helper")
+        check("[19] ...and SENT n/m while the mail is in the air",
+            VerbOf and VerbOf({ state = "in_transit", intransit = 5, requested = 15 })
+                == "SENT 5/15",
+            (VerbOf and tostring(VerbOf({ state = "in_transit", intransit = 5, requested = 15 })))
+                or "no helper")
+        check("[19] ...and no state's verb carries empty parentheses",
+            VerbOf and not has(VerbOf({ state = "requested" }), "()")
+                and not has(VerbOf({ state = "ready" }), "()")
+                and not has(VerbOf({ state = "filled" }), "()"),
+            (VerbOf and (VerbOf({ state = "requested" }) .. "/" .. VerbOf({ state = "ready" })
+                .. "/" .. VerbOf({ state = "filled" }))) or "no helper")
     end
 
-    -- ============== [22] QM-149: ONE anchor table for the header and the cells
-    -- The player's screenshot (0.29.23, uiScale 0.64): the header's two tiers
-    -- named columns that were not the ones under them -- PRICE sat right of
-    -- STATE's data, COST floated under SEND. 0.29.23's per-column delta was
-    -- ALREADY zero (the old header and `COL` were both keyed by cell name), so
-    -- the defect that shipped is the TIER MAP: a tier-2 word sat anywhere on the
-    -- band instead of directly under a tier-1 partner, and the merged band read
-    -- as a zig-zag. Every assertion below compares TWO INDEPENDENT derivations:
-    --   * the constants the page publishes (UI.Columns), and
-    --   * the rects RESOLVED from the anchors the draw actually set (header on
-    --     the PAGE, cells on the ROW; LEFT family = the left edge), plus the one
-    --     relation the player reads: a label's left edge is its value's left
-    --     edge within ONE PHYSICAL pixel, and its tier-2 partner shares that x.
+    -- ============== [22] QM-149/QM-233: ONE anchor table for the header and the cells
+    -- The player's 0.29.23 screenshot (uiScale 0.64): the header's two tiers named
+    -- columns that were not the ones under them (PRICE sat right of STATE's data,
+    -- COST floated under SEND). QM-149's fix is ONE table (`COLUMNS`) that both the
+    -- header band and every row cell read; QM-229 removed the TOPRIGHT branch that
+    -- let one of the pair split. QM-233 reshapes the table to proposal A's seven
+    -- columns and KEEPS the rule: a label's left edge IS its cell's left edge.
+    -- Every assertion compares TWO INDEPENDENT derivations -- the published
+    -- constants and the rects resolved from the anchors the draw actually set.
     do
         local SCALES = { 0.50, 0.64, 0.75, 1.00 }
         local PAD = 12
-        -- the four groups, in reading order, with the word each row line carries
         local WANT = {
-            { key = "item",  head1 = "ITEM",  head2 = "HAVE",  line1 = "name",  line2 = "have" },
-            { key = "need",  head1 = "NEED",  head2 = "BUY",   line1 = "need",  line2 = "buy" },
-            { key = "state", head1 = "STATE", head2 = "PRICE", line1 = "state", line2 = "price" },
-            { key = "act",   head1 = "ACTIONS", head2 = "COST", line2 = "cost" },
+            { key = "item",  word = "ITEM",         cell = "name" },
+            { key = "need",  word = "NEED",         cell = "need" },
+            { key = "have",  word = "HAVE",         cell = "have" },
+            { key = "price", word = "PRICE / unit", cell = "price" },
+            { key = "cap",   word = "CAP",          cell = "cap" },
+            { key = "total", word = "TOTAL",        cell = "total" },
+            { key = "act",   word = "ACTIONS" },
         }
-        local CELL = { name = "fsName", need = "fsNeed", state = "fsState",
-            have = "fsHave", buy = "fsBuy", price = "fsPrice", cost = "fsCost" }
+        local CELL = { name = "fsName", need = "fsNeed", have = "fsHave",
+            price = "fsPrice", cap = "fsCap", total = "fsTotal" }
         -- the first anchor a widget set, in ONE shape (this suite's instrument
         -- records an ARRAY on frames, harness.lua a NAMED table on FontStrings)
         local function point1(w)
@@ -2131,22 +2170,10 @@ local function run(files)
             if pt:find("LEFT", 1, true) then return px end
             return originW + px - wd / 2
         end
-        --- The TOP edge, same rule on y (the y is the anchor's own, negated).
-        local function resolvedTop(w)
-            local pt, _, py = point1(w)
-            if not pt then return nil end
-            local h = w:GetStringHeight() or 0
-            local y = -py
-            if pt:find("BOTTOM", 1, true) then return y - h end
-            if pt == "LEFT" or pt == "RIGHT" or pt == "CENTER" then return y - h / 2 end
-            return y
-        end
         local function rowsOf(root)
             local list = {}
             walk(root, function(w)
-                if rawget(w, "__kind") == "Button" and w.fsBuy and w.fsName and w:IsShown() then
-                    list[#list + 1] = w
-                end
+                if rawget(w, "__ordersRow") and w:IsShown() then list[#list + 1] = w end
             end)
             table.sort(list, function(a, b)
                 local _, _, ay = point1(a)
@@ -2160,59 +2187,29 @@ local function run(files)
             for _, c in ipairs(cols) do if c.key == key then return c end end
             return nil
         end
-        --- The LIVE x/w of a column: the right column hangs off the page's own
-        --- right edge and is as wide as the button group the page drew
-        --- (info.actW), so its left edge moves with the group -- the model's
-        --- static `x` is only the widest-group nominal.
-        local function liveW(c, info)
-            if c.right then return tonumber(info.actW) or c.w end
-            return c.w
-        end
-        local function liveX(c, info)
-            if c.right then return (tonumber(info.tableW) or 0) - liveW(c, info) end
-            return c.x
-        end
-        --- The header label for a key: `headFs` carries the CELL key
-        --- (name/have/need/buy/state/price/cost); the action group's own word
-        --- is the page's actionsHead (0.29.23 published no headFs entry for
-        --- it, so the BEFORE run resolves it the same way the AFTER does).
-        local function headOf(info, key)
-            local fs = info.headFs and info.headFs[key]
+        --- The LIVE x/w of a column: the right column hangs off the table's own
+        --- right edge and is as wide as the button group the page drew (info.actW).
+        local function liveW(c, info) if c.right then return tonumber(info.actW) or c.w end return c.w end
+        local function liveX(c, info) if c.right then return (tonumber(info.tableW) or 0) - liveW(c, info) end return c.x end
+        --- The header label for a key: `headFs` carries the CELL key it names
+        --- (name/need/have/price/cap/total); the action group's own word is the
+        --- page's actionsHead.
+        local function headOf(info, want)
+            local k = (type(want) == "table") and (want.cell or want.key) or want
+            local fs = info.headFs and info.headFs[k]
             if fs then return fs end
-            if key == "act" then return info.actionsHead end
+            if k == "act" then return info.actionsHead end
             return nil
-        end
-        --- The data's left edge for a header word: a CELL key resolves the
-        --- row's own fontstring; the ACTION group has no cell -- QM-229 anchors
-        --- its word over the X (the group's RIGHT-hand button), so its data is
-        --- the RIGHT-most drawn button's left edge, not the leftmost.
-        local function dataLeftOf(row, rowLeft, rowW, rowRight, key)
-            if key then
-                local v = rawget(row, CELL[key])
-                if not v then return nil end
-                return rowLeft + (resolvedLeft(v, rowW) or 0)
-            end
-            local gl
-            for _, k in ipairs({ "buy", "send", "cancel" }) do
-                local b = row[k]
-                local pt = b and (rawget(b, "__pts") or {})[1]
-                if b and b:IsShown() and pt then
-                    local bw = (rawget(b, "__size") or {})[1] or 38
-                    local bl = rowRight + (tonumber(pt[4]) or 0) - bw
-                    gl = gl and math.max(gl, bl) or bl
-                end
-            end
-            return gl
         end
 
         for _, sc in ipairs(SCALES) do
             local tag = ("@%.2f"):format(sc)
-            local ns = world(files, { flag = true, scale = sc })
-            ns.Main:Toggle()
-            ns.Tabs.Select("orders")
-            for i = 1, 3 do newOrder(ns, "Nocturne", ARROW + i - 1, 10) end
-            ns.OrdersUI.Draw()
-            local info = ns.OrdersUI.Info()
+            local nsX = world(files, { flag = true, scale = sc })
+            nsX.Main:Toggle()
+            nsX.Tabs.Select("orders")
+            for i = 1, 3 do newOrder(nsX, "Nocturne", ARROW + i - 1, 10) end
+            nsX.OrdersUI.Draw()
+            local info = nsX.OrdersUI.Info()
             local page = info.page
             local pageW = page and (tonumber(page:GetWidth()) or 618) or 618
             local cols = info.columns
@@ -2222,25 +2219,26 @@ local function run(files)
                 or (pageW - PAD)
             local rowW = rowRight - rowLeft
 
-            -- (a) the page publishes ONE anchor table and it is the player's pairs
+            -- (a) the page publishes ONE anchor table, with the card's own words
             local shape = type(cols) == "table" and #cols == #WANT
-            local words = {}
+            local bad = {}
             if shape then
                 for i, want in ipairs(WANT) do
                     local c = cols[i]
-                    if c.key ~= want.key or c.head1 ~= want.head1 or c.head2 ~= want.head2
-                        or (c.line1 or nil) ~= (want.line1 or nil) or c.line2 ~= want.line2 then
-                        words[#words + 1] = ("%s:%s/%s"):format(tostring(c.key),
-                            tostring(c.head1), tostring(c.head2))
+                    local ok = (c.key == want.key) and (c.head == want.word)
+                    if want.cell then ok = ok and (c.cell == want.cell) end
+                    if want.key == "act" then ok = ok and (c.right == true) end
+                    if not ok then
+                        bad[#bad + 1] = ("%s:%s/%s"):format(tostring(c.key),
+                            tostring(c.head), tostring(c.cell))
                     end
                 end
             end
-            check("[22] " .. tag .. " the page publishes ONE anchor table of four column groups",
-                shape and #words == 0,
-                (type(cols) == "table" and ("n=" .. #cols .. " " .. table.concat(words, " "))) or "no table")
+            check("[22] " .. tag .. " the page publishes ONE anchor table of seven columns",
+                shape and #bad == 0,
+                (type(cols) == "table" and ("n=" .. #cols .. " " .. table.concat(bad, " "))) or "no table")
 
-            -- (b) the table's geometry: reading order, no overlap, ends on the
-            -- table's right edge, and that edge is the row's own right edge
+            -- (b) reading order, no overlap, ends on the table's right edge
             local geo = {}
             if shape then
                 local cursor = 0
@@ -2267,89 +2265,84 @@ local function run(files)
             check("[22] " .. tag .. " the columns are in reading order and end on the row's right edge",
                 shape and #geo == 0, table.concat(geo, " "))
 
-            -- (c) THE acceptance: each of the eight labels on its own column's
-            -- left edge, printed as a pair on EVERY run (BEFORE and AFTER are the
-            -- same measurement, not two ad hoc probes)
-            local lines, pairsL, tierLine = {}, {}, {}
+            -- (c) THE acceptance: each label's left edge is the DRAWN ORIGIN of its
+            -- own cell. For ITEM that origin is the state dot (the name is inset by
+            -- dot + gap), so a label over the name would be the same drift one
+            -- column over. ACTIONS is centred on the X it names (QM-229 r2).
+            local lines, pairsL = {}, {}
+            local dotX, nameX
+            if row then
+                dotX = row.dot and resolvedLeft(row.dot, rowW)
+                nameX = row.fsName and resolvedLeft(row.fsName, rowW)
+            end
+            local inset = (dotX and nameX) and (nameX - dotX) or nil
             if row then
                 for _, want in ipairs(WANT) do
-                    local h1 = headOf(info, want.line1 or want.key)
-                    local h2 = info.headFs and info.headFs[want.line2]
-                    local cellsHere = {
-                        { word = want.head1, h = h1, key = want.line1,
-                          centre = (want.key == "act") },
-                        { word = want.head2, h = h2, key = want.line2 },
-                    }
-                    for _, e in ipairs(cellsHere) do
-                        local hl = e.h and resolvedLeft(e.h, pageW)
-                        local vl = dataLeftOf(row, rowLeft, rowW, rowRight, e.key)
-                        local d
-                        if hl and vl then d = math.abs(hl - vl) end
-                        if e.centre and hl and vl then
-                            -- QM-229 round 2: the ACTIONS box is at least the
-                            -- word's ink, so its LEFT edge is no longer the
-                            -- invariant -- the CENTRE it shares with the X is.
-                            -- The line still prints both LEFT edges (the render
-                            -- and a human read them), and `d` is the centre gap.
-                            local xsz = rawget(row.cancel or {}, "__size") or {}
-                            d = math.abs((hl + (tonumber(e.h:GetWidth()) or 0) / 2)
-                                - (vl + (tonumber(xsz[1]) or 38) / 2))
+                    local h = headOf(info, want)
+                    local hl = h and resolvedLeft(h, pageW)
+                    local vl, d
+                    if want.key == "item" then
+                        vl = dotX and (rowLeft + dotX)
+                    elseif want.key == "act" then
+                        local xsz = rawget(row.cancel or {}, "__size") or {}
+                        local xw = (tonumber(xsz[1]) or 26)
+                        local xp = (rawget(row.cancel or {}, "__pts") or {})[1]
+                        local xLeft = xp and (rowRight + (tonumber(xp[4]) or 0) - xw)
+                        vl = xLeft
+                        if hl and xLeft then
+                            local aw = tonumber(h:GetWidth()) or 0
+                            d = math.abs((hl + aw / 2) - (xLeft + xw / 2))
                         end
-                        if hl and vl and d then
-                            d = d * sc
-                            lines[#lines + 1] = ("QM149 %s %-7s head=%7.2f data=%7.2f d=%.2fpx")
-                                :format(tag, e.word, hl, vl, d)
-                            if d > 1.0001 then
-                                pairsL[#pairsL + 1] = ("%s %s h=%s d=%s"):format(tag, e.word,
-                                    tostring(hl), tostring(vl))
-                            end
-                        else
-                            pairsL[#pairsL + 1] = ("%s %s NOT DRAWN"):format(tag, tostring(e.word))
+                    else
+                        local v = rawget(row, CELL[want.cell])
+                        vl = v and (rowLeft + (resolvedLeft(v, rowW) or 0))
+                    end
+                    if want.key ~= "act" and hl and vl then d = math.abs(hl - vl) end
+                    if hl and vl and d then
+                        lines[#lines + 1] = ("QM233 %s %-7s head=%7.2f data=%7.2f d=%.2fpx")
+                            :format(tag, want.word, hl, vl, d * sc)
+                        if d * sc > 1.0001 then
+                            pairsL[#pairsL + 1] = ("%s %s h=%s d=%.2f"):format(tag, want.word,
+                                tostring(hl), d * sc)
                         end
+                    else
+                        pairsL[#pairsL + 1] = ("%s %s NOT DRAWN"):format(tag, tostring(want.word))
                     end
                 end
             end
             for _, l in ipairs(lines) do out(l) end
-            check("[22] " .. tag .. " every label's left edge is its value's (<= 1 physical px)",
-                row ~= nil and #lines == 8 and #pairsL == 0,
+            check("[22] " .. tag .. " every label's left edge is its own cell's (<= 1 physical px)",
+                row ~= nil and #lines == #WANT and #pairsL == 0,
                 #pairsL > 0 and table.concat(pairsL, " | ") or "row/labels missing")
 
             -- (d) the table is the ONE source: the resolved header edge is
-            -- PAD + col.x and the resolved cell edge is rowLeft + col.x
+            -- PAD + col.x and the resolved cell edge is rowLeft + col.x (+ the dot
+            -- inset for ITEM), so a constant and a drawn rect agree exactly.
             local drift = {}
             if shape and row then
                 for _, want in ipairs(WANT) do
                     local c = colOf(cols, want.key)
-                    local h1 = headOf(info, want.line1 or want.key)
-                    local h2 = info.headFs and info.headFs[want.line2]
-                    local v1 = want.line1 and rawget(row, CELL[want.line1])
-                    local v2 = want.line2 and rawget(row, CELL[want.line2])
+                    local h = headOf(info, want)
                     local cx = liveX(c, info)
-                    -- QM-229: the ACT column's tier-1 word names the X, not the
-                    -- column box. QM-229 round 2: its box is at least the ink,
-                    -- so the shared invariant is the X's CENTRE.
-                    local h1x = PAD + cx
-                    local h1mid
+                    local hGot = h and resolvedLeft(h, pageW)
+                    local wantH = PAD + cx
                     if want.key == "act" then
-                        local xl = dataLeftOf(row, rowLeft, rowW, rowRight, nil)
-                        local xsz = rawget(row.cancel or {}, "__size") or {}
-                        h1mid = xl and (xl + (tonumber(xsz[1]) or 38) / 2) or nil
-                        h1x = h1mid and (h1mid - (tonumber(h1 and h1:GetWidth()) or 0) / 2) or h1x
+                        -- the ACTIONS box's LEFT edge is not the invariant (it is
+                        -- centred on the X); its centre is, and (c) measured that.
+                        wantH = hGot
                     end
-                    local cells = {
-                        { fs = h1, x = h1x, o = pageW },
-                        { fs = v1, x = rowLeft + cx, o = rowW, row = true },
-                        { fs = h2, x = PAD + cx, o = pageW },
-                        { fs = v2, x = rowLeft + cx, o = rowW, row = true },
-                    }
-                    for _, e in ipairs(cells) do
-                        if e.fs then
-                            local got = resolvedLeft(e.fs, e.o)
-                            if got and e.row then got = rowLeft + got end
-                            if got == nil or math.abs(got - e.x) > 0.01 then
-                                drift[#drift + 1] = ("%s %s vs %g"):format(want.key,
-                                    tostring(got), e.x)
-                            end
+                    if not hGot or math.abs(hGot - wantH) > 0.01 then
+                        drift[#drift + 1] = ("%s head %s vs %g"):format(want.key,
+                            tostring(hGot), wantH)
+                    end
+                    local v, off = nil, 0
+                    if want.key == "item" then v, off = row.dot, 0
+                    elseif want.cell then v = rawget(row, CELL[want.cell]) end
+                    if v and want.key ~= "act" then
+                        local got = resolvedLeft(v, rowW)
+                        if got == nil or math.abs(got - (cx + off)) > 0.01 then
+                            drift[#drift + 1] = ("%s cell %s vs %g"):format(want.key,
+                                tostring(got), cx + off)
                         end
                     end
                 end
@@ -2357,139 +2350,71 @@ local function run(files)
             check("[22] " .. tag .. " header and cells both resolve to the table's own x",
                 shape and row ~= nil and #drift == 0, table.concat(drift, " | "))
 
-            -- (e) the SHIPPED defect: tier 2 sits DIRECTLY under tier 1. QM-229
-            -- exempts the ACT column: its two words name two different things by
-            -- the card's own rule -- ACTIONS over the X, COST over the money --
-            -- so only the cell columns are tiered.
-            local stacked = {}
-            for _, want in ipairs(WANT) do
-                local h1 = headOf(info, want.line1 or want.key)
-                local h2 = info.headFs and info.headFs[want.line2]
-                if want.key == "act" then
-                    -- the act pair is checked where it belongs: COST on the money
-                    -- (block c) and ACTIONS over the X (below).
-                elseif h1 and h2 then
-                    local a, b = resolvedLeft(h1, pageW), resolvedLeft(h2, pageW)
-                    tierLine[#tierLine + 1] = ("%s/%s=%s/%s"):format(want.head1, want.head2,
-                        a and ("%.2f"):format(a) or "-", b and ("%.2f"):format(b) or "-")
-                    if a == nil or b == nil or math.abs(a - b) * sc > 1.0001 then
-                        stacked[#stacked + 1] = ("%s@%s / %s@%s"):format(want.head1,
-                            tostring(a), want.head2, tostring(b))
-                    end
-                    local t1, t2 = resolvedTop(h1), resolvedTop(h2)
-                    if t1 == nil or t2 == nil or not (t1 < t2) then
-                        stacked[#stacked + 1] = ("%s y %s/%s"):format(want.head1,
-                            tostring(t1), tostring(t2))
-                    end
+            -- (e) the ITEM column's drawn content starts at the DOT: the label is
+            -- over the dot, and the name sits exactly dot + gap to its right --
+            -- ONE inset, the same on every row and every width.
+            local dotBad = {}
+            if row then
+                local c = colOf(cols, "item")
+                local wantInset = (nsX.OrdersUI.DOT_PX or 7) + (nsX.OrdersUI.DOT_GAP or 4)
+                wantInset = wantInset / sc
+                if not dotX or not nameX then
+                    dotBad[#dotBad + 1] = "dot/name missing"
                 else
-                    stacked[#stacked + 1] = want.head1 .. "/" .. want.head2 .. " missing"
+                    if math.abs((nameX - dotX) - wantInset) > 0.01 then
+                        dotBad[#dotBad + 1] = ("inset %.2f vs %.2f"):format(nameX - dotX, wantInset)
+                    end
+                    if c and math.abs(dotX - c.x) > 0.01 then
+                        dotBad[#dotBad + 1] = ("dot %g vs col %g"):format(dotX, c.x)
+                    end
                 end
             end
-            if #tierLine > 0 then out("QM149 " .. tag .. " tiers " .. table.concat(tierLine, " ")) end
-            check("[22] " .. tag .. " tier 2 sits DIRECTLY under its tier-1 partner (same x, lower y)",
-                #stacked == 0, table.concat(stacked, " "))
+            check("[22] " .. tag .. " the ITEM label is over the dot, and the name is inset by it",
+                row ~= nil and #dotBad == 0, table.concat(dotBad, " "))
 
-            -- (f) the drawn cells fit their own columns, and ACTIONS names the
-            -- leftmost button that is really drawn (its group's own left edge)
+            -- (f) every drawn cell AND every header word fits its column, and the
+            -- drawn button group (verb chip + gap + X) IS the ACTIONS column.
             local spill = {}
             if row then
                 for _, want in ipairs(WANT) do
                     local c = colOf(cols, want.key)
-                    local w = c and liveW(c, info)
-                    for _, key in ipairs({ want.line1, want.line2 }) do
-                        local fs = key and rawget(row, CELL[key])
-                        if fs and w then
-                            local ink = fs:GetStringWidth() or 0
-                            if ink > w + 0.001 then
-                                spill[#spill + 1] = ("%s '%s' ink=%.1f > w=%g")
-                                    :format(key, tostring(fs:GetText()), ink, w)
-                            end
+                    local h = headOf(info, want)
+                    if c and h and (h:GetStringWidth() or 0) > (tonumber(h:GetWidth()) or 0) + 0.01 then
+                        spill[#spill + 1] = ("%s head ink=%.1f box=%.1f"):format(want.word,
+                            h:GetStringWidth(), h:GetWidth())
+                    end
+                    if c and want.cell then
+                        local v = rawget(row, CELL[want.cell])
+                        local w = liveW(c, info) - ((want.key == "item") and (inset or 0) or 0)
+                        if v and (v:GetStringWidth() or 0) > w + 0.001 then
+                            spill[#spill + 1] = ("%s '%s' ink=%.1f > w=%.1f"):format(want.cell,
+                                tostring(v:GetText()), v:GetStringWidth(), w)
                         end
                     end
                 end
-                if info.actionsHead and info.actionsHead:IsShown() then
-                    -- QM-229 round 2: ACTIONS names the X, and its box is at
-                    -- least the word's ink (a one-button box wrapped it), so the
-                    -- invariant is that both CENTRES agree.
-                    -- (resolvedLeft is in scope here; boxRect is not -- the
-                    -- label stays TOPRIGHT, so its left is width-resolved)
-                    local al = resolvedLeft(info.actionsHead, pageW)
-                    local aw = tonumber(info.actionsHead:GetWidth()) or 0
-                    al = al and (al + aw / 2) or nil
-                    local xb = row.cancel
-                    local p = xb and (rawget(xb, "__pts") or {})[1]
-                    local bw = (xb and rawget(xb, "__size") or {})[1] or 38
-                    local xl = (p and xb:IsShown())
-                        and (rowRight + (tonumber(p[4]) or 0) - bw + bw / 2) or nil
-                    if al == nil or xl == nil or math.abs(al - xl) * sc > 1.0001 then
-                        spill[#spill + 1] = ("ACTIONS mid=%s X mid=%s"):format(tostring(al), tostring(xl))
-                    end
-                else
-                    spill[#spill + 1] = "no ACTIONS label over drawn rows"
+                local vw = tonumber(info.verbW) or 0
+                local xsz = rawget(row.cancel or {}, "__size") or {}
+                local xw = tonumber(xsz[1]) or 26
+                local actW = tonumber(info.actW) or 0
+                if math.abs((vw + (nsX.OrdersUI.ACT_GAP or 4) + xw) - actW) > 0.01 then
+                    spill[#spill + 1] = ("group=%.2f actW=%.2f"):format(
+                        vw + (nsX.OrdersUI.ACT_GAP or 4) + xw, actW)
                 end
             end
-            check("[22] " .. tag .. " every drawn cell fits their column; ACTIONS is centred on its X",
+            check("[22] " .. tag .. " every drawn cell and header word fits its column; the ACTIONS group fills its column",
                 row ~= nil and #spill == 0, table.concat(spill, " | "))
-        end
 
-        -- (g) the NARROW group: every row fully held (buy == 0) draws SEND + X
-        -- only, so the right column is 80 wide, not 122. COST must still start
-        -- on the ACTIONS word's edge -- a column that only lines up in the
-        -- widest state is the defect a release later, and the player's own
-        -- screenshot was a page whose COST hung under SEND.
-        local nsN = world(files, { flag = true, scale = 0.64, counts = {
-            coppegate = {
-                [tostring(ARROW)] = { count = 10, at = 1000 },
-                [tostring(ARROW + 1)] = { count = 10, at = 1000 },
-                [tostring(ARROW + 2)] = { count = 10, at = 1000 },
-            } } })
-        nsN.Main:Toggle()
-        nsN.Tabs.Select("orders")
-        for i = 1, 3 do newOrder(nsN, "Nocturne", ARROW + i - 1, 10) end
-        nsN.OrdersUI.Draw()
-        local infoN = nsN.OrdersUI.Info()
-        local pageN = infoN.page
-        local pageWN = pageN and (tonumber(pageN:GetWidth()) or 618) or 618
-        local rowN = rowsOf(pageN)[1]
-        local rowRightN = rowN and (pageWN + (tonumber(((rawget(rowN, "__pts") or {})[2] or {})[4]) or -PAD))
-            or (pageWN - PAD)
-        local actN = tonumber(infoN.actW) or -1
-        local costH = infoN.headFs and infoN.headFs.cost
-        local costV = rowN and rawget(rowN, "fsCost")
-        local lh = costH and resolvedLeft(costH, pageWN)
-        local lv = costV and (rowRightN - (tonumber(costV:GetWidth()) or 0))
-        local la = resolvedLeft(infoN.actionsHead, pageWN)
-        local awN = infoN.actionsHead and (tonumber(infoN.actionsHead:GetWidth()) or 0) or 0
-        local laMid = la and (la + awN / 2) or nil
-        local gl
-        for _, k in ipairs({ "buy", "send", "cancel" }) do
-            local b = rowN and rowN[k]
-            local pt = b and (rawget(b, "__pts") or {})[1]
-            if b and b:IsShown() and pt then
-                local bw = (rawget(b, "__size") or {})[1] or 38
-                local bl = rowRightN + (tonumber(pt[4]) or 0) - bw
-                gl = gl and math.max(gl, bl) or bl     -- QM-229: the RIGHT-hand button (the X)
+            -- the boxes the RENDERS draw from (tools/media/render-orders-a.py):
+            -- the live x/w of every column plus the drawn group's two numbers, at
+            -- the scale the line names. One line per scale, machine-readable.
+            local boxes = {}
+            for _, c in ipairs(cols or {}) do
+                boxes[#boxes + 1] = ("%s=%.2f:%.2f"):format(c.key, liveX(c, info), liveW(c, info))
             end
+            out(("QM233BOX %s %s vb=%.2f x=%.2f tableW=%.2f"):format(tag,
+                table.concat(boxes, " "), tonumber(info.verbW) or 0,
+                tonumber(nsX.OrdersUI.X_W) or 26, tonumber(info.tableW) or 0))
         end
-        local tolN = 1.0 / 0.64
-        local actW2 = (nsN.OrdersUI.ACT_W or 38) * 2 + (nsN.OrdersUI.ACT_GAP or 4)
-        out(("QM149 @0.64 narrow actW=%.2f actions=%.2f cost=%.2f/%.2f buttons=%s")
-            :format(actN, la or -1, lh or -1, lv or -1, tostring(gl)))
-        check("[22] @0.64 a fully held page draws SEND + X, so the right column is 80 wide",
-            math.abs(actN - actW2) < 0.01, ("actW=%g want=%g"):format(actN, actW2))
-        -- QM-229: COST names the MONEY, so it starts on the cost cell's edge --
-        -- in the narrow group too (that is the state the player's screenshot
-        -- caught: a COST that only lined up in the widest group).
-        check("[22] @0.64 ...and COST still starts on the money's own edge there",
-            lh ~= nil and lv ~= nil and math.abs(lh - lv) <= tolN,
-            ("costH=%s costV=%s"):format(tostring(lh), tostring(lv)))
-        -- QM-229 round 2: the word's box is at least its ink, so the label and
-        -- the X share a CENTRE, not a left edge.
-        check("[22] @0.64 ...and ACTIONS is centred on the X it names",
-            laMid ~= nil and gl ~= nil
-                and math.abs((gl + (nsN.OrdersUI.ACT_W or 38) / 2) - laMid) <= tolN,
-            ("actions mid=%s X mid=%s"):format(tostring(laMid),
-                tostring(gl and (gl + (nsN.OrdersUI.ACT_W or 38) / 2))))
     end
 
     -- ================================================= [20] QM-123: the ITEM
@@ -3169,13 +3094,16 @@ local function run(files)
             return nsX
         end
 
-        -- (a) SEND on one row mails THAT row, never the queue
+        -- (a) SEND on one row mails THAT row, never the queue. QM-233: the row has
+        -- ONE action button whose word is the state's verb, so a ready row's
+        -- control is `verb` (it says SEND).
         local a = twoReady()
         local rowA = rowFrame(a, "Sharp Arrow")
         check("[23a] a ready row carries its SEND button",
-            type(rowA) == "table" and type(rowA.send) == "table",
-            type(rowA) == "table" and tostring(type(rowA.send)) or "no row frame")
-        click(rowA.send)
+            type(rowA) == "table" and type(rowA.verb) == "table"
+                and rowA.verb.label:GetText() == "SEND",
+            type(rowA) == "table" and tostring(rowA.verb and rowA.verb.label:GetText()) or "no row frame")
+        click(rowA.verb)
         local mailedA = a.__mailed or {}
         check("[23a] row SEND mails ONE order -- its own", #mailedA == 1, #mailedA)
         check("[23a] ...200 x Sharp Arrow -> Nocturne",
@@ -3208,7 +3136,7 @@ local function run(files)
             b.Tabs.Select("orders")
             newOrder(b, "Coppegate", ARROW, 500)
             b.OrdersUI.Draw()
-            click(rowFrame(b, "Sharp Arrow").send)
+            click(rowFrame(b, "Sharp Arrow").verb)
             check("[23b] a closed mailbox prints its gate at press time",
                 saidCount("orders: Sharp Arrow not mailed - open a mailbox first") == 1,
                 table.concat(chat, " || "))
@@ -3232,8 +3160,8 @@ local function run(files)
             c.OrdersUI.Draw()
             local rowC = rowFrame(c, "Sharp Arrow")
             check("[23b] the bank alt's own row hides SEND (there is nobody to mail to)",
-                type(rowC) == "table" and rowC.send:IsShown() == false,
-                type(rowC) == "table" and tostring(rowC.send:IsShown()) or "no row frame")
+                type(rowC) == "table" and rowC.verb:IsShown() == false,
+                type(rowC) == "table" and tostring(rowC.verb:IsShown()) or "no row frame")
             local fillC = findButton(c.OrdersUI.Frame(), function(w)
                 local t = w.label and w.label.GetText and w.label:GetText()
                 return t == "ORDERS \194\183 FILL"
@@ -3250,7 +3178,7 @@ local function run(files)
             local d = twoReady()
             local sendD = rowFrame(d, "Sharp Arrow")
             d.db.counts = nil
-            click(sendD.send)
+            click(sendD.verb)
             check("[23b] a press whose reading vanished names 'no readings yet'",
                 saidCount("orders: Sharp Arrow not mailed - no readings yet") == 1,
                 table.concat(chat, " || "))
@@ -3264,7 +3192,7 @@ local function run(files)
             local sendE = rowFrame(e, "Sharp Arrow")
             local before = #(e.__mailed or {})
             sendE.__row = 0            -- its slot no longer holds a model row
-            click(sendE.send)
+            click(sendE.verb)
             check("[23c] a stale row click prints the stale sentence",
                 saidCount("orders: that row is stale - reopen the page") == 1,
                 table.concat(chat, " || "))
@@ -3278,7 +3206,7 @@ local function run(files)
             local before = #(e2.__mailed or {})
             local saved = e2.Orders
             e2.Orders = nil
-            click(sendE2.send)
+            click(sendE2.verb)
             e2.Orders = saved
             check("[23c] a missing module names itself and mails nothing",
                 saidCount("orders: SEND on Sharp Arrow refused - Orders.Fill is missing - reload the interface") == 1
@@ -3297,13 +3225,23 @@ local function run(files)
                 table.concat(chat, " || "))
         end
 
-        -- (d) BUY names the path it took -- and still buys nothing
+        -- (d) BUY names the path it took -- and still buys nothing. QM-233: BUY is
+        -- the verb of a REQUESTED row (a ready row's one button says SEND), so the
+        -- fixture is an order the bank alt has not reported at all.
+        local function requestedArrow()
+            local nsX = world(files, { flag = true })
+            nsX.Main:Toggle()
+            nsX.Tabs.Select("orders")
+            newOrder(nsX, "Nocturne", ARROW, 500)
+            nsX.OrdersUI.Draw()
+            return nsX
+        end
         do
-            local f = twoReady()
+            local f = requestedArrow()
             override("Auctionator", {})
             override("AuctionatorShoppingFrame", { Show = function() f.__tab = true end })
-            click(rowFrame(f, "Sharp Arrow").buy)
-            local saidF = lastSaid("buy 300 x Sharp Arrow")
+            click(rowFrame(f, "Sharp Arrow").verb)
+            local saidF = lastSaid("buy 500 x Sharp Arrow")
             check("[23d] BUY says the shopping tab opened when it did",
                 saidF ~= nil and has(saidF, "Auctionator shopping tab opened")
                     and f.__tab == true,
@@ -3311,9 +3249,9 @@ local function run(files)
             check("[23d] ...and nothing was bought", _G.__bought == nil,
                 tostring(_G.__bought))
 
-            local g = twoReady()
-            click(rowFrame(g, "Sharp Arrow").buy)
-            local saidG = lastSaid("buy 300 x Sharp Arrow")
+            local g = requestedArrow()
+            click(rowFrame(g, "Sharp Arrow").verb)
+            local saidG = lastSaid("buy 500 x Sharp Arrow")
             check("[23d] without Auctionator it tells the player to buy by hand",
                 saidG ~= nil and has(saidG, "open the auction house and buy the stacks yourself"),
                 tostring(saidG))
@@ -4074,13 +4012,17 @@ local function run(files)
     -- wrong column, and three rows of dim grey that did not separate.
     do
         local PAD = 12
-        local CELL = { name = "fsName", need = "fsNeed", state = "fsState",
-            have = "fsHave", buy = "fsBuy", price = "fsPrice", cost = "fsCost" }
+        local CELL = { name = "fsName", need = "fsNeed", have = "fsHave",
+            price = "fsPrice", cap = "fsCap", total = "fsTotal" }
+        -- QM-233: the six data cells, each under the one word that names it. The
+        -- seventh column (ACTIONS) is the button group, checked separately.
         local PAIRS = {
-            { word = "ITEM", key = "name" }, { word = "HAVE", key = "have" },
-            { word = "NEED", key = "need" }, { word = "BUY", key = "buy" },
-            { word = "STATE", key = "state" }, { word = "PRICE", key = "price" },
-            { word = "COST", key = "cost" },
+            { word = "ITEM", key = "name" },
+            { word = "NEED", key = "need" },
+            { word = "HAVE", key = "have" },
+            { word = "PRICE / unit", key = "price" },
+            { word = "CAP", key = "cap" },
+            { word = "TOTAL", key = "total" },
         }
         local function firstPt(w)
             local p = (rawget(w, "__points") or {})[1]
@@ -4092,15 +4034,16 @@ local function run(files)
         local function aRow(page)
             local row
             walk(page, function(w)
-                if not row and rawget(w, "__kind") == "Button" and w.fsBuy and w.fsName
-                    and w:IsShown() then row = w end
+                if not row and rawget(w, "__ordersRow") and w:IsShown() then row = w end
             end)
             return row
         end
         --- Every header label's left edge against the CELL it names. Both are
-        --- placed from one box by construction (a TOPLEFT anchor + the column's
-        --- width), so an anchor-family mismatch is a failure too: a TOPRIGHT
-        --- branch creeping back is exactly the 0.29.39 defect.
+        --- placed from one box by construction (the header TOPLEFT on the page,
+        --- the cell LEFT on the row), so an anchor-family mismatch is a failure
+        --- too: a TOPRIGHT branch creeping back is exactly the 0.29.39 defect.
+        --- QM-233: the ITEM cell's drawn origin is the state DOT (the name is
+        --- inset by dot + gap), so ITEM is compared to the dot.
         local function alignChecks(nsX, tag)
             local info = nsX.OrdersUI.Info()
             local page = info.page
@@ -4109,14 +4052,14 @@ local function run(files)
             local bad = {}
             for _, pair in ipairs(PAIRS) do
                 local h = info.headFs and info.headFs[pair.key]
-                local v = row and row[CELL[pair.key]]
+                local v = row and ((pair.key == "name") and row.dot or row[CELL[pair.key]])
                 local ht, hx, vt, vx
                 if h then ht, hx = firstPt(h) end
                 if v then vt, vx = firstPt(v) end
                 if not (ht and vt) then
                     bad[#bad + 1] = pair.word .. " missing"
                 else
-                    if ht ~= "TOPLEFT" or vt ~= "TOPLEFT" then
+                    if ht ~= "TOPLEFT" or vt ~= "LEFT" then
                         bad[#bad + 1] = ("%s anchor %s/%s"):format(pair.word,
                             tostring(ht), tostring(vt))
                     end
@@ -4142,7 +4085,7 @@ local function run(files)
             if not (xt and at and xs) then
                 bad[#bad + 1] = "ACTIONS/X missing"
             else
-                local bw = (xs and xs[1]) or 38
+                local bw = (xs and xs[1]) or 26
                 local xLeft = (pageW - PAD) + (xx or 0) - bw
                 local aw = tonumber(info.actionsHead:GetWidth()) or bw
                 local aMid = pageW + (ax or 0) - aw / 2
@@ -4225,6 +4168,320 @@ local function run(files)
             gline[#gline + 1] = ("row%d=%.3f/%.3f/%.3f"):format(i, g[1], g[2], g[3])
         end
         out("QM229 grounds: " .. table.concat(gline, " "))
+    end
+
+    -- ================= QM-233: proposal A -- one header line, every cell labelled,
+    -- the cap on the row, the state as a dot. The card's pins 2-6 live here:
+    --   2 every number says what it is (coin strings, integers, and a zero that
+    --     is `0c`, never `0s 0c`);
+    --   3 CAP is the ORDER's own ceiling (`—` when none was typed);
+    --   4 five states -> five ink tokens, and the dot's tooltip carries the old
+    --     STATE sentence VERBATIM (the `?` on HAVE carries its own);
+    --   5 the one action button's verb per state (BUY / SEND / SENT n/m / none);
+    --   6 the legend, once, in the page's dim ink, naming the bank alt.
+    -- The fixture is the approved design's own three rows (Camp Tent / Mageweave
+    -- Bandage / Superior Healing Potion) plus a no-ceiling row and a filled one.
+    do
+        local NAMES = {
+            [9101] = "Camp Tent",
+            [9102] = "Mageweave Bandage",
+            [9103] = "Superior Healing Potion",
+            [9104] = "Filled Satchel",
+            [9105] = "No Ceiling",
+        }
+        local counts = {
+            amelia = {
+                ["9102"] = { count = 12, at = 1000 },
+                ["9103"] = { count = 5, at = 1000 },
+            },
+            -- the DESTINATION already holds the filled order's units
+            nocturne = { ["9104"] = { count = 10, at = 1000 } },
+        }
+        local nsQ = world(files, { flag = true, bank = "Amelia", scale = 0.64,
+            items = NAMES, price = { [9101] = 630, [9102] = 140, [9105] = 100 },
+            counts = counts })
+        nsQ.Main:Toggle()
+        nsQ.Tabs.Select("orders")
+        newOrder(nsQ, "Nocturne", 9101, 2, 1200)     -- 6s 30c x 2, cap 12s
+        newOrder(nsQ, "Nocturne", 9102, 20, 200)     -- 12 held, 8 to buy at 1s 40c
+        newOrder(nsQ, "Nocturne", 9103, 20, 500)     -- 5 held + 5 in the mail
+        newOrder(nsQ, "Nocturne", 9105, 3)           -- no ceiling typed
+        newOrder(nsQ, "Nocturne", 9104, 10)          -- the destination holds all 10
+        nsQ.Credits.CreditItems("Nocturne", 9103, 5, "order", 1000, 0, "Superior Healing Potion")
+        nsQ.OrdersUI.Draw()
+        local info = nsQ.OrdersUI.Info()
+        local shown = info.shown or {}
+        local byName = {}
+        for _, sh in ipairs(shown) do byName[sh.name] = sh end
+        local camp, mage = byName["Camp Tent"], byName["Mageweave Bandage"]
+        local potion, nocap = byName["Superior Healing Potion"], byName["No Ceiling"]
+
+        -- ---- pin 2: one coin formatter, and a zero that is `0c`
+        local CoinText = nsQ.OrdersUI.CoinText
+        local wantCoin = {
+            { 0, "0c" }, { 1, "1c" }, { 2, "2c" }, { 50000, "5g" },
+            { 630, "6s 30c" }, { 1200, "12s" }, { 1260, "12s 60c" },
+        }
+        local coinBad = {}
+        for _, c in ipairs(wantCoin) do
+            local got = CoinText and CoinText(c[1])
+            if got ~= c[2] then coinBad[#coinBad + 1] = ("%d->%s"):format(c[1], tostring(got)) end
+        end
+        if not CoinText then coinBad[#coinBad + 1] = "no formatter" end
+        if CoinText and CoinText(nil) ~= DASH then
+            coinBad[#coinBad + 1] = "nil->" .. tostring(CoinText(nil))
+        end
+        check("[26] pin 2: the coin formatter renders 0c/1c/2c/5g/6s 30c/12s/12s 60c, nil is the em dash",
+            CoinText ~= nil and #coinBad == 0, table.concat(coinBad, " "))
+
+        -- ---- pin 2: NEED and HAVE are plain integers (a `?` only when the bank
+        -- alt has not reported the item, which is a fact, not a number)
+        check("[26] pin 2: NEED is the order's units and HAVE is the bank alt's, as integers",
+            camp and camp.need == "2" and camp.have == "?"
+                and mage and mage.need == "20" and mage.have == "12"
+                and potion and potion.need == "20" and potion.have == "5",
+            table.concat({
+                camp and (camp.need .. "/" .. camp.have) or "no camp",
+                mage and (mage.need .. "/" .. mage.have) or "no mage",
+                potion and (potion.need .. "/" .. potion.have) or "no potion",
+            }, " "))
+
+        -- ---- pin 2 + 3: PRICE / CAP / TOTAL are coin strings, and the CAP is the
+        -- order's OWN ceiling (the 12s and 2s from the fixture, exactly), the em
+        -- dash when none was typed, and TOTAL = buy x price (a dash when unpriced)
+        check("[26] pin 3: the fixture's typed ceilings show exactly (12s, 2s) and a ceilless row is the em dash",
+            camp and camp.cap == "12s" and mage and mage.cap == "2s"
+                and potion and potion.cap == "5s" and nocap and nocap.cap == DASH,
+            table.concat({
+                camp and tostring(camp.cap) or "no camp",
+                mage and tostring(mage.cap) or "no mage",
+                potion and tostring(potion.cap) or "no potion",
+                nocap and tostring(nocap.cap) or "no cap row",
+            }, " "))
+        check("[26] pin 2/3: PRICE and TOTAL are coins; an unpriced row draws the em dash in both",
+            camp and camp.price == "6s 30c" and camp.total == "12s 60c"
+                and mage and mage.price == "1s 40c" and mage.total == "11s 20c"
+                and potion and potion.price == DASH and potion.total == DASH
+                and nocap and nocap.price == "1s" and nocap.total == "3s",
+            table.concat({
+                camp and (tostring(camp.price) .. "/" .. tostring(camp.total)) or "no camp",
+                mage and (tostring(mage.price) .. "/" .. tostring(mage.total)) or "no mage",
+                potion and (tostring(potion.price) .. "/" .. tostring(potion.total)) or "no potion",
+                nocap and (tostring(nocap.price) .. "/" .. tostring(nocap.total)) or "no cap row",
+            }, " "))
+        -- the cap cell is the MODEL's own maxUnit (a wrong field would be caught
+        -- here as well as by the literal strings above)
+        local capBad = {}
+        do
+            local model = nsQ.Orders.Deficits(nil, { state = "open" })
+            local modelByItem = {}
+            for _, r in ipairs(model) do modelByItem[r.itemID] = r end
+            for _, sh in ipairs(shown) do
+                local r = modelByItem[sh.itemID]
+                if not r then
+                    capBad[#capBad + 1] = tostring(sh.name) .. " no model row"
+                else
+                    local want = nsQ.OrdersUI.CoinText(r.maxUnit)
+                    if sh.cap ~= want then
+                        capBad[#capBad + 1] = ("%s cell=%s model=%s"):format(tostring(sh.name),
+                            tostring(sh.cap), tostring(want))
+                    end
+                end
+            end
+        end
+        check("[26] pin 3: every CAP cell is its own order's maxUnit (never price, never a constant)",
+            #shown == 4 and #capBad == 0, table.concat(capBad, " "))
+
+        -- ---- pin 4: five states -> five ink tokens, pinned by colour index
+        local DOTCASES = {
+            { r = { state = "requested" }, key = "requested", idx = 1 },
+            { r = { state = "requested", missing = true }, key = "missing", idx = 2 },
+            { r = { state = "ready" }, key = "ready", idx = 3 },
+            { r = { state = "in_transit" }, key = "in_transit", idx = 4 },
+            { r = { state = "filled" }, key = "filled", idx = 5 },
+        }
+        local dbad, seenIdx = {}, {}
+        local DotFor = nsQ.OrdersUI.DotFor
+        for _, c in ipairs(DOTCASES) do
+            local key, idx, col
+            if DotFor then key, idx, col = DotFor(c.r) end
+            if key ~= c.key or idx ~= c.idx then
+                dbad[#dbad + 1] = ("%s->%s/%s"):format(c.key, tostring(key), tostring(idx))
+            end
+            if not col then
+                dbad[#dbad + 1] = c.key .. " no ink"
+            elseif seenIdx[idx] then
+                dbad[#dbad + 1] = "index " .. tostring(idx) .. " shared"
+            end
+            seenIdx[idx] = col
+        end
+        local pal = nsQ.OrdersUI.STATE_INK or {}
+        for i = 1, 5 do
+            for j = i + 1, 5 do
+                local a, b = pal[i] and pal[i].col, pal[j] and pal[j].col
+                if a and b and math.abs(a[1] - b[1]) < 0.01
+                    and math.abs(a[2] - b[2]) < 0.01 and math.abs(a[3] - b[3]) < 0.01 then
+                    dbad[#dbad + 1] = ("ink %d == ink %d"):format(i, j)
+                end
+            end
+        end
+        check("[26] pin 4: five states -> five DISTINCT ink tokens, one per colour index",
+            DotFor ~= nil and #pal == 5 and #dbad == 0, table.concat(dbad, " "))
+
+        -- ---- pin 4: the drawn dots wear those inks, and each tooltip carries the
+        -- state sentence the old STATE cell showed, verbatim
+        local dotBad = {}
+        local function inkEq(a, b)
+            return a and b and math.abs((a[1] or 0) - (b[1] or 0)) < 0.01
+                and math.abs((a[2] or 0) - (b[2] or 0)) < 0.01
+                and math.abs((a[3] or 0) - (b[3] or 0)) < 0.01
+        end
+        for _, pair in ipairs({
+            { sh = camp, key = "missing", idx = 2 },
+            { sh = mage, key = "ready", idx = 3 },
+            { sh = potion, key = "in_transit", idx = 4 },
+        }) do
+            local sh = pair.sh
+            if not sh then
+                dotBad[#dotBad + 1] = "row missing"
+            else
+                if sh.dotInk ~= (pal[pair.idx] and pal[pair.idx].key) or sh.dot ~= pair.key then
+                    dotBad[#dotBad + 1] = ("%s dot=%s ink=%s"):format(tostring(sh.name),
+                        tostring(sh.dot), tostring(sh.dotInk))
+                end
+                if not inkEq(sh.dotCol, pal[pair.idx] and pal[pair.idx].col) then
+                    dotBad[#dotBad + 1] = tostring(sh.name) .. " painted the wrong ink"
+                end
+                if sh.stateTip ~= sh.stateText then
+                    dotBad[#dotBad + 1] = ("%s tip %s"):format(tostring(sh.name),
+                        tostring(sh.stateTip))
+                end
+                -- the player's path: hover the dot
+                local enter = sh.frame and rawget(sh.frame.dot or {}, "__scripts")
+                    and sh.frame.dot.__scripts.OnEnter
+                if type(enter) ~= "function" then
+                    dotBad[#dotBad + 1] = tostring(sh.name) .. " dot has no OnEnter"
+                else
+                    pcall(enter, sh.frame.dot)
+                    if nsQ.OrdersUI.Info().lastTip ~= sh.stateText then
+                        dotBad[#dotBad + 1] = tostring(sh.name) .. " hover said "
+                            .. tostring(nsQ.OrdersUI.Info().lastTip)
+                    end
+                end
+            end
+        end
+        check("[26] pin 4: the three drawn dots wear their inks and their tooltips are the model's sentence verbatim",
+            #dotBad == 0, table.concat(dotBad, " "))
+
+        -- ---- pin 4 (the `?`): HAVE's question mark explains itself, naming the alt
+        local haveBad = {}
+        do
+            local want = "Amelia hasn't reported this item yet \226\128\148 open the bank alt once"
+            if not camp then
+                haveBad[#haveBad + 1] = "no camp row"
+            else
+                if not camp.haveTipShown then haveBad[#haveBad + 1] = "no hover on the ?" end
+                if camp.haveTip ~= want then
+                    haveBad[#haveBad + 1] = "tip=" .. tostring(camp.haveTip)
+                end
+                local hov = camp.frame and camp.frame.haveTip
+                local enter = hov and rawget(hov, "__scripts") and hov.__scripts.OnEnter
+                if type(enter) == "function" then
+                    pcall(enter, hov)
+                    if nsQ.OrdersUI.Info().lastTip ~= want then
+                        haveBad[#haveBad + 1] = "hover said " .. tostring(nsQ.OrdersUI.Info().lastTip)
+                    end
+                else
+                    haveBad[#haveBad + 1] = "haveTip has no OnEnter"
+                end
+            end
+            if mage and mage.haveTipShown then
+                haveBad[#haveBad + 1] = "the ? hover is up over a reported number"
+            end
+        end
+        check("[26] pin 4: the `?` on HAVE carries its own sentence, naming the bank alt",
+            #haveBad == 0, table.concat(haveBad, " "))
+
+        -- ---- pin 5: the verb per state, on the fixture's four rows
+        local VerbOf = nsQ.OrdersUI.VerbOf
+        local vbad = {}
+        local all = nsQ.Orders.Deficits(nil, { state = "all" })
+        local allByItem = {}
+        for _, r in ipairs(all) do allByItem[r.itemID] = r end
+        for _, c in ipairs({
+            { id = 9101, verb = "BUY" },        -- requested
+            { id = 9102, verb = "SEND" },       -- ready
+            { id = 9103, verb = "SENT 5/15" },  -- in transit (5 sent of the 15 due)
+            { id = 9104, verb = "" },           -- filled: nothing left to press
+        }) do
+            local got = VerbOf and VerbOf(allByItem[c.id])
+            if got ~= c.verb then
+                vbad[#vbad + 1] = ("%d %s->%s"):format(c.id, c.verb, tostring(got))
+            end
+        end
+        check("[26] pin 5: BUY / SEND / SENT 5/15 / none, one per fixture row",
+            VerbOf ~= nil and #vbad == 0, table.concat(vbad, " "))
+
+        -- ---- pin 5 as DRAWN: one button, its word, its gate
+        local dverb = {}
+        if camp then
+            if camp.verb ~= "BUY" or not camp.verbShown or not camp.verbEnabled then
+                dverb[#dverb + 1] = "camp " .. tostring(camp.verb) .. "/" .. tostring(camp.verbShown)
+            end
+        else dverb[#dverb + 1] = "no camp" end
+        if mage then
+            if mage.verb ~= "SEND" or not mage.verbShown or not mage.verbEnabled then
+                dverb[#dverb + 1] = "mage " .. tostring(mage.verb)
+            end
+        else dverb[#dverb + 1] = "no mage" end
+        if potion then
+            if potion.verb ~= "SENT 5/15" or not potion.verbShown or potion.verbEnabled then
+                dverb[#dverb + 1] = ("potion %s shown=%s enabled=%s"):format(
+                    tostring(potion.verb), tostring(potion.verbShown),
+                    tostring(potion.verbEnabled))
+            end
+        else dverb[#dverb + 1] = "no potion" end
+        check("[26] pin 5: the drawn button says the verb, and in-transit is disabled",
+            #shown == 4 and #dverb == 0, table.concat(dverb, " "))
+
+        -- ---- pin 6: the legend, once, in the dim ink, naming the bank alt
+        local WANT_LEGEND = "Need = still missing \194\183 Have = held by Amelia"
+            .. " \194\183 Cap = most you'll pay per unit \194\183 Total = Buy x Price"
+        local legCount, legFs = 0, nil
+        walk(info.page, function(w)
+            if rawget(w, "__kind") == "FontString" and w:GetText() == WANT_LEGEND then
+                legCount = legCount + 1
+                legFs = w
+            end
+        end)
+        local dim = nsQ.Ink("textDim")
+        local legCol = legFs and rawget(legFs, "__col")
+        check("[26] pin 6: the legend is drawn once, verbatim, naming the bank alt",
+            legCount == 1 and info.legend == WANT_LEGEND and info.legendShown == true,
+            ("count=%d legend=%s"):format(legCount, tostring(info.legend)))
+        check("[26] pin 6: ...in the page's dim ink",
+            legCol ~= nil and dim ~= nil and math.abs(legCol[1] - dim[1]) < 0.01
+                and math.abs(legCol[2] - dim[2]) < 0.01 and math.abs(legCol[3] - dim[3]) < 0.01
+                and math.abs((legCol[4] or 1) - (dim[4] or 1)) < 0.01,
+            legCol and table.concat(legCol, ",") or "no ink")
+        -- the <name> slot follows the bank alt: with none assigned the page says
+        -- `held by you`, and the HAVE header drops the parenthesis
+        local nsN = world(files, { flag = true, bank = "" })
+        nsN.Main:Toggle()
+        nsN.Tabs.Select("orders")
+        nsN.OrdersUI.Draw()
+        local infoN = nsN.OrdersUI.Info()
+        check("[26] pin 6: with no bank alt the legend says 'held by you' and HAVE is plain",
+            has(infoN.legend, "Have = held by ") and has(infoN.legend, "held by you")
+                and not has(infoN.legend, "held by Amelia")
+                and infoN.headFs and infoN.headFs.have and infoN.headFs.have:GetText() == "HAVE",
+            tostring(infoN.legend) .. " head="
+                .. tostring(infoN.headFs and infoN.headFs.have and infoN.headFs.have:GetText()))
+
+        -- ---- the header names whose stock HAVE is
+        check("[26] the HAVE header names the bank alt: `HAVE (Amelia)`",
+            info.headFs and info.headFs.have and info.headFs.have:GetText() == "HAVE (Amelia)",
+            tostring(info.headFs and info.headFs.have and info.headFs.have:GetText()))
     end
 
     print((("\norders: %d passed, %d failed"):format(passes, failures)))

@@ -9,8 +9,8 @@ black order-row slabs. Every mutant is ONE literal replacement in a copy of src;
 tools/harness/orders.lua must print a real `FAIL  <check name>` line naming the
 check below.
 
-  MA  HAVE back on the FIRST header line, on top of ITEM (the overprint)
-  MC  the `()` format restored in the BUY cell
+  MA  every header word placed at the page's left edge (the overprint)
+  MC  the requested row's verb says SEND (a wrong word on the one button)
   MD  ACTIONS left-aligned at the page's left edge
   ME  the `ORDERS · ` prefix restored on the subtitle
   MF  the pill's ink back to the muted grey (contrast < 4.5:1)   [RETIRED: QM-148]
@@ -45,26 +45,28 @@ NODE_PATH = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-too
 
 UI = "UI/Orders.lua"
 
-HEADS = '            S.headTier2[#S.headTier2 + 1] = { fs = fs2, col = c.x, w = c.w, right = c.right, key = c.key }'
-HEADS_BAD = '            S.headTier1[#S.headTier1 + 1] = { fs = fs2, col = c.x, w = c.w, right = c.right, key = c.key }'
-BUYTEXT = ('    if plan == "" then return n end\n'
-           '    return n .. " (" .. plan .. ")"')
-ACTIONS = '        S.actionsHead:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD + (w - ACT_W) / 2, -top1)'
+# QM-233: the two-tier header is gone, so QM-140's overprint is now "every
+# header word placed at the page's left edge" -- one anchor table, one line.
+HEADS = '        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top1)'
+HEADS_BAD = '        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -top1)'
+# QM-233: the BUY cell became the row's one verb; the `()` defect it guarded is
+# now "the requested row's verb says SEND" (a wrong word on the one button).
+BUYTEXT = '    if r.state == "requested" then return "BUY" end'
+ACTIONS = '        S.actionsHead:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD + (w - X_W) / 2, -top1)'
 SUBTITLE = '    t = t:gsub("^ORDERS%s*\\194\\183%s*", "", 1)'
 WASH = '    row.wash = Solid(row, "BACKGROUND", -6, C.panelAlt or C.panel, 0.5)'
 
 MUTANTS = [
-    # QM-149 moved the tiers into ONE anchor table, so the overprint is now
-    # "the tier-2 band collapsed onto tier 1" (QM-140's defect, same intent:
-    # HAVE lands on ITEM at x=0).
-    ("MA", "the tier-2 band collapsed onto tier 1, HAVE on top of ITEM (the overprint)", UI, HEADS,
+    # QM-149/QM-233 moved the header into ONE anchor table on ONE line, so the
+    # overprint is "every word at the left edge".
+    ("MA", "every header word placed at the page's left edge (the overprint)", UI, HEADS,
      HEADS_BAD,
      "no two header labels' rects intersect"),
-    ("MC", "the `()` format restored in the BUY cell", UI, BUYTEXT,
-     '    return n .. " (" .. plan .. ")"',
-     "the BUY column says `0` when there is nothing to buy"),
+    ("MC", "the requested row's verb says SEND (a wrong word on the one button)", UI, BUYTEXT,
+     '    if r.state == "requested" then return "SEND" end',
+     "the verb is BUY while the order is requested"),
     ("MD", "ACTIONS left-aligned at the page's left edge", UI, ACTIONS,
-     '        S.actionsHead:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -top1)',
+     '        S.actionsHead:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD + (w - X_W) / 2 - 400, -top1)',
      "ACTIONS sits over the X"),
     ("ME", "the `ORDERS · ` prefix restored on the subtitle", UI, SUBTITLE,
      "    t = t",

@@ -6,9 +6,9 @@ column, three rows of dim grey did not separate, and the badge was a serif F on
 an accent plate drawn from a 32px icon. The suites that own the behaviour are
 `orders.lua` block [24] (alignment + ground maths) and `qm119.lua` (the art).
 
-  MA  the COST header goes back to a literal offset of its own (the 0.29.39
-      shape, COST-only so the log names the word the card names)
-      -> kills "[24] ... every label's left edge is its own cell's"
+  MA  one header label keeps a literal offset of its own (the 0.29.39 shape,
+      ITEM + 15 px, so the log names the word the card names)
+      -> kills "[22]/[24] ... every label's left edge is its own cell's"
   MB  the dim step goes back to 0.53
       -> kills "clears 7.0:1" (the ratio that step produces is 5.85:1, under the
          pin's floor -- a 4.5 floor would have stayed green; round-2 review)
@@ -61,12 +61,14 @@ SKIN = "UI/Skin.lua"
 MAIN = "UI/Main.lua"
 
 # the tier-2 placement, as it ships: one TOPLEFT anchor from the column box
-TIER2 = ('        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top2)\n'
-         '        h.fs:SetWidth(h.w)')
-# QM-229 round 2: COST-only (`h.right` is that column's own flag), so the FAIL
-# line proves the word the card names instead of burying it under HAVE's.
-TIER2_FIXED = ('        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col + ((h.right and -40) or 0), -top2)\n'
-               '        h.fs:SetWidth(h.w)')
+TIER2 = '        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top1)'
+# QM-233: the one header line has no `h.right` branch left (one anchor table,
+# LEFT for every column), so the drift mutant moves ONE column's label off its
+# cell -- ITEM (the one the card names), the same 15 px the old literal was.
+# Lua 5.1 has no unary plus: `+ ((...))` is a SYNTAX error and the suite dies
+# with 9 PASS / 0 FAIL, which scores as SURVIVED. Write `h.col + (...)`.
+TIER2_FIXED = ('        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", '
+               'PAD + h.col + ((h.key == "item" and 15) or 0), -top1)')
 
 # the ACTIONS box's width: the X's, or the word's ink. Mutating the MEASURE
 # (not one call site) is what both the layout and the draw read, so the box

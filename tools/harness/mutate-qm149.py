@@ -64,32 +64,30 @@ SRC, HARNESS = native(SRC), native(HARNESS)
 # re-aimed this at the ONE placement line both tiers now read (the per-anchor
 # branch it used to patch is gone); `h.right` marks the COST column, so the
 # defect is named on the word the card names.
-TIER2 = ("        h.fs:SetPoint(\"TOPLEFT\", page, \"TOPLEFT\", PAD + h.col, -top2)\n"
-         "        h.fs:SetWidth(h.w)")
-TIER2_BAD = TIER2.replace("PAD + h.col, -top2",
-                          "PAD + h.col + ((h.right and -40) or 0), -top2")
+TIER2 = '        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top1)'
+TIER2_BAD = TIER2.replace("PAD + h.col, -top1",
+                          'PAD + h.col + ((h.key == "total" and -40) or 0), -top1')
 
 # MB: one row cell back on a per-row literal (the second list). QM-229 round 2
 # re-aimed this at PlaceCell -- the line that actually PLACES a cell on every
 # Draw. The creation-time copy in MakeRow was dead code (PlaceCell clears it),
 # which is why this mutant used to survive.
-CELL2 = ("    else\n"
-         "        fs:SetPoint(\"TOPLEFT\", row, \"TOPLEFT\", c.x, LINE2)\n"
-         "    end")
-CELL2_BAD = CELL2.replace("c.x, LINE2",
-                          "(c.line2 == \"price\") and 348 or c.x, LINE2")
+CELL2 = ('    fs:ClearAllPoints()\n'
+         '    fs:SetPoint("LEFT", row, "LEFT", c.x + off, 0)')
+CELL2_BAD = ('    fs:ClearAllPoints()\n'
+            '    fs:SetPoint("LEFT", row, "LEFT", (c.cell == "price") and 348 or (c.x + off), 0)')
 
 # MC: a held page's SEND + X column reserves the widest (BUY) group anyway.
-DERIVE = 'if r.state == "ready" and not r.sameSource then w = ACT_W * 2 + ACT_GAP end'
-DERIVE_BAD = 'if r.state == "ready" and not r.sameSource then w = ACT_W * 3 + ACT_GAP * 2 end'
+DERIVE = '    return vb + ACT_GAP + X_W'
+DERIVE_BAD = '    return X_W'
 
 MUTANTS = [
     ("MA", "the header band keeps a literal offset for ONE column (the defect shape)", TIER2, TIER2_BAD,
-     "every label's left edge is its value's"),
+     "every label's left edge is its own cell's"),
     ("MB", "a row cell keeps a per-row literal x instead of the table's", CELL2, CELL2_BAD,
      "header and cells both resolve to the table's own x"),
     ("MC", "the right column reserves the widest group whatever the rows draw", DERIVE, DERIVE_BAD,
-     "a fully held page draws SEND + X"),
+     "the ACTIONS group fills its column"),
 ]
 
 
