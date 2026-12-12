@@ -271,11 +271,17 @@ local function NewWidget(kind, name, parent)
         -- `__points[1]` and a suite measured an anchor the page had replaced a
         -- hundred draws ago -- a header label read at the x of the first draw
         -- while its cell read the build-time x, and the pair "disagreed" on a
-        -- page where both were correct. Both recorded shapes are reset.
+        -- page where both were correct. Both recorded shapes are reset (and
+        -- `__pts` is nilled, not emptied -- see inside).
         if key == "ClearAllPoints" then
             return function(s)
                 rawset(s, "__points", {})
-                rawset(s, "__pts", {})
+                -- NOT `__pts = {}`: a suite instruments a widget by writing a
+                -- `__pts` list, and its readers test `__pts or __points`. An
+                -- EMPTY `__pts` shadowed the real `__points` list and every
+                -- reader fell through to the parent-rect branch -- the QM-226
+                -- ring measured the whole row. nil it so the fallthrough works.
+                rawset(s, "__pts", nil)
             end
         end
         if key == "GetPoint" then

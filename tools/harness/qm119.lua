@@ -228,6 +228,11 @@ local function run(files)
     check("[1] drawn at 16 PHYSICAL px at uiScale 0.64 (25 UI units), from 128 source px",
         math.abs(device - 16) < 1e-6 and w <= SOURCE_PX,
         ("%.2f UI units -> %.4f device px, source %d"):format(w, device, SOURCE_PX))
+    -- QM-229: the master is SQUARE, so its quad must be too -- a texture drawn
+    -- wide would stretch the art even at 1:1.
+    local h = tonumber(rawget(mark or {}, "__h")) or 0
+    check("[1] the badge's quad is square (the master is 128x128)",
+        w > 0 and math.abs(w - h) < 1e-6, ("%.2f x %.2f"):format(w, h))
 
     -- ========================== [2] a theme change repaints, never recolours
     local frameCount = #frames
@@ -283,6 +288,11 @@ local function run(files)
         type(pose) == "table" and tonumber(pose.px) ~= nil
         and pose.px == math.floor(pose.px) and pose.px <= SOURCE_PX,
         type(pose) == "table" and tostring(pose.px))
+    -- QM-229: the number /fac debug prints IS the quad the client drew -- one
+    -- source for both, so the pose cannot drift from the mark it describes.
+    check("[4] ...and px IS the drawn quad's size (not a second copy of the maths)",
+        type(pose) == "table" and math.abs((tonumber(pose.px) or -1) - w) < 1e-6,
+        ("pose.px %s vs quad %.2f"):format(tostring(type(pose) == "table" and pose.px), w))
     local okD, dump = pcall(ns.Debug.Build)
     check("[4] /fac debug's header line names the art it draws",
         okD and type(dump) == "string" and has(dump, ", art=FacteurIcon128"),
@@ -314,6 +324,18 @@ local function run(files)
     check("[5] ...and the toc's ## IconTexture is that same 64px file",
         type(toc) == "string" and toc:find("IconTexture:%s*" .. "Interface\\AddOns\\Facteur\\Media\\FacteurIcon64") ~= nil,
         "toc missing the IconTexture line")
+    -- QM-229: the 32px icon and the 16px white glyph are gone from Media/; a
+    -- path left behind would be a draw the player still sees at the old
+    -- resolution. Scan the shipped text, so a resurrected reference is red.
+    local stale = {}
+    for _, f in ipairs(type(_G.SRC_TEXT) == "table" and _G.SRC_TEXT or files or {}) do
+        local code = f.code or ""
+        for _, name in ipairs({ "Media\\FacteurIcon32", "Media\\FacteurMark16" }) do
+            if code:find(name, 1, true) then stale[#stale + 1] = (f.name or "?") .. ":" .. name end
+        end
+    end
+    check("[5] no shipped file still draws the retired 32px icon or the 16px glyph",
+        #stale == 0, table.concat(stale, " "))
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
     if failures > 0 then error("qm119 failures: " .. failures) end

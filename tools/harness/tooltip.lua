@@ -605,9 +605,13 @@ local function run(files)
         end
         check("[6] the hint explains the switch", hint ~= nil)
         local dim = ns.Ink("textDim")
-        check("[6] ...in the .53 grey, not the .41 tag step",
+        -- QM-229: the step is READ from the skin, never pasted as a number. The
+        -- pin's intent is "the hint wears the dim step, not the section step";
+        -- a literal .53 made a token bump look like a red.
+        local sec = ns.Ink("textSection")
+        check("[6] ...in the dim grey, not the .41 tag step",
             hint ~= nil and type(hint.__tc) == "table"
-                and near(hint.__tc[4], dim[4]) and near(dim[4], 0.53),
+                and near(hint.__tc[4], dim[4]) and dim[4] > sec[4] + 0.1,
             hint and hint.__tc and tostring(hint.__tc[4]))
     end
 
