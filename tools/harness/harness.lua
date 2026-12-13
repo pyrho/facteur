@@ -73,7 +73,15 @@ M("SetPoint", "SetAllPoints", "ClearAllPoints", "SetSize", "SetWidth", "SetHeigh
     -- stub already models): SetResizable, IsResizable, SetResizeBounds,
     -- GetResizeBounds, StartSizing, StopMovingOrSizing.
     "SetResizable", "IsResizable", "SetResizeBounds", "GetResizeBounds",
-    "StartSizing", "StartMoving", "StopMovingOrSizing")
+    "StartSizing", "StartMoving", "StopMovingOrSizing",
+    -- QM-243: SimpleSliderAPI (crates/wowlua-api/data/camelot.api.json.gz,
+    -- class Slider -> system SimpleSliderAPI) -- the fade slider's whole surface:
+    -- SetMinMaxValues/SetValueStep/SetObeyStepOnDrag state the settings, SetValue
+    -- fires OnValueChanged as the client does, GetValue is the thumb's answer.
+    "SetMinMaxValues", "GetMinMaxValues", "SetValueStep", "GetValueStep",
+    "SetObeyStepOnDrag", "GetObeyStepOnDrag", "SetOrientation", "GetOrientation",
+    "SetThumbTexture", "GetThumbTexture", "SetValue", "GetValue", "IsDraggingThumb",
+    "SetStepsPerPage", "GetStepsPerPage")
 
 -- ---------------------------------------------------------------- fonts
 -- QM-033: what a template's fontstring carries, from Blizzard's own shipped
@@ -436,6 +444,78 @@ local function NewWidget(kind, name, parent)
             return function(s) rawset(s, "__focus", false) end
         end
         if key == "HasFocus" then return function(s) return rawget(s, "__focus") == true end end
+        -- QM-243: ALPHA is a state, not a no-op. The window fade's whole promise
+        -- is "the frame wears 0.85 and 1.0 under the mouse", so the stub records
+        -- what SetAlpha was handed (SetAlpha(0) is still used by the scrollbar
+        -- styling and the combat dimmer -- those suites read __alpha now).
+        if key == "SetAlpha" then
+            return function(s, a)
+                local v = tonumber(a)
+                rawset(s, "__alpha", v == nil and 1 or v)
+            end
+        end
+        if key == "GetAlpha" then
+            return function(s)
+                local a = rawget(s, "__alpha")
+                return a == nil and 1 or a
+            end
+        end
+        -- QM-243: ISMOUSEOVER was a silent nil. The fade's lift asks it, and a
+        -- suite has to be able to put the cursor in the window: `__mouseOver`.
+        if key == "IsMouseOver" then return function(s) return rawget(s, "__mouseOver") == true end end
+        -- QM-243: SimpleSliderAPI, recorded exactly as the client takes it.
+        if key == "SetMinMaxValues" then
+            return function(s, lo, hi)
+                rawset(s, "__min", tonumber(lo) or 0)
+                rawset(s, "__max", tonumber(hi) or 0)
+            end
+        end
+        if key == "GetMinMaxValues" then
+            return function(s) return rawget(s, "__min") or 0, rawget(s, "__max") or 0 end
+        end
+        if key == "SetValueStep" then return function(s, v) rawset(s, "__step", tonumber(v) or 0) end end
+        if key == "GetValueStep" then return function(s) return rawget(s, "__step") or 0 end end
+        if key == "SetObeyStepOnDrag" then
+            return function(s, v) rawset(s, "__obey", v and true or false) end
+        end
+        if key == "GetObeyStepOnDrag" then return function(s) return rawget(s, "__obey") == true end end
+        if key == "SetOrientation" then return function(s, v) rawset(s, "__orientation", v) end end
+        if key == "GetOrientation" then return function(s) return rawget(s, "__orientation") end end
+        -- SetThumbTexture MAKES the thumb on the client (a Slider draws none
+        -- without it), so the stub creates the region and GetThumbTexture answers
+        -- it -- a suite can then read the size and the tint it was given.
+        if key == "SetThumbTexture" then
+            return function(s, asset)
+                local thumb = rawget(s, "__thumb")
+                if not thumb then
+                    thumb = NewWidget("Texture", nil, s)
+                    rawset(thumb, "__layer", "ARTWORK")
+                    rawset(s, "__thumb", thumb)
+                end
+                rawset(thumb, "__texture", asset)
+                rawset(s, "__thumbAsset", asset)
+            end
+        end
+        if key == "GetThumbTexture" then return function(s) return rawget(s, "__thumb") end end
+        -- SetValue fires OnValueChanged on the client, which is how the page
+        -- learns a drag happened; a stub that swallowed it would let a slider
+        -- that never saves pass. `userInput` is true, as it is for a drag.
+        if key == "SetValue" then
+            return function(s, v)
+                local val = tonumber(v)
+                if val == nil then return end
+                rawset(s, "__value", val)
+                local cb = rawget(s, "__scripts").OnValueChanged
+                if cb then pcall(cb, s, val, true) end
+            end
+        end
+        if key == "GetValue" then
+            return function(s)
+                local v = rawget(s, "__value")
+                return v == nil and 0 or v
+            end
+        end
+        if key == "IsDraggingThumb" then return function() return false end end
         return function() return nil end
     end
     return setmetatable(w, mt)

@@ -980,6 +980,121 @@ local function BuildPostingGroup(top)
 end
 
 
+-- ------------------------------------------- QM-243: the window fade slider
+--- The one look setting on this page: how see-through the window is while he is
+--- not using it. The number lives in Core (`ns.Fade`), the page only draws it --
+--- the row is `FADE  [--------]  85%`, in the page's own vocabulary (FS labels,
+--- WHITE8X8 track, the accent thumb), so nothing here reads alpha from the UI.
+---
+--- The slider is the CLIENT's Slider with our own thumb: the template's arrow
+--- would be a second language on a page that has none. `SetObeyStepOnDrag` is
+--- guarded because it is the one call a stub without it would miss, and a missing
+--- obey-step only means the thumb can land between two 5 % marks (the clamp
+--- quantises it back when it is saved).
+local fadeSlider, fadeValue
+-- > 0 while the page itself is pushing a value into the slider: the client fires
+-- OnValueChanged for SetValue too, and a repaint must not look like a drag.
+local fadeSilent = false
+
+--- Paint the row from a value. `save` = the player moved it (then the value goes
+--- to the save through Core and every surface is repainted); otherwise this is a
+--- repaint from the save and nothing is written.
+local function PaintFade(value, save)
+    local fade = ns.Fade
+    if type(fade) ~= "table" then return nil end
+    local v = save and fade.Set(value) or fade.Clamp(value)
+    if fadeValue then
+        fadeValue:SetText(("%d%%"):format(fade.Percent(v)))
+    end
+    if fadeSlider then
+        -- The client's Slider keeps a FLOAT32: a value written as 0.85 comes
+        -- back as 0.85000002, so an exact compare would call SetValue on every
+        -- repaint and fire OnValueChanged for a drag that did not happen. A
+        -- tenth of the step is "the same number" here.
+        local now = tonumber(fadeSlider.GetValue and fadeSlider:GetValue() or nil)
+        if not (now and math.abs(now - v) < fade.STEP * 0.1) then
+            fadeSilent = true
+            pcall(fadeSlider.SetValue, fadeSlider, v)
+            fadeSilent = false
+        end
+    end
+    return v
+end
+Settings.PaintFade = PaintFade
+
+local function BuildFade(top)
+    local fade = ns.Fade
+    local label = FS(frame, "GameFontNormalSmall", "body")
+    label:SetPoint("TOPLEFT", 20, -top)
+    label:SetWidth(40)
+    label:SetJustifyH("LEFT")
+    label:SetText("FADE")
+    ns.PaintText(label, ns.Ink("text"))
+
+    local slider = CreateFrame("Slider", "FacteurFadeSlider", frame)
+    slider:SetOrientation("HORIZONTAL")
+    slider:SetSize(150, 16)
+    -- anchored on the LABEL's middle (RIGHT alone would put the slider's vertical
+    -- MIDDLE on the label's, a row lower than the other rows draw)
+    slider:SetPoint("LEFT", label, "RIGHT", 12, 0)
+    slider:SetMinMaxValues(fade.FLOOR, fade.CEIL)
+    slider:SetValueStep(fade.STEP)
+    if type(slider.SetObeyStepOnDrag) == "function" then
+        pcall(slider.SetObeyStepOnDrag, slider, true)
+    end
+
+    -- The track: one hairline under the thumb, the control rung of the palette.
+    local track = slider:CreateTexture(nil, "BACKGROUND")
+    track:SetTexture(WHITE8X8)
+    local skinT = ns.Skin and ns.Skin.T
+    local control = (skinT and skinT.borderControl) or { 1.000, 1.000, 1.000, 0.30 }
+    ns.PaintTex(track, control, control[4] or 0.30)
+    local px = (ns.Skin and type(ns.Skin.PhysPx) == "function") and ns.Skin.PhysPx(3) or 3
+    track:SetPoint("LEFT", 0, 0)
+    track:SetPoint("RIGHT", 0, 0)
+    track:SetHeight(px)
+
+    -- The thumb: WHITE8X8 tinted with the accent. SetThumbTexture is what MAKES
+    -- the thumb on 16001 (a Slider draws none without it); the size is stated on
+    -- the region it just created, so the thumb is a control, not the 8 px default.
+    if type(slider.SetThumbTexture) == "function" then
+        pcall(slider.SetThumbTexture, slider, WHITE8X8)
+        local thumb = type(slider.GetThumbTexture) == "function" and slider:GetThumbTexture() or nil
+        if type(thumb) == "table" then
+            local accent = (skinT and skinT.accent) or { 0.310, 0.545, 0.741, 0.90 }
+            ns.PaintTex(thumb, accent, accent[4] or 0.90)
+            local wide = (ns.Skin and type(ns.Skin.PhysPx) == "function") and ns.Skin.PhysPx(4) or 4
+            if type(thumb.SetSize) == "function" then thumb:SetSize(wide, 16) end
+        end
+    end
+
+    fadeValue = FS(frame, "GameFontNormalSmall", "body")
+    fadeValue:SetPoint("LEFT", slider, "RIGHT", 12, 0)
+    fadeValue:SetWidth(48)
+    fadeValue:SetJustifyH("LEFT")
+    fadeValue:SetWordWrap(false)
+    ns.PaintText(fadeValue, ns.Ink("text"))
+
+    local hint = FS(frame, "GameFontNormalSmall", "meta")
+    hint:SetPoint("TOPLEFT", 20, -(top + 20))
+    hint:SetWidth(280)
+    hint:SetJustifyH("LEFT")
+    hint:SetWordWrap(false)
+    -- One line, and short enough to FIT at his 0.64 scale: the first wording
+    -- ("...see-through when you look away") clipped to an ellipsis in the
+    -- QM-243 render at 0.64, so the tail is what had to go, not the row.
+    hint:SetText("solid under the mouse - see-through away")
+    ns.PaintText(hint, ns.Ink("textDim"))
+
+    slider:SetScript("OnValueChanged", function(self, value)
+        if fadeSilent then return end
+        PaintFade(value, true)
+    end)
+
+    fadeSlider = slider
+    PaintFade(fade.Value(), false)
+end
+
 --- Open the page. QM-032: that is the window's SETTINGS tab -- Tabs.Show builds
 --- and shows the window, selects the tab and repaints it. `where == "gold"`
 --- (/gold) puts the eye on the Gold column: the layout is fixed, so nothing
@@ -1017,6 +1132,9 @@ function Settings.RefreshPage()
     -- QM-132: the posting rows follow the saved per-toon book (a switch flipped
     -- from the Diagnostics probe or by /fac is the truth here on the next reveal).
     if Settings.PaintPostingGroup then Settings.PaintPostingGroup() end
+    -- QM-243: the fade row follows the SAVE (a value written by a hand-edited
+    -- save, or by /run, is the truth here on the next reveal).
+    if Settings.PaintFade and ns.Fade then Settings.PaintFade(ns.Fade.Value(), false) end
     if frame.RefreshChips then frame.RefreshChips() end
     return true
 end
@@ -1258,6 +1376,11 @@ function Settings.BuildPage(parent, width, height, pageLevel)
     -- QM-132: the posting group, in the one free band of the gold column: the
     -- item-tooltip switch's hint ends at 312, the Orders switch starts at 396.
     BuildPostingGroup(322)
+    -- QM-243: the fade slider, under the toon chips -- the one band of the left
+    -- column that is still free (its last chip ends at 292 on the default page,
+    -- the footer band starts at LIVE_H - FOOT_H). Keyed off the chips' own top
+    -- and their six-row box, never a bare 306.
+    BuildFade(chipTop + 6 * 20 + 12)
 
     local foot = FS(frame, "GameFontNormalSmall", "meta")
     foot:SetPoint("BOTTOM", 0, 10)

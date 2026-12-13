@@ -332,6 +332,11 @@ SCRIPTS=(
     # (an order exactly ON its cap offered as cheap), MB removes the five-row
     # cut (a wall of rows). Both are named failures in ahpanel [18] (c) / (e).
     mutate-qm241.py
+    # QM-243: the fade slider. MA removes the hover lift (the window never gets
+    # brighter under the mouse), MB skips the clamp on read (a hand-edited 0.2
+    # draws at 20 %), MC leaves the bank panel out of the fade. Named failures
+    # in qm243 [3], [4] and [2].
+    mutate-qm243.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

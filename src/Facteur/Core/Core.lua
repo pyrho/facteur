@@ -581,3 +581,196 @@ function PanelPos.Summary(saved, live)
     return ("forgot %d saved panel position%s; the panels auto-place on their next open")
         :format(saved, saved == 1 and "" or "s")
 end
+
+-- ------------------------------------------------------------- the window fade
+--- QM-243: how see-through the window is while he is not using it, so the game
+--- behind it stays readable. ONE number -- `ns.db.fade` -- ONE reader
+--- (`Fade.Value`) and ONE writer (`Fade.Set`): the slider, the draw, /fac debug
+--- and the panels all ask this table, so the saved value, the drawn value and
+--- the reported value cannot drift apart.
+---
+--- 1.00 is the ceiling AND the default: an install whose save never wrote
+--- `fade` draws exactly what 0.29.45 drew, and at 1.00 every path below is a
+--- no-op (nothing is lifted, no presence check runs, no frame is repainted).
+--- The floor is 0.40, because a window he cannot read is a bug, not a setting.
+---
+--- Surfaces: the /fac window and the side panels that stand beside it (AH,
+--- bank, vendor). A window at 60 % next to a panel at 100 % reads as a bug, so
+--- they share the one value and the one lift.
+local Fade = {}
+ns.Fade = Fade
+
+Fade.FLOOR, Fade.CEIL, Fade.STEP = 0.40, 1.00, 0.05
+-- How often the presence check looks while a surface is up and a fade is set.
+-- NOT an OnUpdate: one C_Timer one-shot schedules the next only while there is
+-- a fade to honour, it stops on its own when nothing is shown, and the alpha is
+-- only written when the answer CHANGED (a still cursor costs nothing).
+local PRESENCE = 0.25
+
+--- The saved number, clamped. Anything that is not a number inside
+--- 0.40..1.00 is 1.00 -- a string that READS as one is accepted ("0.8" -> 0.8),
+--- a hand-edited 0.2 or a word becomes 1.00 -- and nothing is printed: a save
+--- is not a chat event. The result is ON the slider's own step and on whole
+--- percents, so the thumb, the label and the save are one number.
+function Fade.Clamp(value)
+    local n = tonumber(value)
+    if type(n) ~= "number" or n ~= n then return Fade.CEIL end
+    if n == math.huge or n == -math.huge then return Fade.CEIL end
+    if n < Fade.FLOOR or n > Fade.CEIL then return Fade.CEIL end
+    local steps = math.floor((n - Fade.FLOOR) / Fade.STEP + 0.5)
+    n = Fade.FLOOR + steps * Fade.STEP
+    return math.floor(n * 100 + 0.5) / 100
+end
+
+--- The saved fade, read through the clamp. A missing key (every install that
+--- has not touched the slider) answers 1.00 without writing anything.
+function Fade.Value()
+    local db = type(ns.db) == "table" and ns.db or nil
+    return Fade.Clamp(db and db.fade)
+end
+
+--- The value as the page prints it: the number, never a word.
+function Fade.Percent(value)
+    return math.floor(Fade.Clamp(value) * 100 + 0.5)
+end
+
+-- frame -> true; weak, so a panel the client let go never stays here alive.
+local surfaces = setmetatable({}, { __mode = "k" })
+local hovering, token = false, 0
+
+--- How many frames wear the fade. /fac debug prints it, and the suite reads it.
+function Fade.Surfaces()
+    local n = 0
+    for frame in pairs(surfaces) do
+        if type(frame) == "table" then n = n + 1 end
+    end
+    return n
+end
+
+--- Is the cursor in one of the faded frames? `IsMouseOver` is the frame's own
+--- rectangle -- a child inside it counts, which is exactly the question ("is he
+--- using it"), not "which child is under the pointer".
+function Fade.Over()
+    for frame in pairs(surfaces) do
+        if type(frame) == "table" and type(frame.IsMouseOver) == "function" then
+            local shown = type(frame.IsShown) ~= "function" or frame:IsShown()
+            if shown then
+                local ok, over = pcall(frame.IsMouseOver, frame)
+                if ok and over == true then return true end
+            end
+        end
+    end
+    return false
+end
+
+--- Any surface on screen? The presence check runs only while one is.
+function Fade.Live()
+    for frame in pairs(surfaces) do
+        if type(frame) == "table" and type(frame.IsShown) == "function" and frame:IsShown() then
+            return true
+        end
+    end
+    return false
+end
+
+--- The alpha in effect: the saved value, lifted to full while he is in it.
+function Fade.Alpha()
+    local v = Fade.Value()
+    if hovering and v < Fade.CEIL then return Fade.CEIL end
+    return v
+end
+
+--- Write the alpha to every surface. Returns the alpha and how many frames
+--- took it; a stale or hand-registered entry is skipped, never an error.
+function Fade.Apply()
+    local alpha = Fade.Alpha()
+    local n = 0
+    for frame in pairs(surfaces) do
+        if type(frame) == "table" and type(frame.SetAlpha) == "function" then
+            local ok = pcall(frame.SetAlpha, frame, alpha)
+            if ok then n = n + 1 end
+        end
+    end
+    Fade.alpha = alpha
+    return alpha, n
+end
+
+local function Presence(myToken)
+    local timer = type(_G.C_Timer) == "table" and _G.C_Timer or nil
+    if not (timer and type(timer.After) == "function") then return end
+    timer.After(PRESENCE, function()
+        if myToken ~= token or not Fade.Live() then return end
+        local want = Fade.Over()
+        if want ~= hovering then
+            hovering = want
+            Fade.Apply()
+        end
+        Presence(myToken)
+    end)
+end
+
+--- Re-state everything: the saved value, the lift, and the presence check.
+--- Called by the window's OnShow, by every slider move and by a panel build.
+function Fade.Sync()
+    token = token + 1
+    hovering = Fade.Over()
+    Fade.Apply()
+    if Fade.Live() and Fade.Value() < Fade.CEIL then Presence(token) end
+    return Fade.alpha
+end
+
+--- The window went down: nothing is hovered (a hidden frame's alpha is nobody's
+--- business, but the next show must start honest). The presence check keeps
+--- running only if another surface -- an open side panel -- is still up.
+function Fade.Close()
+    hovering = false
+    Fade.Apply()
+    return Fade.alpha
+end
+
+--- Remember a value the player picked: ONE write, then one re-state, so the
+--- save and the screen can never disagree about the number.
+function Fade.Set(value)
+    local v = Fade.Clamp(value)
+    local db = type(ns.db) == "table" and ns.db or nil
+    if not db then return v end
+    db.fade = v
+    Fade.Sync()
+    return v
+end
+
+--- `OnEnter` / `OnLeave` on a surface: the lift and the drop.
+--- A leave that still finds the cursor inside (a mouse-enabled CHILD took the
+--- focus -- a row, the slider, a page) is not a leave: the click that carries
+--- the pointer from a row to the bare window must not blink the fade on.
+function Fade.Hover(on)
+    on = on and true or false
+    if on == hovering then return false end
+    if not on and Fade.Over() then return false end
+    hovering = on
+    Fade.Apply()
+    return true
+end
+
+--- A surface that fades with the window states itself here once, at build: it
+--- wears the value straight away, lifts under the cursor and drops on leave.
+function Fade.Watch(frame)
+    if type(frame) ~= "table" or type(frame.SetAlpha) ~= "function" then return false end
+    surfaces[frame] = true
+    if type(frame.SetScript) == "function" then
+        frame:SetScript("OnEnter", function() Fade.Hover(true) end)
+        frame:SetScript("OnLeave", function() Fade.Hover(false) end)
+    end
+    pcall(frame.SetAlpha, frame, Fade.Alpha())
+    return true
+end
+
+--- The dump's own line: the number the addon is using, two decimals, so a
+--- report can quote it ("fade = 0.85"). The hover state rides beside it --
+--- "0.85 lifted" is the difference between a bug and the feature working.
+function Fade.Report()
+    local v = Fade.Value()
+    local line = ("fade = %.2f"):format(v)
+    if hovering and v < Fade.CEIL then line = line .. " (lifted)" end
+    return line
+end
