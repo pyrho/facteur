@@ -17,7 +17,10 @@
 --
 -- READ-ONLY. It resolves through ns.ItemIndex.Resolve (the + ORDER box's own
 -- door, never a second resolver), reads the last judged pass and the order
--- store, and writes nothing -- not an override, not a cap, not a scan.
+-- store, and writes nothing of its own -- not an override, not a cap, not a
+-- scan. (Resolving a typed NAME may make the item index build itself, exactly
+-- as the box does; that is the index's own cached bookkeeping -- ids and names
+-- in ns.db.itemNames -- not a decision this reader made.)
 --
 --   /fac why Mageweave Bandage
 --   > vendor · AH nets 26s 4c - under 2x vendor (52s 72c)
