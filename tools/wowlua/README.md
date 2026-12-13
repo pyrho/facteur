@@ -70,9 +70,9 @@ here.
 
 What is NOT in either is **texture data**: item icons render as the emulator's magenta "missing
 texture" placeholder. A golden blessed on the player's Windows machine (real client on disk)
-therefore differs here on every icon. Pixel-exact parity would need the client's `Data/data` read
-through `wowlua data pull --wow <install>` on the Windows box and its cache copied over — until
-then, treat a Linux pixel diff as advisory, not as a regression (QM-224/QM-220 own the real data).
+therefore differs here on every icon. Pixel-exact parity would need the client's CASC read through
+`wowlua data pull --wow <install>` on the Windows box and its cache copied over — until then, treat
+a Linux pixel diff as advisory, not as a regression (QM-220 owns the real data).
 
 ## A pixel assert this machine cannot judge is a SKIP, never a pass
 
@@ -81,16 +81,17 @@ then, treat a Linux pixel diff as advisory, not as a regression (QM-224/QM-220 o
 
 ```lua
 export const clientTextures = <true|false>
-export const pixelReason = "no client texture data — pixel truth waits on QM-224 (mount the install or copy its CASC)"
+export const pixelReason = "no client texture data — pixel truth waits on QM-220"
 ```
 
 It is `true` only when the path handed over in `WOWLUA_WOW_PATH` carries the client's **CASC** —
 `<install>/Data` (a retail-family root) or `<install>/_forever_/Data` (a flavour-local one) — which
-`tools/wowlua/textures.sh` answers and both runners ask. A fonts-only tree (the gateway's
-`~/.wowlua/wowpath`) is `false`: **fonts are not textures**, and judging on the directory's mere
-existence would hard-fail 12 pixel asserts on a machine that cannot see an icon. `stage.sh` prints
-the decision and the reason
-(`stage: client textures = false (/home/pyrho/.wowlua/wowpath has no Data/ — fonts only, or a partial copy)`).
+`tools/wowlua/textures.sh` answers and both runners ask. A directory *named* `Data/` is not enough:
+the probe requires a non-empty `indices/*.idx` **and** a non-empty `data/data.*`, because an empty
+or partial `Data/` would flip 12 visible skips into 12 hard failures on the placeholder. A
+fonts-only tree (the gateway's `~/.wowlua/wowpath`) is `false`: **fonts are not textures**. `stage.sh`
+prints the decision and the reason
+(`stage: client textures = false (/home/pyrho/.wowlua/wowpath has no CASC index/archive pair …)`).
 `BLESS=1` is refused by both runners when `textures.sh` says no, because `-u` would write goldens
 with the magenta placeholder and DROP the ones it never compared.
 
