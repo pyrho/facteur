@@ -816,9 +816,17 @@ local function Frames()
     -- QM-211: the floating collapse mark is its own fact -- "the window is down
     -- and the mark is up" is the collapsed state, and a paste can tell it from
     -- "the mark never built".
-    return { ("main=%s settings=%s tab=%s minimap=%s collapse=%s esc=%d"):format(
+    -- QM-243: the fade the window is actually wearing, so "it is see-through"
+    -- arrives with the number (a hand-edited save reads 1.00 here) and with
+    -- whether the hover lift is up.
+    local fade = "fade = 1.00"
+    if type(ns.Fade) == "table" and type(ns.Fade.Report) == "function" then
+        local ok, line = pcall(ns.Fade.Report)
+        if ok and type(line) == "string" then fade = line end
+    end
+    return { ("main=%s settings=%s tab=%s minimap=%s collapse=%s esc=%d %s"):format(
         Shown("FacteurFrame"), Shown("FacteurSettings"), tostring(tab), minimap,
-        Shown("FacteurCollapseButton"), esc) }
+        Shown("FacteurCollapseButton"), esc, fade) }
 end
 
 --- QM-049: the item tooltip block -- the setting, the hook and its counters, so

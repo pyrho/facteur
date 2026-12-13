@@ -322,6 +322,11 @@ SCRIPTS=(
     # words. MA rephrases the vendor clause in the reader, MB prints an unknown
     # quote as `0c`. Both are named failures in the new qm240 suite ([1], [5]).
     mutate-qm240.py
+    # QM-243: the fade slider. MA removes the hover lift (the window never gets
+    # brighter under the mouse), MB skips the clamp on read (a hand-edited 0.2
+    # draws at 20 %), MC leaves the bank panel out of the fade. Named failures
+    # in qm243 [3], [4] and [2].
+    mutate-qm243.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

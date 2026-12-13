@@ -1,0 +1,143 @@
+-- QM-243: the FADE slider's PIXELS -- the one thing the stub suites cannot see.
+--
+-- Three shots, drawn by tools/media/render-qm243.sh at the player's own UI
+-- scale (0.64, through the client's uiScale CVar -- the world profile only
+-- takes slider values, 0.65+):
+--
+--   SETTINGS  the page with the fade row on it, the slider dragged to 85 %,
+--             the cursor off the window so the page itself wears the fade
+--   FADE60    the window at 60 % (the fade he asked for)
+--   FADE100   the same window at 100 % (the default, and what hover gives)
+--
+-- Every move goes through the PLAYER's path -- /facteur, a hit-tested tab
+-- click, a real thumb drag (mock.slide, which fires OnValueChanged(value,
+-- true) as the client does) -- so a render that quietly forgot to apply the
+-- value is a red run, not a screenshot someone reads as the feature.
+--
+-- Two client facts this file encodes, both measured on the emulator rather
+-- than assumed (`mock.advanceTime` and a probe run, 2026-12-13):
+--   * a Slider keeps FLOAT32, and Frame:GetAlpha is 8-bit (0.85 -> 0.8509804),
+--     so every alpha compare here is a tolerance, never `==`;
+--   * the mouse FOCUS is one frame. A thumb drag puts the cursor on the
+--     SLIDER, so the window's own OnLeave never fires on the way out and the
+--     fade comes back from the Core's presence check (C_Timer, 0.25 s) --
+--     `leave()` therefore advances the clock, exactly as the game does.
+import test, expect, config, beforeEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+
+config({ profile = "his", screen = { width = 2560, height = 1440 } })
+
+local KEY = { ORDERS = "orders", STOCK = "stock", ITEMS = "items", SETTINGS = "settings" }
+local EPS = 1e-6
+-- Frame:GetAlpha is stored in 8 bits: 0.85 comes back as 217/255 = 0.8509804.
+local ALPHA_EPS = 0.005
+local function alphaIs(frame, want)
+    return math.abs(frame:GetAlpha() - want) < ALPHA_EPS
+end
+
+local function walk(root, fn, depth)
+    depth = depth or 0
+    if fn(root) then return root end
+    if depth > 6 then return nil end
+    for _, c in ipairs({ root:GetChildren() }) do
+        local r = walk(c, fn, depth + 1)
+        if r then return r end
+    end
+end
+
+local function buttonWhere(root, pred)
+    return walk(root, function(f)
+        return f:GetObjectType() == "Button" and f.label and f.label.GetText
+            and pred(f.label:GetText() or "")
+    end)
+end
+
+--- The player's scale, through the client's own CVars. Called in every test
+--- because `wowlua screenshot --test <NAME>` runs ONE test per PNG.
+local function playerScale()
+    SetCVar("useUiScale", "1")
+    SetCVar("uiScale", "0.64")
+    return UIParent:GetEffectiveScale()
+end
+
+@beforeEach
+local function closed()
+    local f = _G["FacteurFrame"]
+    if f and f:IsShown() then f:Hide() end
+end
+
+--- `/facteur` TOGGLES, so a page opened twice closes the window on the second
+--- call. Hide first: that is the state beforeEach leaves for the first open.
+local function openPage(label)
+    local f = _G["FacteurFrame"]
+    if f and f:IsShown() then f:Hide() end
+    mock.slash("/facteur")
+    local b = buttonWhere(FacteurFrame, function(t) return t == label end)
+    expect(b).toBeVisible()
+    mock.click(b)
+    expect(Facteur.Tabs.Current()).toBe(KEY[label])
+end
+
+--- The mouse off every frame, then 0.3 s: the drag left the cursor on the
+--- SLIDER, so the window's OnLeave never fires -- the Core's presence check
+--- (0.25 s) is what brings the fade back, and this is the only way to see it.
+local function leave()
+    mock.hover(nil)
+    mock.advanceTime(0.30)
+end
+
+--- Drag the fade thumb the way the player does, from the SETTINGS page.
+--- While the thumb is held the cursor is ON the window, so the window is
+--- solid (the card's hover rule) -- that is pinned here, and the fade is
+--- checked after `leave()`.
+local function dragFade(to)
+    openPage("SETTINGS")
+    local slider = _G["FacteurFadeSlider"]
+    expect(slider).toBeTruthy()
+    mock.slide(slider, to)
+    expect(math.abs(Facteur.db.fade - to) < EPS).toBe(true)
+    expect(alphaIs(FacteurFrame, 1.00)).toBe(true)
+    return slider
+end
+
+@test("SETTINGS at 0.64 with the slider at 85%")
+local function settingsPage()
+    playerScale()
+    local slider = dragFade(0.85)
+    -- the row is the player's shape: the label is the NUMBER, not a word
+    local row = _G["FacteurSettings"]
+    expect(row).toBeTruthy()
+    expect(Facteur.Fade.Percent(Facteur.db.fade)).toBe(85)
+    expect(math.abs(slider:GetValue() - 0.85) < ALPHA_EPS).toBe(true)
+    -- the draw is his scale, not the emulator's default
+    expect(math.abs(playerScale() - 0.64) < 0.001).toBe(true)
+    -- look away: the page itself is what the fade is for
+    leave()
+    expect(alphaIs(FacteurFrame, 0.85)).toBe(true)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("the window at 60%")
+local function windowFade60()
+    playerScale()
+    dragFade(0.60)
+    -- the window, not the settings page: the fade is judged on a real page
+    openPage("ITEMS")
+    leave()
+    expect(Facteur.Fade.Alpha() == 0.60).toBe(true)
+    expect(alphaIs(FacteurFrame, 0.60)).toBe(true)
+    expect(math.abs(playerScale() - 0.64) < 0.001).toBe(true)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("the window at 100%")
+local function windowFade100()
+    playerScale()
+    dragFade(1.00)
+    openPage("ITEMS")
+    leave()
+    expect(Facteur.Fade.Alpha() == 1.00).toBe(true)
+    expect(alphaIs(FacteurFrame, 1.00)).toBe(true)
+    expect(math.abs(playerScale() - 0.64) < 0.001).toBe(true)
+    expect(#mock.errors()).toBe(0)
+end

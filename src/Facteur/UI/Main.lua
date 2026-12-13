@@ -3464,6 +3464,10 @@ function Main:Build()
         -- down, so EVERY open path -- the ring, /fac, the mailbox, Toggle --
         -- takes it away here, not one at a time.
         Main.HideCollapse()
+        -- QM-243: the window wears the saved fade again (and the lift, if the
+        -- cursor is already in it). One call -- the value and the panels' alpha
+        -- come from ns.Fade, never from this handler.
+        if ns.Fade and type(ns.Fade.Sync) == "function" then pcall(ns.Fade.Sync) end
         foldsPending = true
         mailboxBound = MailboxOpen()
         ns.Eui.PaintShell(frame)
@@ -3480,6 +3484,11 @@ function Main:Build()
     frame:SetScript("OnHide", function()
         CancelDrag()
         HideMenu()
+        -- QM-243: a hidden window is not hovered -- the lift is dropped here so
+        -- the next open starts from the saved value, and the presence check dies
+        -- on its own next look (nothing is shown). The mark, a child of
+        -- UIParent, never wore the fade and is untouched.
+        if ns.Fade and type(ns.Fade.Close) == "function" then pcall(ns.Fade.Close) end
         -- A closed window forgets what was selected: reopening starts clean.
         -- QM-191: a MINIMIZE is a COLLAPSE, not a close -- the header's "_" sets
         -- Main.minimized before hiding, so the icon brings the window back to
@@ -3526,6 +3535,11 @@ function Main:Build()
     -- QM-197: LAST, so the grip outranks every page Tabs just built (a page is
     -- anchored to the frame's own two edges and would otherwise eat the corner).
     Main.BuildGrip(px)
+
+    -- QM-243: the window is the first surface of the fade. Stated here, once:
+    -- ns.Fade attaches the OnEnter/OnLeave pair (the lift and the drop) and
+    -- paints the saved value, so no handler in this file keeps an alpha.
+    if ns.Fade and type(ns.Fade.Watch) == "function" then ns.Fade.Watch(frame) end
 
     frame:Hide()
     ns.EscClose("FacteurFrame")
@@ -3936,6 +3950,11 @@ function Main.BuildCollapseButton()
     if type(b.SetMovable) == "function" then b:SetMovable(true) end
     if type(b.SetClampedToScreen) == "function" then b:SetClampedToScreen(true) end
     b.__isCollapseMark = true
+    -- QM-243: the mark is a TARGET, not a window -- it never wears the fade. It
+    -- is parented to UIParent (below), so the window's alpha cannot reach it
+    -- either; the call is stated so a future reparent cannot fade a 32 px hit
+    -- area down to nothing.
+    if type(b.SetAlpha) == "function" then b:SetAlpha(1) end
 
     local icon = b:CreateTexture(nil, "ARTWORK")
     -- QM-229: the MASTER, drawn at the button's own 32 device px -- the 128
