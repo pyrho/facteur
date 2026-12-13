@@ -4810,6 +4810,29 @@ SlashCmdList.FACTEUR = function(msg)
         ns.Print(#names .. " toon(s): " .. table.concat(names, ", "))
         return
     end
+    -- /fac why <item>  -- QM-240: one sentence naming the gate that decided the
+    -- item, in the gates' own words. READ-ONLY: it reads the last judged pass
+    -- and the order store, and writes nothing. Matched on the RAW text: a typed
+    -- item NAME keeps its case (the trap /fac who hit in 0.19.5).
+    if msg:match("^why%s*$") then
+        ns.Print(type(ns.Why) == "table" and ns.Why.USAGE or "why: the module is not loaded (Logic/Why.lua)")
+        return
+    end
+    local whyArg = raw:match("^[Ww][Hh][Yy]%s+(.+)$")
+    if whyArg then
+        local why = ns.Why
+        if type(why) ~= "table" or type(why.Explain) ~= "function" then
+            ns.Print("why: the module is not loaded (Logic/Why.lua)")
+            return
+        end
+        local ok, line, noAnswer = pcall(why.Explain, whyArg)
+        if not ok then
+            ns.Print("why: could not answer (" .. tostring(line) .. ")")
+        else
+            ns.Print(line or tostring(noAnswer or "no answer"))
+        end
+        return
+    end
     -- /fac debug          -- the full state dump (chat + copy window)
     -- /fac debug mail     -- the dump plus the last Fill() attempt
     -- /fac debug settings -- what the settings window and autocomplete really got

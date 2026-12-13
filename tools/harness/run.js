@@ -20,6 +20,7 @@ const files = [
   'Logic/Equip.lua',
   'Logic/Disenchant.lua',
   'Logic/Judge.lua',
+  'Logic/Why.lua',
   'Logic/Syndicator.lua',
   'Logic/Mail.lua',
   'Logic/Recipes.lua',
