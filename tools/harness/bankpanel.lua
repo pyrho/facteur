@@ -408,6 +408,47 @@ local function lastPoint(w)
     return pts[#pts].pt, pts[#pts].rel, pts[#pts].rpt
 end
 
+--- The section headers the panel is SHOWING, top to bottom, as "STORE (3)".
+--- A hidden header does not count: QM-237's "no RETRIEVE (0)" is about what the
+--- player SEES, so Hide() has to take it out of this list.
+local function sectionList()
+    local list = {}
+    for _, fs in ipairs(fonts) do
+        local t = rawget(fs, "__text")
+        if rawget(fs, "__shown") and type(t) == "string" and t:match("^%u+ %(%d+%)$") then
+            list[#list + 1] = { text = t, y = lastY(fs) or 0 }
+        end
+    end
+    table.sort(list, function(a, b) return a.y > b.y end)   -- top of the panel first
+    local out = {}
+    for _, s in ipairs(list) do out[#out + 1] = s.text end
+    return table.concat(out, ",")
+end
+
+--- Any text the panel carries -- shown or hidden, row or header -- containing
+--- `needle`. A hidden FontString still holding "RETRIEVE (0)" is a section to a
+--- paste or a scraper, so this asks the TEXT, not the shown state.
+local function anyText(needle)
+    for _, fs in ipairs(fonts) do
+        local t = rawget(fs, "__text")
+        if type(t) == "string" and t:find(needle, 1, true) then return true end
+    end
+    for _, row in ipairs(rowsOf()) do
+        local label = rowLabel(row)
+        if type(label) == "string" and label:find(needle, 1, true) then return true end
+    end
+    return false
+end
+
+--- The source text of one shipped file (SRC_TEXT is run.js's table of the files
+--- it handed in); nil when the file is not in it.
+local function srcText(name)
+    for _, f in ipairs(type(SRC_TEXT) == "table" and SRC_TEXT or {}) do
+        if f.name == name then return f.code end
+    end
+    return nil
+end
+
 --- The default fixture: 8001 x3 stacks (20/20/10) + 8002 (one stack) judged
 --- `bank` in the bags, 8003 judged keep, 9001 cold and judged bank; the bank
 --- holds 8010 (two stacks), 8011 (no call) and 8012 (a BOUND bank call).
@@ -566,18 +607,14 @@ do
         ("built=%s shown=%s"):format(tostring(info.built), tostring(info.shown)))
     check("[3] STORE is the judged rows: 8001 + 8002 + the cold 9001 (keep excluded)",
         info.store == 3, "store=" .. tostring(info.store))
-    check("[3] RETRIEVE is the bank's own containers: 8010 only",
-        info.retrieve == 1, "retrieve=" .. tostring(info.retrieve))
-    local storeHead, retrHead = headText("STORE"), headText("RETRIEVE")
-    check("[3] the two groups are drawn, STORE first then RETRIEVE",
-        storeHead ~= nil and retrHead ~= nil, tostring(storeHead) .. " / " .. tostring(retrHead))
-    local storeFS = headText("STORE")
-    local retrFS = headText("RETRIEVE")
-    local sh = lastY(storeFS) or 99
-    local rh = lastY(retrFS) or 99
-    check("[3] ...and RETRIEVE sits BELOW STORE (reading order, not just presence)",
-        type(sh) == "number" and type(rh) == "number" and rh < sh,
-        ("store y=%s retrieve y=%s"):format(tostring(sh), tostring(rh)))
+    -- QM-237: the bank holds 8010 and a BOUND 8012 and NOBODY is short of
+    -- anything, so the panel is STORE alone -- one section, no RETRIEVE header
+    -- and no placeholder line where the section used to sit.
+    check("[3] ...and the panel draws ONE section -- STORE (3), nothing is short",
+        sectionList() == "STORE (3)", sectionList())
+    check("[3] ...so the panel's own row list is the STORE rows alone",
+        info.rows == 3 and #rowsOf() == 3,
+        ("rows=%s drawn=%s"):format(tostring(info.rows), tostring(#rowsOf())))
     local row = rowFor(8001)
     local label, hint = rowLabel(row), rowHint(row)
     check("[3] a STORE row groups the stacks and states the count",
@@ -587,12 +624,22 @@ do
         type(hint) == "string" and hint:find("You set this", 1, true) ~= nil,
         tostring(hint))
     check("[3] the row keeps the item's verdict (`bank`) -- the panel never re-judges",
-        row ~= nil and rawget(row, "__entry") ~= nil and info.rows == 4, tostring(info.rows))
+        row ~= nil and rawget(row, "__entry") ~= nil)
+    check("[3] the bank's `bank`-judged stock is NOT offered back (no staged row)",
+        rowFor(8010) == nil and rowFor(8012) == nil and info.retrieve == 0,
+        ("8010=%s 8012=%s retrieve=%s"):format(tostring(rowFor(8010)),
+            tostring(rowFor(8012)), tostring(info.retrieve)))
+    check("[3] ...and the old empty-pile placeholder is gone, not merely hidden",
+        not anyText("coming out"), "a `coming out` line is still on the panel")
 end
 
 -- =================================================================== [4]
+-- QM-237: the staged-row pass is DELETED, so the bank's containers can no longer
+-- produce a row on their own -- an item with no verdict, a BOUND item and an
+-- item judged `bank` all stay out of both piles, and Collect() answers an empty
+-- second list. The judge's own bound rule is pinned at the bottom, so a
+-- panel-local copy of it would have to disagree with Judge to pass.
 do
-    -- no override on 8011; 8012 is a BOUND bank call. Neither may be a row.
     local ns = open({ flag = true })
     fireEvent("BANKFRAME_OPENED")
     local info = ns.BankPanel.Info()
@@ -600,8 +647,14 @@ do
         rowFor(8011) == nil, "8011 drawn")
     check("[4] a BOUND item never becomes a bank row (the judge's guard answers)",
         rowFor(8012) == nil, "8012 drawn")
-    check("[4] ...so RETRIEVE holds exactly the one call it should",
-        info.retrieve == 1, "retrieve=" .. tostring(info.retrieve))
+    check("[4] ...and the `bank`-judged 8010 is not a row either -- RETRIEVE is empty",
+        rowFor(8010) == nil and info.retrieve == 0,
+        "retrieve=" .. tostring(info.retrieve))
+    local store, retrieve = ns.BankPanel.Collect()
+    check("[4] Collect() answers an empty second pile (no staged kind to carry it)",
+        type(store) == "table" and type(retrieve) == "table" and #retrieve == 0
+            and #store == 3, ("store=%s retrieve=%s"):format(tostring(#(store or {})),
+                tostring(#(retrieve or {}))))
     -- and the same rule through the judge itself, so a panel-local copy of the
     -- rule would have to disagree with Judge to pass
     local entry = ns.Scan:Entry(8012, nil, 10)
@@ -614,17 +667,20 @@ end
 -- =================================================================== [5]
 do
     -- The enum is re-pointed: CharacterBankTab_1 = 106. A literal (5 + i) or a
-    -- hardcoded 6 would keep reading 6..14 and never see the item at 106.
+    -- hardcoded 6 would keep reading 6..14 and never see the demanded stack at
+    -- 106 -- QM-237: the demand row is the only reader of the bank now, so that
+    -- is where this pin lives.
     local bags106 = standardBags()
-    bags106[106] = { size = 8, slots = { [1] = { id = 8010, count = 5 } } }
+    bags106[106] = { size = 8, slots = { [1] = { id = 8020, count = 80 } } }
     local ns = open({ flag = true, first = 106, bags = bags106 })
+    demandBook(ns, brinwenWater(), 0)
     fireEvent("BANKFRAME_OPENED")
     local info = ns.BankPanel.Info()
     local listed = type(info.bags) == "table" and info.bags or {}
     check("[5] the bank containers come from Enum.BagIndex (106 first, not 6)",
         listed[1] == 106, "first bag=" .. tostring(listed[1]))
     check("[5] ...so the item the enum names is the one RETRIEVE reads",
-        info.retrieve == 1 and rowFor(8010) ~= nil,
+        info.retrieve == 1 and rowFor(8020) ~= nil,
         "retrieve=" .. tostring(info.retrieve))
 end
 
@@ -751,27 +807,31 @@ do
 end
 
 -- =================================================================== [10]
+-- QM-237: the empty case at its most extreme -- the bank holds NOTHING and
+-- nobody is short. STORE alone: no RETRIEVE header, no placeholder line, and no
+-- leftover gap where the section would have been.
 do
-    local ns = open({ flag = true })
+    local b = standardBags()
+    for bag = 6, 14 do b[bag].slots = {} end
+    local ns = open({ flag = true, bags = b })
     fireEvent("BANKFRAME_OPENED")
-    picks = {}
-    local row = rowFor(8010)
-    check("[10] the RETRIEVE row exists (10 units in 2 stacks)", row ~= nil)
-    row:Click("LeftButton")
-    local said = lastChat()
-    check("[10] taking one stack reports what REMAINS in the bank",
-        said:find("moved Stored Gem x5 to your bags", 1, true) ~= nil
-            and said:find("5 still in the bank", 1, true) ~= nil, said)
-    local left = 0
-    for _, slot in pairs(bags[6].slots) do
-        if slot.id == 8010 then left = left + slot.count end
-    end
-    check("[10] ...and the bank really holds the remainder", left == 5, tostring(left))
     local info = ns.BankPanel.Info()
-    check("[10] ...so the panel says 1 stack, not `done`",
-        info.lastMove and info.lastMove.count == 5 and info.retrieve == 1,
-        ("count=%s retrieve=%s"):format(tostring(info.lastMove and info.lastMove.count),
-            tostring(info.retrieve)))
+    check("[10] an empty bank: no RETRIEVE header is drawn at all",
+        sectionList() == "STORE (3)", sectionList())
+    check("[10] ...and no placeholder row sits where the section would be",
+        #rowsOf() == 3 and info.retrieve == 0,
+        ("drawn=%s retrieve=%s"):format(tostring(#rowsOf()), tostring(info.retrieve)))
+    check("[10] ...no `RETRIEVE (0)` text is left behind anywhere on the panel",
+        not anyText("RETRIEVE"), "a RETRIEVE string is still on the panel")
+    -- The content height is the STORE block + its PAD, with no GROUP_GAP (6) and
+    -- no second header (14) left dangling below the last row.
+    local content = rawget(_G, "FacteurBankContent")
+    local rowH = rowsOf()[1] and rowsOf()[1]:GetHeight() or 0
+    local want = 14 + 3 * (rowH + 2) - 2 + 10
+    check("[10] ...so the panel ends with its last row (no gap left behind)",
+        content ~= nil and rowH > 0 and math.abs((content:GetHeight() or 0) - want) < 0.01,
+        ("height=%s want=%s"):format(tostring(content and content:GetHeight()),
+            tostring(want)))
 end
 
 -- =================================================================== [11]
@@ -803,12 +863,7 @@ end
 
 -- =================================================================== [12]
 do
-    local function srcCode(name)
-        for _, f in ipairs(type(SRC_TEXT) == "table" and SRC_TEXT or {}) do
-            if f.name == name then return f.code end
-        end
-        return nil
-    end
+    local srcCode = srcText
     -- code lines only: this file's own header TALKS about the calls by name, and
     -- a comment must never satisfy or break a guardrail.
     local function codeLines(text)
@@ -968,8 +1023,9 @@ do
     end
     check("[15] no section is named after a verdict (no `BANK (n)`)", verdictHeads == 0,
         tostring(verdictHeads))
-    check("[15] the demand row and the staged row share that one pile",
-        info.retrieve == 2, "retrieve=" .. tostring(info.retrieve))
+    -- QM-237: the staged row is gone, so the demand row is the pile
+    check("[15] the old staged row is GONE: the pile holds the demand row alone",
+        info.retrieve == 1, "retrieve=" .. tostring(info.retrieve))
     local row = rowFor(8020)
     check("[15] ...the demand row is the item's only row", row ~= nil
         and rawget(row, "__direction") == "takeout",
@@ -1170,6 +1226,83 @@ do
     check("[20] ...carrying the demand's own sentence, not a second wording",
         mail ~= nil and mail.reason == "Brinwen has 0, floor 20 - send 20",
         mail and tostring(mail.reason))
+end
+
+-- =================================================================== [21]
+-- QM-237 pin 1: bank 80 / another toon short 20 / NOTHING in the bank judged
+-- `bank` -> exactly ONE new row in the whole panel, and it is the demand row.
+do
+    local b = standardBags()
+    b[6].slots = { [1] = { id = 8020, count = 80 } }
+    local ns = open({ flag = true, bags = b })
+    demandBook(ns, brinwenWater(), 0)
+    fireEvent("BANKFRAME_OPENED")
+    local info = ns.BankPanel.Info()
+    check("[21] bank 80 / short 20 / nothing `bank`-judged in the bank -> ONE row",
+        info.retrieve == 1 and #rowsOf() == 4,
+        ("retrieve=%s drawn=%s"):format(tostring(info.retrieve), tostring(#rowsOf())))
+    local row = rowFor(8020)
+    check("[21] ...the demand row reads Enchanted Water . TAKE 20",
+        rowLabel(row) == "Enchanted Water \194\183 TAKE 20", tostring(rowLabel(row)))
+    check("[21] ...hint bank 80 . need 20 . the demand's own sentence",
+        rowHint(row) == "bank 80 \194\183 need 20 \194\183 Brinwen has 0, floor 20 - send 20",
+        tostring(rowHint(row)))
+    local takeouts = 0
+    for _, r in ipairs(rowsOf()) do
+        if rawget(r, "__direction") == "takeout" then takeouts = takeouts + 1 end
+    end
+    check("[21] ...and NO other row exists: nothing is judged `bank` in the bank",
+        takeouts == 1 and info.rows == 4 and rowFor(8010) == nil,
+        ("takeouts=%d rows=%s"):format(takeouts, tostring(info.rows)))
+    check("[21] the section list is STORE then RETRIEVE, and nothing else",
+        sectionList() == "STORE (3),RETRIEVE (1)", sectionList())
+end
+
+-- =================================================================== [22]
+-- QM-237 pin 2: the bank HOLDS stock the player judged `bank` and nobody is
+-- short -> RETRIEVE is ABSENT from the panel, not drawn empty. The SECTION LIST
+-- is pinned, not just the row count: a header, a `(0)` or a placeholder line
+-- each read as a section the player then has to decode.
+do
+    local ns = open({ flag = true })        -- standard bank: 8010 x10 + a BOUND 8012
+    fireEvent("BANKFRAME_OPENED")
+    local info = ns.BankPanel.Info()
+    check("[22] the bank holds `bank`-judged stock and nobody is short",
+        info.store == 3 and info.retrieve == 0 and info.take == 0,
+        ("store=%s retrieve=%s take=%s"):format(tostring(info.store),
+            tostring(info.retrieve), tostring(info.take)))
+    check("[22] RETRIEVE is ABSENT: the section list is STORE alone",
+        sectionList() == "STORE (3)", sectionList())
+    check("[22] ...no string on the panel says RETRIEVE, shown or hidden",
+        not anyText("RETRIEVE"), "a RETRIEVE string survives")
+    check("[22] ...no `RETRIEVE (0)` header and no placeholder row",
+        #rowsOf() == 3 and not anyText("coming out"),
+        ("drawn=%s"):format(tostring(#rowsOf())))
+    check("[22] ...while STORE still lists every judged bag row",
+        rowFor(8001) ~= nil and rowFor(8002) ~= nil and rowFor(9001) ~= nil)
+    check("[22] ...and Judge.Demand -- the one reader -- agrees there is no demand",
+        (function()
+            local got = ns.Judge.Demand(nil, nil)
+            return type(got) == "table" and type(got.order) == "table"
+                and #got.order == 0, type(got) == "table" and #(got.order or {}) or -1
+        end)())
+end
+
+-- =================================================================== [24]
+-- QM-237: /fac debug's bank panel line keeps the DEMAND count and drops the
+-- staged one. The line is composed in Logic/Debug.lua, so this pins the format
+-- string the panel's numbers are printed through.
+do
+    local debug = srcText("Logic/Debug.lua") or ""
+    local line
+    for l in debug:gmatch("[^\n]+") do
+        if l:find("shown=%s", 1, true) and l:find("take=%s", 1, true) then line = l end
+    end
+    check("[24] /fac debug's bank panel line still names the demand count",
+        type(line) == "string" and line:find("take=%s items/%s units", 1, true) ~= nil,
+        tostring(line))
+    check("[24] ...and carries no staged `bank=` count any more",
+        type(line) == "string" and not line:find("bank=%s", 1, true), tostring(line))
 end
 
 -- ------------------------------------------------------------------- summary

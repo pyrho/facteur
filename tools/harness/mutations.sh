@@ -309,6 +309,10 @@ SCRIPTS=(
     # for a need of 20), MB swaps the exact take's split for a whole-stack
     # pickup. Both are named failures in bankpanel [15].
     mutate-qm236.py
+    # QM-237: RETRIEVE carries the demand rows only. MA brings the staged row
+    # back for a `bank`-judged bank item, MB draws the empty section anyway
+    # (`RETRIEVE (0)`); both are named failures in bankpanel [22].
+    mutate-qm237.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

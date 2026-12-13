@@ -1,0 +1,27 @@
+{
+  "screen": { "width": 2560, "height": 1440, "uiScale": 0.65 },
+  "character": { "name": "Amelia", "class": "PALADIN", "race": "Human", "level": 60 },
+  "items": {
+    "8001": { "name": "Bank Cloth", "classID": 7, "subclassID": 5, "quality": 1, "itemLevel": 1, "sellPrice": 5 },
+    "8002": { "name": "Kept Cloth", "classID": 7, "subclassID": 5, "quality": 1, "itemLevel": 1, "sellPrice": 5 },
+    "8020": { "name": "Enchanted Water", "classID": 0, "subclassID": 0, "quality": 1, "itemLevel": 1, "sellPrice": 1 }
+  },
+  "bags": {
+    "0": { "slots": 16, "items": {
+      "1": { "id": 8001, "count": 20 },
+      "2": { "id": 8002, "count": 10 }
+    } },
+    "6": { "slots": 48, "items": {
+      "1": { "id": 8020, "count": 80 }
+    } }
+  },
+  "savedVariables": {
+    "FacteurDB": {
+      "flags": { "bank": true },
+      "overrides": {
+        "8001": { "verdict": "bank", "at": 1 },
+        "8020": { "verdict": "bank", "at": 1 }
+      }
+    }
+  }
+}

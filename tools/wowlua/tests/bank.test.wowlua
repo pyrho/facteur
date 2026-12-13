@@ -1,0 +1,127 @@
+-- The bank panel's RETRIEVE pile, in the emulated WoW Forever client at uiScale 0.64.
+--
+-- QM-236 gave RETRIEVE the demand row (bank 80, Brinwen short 20 -> TAKE 20).
+-- QM-237 (the player, 2026-12-12): "I don't think 'IN BANK' is useful, the bank
+-- is opened I can see what's in it" -- so the staged kind is gone and RETRIEVE
+-- carries the demand rows only. The world (profiles/bank.json) is his case: 80
+-- Enchanted Water in the bank, Brinwen short 20, one bag stack the player judged
+-- `bank` (that is STORE, untouched) and one that stays put.
+--
+-- Syndicator is the one neighbour the demand needs: its API is planted BEFORE the
+-- panel's first draw and the addon's own ADDON_LOADED watcher drops the cached
+-- "absent" answer, so Held answers a real 0 for Brinwen -- "0 is never unknown".
+--
+-- What this file proves and what it does not: the panel is BUILT, its sections and
+-- rows exist where the code says, and the words are drawn from the client's own
+-- fonts (WOWLUA_WOW_PATH points at the Fonts/ tree). Item ICONS are the
+-- emulator's magenta placeholder -- this machine has no texture data -- so the
+-- picture is geometry plus text, never "how it looks".
+
+import test, expect, config from "wowlua:test"
+import * as mock from "wowlua:mock"
+
+config({ profile = "bank" })
+
+local function panel() return _G.FacteurBankPanel end
+local function content() return _G.FacteurBankContent end
+
+local function rows()
+    local list = {}
+    local c = content()
+    if not c then return list end
+    for _, k in ipairs({ c:GetChildren() }) do
+        if k.IsShown and k:IsShown() and k.icon then list[#list + 1] = k end
+    end
+    table.sort(list, function(a, b) return a:GetTop() > b:GetTop() end)
+    return list
+end
+
+local function rowWhere(needle)
+    for _, r in ipairs(rows()) do
+        if r.label and r.label.GetText and (r.label:GetText() or ""):find(needle, 1, true) then
+            return r
+        end
+    end
+end
+
+local function walk(root, fn)
+    if not root then return end
+    if fn(root) then return end
+    for _, c in ipairs({ root:GetChildren() }) do walk(c, fn) end
+end
+
+--- Every text the panel draws -- header band, section headers, rows and the
+--- footer hint. The section headers live on the SCROLL CHILD, not on the frame,
+--- so this walks the children and each frame's own regions.
+local function texts()
+    local out = {}
+    walk(panel(), function(f)
+        local function take(r)
+            if r and r.GetObjectType and r:GetObjectType() == "FontString"
+                and r.GetText then
+                local t = r:GetText()
+                if type(t) == "string" and t ~= "" then out[#out + 1] = t end
+            end
+        end
+        take(f)
+        for _, r in ipairs({ f:GetRegions() }) do take(r) end
+    end)
+    return out
+end
+
+local function anyText(needle)
+    for _, t in ipairs(texts()) do
+        if t:find(needle, 1, true) then return true end
+    end
+    return false
+end
+
+@test("BANKFRAME_OPENED draws STORE and the ONE demand row as TAKE 20")
+local function demandRow()
+    _G.Syndicator = { API = {
+        GetInventoryInfoByItemID = function() return { characters = {} } end,
+    } }
+    mock.fireEvent("ADDON_LOADED", "Syndicator", false)
+    mock.fireEvent("BANKFRAME_OPENED")
+    expect(panel()).toBeShown()
+    -- one STORE row (8001 judged `bank`) and one demand row: nothing else
+    expect(#rows()).toBe(2)
+    local demand = rowWhere("TAKE 20")
+    expect(demand).never.toBe(nil)
+    expect((demand.label:GetText() or ""):find("Enchanted Water", 1, true)).never.toBe(nil)
+    expect((demand.hint:GetText() or ""):find("bank 80", 1, true)).never.toBe(nil)
+    expect((demand.hint:GetText() or ""):find("need 20", 1, true)).never.toBe(nil)
+    expect(rowWhere("Bank Cloth")).never.toBe(nil)
+    expect(#mock.errors()).toBe(0)
+end
+
+--- The section header FontString that starts with `prefix` ("STORE (1)"), so a
+--- reading-order check can compare the two sections' own anchors.
+local function headerWhere(prefix)
+    local found
+    walk(panel(), function(f)
+        local function take(r)
+            if found or not r or not r.GetObjectType or r:GetObjectType() ~= "FontString"
+                or not r.GetText then return end
+            local t = r:GetText() or ""
+            if t:find(prefix, 1, true) == 1 then found = r end
+        end
+        take(f)
+        for _, r in ipairs({ f:GetRegions() }) do take(r) end
+    end)
+    return found
+end
+
+@test("the two sections are STORE then RETRIEVE, and the panel is 300 wide")
+local function sections()
+    expect(anyText("STORE (1)")).toBe(true)
+    expect(anyText("RETRIEVE (1)")).toBe(true)
+    -- the demand section sits BELOW the store one
+    local store = headerWhere("STORE")
+    local retr = headerWhere("RETRIEVE")
+    expect(store).never.toBe(nil)
+    expect(retr).never.toBe(nil)
+    expect(retr:GetTop()).toBeLessThan(store:GetTop() + 0.01)
+    expect(math.abs(panel():GetWidth() - 300) < 0.01).toBe(true)
+    expect(#mock.errors()).toBe(0)
+end
