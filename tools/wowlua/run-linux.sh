@@ -53,6 +53,17 @@ ARGS=(test --flavor camelot --color never)
 ARGS+=("${FILTERS[@]}")
 
 LOG="${WOWLUA_LOG:-$STAGE/../wowlua-run.log}"
+# A golden wowlua CREATES because it was missing is a silent bless: wowlua writes
+# the file and reports the test as PASS, so a renamed or retired-then-renamed
+# assert reads green on a picture nobody has looked at. Snapshot the goldens
+# before and after, and count every PNG this run invented as a FAILED assert
+# unless BLESS=1 asked for it (QM-221: goldens are the player's pixels, looked
+# at, or they are not truth).
+goldens() {
+  find tests/__screenshots__ tests/__snapshots__ -type f -name '*.png' \
+    ! -name '*.actual.png' ! -name '*.diff.png' 2>/dev/null | LC_ALL=C sort
+}
+goldens_before="$(goldens)"
 "$WOWLUA" "${ARGS[@]}" > "$LOG" 2>&1
 rc=$?
 
@@ -63,6 +74,20 @@ failed=$(grep -c -E '^[[:space:]]+✗' "$LOG")
 # behind @skip can never read as a clean pass (the reason is the card that will un-skip it).
 skipped=$(grep -c -E '^[[:space:]]+-[[:space:]]' "$LOG")
 compile=$(grep -c -E 'it does not compile|^error\[E0' "$LOG")
+# comm collates in the ambient locale, so it must be told the same one the lists
+# were sorted in -- in en_US.UTF-8 it rejects a C-sorted list and prints nothing
+# useful (silently turning "compare the sets" into "everything is new").
+new_goldens="$(LC_ALL=C comm -13 <(printf '%s\n' "$goldens_before") <(goldens) | sed '/^$/d')"
+if [ -n "$new_goldens" ]; then
+  n=$(printf '%s\n' "$new_goldens" | grep -c .)
+  if [ "${BLESS:-0}" = "1" ]; then
+    printf '%s\n' "$new_goldens" | sed 's/^/  blessed (new): /'
+  else
+    printf '%s\n' "$new_goldens" | sed 's/^/  NEW golden, written without BLESS=1: /'
+    echo "  -> wowlua passes a MISSING golden by creating it; counted as $n FAILED assert(s). Bless on the game PC."
+    failed=$((failed + n))
+  fi
+fi
 grep -E '^[[:space:]]+(✓|✗)|^[[:space:]]+-[[:space:]]|^ (PASS|FAIL) |^[[:space:]]+(wowlua/|at tests/|expected |mock\.|attempt to)' "$LOG" | sed 's/^/  /' | cut -c1-260 | head -80
 echo "== wowlua :: PASS=$passed FAIL=$failed SKIPPED=$skipped compile_errors=$compile exit=$rc =="
 echo "== full run log: $LOG =="

@@ -116,6 +116,22 @@ reads `PASS=31 FAIL=0 SKIPPED=12 compile_errors=0` — visible, and never a clea
 assert is NEVER silently skipped: on the game PC the same test runs and a stale golden fails
 loudly (that is what `BLESS=1 bash tools/wowlua/run.sh` is for).
 
+## A missing golden is a failed assert, never a free bless
+
+wowlua's snapshot semantics create a golden that does not exist and report that test as **PASS**.
+That is a silent bless: a renamed assert (or a retirement whose replacement changed the snapshot
+label) reads green on a picture nobody has looked at. Both runners therefore snapshot the golden
+set before and after the run and count every PNG the run invented as a **failed assert** unless
+`BLESS=1` asked for it:
+
+```
+  NEW golden, written without BLESS=1: tests/__screenshots__/window.test.wowlua/…-stock.png
+  -> wowlua passes a MISSING golden by creating it; counted as 6 FAILED assert(s). Bless on the game PC.
+```
+
+The lists are sorted and collated with `LC_ALL=C` — `comm` collates in the ambient locale and in
+`en_US.UTF-8` it rejects a C-sorted list, which turns the comparison into "everything is new".
+
 Keep the pixel assert in its own test. A test that also measures geometry keeps measuring it on
 the gateway — splitting `toMatchScreenshot` out is what keeps both witnesses alive.
 
