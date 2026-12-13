@@ -884,6 +884,20 @@ local function RecordDE(entry, copper, source, ah, vendor)
         ah = tonumber(ah), vendor = tonumber(vendor) or 0 }
 end
 
+--- QM-240: the PRICE gate's own answer for one item id, per pass -- the why-code
+--- and the numbers RefusalText printed, so `/fac why` can quote the sentence the
+--- gate wrote instead of re-deriving a second one from a market that has moved
+--- since. READ-ONLY afterwards (Logic/Why.lua only reads it); reset at the start
+--- of every pass, exactly like deInfo above.
+local priceInfo = {}
+Judge.priceInfo = priceInfo
+local function RecordPrice(entry, why, net, vendor, quote)
+    local id = type(entry) == "table" and tonumber(entry.itemID) or nil
+    if not id or type(why) ~= "string" then return end
+    priceInfo[id] = { why = why, net = tonumber(net), vendor = tonumber(vendor),
+        quote = type(quote) == "table" and quote or nil }
+end
+
 --- QM-092: who disenchants. Returns the mail destination (nil when the toon
 --- playing IS the enchanter), the state ("none" | "me" | "other") and the name.
 --- The toon playing is never a destination: no self-mail, ever (same rule as
@@ -1160,6 +1174,9 @@ local function VerdictOf(self, entry)
         ahVendor = vendor
         ahWhy = ok and type(why) == "string" and why or nil
         ahQuote = ok and type(quote) == "table" and quote or nil
+        -- QM-240: keep the gate's answer for `/fac why` -- the same record
+        -- /fac debug reads, so the command quotes the number this pass used.
+        RecordPrice(entry, ahWhy, ahNet, ahVendor, ahQuote)
         -- 3b. Disenchanting beats both the vendor and the auction house: the
         -- number rides the row as a hint (QM-016). QM-092: with an enchanter
         -- set, the SAME comparison becomes the route -- the row is mailed to
@@ -1314,6 +1331,8 @@ function Judge:Verdicts()
     if ns.Prices and ns.Prices.ResetTally then ns.Prices.ResetTally() end
     -- QM-092: and a fresh record of the DE estimate behind each item.
     for id in pairs(deInfo) do deInfo[id] = nil end
+    -- QM-240: and a fresh record of the price gate's answer (the /fac why reader).
+    for id in pairs(priceInfo) do priceInfo[id] = nil end
     local ok, slots = pcall(function() return ns.Scan:All() end)
     if not ok or type(slots) ~= "table" then return rows end
     for _, entry in ipairs(slots) do

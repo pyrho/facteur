@@ -318,6 +318,10 @@ SCRIPTS=(
     # AMBER, the defect the QM-235 render shows). Both are named failures in
     # orders [27] pin 1.
     mutate-qm238.py
+    # QM-240: `/fac why <item>` names the gate that decided, in the gate's own
+    # words. MA rephrases the vendor clause in the reader, MB prints an unknown
+    # quote as `0c`. Both are named failures in the new qm240 suite ([1], [5]).
+    mutate-qm240.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
