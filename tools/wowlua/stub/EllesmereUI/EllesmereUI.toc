@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: EllesmereUI (QM-235 test stub)
+## Notes: Test-corpus stand-in for the EllesmereUI skin facade. Never shipped, never installed in the game: tools/wowlua/stage.sh copies it into the throwaway wowlua package so Facteur's Skin sees the face the player actually runs (Expressway), not the emulator's FRIZQT default.
+## Author: Facteur harness
+## Version: 0.1.0-stub
+## LoadOnDemand: 0
+
+EllesmereUI.lua

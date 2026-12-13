@@ -4373,6 +4373,61 @@ local function run(files)
         check("[26] pin 4: the three drawn dots wear their inks and their tooltips are the model's sentence verbatim",
             #dotBad == 0, table.concat(dotBad, " "))
 
+        -- ---- pin 5 (QM-235): the dot a player must ACT on is the AMBER token,
+        -- drawn 7 DEVICE px -- and the DRAWN frame, not the constant, is what is
+        -- read. The QM-233 render had the dot lost on the row: at uiScale 0.64 a
+        -- `7` in SetWidth would be 10.9 device px, and `textMuted` for `missing`
+        -- would put the one state the player must act on in the quiet ink.
+        do
+            local gbad = {}
+            local amber = nsQ.OrdersUI.AMBER
+            local pal2 = pal[2]
+            if not (pal2 and pal2.key == "amber") then
+                gbad[#gbad + 1] = "missing ink key " .. tostring(pal2 and pal2.key)
+            end
+            if not inkEq(pal2 and pal2.col, amber) then
+                gbad[#gbad + 1] = "missing ink is not the AMBER token"
+            end
+            local frame = camp and camp.frame
+            local dot = frame and frame.dot
+            local scale = nsQ.Skin.Scale()
+            local wantUI = nsQ.Skin.PhysPx(7)          -- DevPx(7) at 0.64
+            -- the suite's own instrument() records SetSize in `__size` and the
+            -- anchors in `__pts` (orders.lua:158/161), so read THOSE: the drawn
+            -- frame's own numbers, never the constants the addon called with.
+            local sz = dot and rawget(dot, "__size")
+            local w = sz and tonumber(sz[1])
+            local h = sz and tonumber(sz[2])
+            if not (w and h) then
+                gbad[#gbad + 1] = "no drawn dot (no __size on the state marker)"
+            else
+                if math.abs(w - wantUI) > 0.01 or math.abs(h - wantUI) > 0.01 then
+                    gbad[#gbad + 1] = ("dot %.4fx%.4f UI, want DevPx(7)=%.4f"):format(w, h, wantUI)
+                end
+                if math.abs(w * scale - 7) > 0.05 then
+                    gbad[#gbad + 1] = ("dot %.2f device px, want 7"):format(w * scale)
+                end
+            end
+            -- its OWN slot: the name's drawn left edge is dot + DOT_GAP (4 device
+            -- px) from the dot's, so the marker can never sit on top of the name
+            -- (an order row draws no icon there -- the dot IS the item cell's origin)
+            local function lastX(f)
+                local pts = f and (rawget(f, "__pts") or rawget(f, "__points"))
+                local last = pts and pts[#pts]
+                if not last then return nil end
+                return tonumber(last[4] or last.x)
+            end
+            local dx, nx = lastX(dot), lastX(frame and frame.fsName)
+            local gap = nsQ.Skin.PhysPx(4)
+            if not (dx and nx) then
+                gbad[#gbad + 1] = "dot/name has no drawn anchor"
+            elseif math.abs((nx - dx) - (wantUI + gap)) > 0.01 then
+                gbad[#gbad + 1] = ("name inset %.3f, want dot+gap %.3f"):format(nx - dx, wantUI + gap)
+            end
+            check("[26] pin 5 (QM-235): `missing` is the AMBER dot, drawn 7 device px, in its own slot + DOT_GAP",
+                #gbad == 0, table.concat(gbad, " "))
+        end
+
         -- ---- pin 4 (the `?`): HAVE's question mark explains itself, naming the alt
         local haveBad = {}
         do
