@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""mutate-qm236.py -- prove the bank panel's TAKE OUT verb (QM-236) is tested.
+
+QM-236 adds the bank -> bags withdrawal for ANOTHER toon's demand: one row per
+item the bank holds and somebody else is short of, the take COMPUTED from
+Judge.Demand (never assumed), and ONE click = ONE transaction of the exact
+count (a split when the stack is bigger than the take).
+
+Two defects the card names, each with the pin that must catch it. THE BASELINE
+RUNS FIRST: a red baseline refuses to score, because from there a survivor and a
+broken check are the same reading.
+
+  MA  the take is the BANK COUNT instead of the demand (80 instead of 20)
+      -> "[15] bank 80 / Brinwen short 20 -> the TAKE OUT pile holds exactly ONE item"
+  MB  the exact take's SPLIT is replaced by a plain stack pickup (the whole
+      stack withdrawn) -> "[15] ...the first is the SPLIT of the exact take"
+
+Run:  python3 tools/harness/mutate-qm236.py [tag ...]
+CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
+SURVIVED = PASS lines and no FAIL naming it.
+INVALID  = the suite never ran (no PASS/FAIL), or a pattern is not in the file
+           EXACTLY ONCE. An unappliable mutant is a RED, never a skip.
+-- anchors: UI/Bank.lua: CollectTake, Bank:TakeOut
+-- suite:   bankpanel.lua
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+REPO = os.environ.get("QM_REPO",
+                      os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+HARNESS = os.environ.get("QM_HARNESS", REPO + "/tools/harness")
+SRC = os.environ.get("QM_SRC", REPO + "/src/Facteur")
+MUT = os.path.join(os.environ.get("QM_MUT", REPO + "/scratch/qm-mut-qm236"), "qm236")
+NODE = os.environ.get("QM_NODE", "node")
+NODE_PATH = os.environ.get("QM_NODE_MODULES",
+                           os.path.expanduser("~/.local/facteur-tooling/node_modules"))
+
+BANK = "UI/Bank.lua"
+
+# MA: the amount is the bank's own count, not what another toon still needs.
+TAKE_OK = ('        if want then\n'
+           '            takeUnits = math.min(g.total, math.max(0, want.need - BagsHolding(g.itemID)))\n'
+           '        end\n')
+TAKE_BAD = ('        if want then\n'
+            '            takeUnits = g.total   -- MUTANT MA: the bank count, not the demand\n'
+            '        end\n')
+
+# MB: the exact take's split replaced by a whole-stack pickup.
+SPLIT_OK = ('    if stackUnits > takeUnits then\n'
+            '        -- bigger than the take: split the take ONTO THE CURSOR, then drop it\n'
+            '        okTake, takeErr = ns.PCall({ "C_Container.SplitContainerItem" },\n'
+            '            srcBag, srcSlot, takeUnits)\n'
+            '    else\n')
+SPLIT_BAD = ('    if stackUnits > takeUnits then\n'
+             '        -- MUTANT MB: the whole stack instead of the exact take\n'
+             '        okTake, takeErr = ns.PCall({ "C_Container.PickupContainerItem" }, srcBag, srcSlot)\n'
+             '    else\n')
+
+MUTANTS = [
+    ("MA", "the take is the bank count instead of the demand", [(TAKE_OK, TAKE_BAD)],
+     "[15] bank 80 / Brinwen short 20 -> ONE demand row in RETRIEVE, take = 20"),
+    ("MB", "the exact take's split replaced by a whole-stack pickup", [(SPLIT_OK, SPLIT_BAD)],
+     "[15] ...the first is the SPLIT of the exact take"),
+]
+
+
+def fresh_copy(tag):
+    dst = os.path.join(MUT, tag)
+    if os.path.isdir(dst):
+        shutil.rmtree(dst)
+    os.makedirs(dst)
+    shutil.copytree(SRC, dst + "/src")
+    return dst + "/src"
+
+
+def apply(root, rel, pairs):
+    """Replace every (old, new) ONCE; False when a pattern is not there exactly once."""
+    path = os.path.join(root, rel)
+    with open(path, encoding="utf-8", newline="") as fh:
+        text = fh.read()
+    for old, new in pairs:
+        if text.count(old) != 1:
+            print("         pattern %r appears %d times" % (old[:60], text.count(old)))
+            return False
+        text = text.replace(old, new, 1)
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text)
+    return True
+
+
+def run_node(addon_dir, suite):
+    env = dict(os.environ)
+    env["NODE_PATH"] = NODE_PATH
+    proc = subprocess.run(
+        [NODE, HARNESS + "/run.js", addon_dir, HARNESS + "/harness.lua", HARNESS + "/" + suite],
+        cwd=HARNESS, env=env, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=2400,
+    )
+    return proc.stdout + proc.stderr
+
+
+def counts(out):
+    lines = out.splitlines()
+    passes = [l for l in lines if l.startswith("PASS")]
+    fails = [l for l in lines if l.startswith("FAIL")]
+    errors = [l for l in lines if l.startswith("RUN error") or "LOAD error" in l
+              or l.startswith("SYNTAX")]
+    return passes, fails, errors
+
+
+def main():
+    only = set(sys.argv[1:])
+    if not os.path.isdir(MUT):
+        os.makedirs(MUT)
+
+    # ---- the baseline: an unmutated tree must be green, or nothing is scored.
+    root = fresh_copy("baseline")
+    passes, fails, errors = counts(run_node(root, "bankpanel.lua"))
+    print("baseline: %d PASS / %d FAIL" % (len(passes), len(fails)))
+    if not passes or fails or errors:
+        print("BASELINE IS NOT GREEN -- refusing to score mutants")
+        for l in (fails + errors)[:3]:
+            print("         " + l[:170])
+        return 2
+
+    caught = survived = invalid = total = 0
+    for tag, what, pairs, needle in MUTANTS:
+        if only and tag not in only:
+            continue
+        total += 1
+        root = fresh_copy(tag)
+        if not apply(root, BANK, pairs):
+            print("INVALID  %-3s APPLY FAILED: %s (not in %s exactly once)" % (tag, what, BANK))
+            invalid += 1
+            continue
+        out = run_node(root, "bankpanel.lua")
+        passes, fails, errors = counts(out)
+        named = [l for l in fails if needle in l]
+        if not passes and not fails:
+            print("INVALID  %-3s %s -- the suite did not run (SUITE-DID-NOT-RUN)" % (tag, what))
+            for l in errors[:1]:
+                print("         " + l[:170])
+            invalid += 1
+        elif named:
+            print("CAUGHT   %-3s %s\n         %d PASS / %d FAIL -- %s"
+                  % (tag, what, len(passes), len(fails), named[0][:150]))
+            caught += 1
+        else:
+            print("SURVIVED %-3s %s\n         %d PASS / %d FAIL (no FAIL naming %r)"
+                  % (tag, what, len(passes), len(fails), needle))
+            if fails:
+                print("         " + fails[0][:170])
+            survived += 1
+    print("\ncaught=%d survived=%d invalid=%d of %d" % (caught, survived, invalid, total))
+    return 0 if (survived == 0 and invalid == 0) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

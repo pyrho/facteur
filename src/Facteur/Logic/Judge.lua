@@ -1466,6 +1466,14 @@ end
 --- How many rows the last pass left alone (0 when no floor/cap is set).
 function Judge.SkipCount() return skipped.total end
 
+--- QM-236: the four (five, with conjured) verdict gates as ONE public answer:
+--- "equip" | "conjured" | "bound" | "quest" | "override" | nil. A surface that
+--- must never offer an item -- the bank panel's TAKE OUT pile -- asks THIS,
+--- exactly as the bank alt's own mail pass does, instead of keeping a copy of
+--- the rules. `own` is left nil on purpose: no floor context is the same
+--- question BankDemand asks (QM-200).
+function Judge.SkipReason(row) return SkipReason(row, false) end
+
 --------------------------------------------------------------------------------
 -- QM-194: the toon's OWN per-character floor (ns.db.stock[toonKey][itemKey].hold,
 -- the STOCK page's rule) is a cap too.
@@ -1929,6 +1937,10 @@ function Judge.Demand(heldCache, skipName)
             else
                 d.held = h
                 d.gap = math.max(0, d.floor - h)
+                -- QM-236: the row's OWN sentence, composed here so every surface
+                -- that shows the gap prints the words the demand pass puts on its
+                -- mail row. ONE composer (CapWord), never a copy of the phrasing.
+                d.reason = CapWord(ShortName(d.toon), d.floor, h, d.gap)
             end
         end
         table.sort(list, function(a, b)
