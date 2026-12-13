@@ -4539,6 +4539,189 @@ local function run(files)
             tostring(info.headFs and info.headFs.have and info.headFs.have:GetText()))
     end
 
+    -- ============ QM-238: the DOT is the state, the NAME never is.
+    -- The row's left-to-right order is the state dot at the ITEM column's own x,
+    -- DOT_GAP of air, then the name. The name wears the row's PRIMARY ink in
+    -- every state: the dot is the ONE place a state colour lives, so an amber
+    -- dot beside a white name on a `missing` row IS the signal, and the row's
+    -- most readable string is never the state's.
+    --
+    -- Pinned on the DRAWN widgets, at the player's own 0.64 and at 1.0, by ink
+    -- RGB against the design's palette as LITERALS: a pin that compares the
+    -- drawn colour to STATE_INK[idx] alone stays green when the table entry is
+    -- itself the wrong token (a key string is not a colour).
+    do
+        local NAMES = {
+            [9301] = "Copper Ore",          -- missing: the bank alt has no reading
+            [9302] = "Heavy Silk Bandage",  -- ready: the bank alt holds all 20
+            [9303] = "Linen Cloth",         -- in transit: 5 mailed, 15 to find
+        }
+        local WANT_INK = {                  -- proposal A's palette, as RGB
+            missing    = { 0.910, 0.694, 0.208, 1.00 },   -- AMBER
+            ready      = { 0.208, 0.784, 0.910, 1.00 },   -- CYAN
+            in_transit = { 0.353, 0.663, 0.910, 1.00 },   -- BLUE
+        }
+        local WANT_IDX = { missing = 2, ready = 3, in_transit = 4 }
+        local ROWS = {
+            { name = "Copper Ore", key = "missing" },
+            { name = "Heavy Silk Bandage", key = "ready" },
+            { name = "Linen Cloth", key = "in_transit" },
+        }
+        local function sameRGBA(a, b)
+            return a ~= nil and b ~= nil
+                and math.abs((a[1] or 0) - (b[1] or 0)) < 0.01
+                and math.abs((a[2] or 0) - (b[2] or 0)) < 0.01
+                and math.abs((a[3] or 0) - (b[3] or 0)) < 0.01
+        end
+        local function fmtCol(c)
+            if not c then return "nil" end
+            return ("%.3f/%.3f/%.3f"):format(c[1] or 0, c[2] or 0, c[3] or 0)
+        end
+        local function anchorX(f)
+            -- a FRAME records `__pts` (this suite's instrument); a FontString is
+            -- made by the harness stub, which records `__points` -- read both.
+            local pts = f and (rawget(f, "__pts") or rawget(f, "__points"))
+            local last = pts and pts[#pts]
+            if not last then return nil end
+            return tonumber(last[4] or last.x)
+        end
+
+        for _, sc in ipairs({ 0.64, 1.0 }) do
+            local tag = ("@%.2f"):format(sc)
+            local nsR = world(files, { flag = true, bank = "Amelia", scale = sc,
+                items = NAMES,
+                counts = { amelia = {
+                    ["9302"] = { count = 20, at = 1000 },
+                    ["9303"] = { count = 5, at = 1000 },
+                } } })
+            nsR.Main:Toggle()
+            nsR.Tabs.Select("orders")
+            newOrder(nsR, "Nocturne", 9301, 20)
+            newOrder(nsR, "Nocturne", 9302, 20)
+            newOrder(nsR, "Nocturne", 9303, 20)
+            nsR.Credits.CreditItems("Nocturne", 9303, 5, "order", 1000, 0, NAMES[9303])
+            nsR.OrdersUI.Draw()
+            local info = nsR.OrdersUI.Info()
+            local shown = info.shown or {}
+            local byName = {}
+            for _, sh in ipairs(shown) do byName[sh.name] = sh end
+            local pal = nsR.OrdersUI.STATE_INK or {}
+            local primary = nsR.Ink("text")
+            local dotPx = nsR.Skin.PhysPx(7)          -- DevPx(7)
+            local gapPx = nsR.Skin.PhysPx(4)          -- DevPx(DOT_GAP)
+            local itemX
+            for _, c in ipairs(nsR.OrdersUI.Columns() or {}) do
+                if c.key == "item" then itemX = c.x end
+            end
+
+            -- ---- pins 1 + 2: the two inks, and the dot first in its own slot
+            local inkBad = {}
+            for _, want in ipairs(ROWS) do
+                local sh = byName[want.name]
+                if not sh or not sh.frame then
+                    inkBad[#inkBad + 1] = want.name .. " not drawn"
+                else
+                    local row = sh.frame
+                    local wantEntry = pal[WANT_IDX[want.key]]
+                    if sh.dot ~= want.key or not wantEntry or sh.dotInk ~= wantEntry.key then
+                        inkBad[#inkBad + 1] = ("%s dot=%s ink=%s want=%s/%d"):format(
+                            want.name, tostring(sh.dot), tostring(sh.dotInk),
+                            want.key, WANT_IDX[want.key])
+                    end
+                    if not sameRGBA(sh.dotCol, WANT_INK[want.key]) then
+                        inkBad[#inkBad + 1] = ("%s dot %s, want %s"):format(want.name,
+                            fmtCol(sh.dotCol), fmtCol(WANT_INK[want.key]))
+                    end
+                    -- the name wears the row's OWN primary ink, in every state
+                    local nameCol = rawget(row.fsName or {}, "__col")
+                    if not sameRGBA(nameCol, primary) then
+                        inkBad[#inkBad + 1] = ("%s name %s, want primary %s"):format(
+                            want.name, fmtCol(nameCol), fmtCol(primary))
+                    end
+                    if sameRGBA(nameCol, WANT_INK[want.key]) then
+                        inkBad[#inkBad + 1] = want.name .. " name wears the STATE ink"
+                    end
+                end
+            end
+            check("[27] pin 1 " .. tag .. " the three dots wear AMBER/CYAN/BLUE and NO name wears a state ink",
+                #shown == 3 and #inkBad == 0, table.concat(inkBad, " | "))
+
+            local geoBad = {}
+            for _, want in ipairs(ROWS) do
+                local sh = byName[want.name]
+                local row = sh and sh.frame
+                local sz = row and rawget(row.dot or {}, "__size")
+                local dx, nx = anchorX(row and row.dot), anchorX(row and row.fsName)
+                if not (sz and dx and nx) then
+                    geoBad[#geoBad + 1] = want.name .. " dot/name not drawn"
+                else
+                    if math.abs(tonumber(sz[1]) - dotPx) > 0.01
+                        or math.abs(tonumber(sz[2]) - dotPx) > 0.01 then
+                        geoBad[#geoBad + 1] = ("%s dot %.3fx%.3f, want DevPx(7)=%.3f"):format(
+                            want.name, tonumber(sz[1]), tonumber(sz[2]), dotPx)
+                    end
+                    if itemX and math.abs(dx - itemX) > 0.01 then
+                        geoBad[#geoBad + 1] = ("%s dot x=%.3f, ITEM col x=%.3f"):format(
+                            want.name, dx, itemX)
+                    end
+                    -- dot, then DOT_GAP of air, then the name: the name starts
+                    -- past the dot's right edge, never under it
+                    if math.abs((nx - dx) - (dotPx + gapPx)) > 0.01 then
+                        geoBad[#geoBad + 1] = ("%s name inset %.3f, want dot+gap %.3f"):format(
+                            want.name, nx - dx, dotPx + gapPx)
+                    end
+                    if nx < dx + dotPx - 0.001 then
+                        geoBad[#geoBad + 1] = ("%s name %.3f UNDER the dot (ends %.3f)"):format(
+                            want.name, nx, dx + dotPx)
+                    end
+                end
+            end
+            check("[27] pin 2 " .. tag .. " dot at the ITEM column's x, DevPx(7) square, DOT_GAP of air, then the name",
+                #shown == 3 and #geoBad == 0, table.concat(geoBad, " | "))
+
+            -- ---- pin 3: the row's text never overlaps. The longest name this
+            -- page holds ends inside its own cell, left of the NEED column.
+            local lapBad = {}
+            local long = byName["Heavy Silk Bandage"]
+            local row = long and long.frame
+            local nx, needX = anchorX(row and row.fsName), anchorX(row and row.fsNeed)
+            local ink = row and row.fsName.GetStringWidth and row.fsName:GetStringWidth() or nil
+            if not (nx and needX and ink) then
+                lapBad[#lapBad + 1] = "the longest name / NEED cell is not drawn"
+            else
+                local nameRight = nx + ink
+                if nameRight > needX + 0.001 then
+                    lapBad[#lapBad + 1] = ("'Heavy Silk Bandage' ends %.2f, NEED starts %.2f"):format(
+                        nameRight, needX)
+                end
+                local dx = anchorX(row.dot)
+                if not dx or nx < dx + dotPx then
+                    lapBad[#lapBad + 1] = "the name starts under the dot"
+                end
+                out(("QM238 %s longest name x=%.2f ink=%.2f right=%.2f need=%.2f dot=%.2f"):format(
+                    tag, nx, ink, nameRight, needX, dx or -1))
+            end
+            check("[27] pin 3 " .. tag .. " the longest row name ends inside its cell, left of NEED",
+                #lapBad == 0, table.concat(lapBad, " | "))
+
+            -- ---- pin 4: the dot still carries the state sentence VERBATIM
+            -- (QM-233's pin stays green: this one moves nothing, it re-reads it
+            -- on the new geometry)
+            local tipBad = {}
+            for _, want in ipairs(ROWS) do
+                local sh = byName[want.name]
+                if not sh then
+                    tipBad[#tipBad + 1] = want.name .. " not drawn"
+                elseif sh.stateTip ~= sh.stateText then
+                    tipBad[#tipBad + 1] = ("%s tip=%s state=%s"):format(want.name,
+                        tostring(sh.stateTip), tostring(sh.stateText))
+                end
+            end
+            check("[27] pin 4 " .. tag .. " every dot's tooltip is the model's state sentence, verbatim",
+                #shown == 3 and #tipBad == 0, table.concat(tipBad, " | "))
+        end
+    end
+
     print((("\norders: %d passed, %d failed"):format(passes, failures)))
     if failures > 0 then error("orders suite: " .. failures .. " failure(s)") end
 end

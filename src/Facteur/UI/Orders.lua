@@ -553,10 +553,13 @@ local function PaintRow(row, r)
     row.fsPrice:SetText(CoinText(r.price))
     row.fsCap:SetText(CoinText(r.maxUnit))
     row.fsTotal:SetText(CoinText(r.cost))
-    -- the name wears the warn ink while the bank alt has not reported the item
-    -- (the same fact as the amber dot and the `?`); the price wears it above the
-    -- cap; the rest rides the page's own ramp.
-    ns.PaintText(row.fsName, missing and AMBER or Ink("text"))
+    -- QM-238: the DOT is the state, the name is not. The name wears the row's
+    -- own primary ink in every state, so the one state colour in the row is the
+    -- dot: an amber dot beside a white name IS the signal. (QM-233 painted the
+    -- name amber for `missing`, which put the state in the row's most readable
+    -- string twice and left the dot reading as decoration.) The price wears the
+    -- warn ink above the cap; the rest rides the page's ramp.
+    ns.PaintText(row.fsName, Ink("text"))
     ns.PaintText(row.fsNeed, Ink("text"))
     ns.PaintText(row.fsHave, missing and AMBER or Ink("textDim"))
     ns.PaintText(row.fsPrice, r.fit == "over" and AMBER

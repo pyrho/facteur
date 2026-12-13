@@ -313,6 +313,11 @@ SCRIPTS=(
     # back for a `bank`-judged bank item, MB draws the empty section anyway
     # (`RETRIEVE (0)`); both are named failures in bankpanel [22].
     mutate-qm237.py
+    # QM-238: the ORDERS row's state ink. MA paints every dot in the quiet ink
+    # (missing as textMuted), MB puts the state ink back on the NAME (missing ->
+    # AMBER, the defect the QM-235 render shows). Both are named failures in
+    # orders [27] pin 1.
+    mutate-qm238.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
