@@ -1,0 +1,110 @@
+-- QM-245: the SETTINGS page's layout in the EMULATED client -- the second
+-- witness beside the stub pin (tools/harness/qm245.lua). Two shots, one per
+-- scale the card names, both drawn by tools/media/render-qm245.sh through the
+-- client's own `uiScale` CVar (the world profile only takes the game's slider
+-- values, 0.65+, so the CVar is the only way to a real 0.64 and 1.0):
+--
+--   SETTINGS at 0.64 -- the digest row and the fade row, apart
+--   SETTINGS at 1.0  -- the same page at the other end of the scale
+--
+-- The render is evidence for the EYE; the assertions here are what makes it a
+-- run and not a screenshot -- the two strings must exist, the digest row must
+-- end above the slider's top edge, and no Lua error may be raised.
+import test, expect, config, beforeEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+
+config({ profile = "his", screen = { width = 2560, height = 1440 } })
+
+local function scaleAt(s)
+    SetCVar("useUiScale", "1")
+    SetCVar("uiScale", s)
+    return UIParent:GetEffectiveScale()
+end
+
+local function walk(root, fn, depth)
+    depth = depth or 0
+    if fn(root) then return root end
+    if depth > 6 then return nil end
+    for _, c in ipairs({ root:GetChildren() }) do
+        local r = walk(c, fn, depth + 1)
+        if r then return r end
+    end
+    return nil
+end
+
+--- Frames only: `walk` above is for buttons (GetChildren does not return
+--- fontstrings; they are REGIONS, and a page's hints are exactly that).
+local function regionWhere(root, fn, depth)
+    depth = depth or 0
+    if fn(root) then return root end
+    if depth > 8 then return nil end
+    for _, r in ipairs({ root:GetRegions() }) do
+        if fn(r) then return r end
+    end
+    for _, c in ipairs({ root:GetChildren() }) do
+        local hit = regionWhere(c, fn, depth + 1)
+        if hit then return hit end
+    end
+    return nil
+end
+
+local function buttonWhere(root, pred)
+    return walk(root, function(f)
+        return f:GetObjectType() == "Button" and f.label and f.label.GetText
+            and pred(f.label:GetText() or "")
+    end)
+end
+
+local function fontWith(root, want)
+    return regionWhere(root, function(f)
+        return f:GetObjectType() == "FontString" and f:GetText() == want
+    end)
+end
+
+--- `/facteur` TOGGLES, so a page opened twice closes the window: hide first.
+local function openSettings()
+    local f = _G["FacteurFrame"]
+    if f and f:IsShown() then f:Hide() end
+    mock.slash("/facteur")
+    local b = buttonWhere(FacteurFrame, function(t) return t == "SETTINGS" end)
+    expect(b).toBeVisible()
+    mock.click(b)
+    expect(Facteur.Tabs.Current()).toBe("settings")
+    return _G["FacteurSettings"]
+end
+
+--- The card's pins, read in the engine's own coordinates (y grows UP): the
+--- digest row's last line and the fade row's control are two places, and the
+--- slider begins below the digest row's own box.
+local function rowsApart(at)
+    expect(math.abs(scaleAt(at) - at) < 0.001).toBe(true)
+    local page = openSettings()
+    expect(page).toBeTruthy()
+    local digest = _G["FacteurDigestToggle"]
+    local slider = _G["FacteurFadeSlider"]
+    local dh = fontWith(page, "one chat block after login")
+    local fh = fontWith(page, "soft while idle, solid under the mouse")
+    expect(digest).toBeTruthy()
+    expect(slider).toBeTruthy()
+    expect(dh).toBeTruthy()
+    expect(fh).toBeTruthy()
+    -- the digest row ends above the fade row: its own hint line, then the slider
+    expect(dh:GetBottom() > slider:GetTop()).toBe(true)
+    expect(digest:GetBottom() > slider:GetTop()).toBe(true)
+    -- each hint hangs under its OWN control, not through the other row
+    expect(dh:GetTop() < digest:GetBottom()).toBe(true)
+    expect(fh:GetTop() < slider:GetBottom()).toBe(true)
+    -- the two hints do not touch each other
+    expect(dh:GetBottom() > fh:GetTop()).toBe(true)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("SETTINGS at 0.64: the digest row and the fade row apart")
+local function settingsAt064()
+    rowsApart("0.64")
+end
+
+@test("SETTINGS at 1.0: the digest row and the fade row apart")
+local function settingsAt100()
+    rowsApart("1.0")
+end

@@ -337,6 +337,11 @@ SCRIPTS=(
     # draws at 20 %), MC leaves the bank panel out of the fade. Named failures
     # in qm243 [3], [4] and [2].
     mutate-qm243.py
+    # QM-245: the SETTINGS page's vertical cursor. MA anchors the digest row and
+    # the fade row to the SAME `top` literal again (the 0.29.46 report), MB lets
+    # the digest row reserve no height for its own hint. Named failures in
+    # qm245 [4] and [2].
+    mutate-qm245.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

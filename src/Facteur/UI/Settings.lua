@@ -59,7 +59,6 @@ local LIVE_W, LIVE_H = FRAME_W, FRAME_H
 local FOOT_H = 64                    -- footer band behind the bottom button row
 -- QM-031: one box (the bank alt). QM-092/QM-093: a second role -- the enchanter
 -- -- appears from Professions.ROLES, so the page asks two questions now.
-local ROW_TOP, ROW_STEP = 76, 28
 local LIST_W, LIST_ROW_H = 210, 20
 local LIST_MAX = 6
 
@@ -68,9 +67,85 @@ local LIST_MAX = 6
 -- GOLD tab's now. The amounts themselves stay exact (Gold.BoxMoney): a value the
 -- player cannot retype is a bug, not a rounding choice.
 local COL_G = 330                    -- gold column's left edge (QM-032: 618 wide, was 700)
-local GOLD_ROW_TOP = 76              -- first keep label, from the page top (= ROW_TOP)
-local GOLD_ROW_STEP = 52             -- label -> its box -> the next label
+-- QM-245: the item-tooltip row's band, pinned by ux4 [7] ("keeps its
+-- gold-column place, x 330 y 282") -- the gold cursor restarts here, and
+-- everything below the row is chained on it. BuildGold's return value.
+local GOLD_TOOLTIP_ROW = 282
 local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
+
+-- ------------------------------------------------- QM-245: the page's cursor
+-- The page used to be a set of blocks that each anchored to its own `top`
+-- literal, computed from the page as it looked when that block's card was
+-- written. Two cards merged (QM-239's digest switch at 300, QM-243's fade
+-- slider at 306) and the rows landed on top of each other: the checkbox sat on
+-- the slider's left end and the two hints overprinted. Each block was correct
+-- alone, so no branch gate could see it -- nothing owned the vertical cursor.
+--
+-- Now ONE owner does. A block never reads another block's number and never
+-- states its own `top`: it asks for the next place on its column's cursor and
+-- hands in its OWN measured height (`Take`). `TextBlock` is that measurement:
+-- the string's line box at its stated physical size (Skin.TextBox, the rule the
+-- footer bands already use) times the lines its ink needs in its box, so a hint
+-- that wraps reserves its second line and a row is never shorter than its text.
+--
+-- Two cursors, one owner: the page is two columns (WHO IS WHO at x 20, GOLD at
+-- x 330 behind a hairline) and a single serial cursor would have to stack them
+-- one after the other -- a restyle, and it would move the gold rows that
+-- ux4 [7] (item tooltip at y 282) and ux1 [18] (the Orders switch on the
+-- footer) already pin. So the gold column's OWN upper rows stay frozen and
+-- every block a feature appends below them (the tooltip row, the posting band)
+-- takes the same cursor. The page-wide pin -- every block against every other,
+-- every child inside its own block, at uiScale 0.64 AND 1.0 -- guards the frozen
+-- rows too.
+local GAP = 8            -- the page's MINIMUM vertical gap between two blocks
+local HINT_AIR = 4       -- a row's control -> its own hint line (inside the block)
+local TITLE_AIR = 5      -- a section header's line box -> its underline
+local Layout = { y = {}, blocks = {} }
+
+--- Start (or restart) one column at `top`, in page units from the page's top.
+local function Column(name, top)
+    Layout.y[name] = tonumber(top) or 0
+    return Layout.y[name]
+end
+
+--- Consume `height` units of `col`: answer this block's top and advance the
+--- cursor past the block plus the page's gap. THE ONLY WAY A BLOCK ON THIS PAGE
+--- GETS A VERTICAL POSITION. The block's own rect is recorded in `Layout.blocks`
+--- so tools/harness/qm245.lua can assert the page's rule against the boxes the
+--- page actually used (block vs block, and every child inside one of them).
+local function Take(col, height)
+    local top = Layout.y[col] or 0
+    local h = tonumber(height) or 0
+    if h < 1 then h = 1 end
+    Layout.y[col] = top + h + GAP
+    Layout.blocks[#Layout.blocks + 1] = { col = col, top = top, height = h }
+    return top
+end
+
+--- The box a string needs inside `width` (UI units), at the size `FS` gave it:
+--- its own line box (Skin.TextBox) times the lines its measured ink needs
+--- there. With no width stated and no ink reading, one line: the answer that
+--- can never under-reserve.
+local function TextBlock(fs, role, width)
+    if type(fs) ~= "table" then return 12, 1 end
+    local PX = (ns.Skin and ns.Skin.PX) or {}
+    local size = PX[role or "body"] or PX.body or 8
+    local line = 12
+    if ns.Skin and type(ns.Skin.TextBox) == "function" then
+        line = tonumber(ns.Skin.TextBox(fs, size)) or 12
+    end
+    local w = tonumber(width)
+    if not w and type(fs.GetWidth) == "function" then
+        w = tonumber(fs:GetWidth())
+    end
+    local ink = 0
+    if type(fs.GetStringWidth) == "function" then
+        ink = tonumber(fs:GetStringWidth()) or 0
+    end
+    local lines = 1
+    if w and w > 0 and ink > w then lines = math.ceil(ink / w) end
+    return line * lines, lines
+end
 
 -- ------------------------------------------------------------ name matching
 
@@ -264,12 +339,19 @@ local ROLE_HINT = {
     enchanter = "who turns your greens into dust",
 }
 
-local function RoleBox(role, label, rowY)
+local function RoleBox(role, label)
+    -- QM-245: the row is its own title, the page's gap, then its 22-unit box --
+    -- measured and consumed from the cursor here, so the label can never be a
+    -- stray 4 units above the block it belongs to (the list flip below needs the
+    -- BOX's own top, which is what this computes).
     local title = FS(frame, "GameFontNormal", "header")
-    title:SetPoint("TOPLEFT", 20, -rowY + 4)
     title:SetJustifyH("LEFT")
     title:SetWidth(96)
     title:SetText(label)
+    local titleH = TextBlock(title, "header")
+    local top = Take("who", titleH + GAP + 22)
+    title:SetPoint("TOPLEFT", 20, -top)
+    local rowY = top + titleH + GAP
 
     local box = CreateFrame("EditBox", "FacteurRole_" .. role.key, frame, "InputBoxTemplate")
     box:SetSize(170, 22)
@@ -379,25 +461,37 @@ Settings.RefreshGold = RefreshGold
 --- own function so Settings:Build stays under the Lua 5.1 upvalue budget.
 local function BuildGold()
     goldTitle = FS(frame, "GameFontNormal", "header")
-    goldTitle:SetPoint("TOPLEFT", COL_G, -48)
     goldTitle:SetText("GOLD")
     ns.PaintText(goldTitle, ns.Ink("text"))
+    -- QM-245: the gold column starts on the page's cursor (48, top of both
+    -- headers) and its rows state their own measured box like every other block.
+    Column("gold", 48)
+    goldTitle:SetPoint("TOPLEFT", COL_G,
+        -Take("gold", (TextBlock(goldTitle, "header")) + TITLE_AIR))
     -- QM-013: the same accent underline as WHO IS WHO.
     if ns.Skin then ns.Skin.TitleRule(frame, goldTitle) end
+
+    -- QM-245: one keep row is its label, the page's gap, then its 22-unit box --
+    -- the same measurement the left column uses, so a label can never sit on top
+    -- of its own input.
+    local function KeepTop(lbl)
+        local lh = (TextBlock(lbl, "body"))
+        return Take("gold", lh + GAP + 22), lh
+    end
 
     -- QM-038: the two keep rows are the whole column now. The per-character
     -- ledger, the account total and the surplus sentence left for the GOLD tab,
     -- so the rows sit straight under the header instead of under a list of
     -- purses -- no empty ledger-sized gap, nothing left to draw.
-    local accountY = GOLD_ROW_TOP
     local accountLabel = FS(frame, "GameFontNormalSmall", "body")
-    accountLabel:SetPoint("TOPLEFT", COL_G, -accountY)
     accountLabel:SetText("keep on each toon")
     ns.PaintText(accountLabel, ns.Ink("text"))
+    local accountY, accountLH = KeepTop(accountLabel)
+    accountLabel:SetPoint("TOPLEFT", COL_G, -accountY)
 
     accountBox = CreateFrame("EditBox", "FacteurKeepGold", frame, "InputBoxTemplate")
     accountBox:SetSize(100, 22)
-    accountBox:SetPoint("TOPLEFT", COL_G, -(accountY + 16))
+    accountBox:SetPoint("TOPLEFT", COL_G, -(accountY + accountLH + GAP))
     accountBox:SetAutoFocus(false)
     accountBox:SetMaxLetters(12)
     accountBox:SetScript("OnEnterPressed", function(self)
@@ -426,15 +520,15 @@ local function BuildGold()
     accountHint:SetText("blank clears it")
     ns.PaintText(accountHint, ns.Ink("textMuted"))
 
-    local toonY = accountY + GOLD_ROW_STEP
     local toonLabel = FS(frame, "GameFontNormalSmall", "body")
-    toonLabel:SetPoint("TOPLEFT", COL_G, -toonY)
     toonLabel:SetText("keep on this toon")
     ns.PaintText(toonLabel, ns.Ink("text"))
+    local toonY, toonLH = KeepTop(toonLabel)
+    toonLabel:SetPoint("TOPLEFT", COL_G, -toonY)
 
     toonBox = CreateFrame("EditBox", "FacteurKeepToon", frame, "InputBoxTemplate")
     toonBox:SetSize(100, 22)
-    toonBox:SetPoint("TOPLEFT", COL_G, -(toonY + 16))
+    toonBox:SetPoint("TOPLEFT", COL_G, -(toonY + toonLH + GAP))
     toonBox:SetAutoFocus(false)
     toonBox:SetMaxLetters(12)
     toonBox:SetScript("OnEnterPressed", function(self)
@@ -459,19 +553,23 @@ local function BuildGold()
     -- QM-176: the chart's target, its dotted line and QM-108/111's axis+ETA
     -- switch retired with the GOLD tab. The column keeps the same footprint (the
     -- item-tooltip switch below is placed from this return) and points at the
-    -- addon that does this now.
-    local targetY = toonY + GOLD_ROW_STEP
+    -- addon that does this now. QM-245: the note is two lines and states them.
     local retired = FS(frame, "GameFontNormalSmall", "meta")
-    retired:SetPoint("TOPLEFT", COL_G, -targetY)
     retired:SetText("Gold history moved to Midas:")
     ns.PaintText(retired, ns.Ink("textMuted"))
+    local retiredY = Take("gold", 2 * (TextBlock(retired, "meta")))
+    retired:SetPoint("TOPLEFT", COL_G, -retiredY)
     local retired2 = FS(frame, "GameFontNormalSmall", "meta")
-    retired2:SetPoint("TOPLEFT", COL_G, -(targetY + 16))
     retired2:SetText("net worth + /midas trades")
     ns.PaintText(retired2, ns.Ink("textDim"))
-    -- 282: the row the item-tooltip switch has always stood on (the retired
-    -- chart block's own height), so no other section moves.
-    return 282
+    retired2:SetPoint("TOPLEFT", COL_G, -(retiredY + (TextBlock(retired2, "meta"))))
+
+    -- QM-245: the item-tooltip row's band is PINNED at 282 by ux4 [7] ("keeps
+    -- its gold-column place"), so the cursor restarts here instead of flowing
+    -- through the band the retired chart block has always reserved. Everything
+    -- below this row is chained on the cursor.
+    Column("gold", GOLD_TOOLTIP_ROW)
+    return GOLD_TOOLTIP_ROW
 end
 
 -- ------------------------------------------------- the item tooltip switch
@@ -528,13 +626,25 @@ local function PaintTooltipSwitch()
 end
 Settings.PaintTooltipSwitch = PaintTooltipSwitch
 
-local function BuildTooltipSwitch(top)
+local function BuildTooltipSwitch()
     local skinT = ns.Skin and ns.Skin.T
     -- QM-115: the checkbox rung of the surface ladder (Skin.Ladder), not a literal
     local ground = (ns.Skin and ns.Skin.Rung and ns.Skin.Rung("checkbox")) or { 1, 1, 1, 0.06 }
     local accent = (skinT and skinT.accent) or { 0.310, 0.545, 0.741, 0.90 }
     local border = (skinT and skinT.borderControl) or { 1.000, 1.000, 1.000, 0.30 }
     local hover = (skinT and skinT.hover) or { 1.000, 1.000, 1.000, 0.07 }
+
+    -- QM-245: the row's own hint is written and MEASURED first, so the box the
+    -- cursor reserves is the box the row actually draws in (the switch's 20 plus
+    -- the air plus the hint's own line box).
+    local hint = FS(frame, "GameFontNormalSmall", "meta")
+    hint:SetWidth(280)
+    hint:SetJustifyH("LEFT")
+    hint:SetWordWrap(false)
+    hint:SetText("show the decision on item tooltips")
+    ns.PaintText(hint, ns.Ink("textDim"))
+    local hintH = TextBlock(hint, "meta", 280)
+    local top = Take("gold", 20 + HINT_AIR + hintH)
 
     local sw = CreateFrame("Button", "FacteurTooltipToggle", frame)
     sw:SetSize(280, 20)
@@ -578,10 +688,7 @@ local function BuildTooltipSwitch(top)
     end)
 
     -- The hint is the .53 grey (textDim): it explains the switch, it is not a tag.
-    local hint = FS(frame, "GameFontNormalSmall", "meta")
-    hint:SetPoint("TOPLEFT", COL_G, -(top + 20))
-    hint:SetText("show the decision on item tooltips")
-    ns.PaintText(hint, ns.Ink("textDim"))
+    hint:SetPoint("TOPLEFT", COL_G, -(top + 20 + HINT_AIR))
 
     tooltipSwitch = sw
     PaintTooltipSwitch()
@@ -659,7 +766,7 @@ local function BuildOrdersSwitch(top)
     end)
 
     local hint = FS(frame, "GameFontNormalSmall", "meta")
-    hint:SetPoint("TOPLEFT", COL_G, -(top + 20))
+    hint:SetPoint("TOPLEFT", COL_G, -(top + 20 + HINT_AIR))
     hint:SetText("a priced shopping list for the bank alt")
     ns.PaintText(hint, ns.Ink("textDim"))
 
@@ -689,13 +796,26 @@ local function PaintDigestSwitch()
 end
 Settings.PaintDigestSwitch = PaintDigestSwitch
 
-local function BuildDigestSwitch(top)
+local function BuildDigestSwitch()
     local skinT = ns.Skin and ns.Skin.T
     -- the same checkbox rung of the surface ladder the other switches wear
     local ground = (ns.Skin and ns.Skin.Rung and ns.Skin.Rung("checkbox")) or { 1, 1, 1, 0.06 }
     local accent = (skinT and skinT.accent) or { 0.310, 0.545, 0.741, 0.90 }
     local border = (skinT and skinT.borderControl) or { 1.000, 1.000, 1.000, 0.30 }
     local hover = (skinT and skinT.hover) or { 1.000, 1.000, 1.000, 0.07 }
+
+    -- QM-245: a settings page hint is a FEATURE SUMMARY, not a sentence: one
+    -- line that fits at his 0.64 as well as at 1.0. It is written and measured
+    -- before the cursor is asked for space, so the row is as tall as its own
+    -- text and the line below can never be overrun.
+    local hint = FS(frame, "GameFontNormalSmall", "meta")
+    hint:SetWidth(280)
+    hint:SetJustifyH("LEFT")
+    hint:SetWordWrap(false)
+    hint:SetText("one chat block after login")
+    ns.PaintText(hint, ns.Ink("textDim"))
+    local hintH = TextBlock(hint, "meta", 280)
+    local top = Take("who", 20 + HINT_AIR + hintH)
 
     local sw = CreateFrame("Button", "FacteurDigestToggle", frame)
     sw:SetSize(280, 20)
@@ -743,10 +863,9 @@ local function BuildDigestSwitch(top)
         end
     end)
 
-    local hint = FS(frame, "GameFontNormalSmall", "meta")
-    hint:SetPoint("TOPLEFT", 20, -(top + 20))
-    hint:SetText("one chat block after login - sold, returned, short, buy")
-    ns.PaintText(hint, ns.Ink("textDim"))
+    -- QM-245: the row's hint (measured above, before the cursor was asked for
+    -- space) is placed inside the box this row reserved.
+    hint:SetPoint("TOPLEFT", 20, -(top + 20 + HINT_AIR))
 
     digestSwitch = sw
     PaintDigestSwitch()
@@ -913,10 +1032,13 @@ local function PostChip(name, top, x, width, label)
     return chip
 end
 
---- Build the three rows. `top` is the band's first row (322): the caller
---- derives it from the gold column's own rows, never from a bare literal down
---- here (BuildGold hands back 282; the item-tooltip hint sits 20 below it).
-local function BuildPostingGroup(top)
+--- Build the three rows on the gold column's cursor (QM-245: the band's top is
+--- the row after the item-tooltip row's own hint -- it used to be the literal
+--- 322, which is the same trap the left column fell into). The group's own
+--- height is its three rows: the switch's 20, the two chips at +20 (18 high),
+--- the vendor row at +40 (20 high).
+local function BuildPostingGroup()
+    local top = Take("gold", 60)
     postSwitch = PostRow("Toggle", top, "Posting enabled")
     postSwitch:SetScript("OnClick", function()
         local post = ns.Posting
@@ -1022,21 +1144,39 @@ local function PaintFade(value, save)
 end
 Settings.PaintFade = PaintFade
 
-local function BuildFade(top)
+local function BuildFade()
     local fade = ns.Fade
     local label = FS(frame, "GameFontNormalSmall", "body")
-    label:SetPoint("TOPLEFT", 20, -top)
     label:SetWidth(40)
     label:SetJustifyH("LEFT")
     label:SetText("FADE")
     ns.PaintText(label, ns.Ink("text"))
 
+    -- QM-245: same rule as the digest row above it -- the hint is written and
+    -- measured first, the row is `max(control, text)` plus the hint's own line,
+    -- and the whole box comes from the page cursor. "soft while idle, solid
+    -- under the mouse" is the one-line summary (the old wording clipped to an
+    -- ellipsis at 0.64; this one is measured to fit at 0.64 AND 1.0).
+    local hint = FS(frame, "GameFontNormalSmall", "meta")
+    hint:SetWidth(280)
+    hint:SetJustifyH("LEFT")
+    hint:SetWordWrap(false)
+    hint:SetText("soft while idle, solid under the mouse")
+    ns.PaintText(hint, ns.Ink("textDim"))
+    local hintH = TextBlock(hint, "meta", 280)
+    local labelH = TextBlock(label, "body", 40)
+    local rowH = math.max(16, labelH)     -- the slider's control height vs its label
+    local top = Take("who", rowH + HINT_AIR + hintH)
+
+    label:SetPoint("TOPLEFT", 20, -top)
+
     local slider = CreateFrame("Slider", "FacteurFadeSlider", frame)
     slider:SetOrientation("HORIZONTAL")
     slider:SetSize(150, 16)
-    -- anchored on the LABEL's middle (RIGHT alone would put the slider's vertical
-    -- MIDDLE on the label's, a row lower than the other rows draw)
-    slider:SetPoint("LEFT", label, "RIGHT", 12, 0)
+    -- QM-245: the slider's TOPLEFT rides the label's TOPRIGHT, so the control
+    -- sits at the row's own top (a RIGHT anchor alone centres it on the label's
+    -- midline and pushed its top 1.5 units above the box the cursor reserved).
+    slider:SetPoint("TOPLEFT", label, "TOPRIGHT", 12, 0)
     slider:SetMinMaxValues(fade.FLOOR, fade.CEIL)
     slider:SetValueStep(fade.STEP)
     if type(slider.SetObeyStepOnDrag) == "function" then
@@ -1075,16 +1215,9 @@ local function BuildFade(top)
     fadeValue:SetWordWrap(false)
     ns.PaintText(fadeValue, ns.Ink("text"))
 
-    local hint = FS(frame, "GameFontNormalSmall", "meta")
-    hint:SetPoint("TOPLEFT", 20, -(top + 20))
-    hint:SetWidth(280)
-    hint:SetJustifyH("LEFT")
-    hint:SetWordWrap(false)
-    -- One line, and short enough to FIT at his 0.64 scale: the first wording
-    -- ("...see-through when you look away") clipped to an ellipsis in the
-    -- QM-243 render at 0.64, so the tail is what had to go, not the row.
-    hint:SetText("solid under the mouse - see-through away")
-    ns.PaintText(hint, ns.Ink("textDim"))
+    -- QM-245: the row's hint was placed from the cursor's own box above; this
+    -- is its one line, under the control and inside the reserved height.
+    hint:SetPoint("TOPLEFT", 20, -(top + rowH + HINT_AIR))
 
     slider:SetScript("OnValueChanged", function(self, value)
         if fadeSilent then return end
@@ -1200,13 +1333,18 @@ function Settings.BuildPage(parent, width, height, pageLevel)
         end
     end)
 
+    local helpW = FRAME_W - 40
     local help = FS(frame, "GameFontNormalSmall", "meta")
-    help:SetPoint("TOPLEFT", 20, -8)
     help:SetJustifyH("LEFT")
-    help:SetWidth(FRAME_W - 40)
+    help:SetWidth(helpW)
     help:SetText("Click a box: the list shows toons you have used here (or type any name). "
         .. "Down/Up cycles, Tab or a click fills it, Enter saves, Esc cancels.")
     ns.PaintText(help, ns.Ink("textDim"))
+    -- QM-245: the page starts here, and the help line's own measured box (two
+    -- lines at his 0.64, one at 1.0) is the cursor's first advance.
+    Column("who", 8)
+    local helpTop = Take("who", (TextBlock(help, "meta", helpW)))
+    help:SetPoint("TOPLEFT", 20, -helpTop)
 
     -- QM-197: the page is anchored to the window's own two edges (Tabs), so it
     -- stretches with a resize; the two columns are a fixed split and do not
@@ -1238,9 +1376,10 @@ function Settings.BuildPage(parent, width, height, pageLevel)
     Hairline(frame, COL_G - 12, -40, FOOT_H + 4)
 
     local whoTitle = FS(frame, "GameFontNormal", "header")
-    whoTitle:SetPoint("TOPLEFT", 20, -48)
     whoTitle:SetText("WHO IS WHO")
     ns.PaintText(whoTitle, ns.Ink("text"))
+    local whoTop = Take("who", (TextBlock(whoTitle, "header")) + TITLE_AIR)
+    whoTitle:SetPoint("TOPLEFT", 20, -whoTop)
     -- QM-013: a one-pixel accent underline, the same treatment the /fac section
     -- headers wear (the label itself is QM-008's, untouched).
     if ns.Skin then ns.Skin.TitleRule(frame, whoTitle) end
@@ -1250,35 +1389,40 @@ function Settings.BuildPage(parent, width, height, pageLevel)
     -- and gold destination) and the enchanter (the disenchant destination) --
     -- and both boxes come from Professions.ROLES, so a third role is a data line.
     -- The `ns.db.roles` table keeps older profession entries in the save and
-    -- nothing reads them.
+    -- nothing reads them. QM-245: a role row is its 22-unit box on the cursor.
     listRows = {}
-    local y = ROW_TOP
     for _, role in ipairs(Professions.ROLES) do
-        RoleBox(role, role.label, y)
-        y = y + ROW_STEP
+        RoleBox(role, role.label)
     end
 
     local me = FS(frame, "GameFontNormalSmall", "body")
-    me:SetPoint("TOPLEFT", 20, -y - 2)
     me:SetText((("You are: %s"):format((ns.PlayerName and ns.PlayerName())
         or ns.Call({ "UnitName" }, "player") or "?")))
     ns.PaintText(me, ns.Ink("textDim"))
+    me:SetPoint("TOPLEFT", 20, -Take("who", (TextBlock(me, "body"))))
 
     -- ---------------------------------------------------------------- gold
-    -- The column the standalone /gold window used to own (QM-014).
-    local goldNextTop = BuildGold()
+    -- The column the standalone /gold window used to own (QM-014). BuildGold
+    -- runs the gold cursor itself and leaves it on the pinned item-tooltip band
+    -- (282, ux4 [7]) where the rows a feature appends begin.
+    BuildGold()
 
     -- ------------------------------------------------------- your toons
     -- The same names the popup offers, but drawn IN the window: assigning a
     -- toon must never depend on a popup that might not appear.
     local chipsTitle = FS(frame, "GameFontNormalSmall", "body")
-    chipsTitle:SetPoint("TOPLEFT", 20, -(y + 18))
     chipsTitle:SetText("Your toons - click one to fill the role box you last clicked")
     ns.PaintText(chipsTitle, ns.Ink("textMuted"))
     chipsTitle:SetWidth(290)
     chipsTitle:SetJustifyH("LEFT")
+    chipsTitle:SetPoint("TOPLEFT", 20,
+        -Take("who", (TextBlock(chipsTitle, "body", 290))))
 
-    local chipTop = y + 42
+    -- QM-245: the chip BAND is six rows of 18, 20 apart (the pool is capped at
+    -- six) and it reserves that whole box whatever the pool holds, so the row
+    -- under it never moves when another name is known. The last row's own 18
+    -- plus five gaps is the band: 6*20 - 2.
+    local chipTop = Take("who", 6 * 20 - 2)
     local chipButtons = {}
 
     local function RoleLabelFor(key)
@@ -1362,25 +1506,24 @@ function Settings.BuildPage(parent, width, height, pageLevel)
     -- flag written anywhere repaints from here on the next reveal. Absent = ON.
     -- The automatic print happens at the next login; `/fac digest` ignores the
     -- switch, because that is a deliberate ask.
-    BuildDigestSwitch(300)
-    -- QM-049 / QM-109: the tooltip switch stands in the GOLD column, on the next
-    -- free row under the AXIS switch and its hint (BuildGold hands that row back:
-    -- 282).
-    BuildTooltipSwitch(goldNextTop)
+    BuildDigestSwitch()
+    -- QM-049 / QM-109: the tooltip switch stands in the GOLD column, on the band
+    -- BuildGold hands back (282, pinned by ux4 [7]). QM-245: from here down the
+    -- gold column is on the page cursor, so posting follows this row's own box.
+    BuildTooltipSwitch()
     -- QM-080: the Orders tab's switch, bottom of the gold column. QM-109: derived
     -- from the footer (LIVE_H - 64 - 37 = 396 at the default, where it has always
     -- stood), never from the list that used to sit above it (QM-199: the
     -- "Everyone needs" block is retired). QM-197: LIVE_H, so a taller window
     -- keeps it on the footer.
     BuildOrdersSwitch(LIVE_H - FOOT_H - 37)
-    -- QM-132: the posting group, in the one free band of the gold column: the
-    -- item-tooltip switch's hint ends at 312, the Orders switch starts at 396.
-    BuildPostingGroup(322)
-    -- QM-243: the fade slider, under the toon chips -- the one band of the left
-    -- column that is still free (its last chip ends at 292 on the default page,
-    -- the footer band starts at LIVE_H - FOOT_H). Keyed off the chips' own top
-    -- and their six-row box, never a bare 306.
-    BuildFade(chipTop + 6 * 20 + 12)
+    -- QM-132: the posting group -- QM-245: the row the gold cursor is on now,
+    -- never the literal 322 it used to state for itself.
+    BuildPostingGroup()
+    -- QM-243: the fade slider, the last row of the left column. QM-245: it takes
+    -- the cursor from the digest row above it and states its own box -- no bare
+    -- 306, no `chipTop + 6*20 + 12`.
+    BuildFade()
 
     local foot = FS(frame, "GameFontNormalSmall", "meta")
     foot:SetPoint("BOTTOM", 0, 10)
@@ -1575,5 +1718,15 @@ function Settings:DebugOpen(roleKey)
     end
     return out
 end
+
+-- QM-245: the page's own vertical rule, read by tools/harness/qm245.lua -- the
+-- page-wide pin asserts a MINIMUM gap of the page's GAP and every child inside
+-- one of these blocks, so those numbers live here (one owner) and not in the
+-- suite. `columns` are the two bands the page draws in.
+Settings.LAYOUT = {
+    GAP = GAP, HINT_AIR = HINT_AIR, TITLE_AIR = TITLE_AIR,
+    blocks = Layout.blocks,
+    columns = { who = { left = 20, right = 310 }, gold = { left = COL_G, right = 618 } },
+}
 
 ns.Settings = Settings
