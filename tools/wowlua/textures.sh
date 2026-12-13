@@ -30,11 +30,30 @@ if [ ! -d "$P" ]; then
   echo "false $P is not a directory"
   exit 0
 fi
+# A directory NAMED Data/ is not evidence of a CASC store: partial installs and
+# empty mountpoints exist, and an empty Data/ would flip 12 pixel asserts from a
+# visible SKIP to a hard failure on the placeholder. A readable install carries
+# both CASC index files and at least one non-empty data archive: WoW lays them
+# out as Data/indices/*.idx and Data/data/data.* (the .idx files point into the
+# archive bytes). Require the pair, non-empty.
 for d in "$P/Data" "$P/_forever_/Data"; do
-  if [ -d "$d" ]; then
-    echo "true $d (the client's CASC is readable)"
+  [ -d "$d" ] || continue
+  has_index=false
+  has_archive=false
+  if [ -d "$d/indices" ]; then
+    while IFS= read -r -d '' f; do
+      [ -s "$f" ] && { has_index=true; break; }
+    done < <(find "$d/indices" -type f -name '*.idx' -print0 2>/dev/null)
+  fi
+  if [ -d "$d/data" ]; then
+    while IFS= read -r -d '' f; do
+      [ -s "$f" ] && { has_archive=true; break; }
+    done < <(find "$d/data" -type f -name 'data.*' -print0 2>/dev/null)
+  fi
+  if [ "$has_index" = true ] && [ "$has_archive" = true ]; then
+    echo "true $d (non-empty CASC indices/*.idx and data/data.* found)"
     exit 0
   fi
 done
-echo "false $P has no Data/ — fonts only, or a partial copy"
+echo "false $P has no CASC index/archive pair (needs non-empty Data/indices/*.idx and Data/data/data.*; fonts, or an empty Data/, is not enough)"
 exit 0
