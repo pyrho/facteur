@@ -29,7 +29,7 @@ SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
            EXACTLY ONCE. An unappliable mutant is a RED (the sweep fails on
            invalid > 0), never a skip.
--- anchors: UI/Orders.lua: UI.BuyText, Subtitle, LayoutHeader, MakeRow
+-- anchors: UI/Orders.lua: VerbOf, Subtitle, LayoutHeader, MakeRow
 """
 import os
 import shutil
@@ -51,6 +51,8 @@ HEADS = '        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD + h.col, -top1)'
 HEADS_BAD = '        h.fs:SetPoint("TOPLEFT", page, "TOPLEFT", PAD, -top1)'
 # QM-233: the BUY cell became the row's one verb; the `()` defect it guarded is
 # now "the requested row's verb says SEND" (a wrong word on the one button).
+# QM-239: the verb moved from UI.BuyText into the local VerbOf, which is what
+# wears the word now -- the anchor header names that live owner.
 BUYTEXT = '    if r.state == "requested" then return "BUY" end'
 ACTIONS = '        S.actionsHead:SetPoint("TOPRIGHT", page, "TOPRIGHT", -PAD + (w - X_W) / 2, -top1)'
 SUBTITLE = '    t = t:gsub("^ORDERS%s*\\194\\183%s*", "", 1)'
