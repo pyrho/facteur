@@ -286,6 +286,11 @@ SCRIPTS=(
     # (stockux [16]), M2 restores the glyph (ux2 [8]), M3 puts the footer's old
     # 16-unit inset back so the wrapped box lands on the BUY line (stockux [16]).
     mutate-qm227.py
+    # QM-242: the POSTING PLAN ranks surplus by the gold ONE BAG SLOT of it is
+    # worth and estimates the POST rows only. MA sorts by the group's total
+    # (postingplan [4], whose fixture inverts totals vs slots), MB folds the
+    # vendor tier into `est.` (postingplan [1]'s pinned header).
+    mutate-qm242.py
     # QM-230: the resize grip is a solid stepped wedge (three 2-physical-px bars,
     # widths 12/8/4) with the title band's hover pair as its two states. MA
     # restores QM-197's three 1 px hairlines (qm230 [2] geometry pin), MB removes
