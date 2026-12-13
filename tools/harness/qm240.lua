@@ -14,7 +14,10 @@
 --   [2] the floor case: on the bank alt, Brinwen's floor 20 / held 5 / the bank
 --       alt's 120 -- the CapWord sentence plus the sender's count
 --   [3] an order's cap and quote ride along: over cap says so, under cap says
---       so, no cap -> the clause is ABSENT
+--       so, no cap -> the clause is ABSENT. "Absent" is pinned as the WHOLE
+--       line (`auction · ` + the row's own reason, and that exact fixture
+--       string), not as a ban on two cap-vocabulary substrings: a clause in
+--       other words must fail just as loudly as the addon's own wording.
 --   [4] unknown / ambiguous name -> the index's own sentence, verbatim (the
 --       why line IS the index's string, not a re-worded copy)
 --   [5] no price known -> `no price`, never `0c`; no reading -> `no reading yet`
@@ -325,9 +328,26 @@ local function run(files)
             type(under) == "string" and has(under, "your own call, cap 12s: 11s ea"),
             tostring(under))
         local none = why(ns, "Ritual Tent")
-        check("[3] no cap: the clause is absent", type(none) == "string"
-                and not has(none, "your own call") and not has(none, "cap 12s"),
-            tostring(none))
+        -- Pin 3 is about the WHOLE line, not the addon's cap vocabulary: with no
+        -- cap the answer is the row's verdict and the row's own reason and
+        -- NOTHING else. Banning two substrings ("your own call", "cap 12s") only
+        -- certifies those two spellings -- a clause worded any other way sailed
+        -- through at 21/0 (reviewer M7: `no cap set`). So the line is pinned
+        -- whole: `auction · ` + the row's own reason, and that exact string for
+        -- this fixture. Any appended clause, whoever words it and wherever it is
+        -- born, breaks the equality and lands on this named FAIL.
+        local noCapRow
+        for _, cand in ipairs(ns.Judge.last.rows) do
+            if type(cand) == "table" and type(cand.entry) == "table"
+                and tonumber(cand.entry.itemID) == TENT_NOCAP then noCapRow = cand end
+        end
+        check("[3] no cap: the clause is absent",
+            type(none) == "string" and type(noCapRow) == "table"
+                and type(noCapRow.reason) == "string"
+                and none == ("auction \194\183 " .. noCapRow.reason)
+                and none == "auction \194\183 AH 12s 35c (13s 0c ea) -> bank alt",
+            tostring(none) .. "  (row: "
+                .. tostring(type(noCapRow) == "table" and noCapRow.reason or "no row") .. ")")
         local noprice = why(ns, "Festival Tent")
         check("[3] a cap with no quote prints `no price`, never a number",
             type(noprice) == "string" and has(noprice, "your own call, cap 12s: no price"),
