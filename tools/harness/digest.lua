@@ -18,11 +18,18 @@
 --       at-cap and no-cap orders print nothing
 --   [6] flag off: the login path prints nothing, `/fac digest` still works
 --   [7] mechanics: first-ever line, glue frame suppresses the login run, the
---       block never exceeds 8 lines, the witness dedupes one mail across reopens
+--       block never exceeds 8 lines
+--   [8] the witness prints ONLY provably-auction mail (the client's own invoice,
+--       "seller"): a player-sent package and a player's gold carry no invoice, so
+--       they are not recorded as auctions at all; a `buyer` invoice is logged as
+--       `other` and never printed; a sale the client answers on a later open is
+--       still recorded, and the auction invoice prints exactly as pinned
 --
 -- Mutants this suite is written to kill (tools/harness/mutate-qm239.py):
 --   MA  the stamp is not advanced after the print  -> [3] repeats the sold row
 --   MB  a zero-valued row is printed (sold 0)      -> [2] no longer one line
+--   ME  the auction-invoice guard is dropped       -> [8] a player's own mail
+--       prints as a returned/sold auction row
 
 unpack = unpack or table.unpack
 
@@ -438,41 +445,117 @@ local function run(files)
         check("[7] ...in the order the player acts, none dropped",
             orderOk and has(said[1], "--- Facteur :: since 1h ago ---"), joined(said))
     end
+    -- ---------------------------------------------------------------- pin 8
     do
-        -- the witness dedupes a mail across two inbox opens, and counts new ones.
+        -- the witness classifies ONLY provably-auction mail: an invoice the
+        -- client marks "seller". A player-sent package, a player's own gold and
+        -- a purchase are logged for the dedupe and must NEVER print as a
+        -- sold/returned auction row.
         local ns = world(files, NOW, { emptyBags = true })
+        ns.db.digest = { at = NOW - HOUR }
+        ns.Synd.Held = function() return nil end
         local mails = {
-            { sender = "Auction House", subject = "Auction sold", money = 640, cod = 0 },
+            { sender = "Auction House", subject = "Auction sold", money = 640,
+              cod = 0, invoice = "seller" },
         }
-        override("GetInboxNumItems", function() return #mails end)
-        override("GetInboxHeaderInfo", function(i)
-            local m = mails[i]
-            if not m then return nil end
-            -- the client's order: packageIcon, stationeryIcon, sender, subject,
-            -- money (the attached copper), CODAmount, daysLeft, itemCount,
-            -- wasRead, wasReturned
-            return "pkg", "stat", m.sender, m.subject, m.money, m.cod or 0, 0, 0, true, false
-        end)
-        override("GetInboxItem", function() return nil end)
+        local function fakeInbox(list)
+            override("GetInboxNumItems", function() return #list end)
+            -- the client's order (MailFrame.lua:340): packageIcon,
+            -- stationeryIcon, sender, subject, money (the attached copper),
+            -- CODAmount, daysLeft, itemCount, wasRead, x, y, canReply, isGM
+            override("GetInboxHeaderInfo", function(i)
+                local m = list[i]
+                if not m then return nil end
+                return "pkg", "stat", m.sender, m.subject, m.money, m.cod or 0,
+                    0, 0, true, 0, 0, false, false
+            end)
+            -- GetInboxText: text, texture, stationery, money, isInvoice
+            override("GetInboxText", function(i)
+                local m = list[i]
+                return (m and m.body) or "", "tex", "stat", (m and m.money) or 0,
+                    (m and m.invoice ~= nil) or false
+            end)
+            override("GetInboxInvoiceInfo", function(i)
+                local m = list[i]
+                if not m or not m.invoice then return nil end
+                return m.invoice, m.subject, 0
+            end)
+            override("GetInboxItem", function(i, a)
+                local m = list[i]
+                local it = m and m.items and m.items[a]
+                if not it then return nil end
+                return it.name, it.id, "tex", it.count
+            end)
+        end
+        fakeInbox(mails)
         local first = ns.Credits.ObserveInbox(NOW)
         local second = ns.Credits.ObserveInbox(NOW + 5)
-        check("[7] the witness records a new mail once and dedupes a reopen",
+        check("[8] the witness records a new mail once and dedupes a reopen",
             first == 1 and second == 0 and ns.Credits.InboxCount() == 1,
             ("first=%s second=%s count=%s"):format(tostring(first), tostring(second),
                 tostring(ns.Credits.InboxCount())))
         local agg = ns.Credits.InboxSince(NOW - 1)
-        check("[7] the witnessed gold is what the digest will claim",
+        check("[8] the witnessed gold is what the digest will claim",
             agg.soldMails == 1 and agg.gold == 640, ("soldMails=%s gold=%s"):format(
                 tostring(agg.soldMails), tostring(agg.gold)))
+        local said = capture(ns, ns.Digest.Run, NOW, {})
+        check("[8] ...and the auction invoice still prints as the pinned line",
+            findLine(said, "sold") == "sold      1 auction mail \194\183 6s 40c",
+            tostring(findLine(said, "sold")))
+
         -- a C.O.D. letter carries copper in the 6th return, NOT in `money`: it is
         -- not a sale and must never be summed as one.
         mails[2] = { sender = "Auction House", subject = "C.O.D.", money = 0, cod = 640 }
+        -- a package from the player's own character (Facteur's Mail fill
+        -- main -> bank alt lands in this inbox) and a player's gold: neither is
+        -- an auction, so neither may ever print.
+        mails[3] = { sender = "Amelia", subject = "Materials", money = 0,
+            items = { { id = 2589, name = "Linen Cloth", count = 20 } } }
+        mails[4] = { sender = "Brinwen", subject = "Repayment", money = 500 }
+        -- a purchase: the client marks it "buyer", so it is money SPENT, not sold
+        mails[5] = { sender = "Auction House", subject = "Auction won", money = 0,
+            invoice = "buyer", items = { { id = 3860, name = "Mithril Bar", count = 5 } } }
+        -- a mail the client has not answered yet (no invoice): it must NOT be
+        -- fingerprinted, because a real sale can look like this before its
+        -- invoice loads. It is answered further below.
+        mails[6] = { sender = "Auction House", subject = "Auction sold", money = 900 }
         local third = ns.Credits.ObserveInbox(NOW + 10)
         local agg2 = ns.Credits.InboxSince(NOW - 1)
-        check("[7] a C.O.D. letter is witnessed but is NOT counted as a sale",
+        check("[8] a C.O.D. letter is witnessed but is NOT counted as a sale",
             third == 1 and agg2.soldMails == 1 and agg2.gold == 640,
             ("new=%s soldMails=%s gold=%s"):format(tostring(third),
                 tostring(agg2.soldMails), tostring(agg2.gold)))
+        local kinds = {}
+        for _, rec in ipairs(ns.db.inbox.log) do kinds[#kinds + 1] = rec.kind end
+        check("[8] a mail the client cannot prove yet is NOT recorded at all",
+            ns.Credits.InboxCount() == 2, ("rows=%s kinds=%s"):format(
+                tostring(ns.Credits.InboxCount()), table.concat(kinds, ",")))
+        check("[8] a player-sent package is never logged as an auction mail",
+            #agg2.returned == 0 and table.concat(kinds, ",") == "sold,other",
+            table.concat(kinds, ","))
+        check("[8] a player's gold never inflates the sold line",
+            agg2.soldMails == 1 and agg2.gold == 640 and #agg2.soldItems == 0,
+            ("soldMails=%s gold=%s"):format(tostring(agg2.soldMails), tostring(agg2.gold)))
+        check("[8] a `buyer` invoice is the player's purchase, not a sale nor a return",
+            kinds[2] == "other", table.concat(kinds, ","))
+        ns.db.digest = { at = NOW - HOUR }
+        local said2 = capture(ns, ns.Digest.Run, NOW, {})
+        check("[8] ...so the block carries no `returned` row for the player's own mail",
+            not has(joined(said2), "returned") and not has(joined(said2), "Linen Cloth")
+                and not has(joined(said2), "Mithril Bar"),
+            joined(said2))
+        check("[8] ...and the player's 5s gift did not inflate the sold line",
+            findLine(said2, "sold") == "sold      1 auction mail \194\183 6s 40c",
+            tostring(findLine(said2, "sold")))
+        -- the skip above costs a read, not a sale: the client answers the invoice
+        -- on the next open and the sale is recorded then.
+        mails[6].invoice = "seller"
+        local fourth = ns.Credits.ObserveInbox(NOW + 20)
+        local agg3 = ns.Credits.InboxSince(NOW - 1)
+        check("[8] a sale the client answers on a LATER open is still recorded",
+            fourth == 1 and agg3.soldMails == 2 and agg3.gold == 1540,
+            ("new=%s soldMails=%s gold=%s"):format(tostring(fourth),
+                tostring(agg3.soldMails), tostring(agg3.gold)))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

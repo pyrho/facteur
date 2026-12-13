@@ -18,8 +18,12 @@ ledger (Logic/Credits.lua). The behavioural suite is `digest.lua`; blocks [2] an
   MD  the login path skips the flag check entirely (the `D.Enabled()` guard in
       D.Schedule's callback is deleted), so OFF still prints on login.
       -> kills "[6] flag off: the login path prints nothing"
+  ME  the auction-invoice guard in Credits.InboxKind is dropped, so every
+      item-bearing mail reads `returned` and every gold mail reads `sold` -- the
+      player's own Mail fill main->alt prints as "returned ... no buyer".
+      -> kills "[8] a player-sent package is LOGGED as `other`"
 
-Run:  python3 tools/harness/mutate-qm239.py [MA MB MC MD]
+Run:  python3 tools/harness/mutate-qm239.py [MA MB MC MD ME]
 CAUGHT   = the run printed real `FAIL  ` lines naming EVERY expected check.
 SURVIVED = PASS lines and no FAIL naming one of them.
 INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
@@ -50,6 +54,7 @@ NODE_PATH = (os.environ.get("NODE_PATH")
                  else "/home/pyrho/.local/facteur-tooling/node_modules"))
 
 DIGEST = "Logic/Digest.lua"
+CREDITS = "Logic/Credits.lua"
 SUITE = "digest.lua"
 
 # the stamp write, as it ships inside D.Run
@@ -68,20 +73,27 @@ READER_MUT = "    return true"
 GATE = "        if not D.Enabled() then return end\n"
 GATE_MUT = "        -- mutant qm239 MD: the OFF flag is ignored on the login path\n"
 
+# the auction-mail guard, as it ships at the top of InboxKind (Credits.lua)
+GUARD = "    if invoice == nil then return nil end\n    if invoice ~= \"seller\" then return \"other\" end\n"
+GUARD_MUT = "    -- mutant qm239 ME: the auction-invoice guard is dropped\n"
+
 STAMP_NEEDLE = "the second run does NOT repeat"
 QUIET_NEEDLE = "a quiet session prints exactly one line"
 FLAG_NEEDLE = "flag off: the login path prints nothing"
+PACKAGE_NEEDLE = "a player-sent package is never logged as an auction mail"
 
-# (tag, what, old, new, needles)
+# (tag, what, file, old, new, needles)
 MUTANTS = [
     ("MA", "the account-wide stamp is not advanced (the next run re-reports)",
-     STAMP, STAMP_MUT, (STAMP_NEEDLE,)),
+     DIGEST, STAMP, STAMP_MUT, (STAMP_NEEDLE,)),
     ("MB", "a zero-valued row is printed (a quiet session says sold 0)",
-     ZERO, ZERO_MUT, (QUIET_NEEDLE,)),
+     DIGEST, ZERO, ZERO_MUT, (QUIET_NEEDLE,)),
     ("MC", "the reader ignores an explicit false (the switch does nothing)",
-     READER, READER_MUT, (FLAG_NEEDLE,)),
+     DIGEST, READER, READER_MUT, (FLAG_NEEDLE,)),
     ("MD", "the login path skips the flag check (OFF still prints)",
-     GATE, GATE_MUT, (FLAG_NEEDLE,)),
+     DIGEST, GATE, GATE_MUT, (FLAG_NEEDLE,)),
+    ("ME", "the auction-invoice guard is dropped (a player's mail reads as an auction)",
+     CREDITS, GUARD, GUARD_MUT, (PACKAGE_NEEDLE,)),
 ]
 
 
@@ -122,14 +134,14 @@ def main():
     if not os.path.isdir(MUT):
         os.makedirs(MUT)
     caught = survived = invalid = total = 0
-    for tag, what, old, new, needles in MUTANTS:
+    for tag, what, rel, old, new, needles in MUTANTS:
         if only and tag not in only:
             continue
         total += 1
         root = fresh_copy(tag)
-        if not apply(root, DIGEST, old, new):
+        if not apply(root, rel, old, new):
             print("INVALID  %-3s APPLY FAILED: %r is not in %s exactly once"
-                  % (tag, old[:60], DIGEST))
+                  % (tag, old[:60], rel))
             invalid += 1
             continue
         out = run_node(root, SUITE)

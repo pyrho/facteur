@@ -644,8 +644,16 @@ end
 --                  { id, name, count }, ... } }, ... },   -- oldest first, bounded
 --   }
 --
--- `kind` is "sold" (gold in the mail), "returned" (items, no gold: an expired
--- auction) or "other" (a plain letter -- logged for the dedupe, never printed).
+-- `kind` is "sold" (the auction paid: gold, no return), "returned" (the auction
+-- expired: the stack came back with no gold) or "other" (every mail the client
+-- does NOT mark as an auction invoice -- a player-sent package, a gift, a C.O.D.
+-- note; logged for the dedupe, never printed). The invoice is the evidence:
+-- `GetInboxText`'s 5th return is isInvoice and `GetInboxInvoiceInfo` answers
+-- "seller"/"buyer" on this client (notes/thinking/QM-126.md:9, from the shipped
+-- Blizzard_MailFrame/MailFrame.lua:573-578, :781). It survives localization and
+-- is the only thing that proves a mail is an AUCTION mail; a sender string does
+-- not (the player's own Mail fill main -> bank alt lands in the other character's
+-- inbox and would read as "returned ... no buyer").
 -- `ask` is the price the auction failed to fetch. The MAIL cannot carry it, so
 -- the witness leaves it nil and the digest says "no buyer" without inventing a
 -- number; only a caller that genuinely knows the ask (a fixture, or a future
@@ -684,23 +692,23 @@ local function InboxSig(sender, subject, money, items)
 end
 
 --- One inbox mail's header, read in the CLIENT's own order (Blizzard_MailFrame/
---- MailFrame.lua:340, the Camelot build): packageIcon, stationeryIcon, sender,
---- subject, money, CODAmount, daysLeft, itemCount, wasRead, wasReturned,
---- textCreated, canReply, isGM. `money` IS the copper attached to the letter;
---- the 6th return is C.O.D., which is NOT gold received and is never summed as
---- a sale.
+--- MailFrame.lua:340 on this build, logged in notes/thinking/QM-126.md): 
+--- packageIcon, stationeryIcon, sender, subject, money, CODAmount, daysLeft,
+--- itemCount, wasRead, x, y, canReply, isGM, firstItemQuantity, firstItemLink.
+--- `money` IS the copper attached to the letter; the 6th return is C.O.D.,
+--- which is NOT gold received and is never summed as a sale. There is no
+--- "returned" flag in this header: positions 10/11 are the frame's x/y, so the
+--- only returned-mail evidence is the AUCTION invoice below.
 local function InboxHeader(i)
     local get = rawget(_G, "GetInboxHeaderInfo")
     if type(get) ~= "function" then return nil end
-    local ok, _pkg, _stat, sender, subject, money, cod, _days, _items, _read, wasReturned =
-        pcall(get, i)
+    local ok, _pkg, _stat, sender, subject, money, cod = pcall(get, i)
     if not ok then return nil end
     return {
         sender = type(sender) == "string" and sender or "",
         subject = type(subject) == "string" and subject or "",
         money = math.floor(tonumber(money) or 0),
         cod = math.floor(tonumber(cod) or 0),
-        returned = wasReturned == true,
     }
 end
 
@@ -748,6 +756,43 @@ local function InboxPrune(book, now)
     if n > C.INBOX_SEEN_CAP and oldest then seen[oldest] = nil end
 end
 
+--- The invoice this mail carries, as the client names it: "seller" (the player
+--- sold), "buyer" (the player bought) or nil (no invoice: not an auction mail,
+--- OR a client that cannot answer -- both read as "cannot prove", and the
+--- witness then prints nothing rather than a wrong claim).
+local function InboxInvoice(i)
+    local text = rawget(_G, "GetInboxText")
+    if type(text) ~= "function" then return nil end
+    local ok, _body, _tex, _stat, _money, isInvoice = pcall(text, i)
+    if not ok or not isInvoice then return nil end
+    local info = rawget(_G, "GetInboxInvoiceInfo")
+    if type(info) ~= "function" then return nil end
+    local ok2, invType = pcall(info, i)
+    if not ok2 or (invType ~= "seller" and invType ~= "buyer") then return nil end
+    return invType
+end
+
+--- What one witnessed mail may be called, or nil when the client cannot prove
+--- it. ONLY an auction invoice may print:
+---   nil                  -> not recorded at all: the invoice is unreadable, so
+---                           the mail may be an auction mail the client has not
+---                           answered yet. It is NOT fingerprinted, so a later
+---                           open can still classify it -- the skip costs a
+---                           pcall, never a sale.
+---   "other" (buyer)      -> a purchase: money spent, not a sale. Logged for the
+---                           dedupe, never printed.
+---   "sold" (seller+gold) -> the sale paid
+---   "returned" (seller+items only) -> the auction expired, the stack is back
+--- A package from another character carries no invoice and is never recorded as
+--- one (Facteur's own Mail fill main -> bank alt lands in the other inbox).
+local function InboxKind(head, items, invoice)
+    if invoice == nil then return nil end
+    if invoice ~= "seller" then return "other" end
+    if head.money > 0 then return "sold" end
+    if #items > 0 then return "returned" end
+    return "other"
+end
+
 --- WITNESS the open inbox once: every mail whose fingerprint is new is appended
 --- to the ledger. Returns how many were new. Never throws, never writes without
 --- a saved table, and a closed mailbox (GetInboxNumItems 0) is a no-op.
@@ -764,11 +809,12 @@ function C.ObserveInbox(now)
         if head then
             local items = InboxItems(i)
             local sig = InboxSig(head.sender, head.subject, head.money, items)
-            if seen[sig] == nil then
+            local kind = InboxKind(head, items, InboxInvoice(i))
+            -- nil = the client has not proven what this mail is (no invoice
+            -- answer yet): record nothing and fingerprint nothing, so the next
+            -- open can still classify it. Never an unproven row.
+            if kind ~= nil and seen[sig] == nil then
                 seen[sig] = now
-                local kind = "other"
-                if head.money > 0 then kind = "sold"
-                elseif #items > 0 then kind = "returned" end
                 book.log[#book.log + 1] = {
                     at = now, kind = kind, sender = head.sender, subject = head.subject,
                     copper = head.money, ask = nil, items = items,

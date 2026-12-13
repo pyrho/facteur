@@ -60,3 +60,34 @@
   `bash tools/harness/mutations.sh mutate-qm239.py` -> `ok mutate-qm239.py caught=4
   survived=0 invalid=0 of 4 (24s)`, no ANCHOR MISSING line, so the `anchors:` header
   (D.Run, SoldLine, D.Enabled, D.Schedule) resolves against the committed source.
+
+## Round 2 — review corrections (2026-12-13 07:2x)
+
+- 07:15 review asked: classify sold/returned only for PROVABLY-auction mail, and drop the
+  dead `wasReturned` (position 10 is x, not a returned flag). Chose the INVOICE route over a
+  sender string: `GetInboxText` 5th return is isInvoice, `GetInboxInvoiceInfo` answers
+  "seller"/"buyer" (QM-126:9, shipped MailFrame.lua:573-578). A sender string is localized and
+  the addon's own Mail fill main->alt would still read as an auction sender.
+- 07:18 `InboxHeader` now reads only the 7 returns it uses (packageIcon, stationeryIcon, sender,
+  subject, money, COD) and its comment carries the client's real 15-return order from QM-126:10.
+- 07:20 the classifier is TRI-state, not bi-state: `InboxKind` returns nil when the client has
+  not answered the invoice yet, and the witness then records NOTHING and fingerprints NOTHING.
+  Reason: an invoice may only load when the mail is selected, so stamping such a mail "other"
+  would lose a real sale forever. The skip costs one pcall per open and a later open records it.
+  Rejected: logging unproven mail as "other" (loses sales), and accepting a `buyer` invoice as
+  sold (a purchase is money spent).
+- 07:22 pin 8 rewritten to the review's three cases plus two more: package (items, no invoice)
+  and player gold (no invoice) are never logged; `buyer` invoice is "other"; a sale whose invoice
+  the client answers on a later open IS recorded; the auction invoice still prints as pinned.
+- 07:25 mutant ME (drop the two guard lines in InboxKind) added; mutate-qm239.py tuples now carry
+  the target file per mutant (Digest.lua for MA-MD, Credits.lua for ME). Caught by
+  "[8] a player-sent package is never logged as an auction mail": 47 PASS / 7 FAIL, rows read
+  `sold,other,returned,sold,returned,sold`.
+- 07:26 gate on the corrected tree: digest 54/0, mutations caught=5 survived=0 invalid=0 of 5
+  (48s), countall TOTAL ok=6675 fail=0 with the per-suite floor vs scratch/base-238.tsv PASS
+  (52 baseline, none below, digest the only new suite), check.js 35/0, compile51 35/0,
+  toccheck pair 0.29.45 / 35 files, foreverrules OK. No version bump.
+- 07:27 OWED IN-GAME PROBE (honest gap, not a defect): does this client answer
+  `GetInboxText`/`GetInboxInvoiceInfo` for EVERY inbox mail, or only the one the player has
+  selected? If only selected, the digest reports a sale when the mailbox is re-opened after the
+  mail was read — later than ideal but never wrong. Not testable from the gateway.
