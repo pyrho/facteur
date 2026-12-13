@@ -3512,6 +3512,14 @@ function Main:Build()
         mailboxBound = false
     end)
 
+    -- QM-247: the ITEMS page. The window's own content -- filter row, list, bulk
+    -- bar, footer, summary line -- is parented HERE from now on, so Tabs' Apply
+    -- hides it with SETTINGS / STOCK / ORDERS. Built before every builder below
+    -- (they parent into it as they make their widgets) and adopted by
+    -- ns.Tabs.Install, which registers it as `S.pages.items`: one page object,
+    -- never a second frame.
+    Main.itemsPage = ns.Tabs.NewPage(frame, HEAD_H, "FacteurItemsPage", (frame:GetFrameLevel() or 1) + 1)
+
     -- The rest of the window is built by the parts below, in the order the old single function
     -- made them (frame levels follow creation order). Lua 5.1 allows 60 upvalues per function and
     -- this one outgrew that (QM-009 round 2: the client refused the whole file at load), so each part
@@ -4158,7 +4166,9 @@ function Main.BuildHeader()
     Shadow(titleFS)
     titleFS:SetText("Facteur")
 
-    hintFS = Main.Px(ns.FontString(frame, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
+    -- QM-247: the row hint belongs to the items page (it describes the rows, and
+    -- the pages used to hide it only because they are opaque).
+    hintFS = Main.Px(ns.FontString(Main.itemsPage, nil, "OVERLAY", "GameFontNormalSmall"), "meta")
     hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 16, Main.Lift() + 9)
     hintFS:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, Main.Lift() + 9)
     hintFS:SetJustifyH("LEFT")
@@ -4168,7 +4178,10 @@ function Main.BuildHeader()
     Shadow(hintFS)
 
     -- Summary bar: one live line under the title (written by Render).
-    summaryFS = Main.Px(ns.FontString(frame, "FacteurSummary", "OVERLAY", "GameFontNormalSmall"), "meta")
+    -- QM-247: parented to the ITEMS page -- it reports the items list's counts, so
+    -- it belongs to that page and must hide with it (it was drawn on the window
+    -- itself and showed through every other tab at any fade below 100 %).
+    summaryFS = Main.Px(ns.FontString(Main.itemsPage, "FacteurSummary", "OVERLAY", "GameFontNormalSmall"), "meta")
     summaryFS:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -(HEAD_H + ns.Tabs.H + 7))
     summaryFS:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -16, -(HEAD_H + ns.Tabs.H + 7))
     summaryFS:SetHeight(SUM_H - 8)
@@ -4186,7 +4199,9 @@ function Main.BuildFilterRow(px)
     -- Filter row: one name box (live, no Enter needed) + five chips that mute a
     -- group. Muting dims a verdict and files it under "Muted"; it never hides.
     local filterTop = -(HEAD_H + ns.Tabs.H + SUM_H + 4)
-    filterBox = CreateFrame("EditBox", "FacteurFilterBox", frame)
+    -- QM-247: the filter row is items content -- parented to the items page so it
+    -- hides with it (it used to sit on the window under an opaque page).
+    filterBox = CreateFrame("EditBox", "FacteurFilterBox", Main.itemsPage)
     filterBox:SetSize(180, 22)
     filterBox:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, filterTop)
     filterBox:SetAutoFocus(false)
@@ -4236,7 +4251,7 @@ function Main.BuildFilterRow(px)
     end
     local prev
     for _, v in ipairs(CycleList()) do
-        local chip = MakeChip(frame, "Button")
+        local chip = MakeChip(Main.itemsPage, "Button")
         if prev then
             chip:SetPoint("LEFT", prev, "RIGHT", 4, 0)
         else
@@ -4266,7 +4281,8 @@ end
 
 -- Part 4/6: the scrolling list and its empty-state text.
 function Main.BuildList()
-    scroll = CreateFrame("ScrollFrame", "FacteurScrollFrame", frame, "UIPanelScrollFrameTemplate")
+    -- QM-247: the list is items content, parented to the items page.
+    scroll = CreateFrame("ScrollFrame", "FacteurScrollFrame", Main.itemsPage, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -LIST_TOP)
     scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, Main.Lift() + 26)
     scroll:EnableMouseWheel(true)
@@ -4299,7 +4315,7 @@ end
 -- Part 5/6: the bulk action bar (QM-009).
 function Main.BuildBulkBar(px)
     -- Bulk action bar: appears above the footer buttons when >= 1 item is selected.
-    bulkBar = CreateFrame("Frame", "FacteurBulkBar", frame)
+    bulkBar = CreateFrame("Frame", "FacteurBulkBar", Main.itemsPage)
     bulkBar:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", px, Main.Lift())
     bulkBar:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -px, Main.Lift())
     bulkBar:SetHeight(BULK_H)
@@ -4417,8 +4433,9 @@ end
 -- Part 6/6: the footer band and its buttons.
 function Main.BuildFooter(px)
     -- 56px footer band with 1px top divider (QM-037 keeps the height: only the
-    -- controls inside it change).
-    local footer = CreateFrame("Frame", nil, frame)
+    -- controls inside it change). QM-247: items content -- the footer's buttons
+    -- act on the list, so it lives on the items page.
+    local footer = CreateFrame("Frame", nil, Main.itemsPage)
     footer:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", px, px)
     footer:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -px, px)
     footer:SetHeight(FOOT_H)

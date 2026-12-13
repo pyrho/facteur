@@ -601,6 +601,10 @@ local Fade = {}
 ns.Fade = Fade
 
 Fade.FLOOR, Fade.CEIL, Fade.STEP = 0.40, 1.00, 0.05
+-- QM-247: the hover lift / leave drop EASES. 0.18 s in 12 steps, each step one
+-- C_Timer one-shot that schedules the next -- never an OnUpdate poll -- with ONE
+-- step queued at a time, so a second hover cannot stack a curve on this one.
+Fade.DURATION, Fade.STEPS = 0.18, 12
 -- How often the presence check looks while a surface is up and a fade is set.
 -- NOT an OnUpdate: one C_Timer one-shot schedules the next only while there is
 -- a fade to honour, it stops on its own when nothing is shown, and the alpha is
@@ -637,6 +641,97 @@ end
 -- frame -> true; weak, so a panel the client let go never stays here alive.
 local surfaces = setmetatable({}, { __mode = "k" })
 local hovering, token = false, 0
+-- QM-247: the running ease's own identity. Bumped by every new curve AND by
+-- every instant paint, so a step that is already queued can only return: this
+-- client cannot cancel a C_Timer.After, so the token IS the cancel.
+local animToken, animating, animStep = 0, false, 0
+
+--- The eased progress for p in 0..1: smoothstep, so the lift starts and lands
+--- softly instead of starting and stopping at full speed. It passes through the
+--- midpoint exactly (0.5 -> 0.5), which is why a curve is told apart from a
+--- straight line at p = 0.25 / 0.75, never in the middle.
+function Fade.Ease(p)
+    local n = tonumber(p) or 0
+    if n <= 0 then return 0 end
+    if n >= 1 then return 1 end
+    return n * n * (3 - 2 * n)
+end
+
+--- The timer API, or nil on a client that has none: nothing animates then and
+--- the value is written straight away -- the fade never depends on the scheduler.
+local function Timer()
+    local timer = type(_G.C_Timer) == "table" and _G.C_Timer or nil
+    if timer and type(timer.After) == "function" then return timer end
+    return nil
+end
+
+--- Write one alpha to every surface. Returns the alpha and how many frames took
+--- it; a stale or hand-registered entry is skipped, never an error.
+local function Paint(alpha)
+    alpha = tonumber(alpha) or Fade.CEIL
+    local n = 0
+    for frame in pairs(surfaces) do
+        if type(frame) == "table" and type(frame.SetAlpha) == "function" then
+            local ok = pcall(frame.SetAlpha, frame, alpha)
+            if ok then n = n + 1 end
+        end
+    end
+    Fade.alpha = alpha
+    return alpha, n
+end
+
+local Step   -- a step schedules the next one, so it is declared before it is used
+
+Step = function(my, step, from, target)
+    if my ~= animToken then return end      -- a newer curve owns the surfaces
+    animStep = step
+    if step >= Fade.STEPS then
+        animating = false
+        Paint(target)                       -- arrive EXACTLY: never a 0.98
+        return
+    end
+    Paint(from + (target - from) * Fade.Ease(step / Fade.STEPS))
+    local timer = Timer()
+    if not timer then                       -- no scheduler: land, never hang
+        animating = false
+        Paint(target)
+        return
+    end
+    timer.After(Fade.DURATION / Fade.STEPS, function() Step(my, step + 1, from, target) end)
+end
+
+--- Move the surfaces to `target` along the eased curve, from the alpha they
+--- wear NOW -- a curve interrupted by the opposite one reverses from where it
+--- is, never from where it began. Returns how many timers it scheduled: 0 when
+--- there is nothing to move (already there, no surface on screen, no scheduler)
+--- and 1 otherwise. ONE step is queued at a time, so a second hover/leave
+--- cannot stack two curves: the older one dies on its next look at the token.
+function Fade.Animate(target)
+    local from = tonumber(Fade.alpha)
+    if from == nil then from = Fade.Value() end
+    target = tonumber(target) or Fade.Value()
+    animToken = animToken + 1
+    animating, animStep = false, 0
+    local timer = Timer()
+    if math.abs(from - target) < 1e-6 or not Fade.Live() or not timer then
+        Paint(target)
+        return 0
+    end
+    animating = true
+    local my = animToken
+    timer.After(Fade.DURATION / Fade.STEPS, function() Step(my, 1, from, target) end)
+    return 1
+end
+
+--- The curve's own state, read-only, for a suite and for a report: is one
+--- running, which one, which step, where it is heading. /fac debug keeps
+--- printing the saved value, not this.
+function Fade.State()
+    return {
+        animating = animating, token = animToken, step = animStep,
+        alpha = Fade.alpha, target = Fade.Alpha(),
+    }
+end
 
 --- How many frames wear the fade. /fac debug prints it, and the suite reads it.
 function Fade.Surfaces()
@@ -680,19 +775,13 @@ function Fade.Alpha()
     return v
 end
 
---- Write the alpha to every surface. Returns the alpha and how many frames
---- took it; a stale or hand-registered entry is skipped, never an error.
+--- Write the alpha to every surface, instantly: this is the open, the close and
+--- every slider move -- a state change, not a hover -- and it ends any curve.
+--- Returns the alpha and how many frames took it.
 function Fade.Apply()
-    local alpha = Fade.Alpha()
-    local n = 0
-    for frame in pairs(surfaces) do
-        if type(frame) == "table" and type(frame.SetAlpha) == "function" then
-            local ok = pcall(frame.SetAlpha, frame, alpha)
-            if ok then n = n + 1 end
-        end
-    end
-    Fade.alpha = alpha
-    return alpha, n
+    animToken = animToken + 1
+    animating, animStep = false, 0
+    return Paint(Fade.Alpha())
 end
 
 local function Presence(myToken)
@@ -703,7 +792,9 @@ local function Presence(myToken)
         local want = Fade.Over()
         if want ~= hovering then
             hovering = want
-            Fade.Apply()
+            -- QM-247: the cursor arrived (or left) without an OnEnter/OnLeave:
+            -- the same eased move as the handlers, from wherever the alpha is.
+            Fade.Animate(Fade.Alpha())
         end
         Presence(myToken)
     end)
@@ -748,7 +839,10 @@ function Fade.Hover(on)
     if on == hovering then return false end
     if not on and Fade.Over() then return false end
     hovering = on
-    Fade.Apply()
+    -- QM-247: the lift and the drop EASE -- from the alpha the surfaces wear
+    -- now, so an OnEnter that arrives mid-leave turns the curve around where it
+    -- is instead of snapping to the saved value and starting over.
+    Fade.Animate(Fade.Alpha())
     return true
 end
 

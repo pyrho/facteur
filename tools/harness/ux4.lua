@@ -474,7 +474,8 @@ local function run(files)
         check("[5] ...and the layout record has no lowStock field",
             ns.Main.LayoutInfo() ~= nil and ns.Main.LayoutInfo().lowStock == nil)
         local win, hint = _G.FacteurFrame, nil
-        for _, k in ipairs(kids(win)) do
+        -- QM-247: the row hint is items content -- it hangs on the items page now.
+        for _, k in ipairs(kids(_G.FacteurItemsPage)) do
             if rawget(k, "__kind") == "FontString"
                 and has(rawget(k, "__text"), "Click a row to select") then hint = k end
         end

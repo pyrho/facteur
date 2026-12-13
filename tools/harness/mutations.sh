@@ -342,6 +342,11 @@ SCRIPTS=(
     # the digest row reserve no height for its own hint. Named failures in
     # qm245 [4] and [2].
     mutate-qm245.py
+    # QM-247: the eased fade and the ITEMS page. MA puts the ease back to a
+    # straight line, MB leaves the cancelled curve running on re-enter, MC puts
+    # the ITEMS content back on the window (the 0.29.47 leak). Named failures in
+    # qm247 [7], [5] and [1].
+    mutate-qm247.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

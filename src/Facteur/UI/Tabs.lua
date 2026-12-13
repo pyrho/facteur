@@ -15,14 +15,16 @@
 --                               Settings button) calls
 --   Tabs.Current()              the key on screen ("items" when nothing is installed)
 --
--- How the pages stack. The ITEMS view is the window's own content (rows, headers,
--- bulk bar, footer): this card is navigation, it does not move it. SETTINGS and
--- ORDERS are opaque, mouse-enabled frames raised well above everything the
--- items view draws (frame level +60; the highest item popup is +40) and sized to
--- the area under the tab bar, so a page both hides the list under it and eats every
--- click aimed at it. `pages.items` is the matching marker frame: it carries no
--- children, it is only shown while ITEMS is up, so "exactly one page is shown" is
--- one rule over every page. QM-177's STOCK page joins SETTINGS and ORDERS here.
+-- How the pages stack. QM-247: the ITEMS view is a page like every other. Its
+-- content (filter row, list, bulk bar, footer, summary line) is parented to
+-- `pages.items` by Main, so `Apply` hides it with the other pages. It used to be
+-- drawn straight on the window at a level BELOW the pages: opaque pages hid it,
+-- but the page grounds are only as opaque as the window's fade, so at any value
+-- under 100 % the ITEMS view showed through SETTINGS / STOCK / ORDERS.
+-- SETTINGS, STOCK and ORDERS are opaque, mouse-enabled frames raised well above
+-- everything the items page draws (frame level +60; the highest item popup is
+-- +40) and sized to the area under the tab bar, so a page both hides the list
+-- under it and eats every click aimed at it.
 --
 -- A fresh open always lands on ITEMS: the window's OnHide resets the selection (no
 -- last-tab memory in ns.db). Entry points call Show(key), i.e. Show the window and
@@ -136,8 +138,10 @@ end
 local function Apply(key)
     S.current = key
     -- hide first, show last: there is never a moment with two pages up. A page
-    -- is only touched when its flag really changes: Hide() on a hidden page must
-    -- not run its OnHide again (the settings page's OnHide closes the debug dump).
+    -- is only touched when its own flag really changes: `IsShown()` is the
+    -- frame's OWN flag on this client (`IsVisible()` is the ancestor-walking
+    -- one), so Hide() is not run again on a page that is already down -- the
+    -- settings page's OnHide closes the debug dump.
     for _, k in ipairs(Tabs.KEYS) do
         local p = S.pages[k]
         if p and k ~= key and p:IsShown() then p:Hide() end
@@ -262,6 +266,18 @@ local function MakeTab(bar, key, index)
     return b
 end
 
+--- QM-247: build the page frame. Every page wears the same rect -- under the tab
+--- bar, inside the window's one-pixel outline -- and the same level, so the pages
+--- can be stated once and the ITEMS page (built by Main, which must parent its
+--- own widgets to it) is not a second definition of the same geometry.
+function Tabs.NewPage(frame, headH, name, level)
+    local page = CreateFrame("Frame", name, frame)
+    page:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -(headH + Tabs.H))
+    page:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, 1)
+    page:SetFrameLevel(level or ((frame:GetFrameLevel() or 1) + 1))
+    return page
+end
+
 --- Build the bar and the pages inside `frame` (Main's window). Called once
 --- at the end of Main:Build(); a second call is a no-op. A page that fails to build
 --- is recorded in `Info().errors` and its tab answers false -- one broken page never
@@ -291,11 +307,15 @@ function Tabs.Install(frame, headH)
     S.bar = bar
     for i, key in ipairs(Tabs.KEYS) do MakeTab(bar, key, i) end
 
-    -- ITEMS: the marker page (see the header comment)
-    local items = CreateFrame("Frame", nil, frame)
-    items:SetPoint("TOPLEFT", frame, "TOPLEFT", 1, -(headH + Tabs.H))
-    items:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -1, 1)
-    items:SetFrameLevel(level + 1)
+    -- ITEMS: the page Main built its own content into (QM-247). Main creates it
+    -- with Tabs.NewPage BEFORE its builders, because the filter row, the list,
+    -- the bulk bar and the footer are parented to it as they are made; a caller
+    -- that never built them (a suite driving this module alone) gets a bare page
+    -- of the same rect here, so "exactly one page is shown" still holds.
+    local items = (type(ns.Main) == "table" and rawget(ns.Main, "itemsPage")) or nil
+    if type(items) ~= "table" then
+        items = Tabs.NewPage(frame, headH, "FacteurItemsPage", level + 1)
+    end
     S.pages.items = items
 
     -- SETTINGS / ORDERS: built by their own modules into a page frame of this window

@@ -729,6 +729,10 @@ local function run(files)
     do
         local ns = world(files, { flag = true, lists = nil })
         ns.Main:Toggle()
+        -- QM-247: the copy box is a child of the ORDERS page, so the page has to
+        -- be the one on screen for "is it up" to mean anything (the stub's
+        -- IsShown now walks the parent chain, as the client's does).
+        ns.Tabs.Select("orders")
         local missingBefore = ns.CallStats().missing
         local ok, err = pcall(order, ns, "Nocturne", ARROW, 500)
         check("[5] adding an order does not error without Auctionator", ok, err)
@@ -770,6 +774,7 @@ local function run(files)
     do
         local ns = world(files, { flag = true, auc = true, exists = true, lists = fixtureLists() })
         ns.Main:Toggle()
+        ns.Tabs.Select("orders")     -- QM-247: the box lives ON that page
         order(ns, "Nocturne", ARROW, 500)
         order(ns, "Nocturne", CLOTH, 10)
         local text = ns.ShopList.String()
