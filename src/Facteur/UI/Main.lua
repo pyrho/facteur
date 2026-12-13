@@ -4792,6 +4792,18 @@ SlashCmdList.FACTEUR = function(msg)
         end
         return
     end
+    -- /fac plan -- QM-242: the POSTING PLAN as chat lines. Read-only: it ranks
+    -- the surplus by gold per bag slot, says the rule that decided each row and
+    -- sums the post rows; the click that posts is still the AH panel's.
+    if msg:match("^plan") then
+        local posting = ns.Posting
+        if type(posting) ~= "table" or type(posting.PlanNow) ~= "function" then
+            ns.Print("posting module not loaded (Logic/Posting.lua)")
+        else
+            posting.PlanNow()
+        end
+        return
+    end
     if msg:match("^s") then
         if ns.Settings and ns.Settings.Open then ns.Settings:Open() end
         return

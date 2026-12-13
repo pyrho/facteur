@@ -1223,6 +1223,233 @@ function P.Probe(row)
     return line
 end
 
+-- ----------------------------------------------------------------- posting plan
+-- QM-242: the POSTING PLAN. Posting already answers "what may I post"; a LIST of
+-- that tells him nothing about the ONE resource he is spending -- bag slots. The
+-- plan is the same surplus, RANKED BY THE GOLD ONE BAG SLOT OF IT IS WORTH, each
+-- row carrying the rule that decided it, and the total the plan is worth.
+--
+-- NOTHING here posts, prices a second way, or asks the auction house anything:
+--   * the post/vendor call is Prices:Compare's (QM-208's rule) -- the plan never
+--     restates the floor, the 2x ratio or the high-value bar;
+--   * the refusal sentence is Judge.RefusalText's own words;
+--   * the grouping is the window's rule (UI/Auction.lua's Panel.Collect): one
+--     group per item id, first-seen bag order, `stacks` counted and `units`
+--     summed -- so a plan row and a panel row are the same row.
+-- The plan only ORDERS what those functions already answered.
+
+--- Tier of a row in the plan: everything he may post first, then what the rule
+--- sends to the vendor, then the rows with no price at all (the card's rule: an
+--- unpriced stack is LAST and never contributes a number). The tiers exist
+--- because the sort key (gold per slot) must never let a vendor row -- whose
+--- value is the vendor's copper for the WHOLE stack -- outrank a post row.
+local PLAN_TIER = { post = 0, vendor = 1, none = 2 }
+
+--- Is this judged row a plan candidate, and its bag entry? Only surplus the
+--- rules actually offer for sale: the `auction` and `vendor` verdicts. A bound
+--- item can never leave the toon and a quest item is never sold, so neither is a
+--- posting decision, whatever a stale row says.
+local function PlanEntry(r)
+    if type(r) ~= "table" then return nil end
+    local e = type(r.entry) == "table" and r.entry or nil
+    if not e or e.itemID == nil then return nil end
+    if r.verdict ~= "auction" and r.verdict ~= "vendor" then return nil end
+    if r.questItem or e.bound then return nil end
+    return e
+end
+
+--- One group per item id, Panel.Collect's rule (see this section's header): the
+--- window's own grouping, reused so the plan cannot disagree with the list it is
+--- a plan OF. `order` keeps first-seen bag order for the ties.
+function P.Groups(rows)
+    local out, byID = {}, {}
+    if type(rows) ~= "table" then return out end
+    for i = 1, #rows do
+        local r = rows[i]
+        local e = PlanEntry(r)
+        if e then
+            local id = tonumber(e.itemID)
+            if id then
+                local count = Num(e.count) or 1
+                local g = byID[id]
+                if g then
+                    g.stacks = g.stacks + 1
+                    g.units = g.units + count
+                else
+                    local name = type(e.name) == "string" and e.name ~= "" and e.name
+                        or ("item " .. tostring(id))
+                    g = { itemID = id, entry = e, name = name, stacks = 1,
+                        units = count, order = #out + 1, row = r }
+                    byID[id] = g
+                    out[#out + 1] = g
+                end
+            end
+        end
+    end
+    return out
+end
+
+--- The numbers behind ONE group, from the ONE rule that decides it: the group's
+--- entry with the GROUP's unit count, so `Prices:Compare` prices the whole group
+--- exactly as it would price the panel row (vendor = per-unit x units, net after
+--- the cut) and answers its own why-code. Nothing here re-words a threshold.
+---
+--- Returns { verb, reason, unit, net, vendor, value, tier }.
+---   verb  "post" | "vendor" | "no price"   (the row's verdict, except that a
+---         stack with no price is ALWAYS "no price" -- never a guess, never 0c)
+---   value post -> the group's AH net, vendor -> what vendoring the group pays;
+---         the sort key's numerator, whatever the tier
+local function PlanRow(g)
+    local e = g.entry
+    local probe = { itemID = g.itemID, link = e.link, count = g.units,
+        sellPrice = e.sellPrice, classID = e.classID, subclassID = e.subclassID }
+    local prices = ns.Prices
+    local ok, worth, net, vendor, unit, source, age, why, quote
+    if type(prices) == "table" and type(prices.Compare) == "function" then
+        ok, worth, net, vendor, unit, source, age, why, quote =
+            pcall(prices.Compare, prices, probe)
+    end
+    net, vendor, unit = Num(ok and net), Num(ok and vendor) or 0, Num(ok and unit)
+    -- Fail closed: no price module, a throwing Compare, or the price chain's own
+    -- "no_quote" are all "the client did not price this" -- never a made-up 0.
+    if not ok or why == "no_quote" or not unit then
+        return { verb = "no price", reason = "no price", tier = PLAN_TIER.none, order = g.order }
+    end
+    local out = { unit = unit, net = net, vendor = vendor, order = g.order }
+    if g.row and g.row.verdict == "auction" then
+        out.verb, out.tier, out.value = "post", PLAN_TIER.post, net or 0
+        -- A post the price gate warned about (a reagent is posted anyway, QM-079)
+        -- carries the row's OWN sentence, so the plan never says "post" without
+        -- saying what the gate said about it.
+        if why ~= "ok" and type(g.row.reason) == "string" and g.row.reason ~= "" then
+            out.reason = "post (" .. g.row.reason .. ")"
+        else
+            out.reason = "post"
+        end
+        return out
+    end
+    out.verb, out.tier, out.value = "vendor", PLAN_TIER.vendor, vendor or 0
+    -- The gate's own sentence, naming the numbers it compared (QM-208's
+    -- under_vendor sentence names the market net AND the vendor price).
+    local judge = ns.Judge
+    local sentence
+    if type(judge) == "table" and type(judge.RefusalText) == "function" then
+        local okS, got = pcall(judge.RefusalText, why, net, vendor, quote)
+        sentence = okS and type(got) == "string" and got or nil
+    end
+    out.reason = sentence and ("vendor (" .. sentence .. ")") or "vendor"
+    return out
+end
+
+--- "1 stack" / "4 stacks": the bag slots one group takes.
+local function StacksText(n)
+    return n == 1 and "1 stack" or (("%d stacks"):format(n))
+end
+
+--- Right-align (pad in front) -- the money columns, so the numbers line up.
+local function PadLeft(s, w)
+    s = tostring(s)
+    if #s >= w then return s end
+    return string.rep(" ", w - #s) .. s
+end
+
+--- Left-align (pad behind) -- the name and the verb columns.
+local function PadRight(s, w)
+    s = tostring(s)
+    if #s >= w then return s end
+    return s .. string.rep(" ", w - #s)
+end
+
+--- THE PLAN, as data and as the lines a surface prints.
+---
+---   rows  Judge:Verdicts()' own rows (any shape with `verdict` + `entry`)
+---
+--- Returns { rows = {...}, lines = {...}, slots = n, est = copper,
+---           count = n, post = n, empty = bool }.
+---   slots  the bag slots the whole plan spends (stacks, every tier)
+---   est    the AH NET of the post rows added together (Prices:Compare's `net`,
+---          i.e. after the 5% cut -- the `ea` column is the gross unit price the
+---          market asks); the vendor and no-price rows add nothing, and the
+---          header says so
+---   lines  the header, one line per group, in rank order; ONE line when there
+---          is no surplus at all (never an empty table)
+---
+--- Rank: tier first (post, vendor, no price), then gold per bag slot, biggest
+--- first, then bag order. Gold per slot is the sort key because a slot is the
+--- resource: 12s across 3 slots loses to 10s in 1 slot when the bags are full.
+function P.Plan(rows)
+    local groups = P.Groups(rows)
+    local out, est = { rows = {}, lines = {}, slots = 0, est = 0, count = 0,
+        post = 0, empty = false }, 0
+    if #groups == 0 then
+        out.empty = true
+        out.lines[1] = "POSTING PLAN · nothing to post"
+        return out
+    end
+    local plan = {}
+    for i = 1, #groups do
+        local g = groups[i]
+        local r = PlanRow(g)
+        r.name, r.stacks, r.units, r.itemID = g.name, g.stacks, g.units, g.itemID
+        r.perSlot = math.floor((r.value or 0) / math.max(g.stacks, 1))
+        out.slots = out.slots + g.stacks
+        if r.verb == "post" then
+            out.post = out.post + 1
+            est = est + (r.net or 0)
+        end
+        plan[#plan + 1] = r
+    end
+    table.sort(plan, function(a, b)
+        if a.tier ~= b.tier then return a.tier < b.tier end
+        if a.perSlot ~= b.perSlot then return a.perSlot > b.perSlot end
+        return a.order < b.order
+    end)
+    -- Column widths over the rows that are actually there: the table stays
+    -- square without a fixed guess, and an unpriced row's "no price" column does
+    -- not push the money columns left.
+    local nameW, stackW, unitW, estW = 0, 0, 0, 0
+    for i = 1, #plan do
+        local r = plan[i]
+        r.est = r.verb == "post" and Money(r.net) or "-"
+        r.unitText = r.unit and (Money(r.unit) .. " ea") or "no price"
+        nameW = math.max(nameW, #r.name)
+        stackW = math.max(stackW, #StacksText(r.stacks))
+        unitW = math.max(unitW, #r.unitText)
+        estW = math.max(estW, #r.est)
+    end
+    out.count, out.est = #plan, est
+    -- QM-242's header carries the three things a reader must not have to guess:
+    -- the SLOT COUNT, the SORT KEY, and that `est.` is the post rows only.
+    out.lines[1] = ("POSTING PLAN · %d slots · ranked by gold per bag slot "
+        .. "· post first, no price last · est. %s (post rows only)")
+        :format(out.slots, Money(est))
+    for i = 1, #plan do
+        local r = plan[i]
+        out.rows[#out.rows + 1] = r
+        out.lines[#out.lines + 1] = ("  %s  %s  %s   est. %s   %s"):format(
+            PadRight(r.name, nameW), PadLeft(StacksText(r.stacks), stackW),
+            PadLeft(r.unitText, unitW), PadLeft(r.est, estW), r.reason)
+    end
+    return out
+end
+
+--- The plan for the bags as they are NOW: one Judge pass (the same pass the
+--- window runs), then its lines printed. Read-only in the sense that matters --
+--- it prints and nothing else: the click that posts is the panel's, unchanged.
+function P.PlanNow()
+    local judge = ns.Judge
+    local rows
+    if type(judge) == "table" and type(judge.Verdicts) == "function" then
+        local ok, got = pcall(judge.Verdicts, judge)
+        rows = ok and type(got) == "table" and got or nil
+    end
+    local plan = P.Plan(rows or {})
+    if type(ns.Print) == "function" then
+        for i = 1, #plan.lines do pcall(ns.Print, plan.lines[i]) end
+    end
+    return plan
+end
+
 -- ----------------------------------------------------------------------- status
 
 --- Everything the Dump's `posting` section prints, as data. READ-ONLY and
