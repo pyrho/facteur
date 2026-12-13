@@ -20,15 +20,23 @@
 -- queues RegisterSkin and dispatches at PLAYER_LOGIN; this stub answers at load,
 -- which is earlier and therefore deterministic in the emulator.
 --
--- The path is the client's own, character for character:
--- EllesmereUI.lua:294 MEDIA_PATH = "Interface\\AddOns\\EllesmereUI\\media\\"
--- EllesmereUI.lua:377 EXPRESSWAY = MEDIA_PATH .. "fonts\\Expressway.ttf"
+-- The real addon spells the same file TWO ways, and this stub keeps both:
+--   * RESOLVED (what Skin reads first): S.GetFont()/GetFontPath go through
+--     ResolveFontName -> FONT_FILES["Expressway"] = "Expressway.TTF", so the
+--     string is `...media\fonts\Expressway.TTF` -- uppercase extension
+--     (EllesmereUI_Fonts.lua:17, :259, :313).
+--   * CONSTANT (the global fallback Skin reaches only when the facade is gone):
+--     EllesmereUI.EXPRESSWAY = MEDIA_PATH .. "fonts\Expressway.ttf" -- lowercase
+--     (EllesmereUI.lua:294, :377, re-published at :2607).
+-- The player's disk file is Expressway.TTF; wowlua (like the client) opens an
+-- addon font case-insensitively, so both strings load the same face.
 local addonName, ns = ...
 
 local EUI = {}
 EUI._isQm235Stub = true
 EUI.MEDIA_PATH = "Interface\\AddOns\\EllesmereUI\\media\\"
-EUI.EXPRESSWAY = EUI.MEDIA_PATH .. "fonts\\Expressway.ttf"
+EUI.EXPRESSWAY = EUI.MEDIA_PATH .. "fonts\\Expressway.ttf"          -- constant form
+EUI.EXPRESSWAY_RESOLVED = EUI.MEDIA_PATH .. "fonts\\Expressway.TTF" -- ResolveFontName form
 EUI.FONT_FLAG = ""          -- his global font wears no outline (EUI's own default)
 
 local looksHooks = {}
@@ -36,7 +44,7 @@ local looksHooks = {}
 --- The resolved path for a module key; the stub's answer is the same face for
 --- every key (the player runs one global font, no per-module override).
 function EUI.GetFontPath(_addonKey)
-    return EUI.EXPRESSWAY
+    return EUI.EXPRESSWAY_RESOLVED
 end
 
 --- EUI's name for the same question (EllesmereUI_Fonts.lua's reader).
@@ -53,10 +61,12 @@ end
 local function MakeFacade()
     local S = { apiVersion = 4 }
     function S.GetFont()
-        return EUI.EXPRESSWAY, EUI.FONT_FLAG
+        -- what the real facade publishes: WSkin.Theme.fontPath, i.e. the
+        -- ResolveFontName string (uppercase .TTF), not the EXPRESSWAY constant
+        return EUI.EXPRESSWAY_RESOLVED, EUI.FONT_FLAG
     end
     function S.GetFontPath(_addonKey)
-        return EUI.EXPRESSWAY
+        return EUI.EXPRESSWAY_RESOLVED
     end
     -- nil answers: Skin.Accent/Skin.Panel fall back to Facteur's own tokens, so
     -- the stub changes the FACE and nothing else.

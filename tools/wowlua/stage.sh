@@ -35,10 +35,13 @@ cd "$STAGE/Facteur"
 # so without this every render measured FRIZQT -- a face his client never draws.
 # `stub/EllesmereUI` (test corpus, never src/) answers those readers and is
 # loaded as `test.addons`; the real Expressway.TTF is copied in beside it so the
-# renderer can load the file, not just the path. The file keeps the player's own
-# disk name (`Expressway.TTF`) while the client's Lua string is `Expressway.ttf`:
-# wowlua reads an addon's font by folder + name case-insensitively
-# (wowlua-engine-core text.rs `addon_font`), which is also how the client does it.
+# renderer can load the file, not just the path. The disk name is the player's
+# own (`Expressway.TTF`), and the string the stub answers is the one the real
+# reader returns -- S.GetFont -> ResolveFontName -> FONT_FILES -> `Expressway.TTF`
+# (EllesmereUI_Fonts.lua:17/:259/:313). EUI's global `EXPRESSWAY` constant spells
+# the same file lowercase (`Expressway.ttf`, EllesmereUI.lua:377); wowlua, like
+# the client, opens an addon's font by folder + name case-insensitively
+# (wowlua-engine-core text.rs `addon_font`), so both load the same face.
 #
 # The FOLDER and the FONT are staged on every run, the REGISTRATION is not:
 # STUB_ELLESMERE=0 only drops `test.addons`, so the FRIZQT comparison run still
@@ -119,7 +122,7 @@ echo "stage: client textures = $textures (WOWLUA_WOW_PATH=${WOWLUA_WOW_PATH:-uns
   echo "-- QM-235: the player's face, as this stage has it."
   echo "export const stubbed = $([ "$STUB" = "1" ] && echo true || echo false)"
   echo "export const expressway = $face"
-  echo 'export const expresswayPath = "Interface\\AddOns\\EllesmereUI\\media\\fonts\\Expressway.ttf"'
+  echo 'export const expresswayPath = "Interface\\AddOns\\EllesmereUI\\media\\fonts\\Expressway.TTF"'
   echo "export const stubReason = \"QM-235: EllesmereUI stub off (STUB_ELLESMERE=0) — the FRIZQT comparison run\""
   echo "export const fontReason = \"QM-235: no Expressway.TTF staged (ELLESMERE_FONT=/path/to/Expressway.TTF)\""
 } > tests/face.wowlua

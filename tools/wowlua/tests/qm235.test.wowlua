@@ -4,9 +4,10 @@
 -- Why this file exists: the gateway's wowlua renders had no EllesmereUI, so
 -- UI/Skin.lua's ResolveFontPath answered nil and every FontString kept the
 -- Blizzard template face. Every text-width pin we own then measured a face the
--- player never sees -- a label that fits in the harness can clip on his screen
--- ("Heavy Silk Bandage" measures 110 px in Expressway and 123 px in FRIZQT at
--- 12 UI px on this emulator, measured 2026-12-13: 13 px of real difference).
+-- player never sees -- a label that fits in the harness can clip on his screen.
+-- On this emulator (wowlua 0.13.17, measured 2026-12-13, the row's own size
+-- 12.3077 px): "Heavy Silk Bandage" is 111.5898 px in his Expressway and
+-- 122.2564 px in FRIZQT -- 10.6667 px, 8.7 % narrower in his face.
 --
 -- tools/wowlua/stage.sh now stages `stub/EllesmereUI` as a `test.addons` entry
 -- and copies his real Expressway.TTF beside it. This file asserts two things,
@@ -91,10 +92,14 @@ local function drawnFace()
     expect(fs:GetText()).toBe(LABEL)
     local path = fs:GetFont()
     expect(type(path)).toBe("string")
-    -- the exact file the player's client resolves (EllesmereUI.lua:294/377)
-    expect(path:lower()).toBe(face.expresswayPath:lower())
+    -- The EXACT spelling the player's client resolves: S.GetFont ->
+    -- ResolveFontName -> FONT_FILES["Expressway"] = "Expressway.TTF"
+    -- (EllesmereUI_Fonts.lua:17/:259/:313). Not lowercased -- wowlua echoes the
+    -- case it was handed, so an exact compare holds the client's own spelling
+    -- (the lowercase `Expressway.ttf` is EUI's *constant*, the global fallback).
+    expect(path).toBe(face.expresswayPath)
     -- and the addon's own reader agrees with the string on screen
-    expect(Facteur.Skin.FontPath(true):lower()).toBe(face.expresswayPath:lower())
+    expect(Facteur.Skin.FontPath(true)).toBe(face.expresswayPath)
     -- the facade the player's EllesmereUI hands us (S.GetFont) says the same
     local S = Facteur.Eui and Facteur.Eui.S
     expect(S ~= nil).toBe(true)
@@ -129,10 +134,11 @@ local function widthDiffers()
     expect(drawn).toBeLessThan(frizqt)
     -- The FILE is read, not merely named: a path in the same addon folder that
     -- holds no file does NOT answer his face -- it falls back to the FRIZQT
-    -- row (measured 2026-12-13: the real path 110 px, `Nope.ttf` in that folder
-    -- and `Fonts\FRIZQT__.TTF` both 123 px at 12). So this width can only come
-    -- from the staged TTF -- wowlua reads an addon's font by folder + name,
-    -- case-insensitively (wowlua-engine-core text.rs `addon_font`).
+    -- row (measured 2026-12-13: the real path 111.5898 px, `Nope.ttf` in that
+    -- folder and `Fonts\FRIZQT__.TTF` both 122.2564 px at 12.3077). So this
+    -- width can only come from the staged TTF -- wowlua reads an addon's font
+    -- by folder + name, case-insensitively (wowlua-engine-core text.rs
+    -- `addon_font`).
     fs:SetFont("Interface\\AddOns\\EllesmereUI\\media\\fonts\\Nope.ttf", size, flags or "")
     expect(math.abs(fs:GetStringWidth() - drawn)).toBeGreaterThan(0)
     fs:SetFont(path, size, flags or "")

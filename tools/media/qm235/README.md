@@ -31,14 +31,18 @@ Compare `qm235-expressway-064-orders.png` with `qm235-frizqt-064-orders.png`:
 - the faces are visibly different — Expressway is the flat-terminal geometric
   sans, FRIZQT is the wider book face;
 - the columns move with the face: in the FRIZQT render the **NEED** header is
-  clipped (`NE…`) and the item names run into the HAVE column, while the
-  Expressway render (his real client) shows the same labels whole. That is the
-  defect class this card exists to close: a label that "fits" in FRIZQT does not
-  fit on his screen, and one that clips in FRIZQT may be fine for him.
+  clipped (`NE…`), and the Expressway render (his real client) draws the same
+  header whole. Item names clear the HAVE column in both (the widest row,
+  `Heavy Silk Bandage`, ends well left of `HAVE (Coppegate)`), so the header is
+  the whole visible defect here — but it is the right class: whether a label
+  fits depends on the face, and FRIZQT was never his.
 
-Measured on 2026-12-13 (wowlua 0.13.17), the label `Heavy Silk Bandage` at 12 UI
-px: **110 px in Expressway, 123 px in FRIZQT**. The pins in
-`tools/wowlua/tests/qm235.test.wowlua` hold both the path (`GetFont()`) and the
+Measured on 2026-12-13 (wowlua 0.13.17) on the drawn row, at the row's own size
+12.3077 px: **`Heavy Silk Bandage` is 111.5898 px in Expressway and 122.2564 px
+in FRIZQT** — 10.6667 px, 8.7 % narrower in his face. A path in the same addon
+folder that holds no file answers FRIZQT's width (122.2564), so the number comes
+from the staged TTF, not from the name. The pins in
+`tools/wowlua/tests/qm235.test.wowlua` hold both the path (`GetFont()`) and that
 width difference, and go red when the stub is removed (`STUB_ELLESMERE=0`).
 
 ## The checkerboard squares
