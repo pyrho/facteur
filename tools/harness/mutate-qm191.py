@@ -24,8 +24,9 @@ because from there a survivor and a broken check are the same reading.
       instead of touching the frame"
   ME  the collapse forgets the selection like a close -> "with the selection
       intact (a collapse is not a close)"
-  MF  a second glyph on the minimize control -> "and MINIMIZE one reading '_'
-      (never a second X or a ring)"
+  MF  a second glyph on the minimize control -> "[8] ...and MINIMIZE draws ONE
+      rule texture, no glyph string" (QM-227 moved MINIMIZE from the '_' glyph
+      to the rule, so the mutant plants a SECOND fontstring on that button)
 
 Run:  python3 tools/harness/mutate-qm191.py [tag ...]
 CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
@@ -96,16 +97,16 @@ KEEP_OK = ('        if not Main.minimized then\n'
            '        end\n')
 KEEP_BAD = '        if Main.ClearSelection then Main.ClearSelection() end   -- MUTANT ME\n'
 
-# MF: a second glyph on one control (the QM-030 defect class).
-GLYPH_OK = ('    b.label:SetText(glyph)\n'
-            '    b.__glyph = glyph\n')
-GLYPH_BAD = ('    b.label:SetText(glyph)\n'
-             '    b.__glyph = glyph\n'
-             '    if glyph == "_" then   -- MUTANT MF: a second glyph on the same control\n'
-             '        local extra = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")\n'
+# MF: a second glyph on one control (the QM-030 defect class). QM-227 draws
+# MINIMIZE as a rule texture, so the second mark is a fontstring planted beside
+# it -- ux2 [8] pins `mf == 0` (one rule, no glyph string).
+GLYPH_OK = '        b.rule = rule\n    else\n'
+GLYPH_BAD = ('        b.rule = rule\n'
+             '        -- MUTANT MF: a second glyph on the same control\n'
+             '        local extra = ns.FontString(b, nil, "OVERLAY", "GameFontNormal")\n'
              '        extra:SetPoint("CENTER", b, "CENTER", 10, 0)\n'
              '        extra:SetText("X")\n'
-             '    end\n')
+             '    else\n')
 
 MUTANTS = [
     ("MA", "the collapse hides the minimap icon too",
@@ -128,7 +129,7 @@ MUTANTS = [
      "with the selection intact"),
     ("MF", "a second glyph on the minimize control",
      MAIN, [(GLYPH_OK, GLYPH_BAD)], "ux2.lua",
-     "and MINIMIZE one reading"),
+     "and MINIMIZE draws ONE rule texture, no glyph string"),
 ]
 
 

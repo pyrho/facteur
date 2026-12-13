@@ -13,6 +13,10 @@ RESOLVED panel-local rects from the anchors AS WRITTEN, at four scales.
   MD  count-back-mid-panel  -> subFS anchors RIGHT (the frame's vertical middle)
   ME  viewport-uses-30      -> blocks/panelH keep the literal while rows grow
 
+QM-218 re-aimed MC's border line: the quality ring is ONE DEVICE pixel a side,
+so `row.iconBorder` anchors at `PAD - 1 - rim` (not the old `PAD - 2`). The
+icon line itself is untouched; expected FAIL unchanged.
+
 Run:  python tools/harness/mutate-qm120.py
 CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
 SURVIVED = PASS lines and no FAIL naming it.
@@ -59,12 +63,10 @@ LABEL_TOP = ('    -- 33 = the icon\'s column: LEFT 9 (PAD - 1) + 16 wide + 8 of 
              '    row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 33, -topPad)\n')
 
 # If the icon block is ever re-laid (QM-142's chip came off this line), this
-# prefix has to stay LayoutRow's: the comment on the nameY line is what keeps
-# the anchor unique against BuyLayout's bare copy.
-ICON_HEAD = ('    local nameY = rowH / 2 - topPad - labelBox / 2'
-             '   -- name line centre, above the row\'s middle\n'
-             '    row.iconBorder:ClearAllPoints()\n'
-             '    row.iconBorder:SetPoint("LEFT", row, "LEFT", PAD - 2, nameY)\n'
+# prefix has to stay RowGeometry's. QM-160 removed BuyLayout's hand-copied block
+# (it calls RowGeometry now), so the icon/border pair occurs exactly once and the
+# nameY comment is no longer needed for uniqueness.
+ICON_HEAD = ('    row.iconBorder:SetPoint("LEFT", row, "LEFT", PAD - 1 - rim, nameY)\n'
              '    row.icon:ClearAllPoints()\n')
 
 ICON_LINE = '    row.icon:SetPoint("LEFT", row, "LEFT", PAD - 1, nameY)\n'

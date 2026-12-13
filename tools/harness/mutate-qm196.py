@@ -14,6 +14,8 @@ would put the report back -- each MUST be a named FAIL, never a load error:
                 -> "[45] the account row's hold never becomes the per-toon floor"
   heldunknown0  an unanswerable `held` is read as 0, fabricating a full-gap mail
                 -> "[49] Syndicator throws: no mail row, no fabricated shortfall"
+                QM-236 added the row's own `reason` inside the else branch, so the
+                re-aim keeps the block's tail and replaces only the unknown branch.
   secondbook    the pass writes a second ledger beside ns.db.stock
                 -> "[45] ...no second stock book and no order row"
   mailgates     SkipReason is dropped, so a bound / quest / equipment-set /
@@ -64,15 +66,14 @@ HELD_OLD = """            if h == false then
                 out.unknown[#out.unknown + 1] = CapWord(ShortName(d.toon), d.floor, nil, 0)
             else
                 d.held = h
-                d.gap = math.max(0, d.floor - h)
-            end"""
+                d.gap = math.max(0, d.floor - h)"""
 
 HELD_NEW = """            if h == false then
                 d.held, d.gap = 0, d.floor
+                d.reason = CapWord(ShortName(d.toon), d.floor, 0, d.floor)
             else
                 d.held = h
-                d.gap = math.max(0, d.floor - h)
-            end"""
+                d.gap = math.max(0, d.floor - h)"""
 
 # the mailbox's own gates
 GATES_OLD = "            if not claimed and SkipReason(row, false) == nil then"
