@@ -110,6 +110,7 @@ SCRIPTS=(
     mutate-orders.py
     mutate-orders-auctionator.py
     mutate-orders-recipe.py
+    mutate-qm239.py
     mutate-upgrade.py
     mutate-upgrade-pawn.py
     mutate-versionpair.py

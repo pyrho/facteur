@@ -25,6 +25,7 @@ const files = [
   'Logic/Mail.lua',
   'Logic/Recipes.lua',
   'Logic/Orders.lua',
+  'Logic/Digest.lua',
   'Logic/ItemIndex.lua',
   'Logic/Market.lua',
   'Logic/Posting.lua',

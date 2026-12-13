@@ -630,6 +630,198 @@ function C.Capture(now)
     return C.Add(from, to, copper, now, C.Base(to))
 end
 
+-- ------------------------------------------- QM-239: the inbound mail ledger
+-- The session digest's sold/returned half is the ONLY honest source this client
+-- has: there is no combat log (COMBAT_LOG_EVENT_UNFILTERED is restricted on
+-- Forever), so a sale is proven by the auction mail that carried its gold -- no
+-- mail, no "sold". Facteur WITNESSES THE INBOX (the client only fills it while a
+-- mailbox is open) and records each unseen mail once, keyed by a content
+-- fingerprint so reopening the mailbox cannot double-count.
+--
+--   ns.db.inbox = {
+--     seen = { [signature] = at },               -- dedupe, bounded
+--     log  = { { at, kind, sender, subject, copper, ask, items = {
+--                  { id, name, count }, ... } }, ... },   -- oldest first, bounded
+--   }
+--
+-- `kind` is "sold" (gold in the mail), "returned" (items, no gold: an expired
+-- auction) or "other" (a plain letter -- logged for the dedupe, never printed).
+-- `ask` is the price the auction failed to fetch. The MAIL cannot carry it, so
+-- the witness leaves it nil and the digest says "no buyer" without inventing a
+-- number; only a caller that genuinely knows the ask (a fixture, or a future
+-- posting ledger) may set it.
+C.INBOX_MAX_AGE = 60 * 86400     -- older than this a witnessed mail is forgotten
+C.INBOX_LOG_CAP = 300           -- rows kept in the log (oldest out)
+C.INBOX_SEEN_CAP = 800          -- fingerprints kept for dedupe (oldest out)
+
+--- The saved ledger, created on first write. nil without a db (never in game).
+local function InboxBook(create)
+    local db = type(ns.db) == "table" and ns.db or nil
+    if not db then return nil end
+    local book = db.inbox
+    if type(book) ~= "table" then
+        if not create then return nil end
+        book = {}
+        db.inbox = book
+    end
+    if type(book.seen) ~= "table" then book.seen = {} end
+    if type(book.log) ~= "table" then book.log = {} end
+    return book
+end
+
+--- A mail's identity for dedupe: sender + subject + the attached copper + every
+--- attached id:count, order-independent. Two identical auction mails in ONE open
+--- share a signature (the second is skipped); that undercounts a duplicate by one
+--- rather than double-counting it on every mailbox open, the honest direction.
+local function InboxSig(sender, subject, money, items)
+    local parts = {}
+    for _, it in ipairs(items or {}) do
+        parts[#parts + 1] = tostring(it.id) .. ":" .. tostring(it.count)
+    end
+    table.sort(parts)
+    return tostring(sender or "") .. "|" .. tostring(subject or "") .. "|"
+        .. tostring(math.floor(tonumber(money) or 0)) .. "|" .. table.concat(parts, ",")
+end
+
+--- One inbox mail's header, read in the CLIENT's own order (Blizzard_MailFrame/
+--- MailFrame.lua:340, the Camelot build): packageIcon, stationeryIcon, sender,
+--- subject, money, CODAmount, daysLeft, itemCount, wasRead, wasReturned,
+--- textCreated, canReply, isGM. `money` IS the copper attached to the letter;
+--- the 6th return is C.O.D., which is NOT gold received and is never summed as
+--- a sale.
+local function InboxHeader(i)
+    local get = rawget(_G, "GetInboxHeaderInfo")
+    if type(get) ~= "function" then return nil end
+    local ok, _pkg, _stat, sender, subject, money, cod, _days, _items, _read, wasReturned =
+        pcall(get, i)
+    if not ok then return nil end
+    return {
+        sender = type(sender) == "string" and sender or "",
+        subject = type(subject) == "string" and subject or "",
+        money = math.floor(tonumber(money) or 0),
+        cod = math.floor(tonumber(cod) or 0),
+        returned = wasReturned == true,
+    }
+end
+
+--- Every attachment on one inbox mail: { { id, name, count }, ... }. GetInboxItem
+--- answers name, itemID, texture, count, quality, canUse; a missing slot answers
+--- a nil name and stops the walk.
+local function InboxItems(i)
+    local get = rawget(_G, "GetInboxItem")
+    local out = {}
+    if type(get) ~= "function" then return out end
+    local max = tonumber(rawget(_G, "ATTACHMENTS_MAX_SEND")) or 12
+    for a = 1, max do
+        local ok, name, itemID, _tex, count = pcall(get, i, a)
+        if not ok or type(name) ~= "string" or name == "" then break end
+        out[#out + 1] = {
+            id = math.floor(tonumber(itemID) or 0),
+            name = name,
+            count = math.max(1, math.floor(tonumber(count) or 1)),
+        }
+    end
+    return out
+end
+
+--- Drop expired log rows and keep both book tables under their caps.
+local function InboxPrune(book, now)
+    local log, seen = book.log, book.seen
+    local kept = {}
+    for _, rec in ipairs(log) do
+        local at = type(rec) == "table" and tonumber(rec.at) or nil
+        if at and (now - at) <= C.INBOX_MAX_AGE then kept[#kept + 1] = rec end
+    end
+    local over = #kept - C.INBOX_LOG_CAP
+    if over > 0 then
+        local trimmed = {}
+        for i = over + 1, #kept do trimmed[#trimmed + 1] = kept[i] end
+        kept = trimmed
+    end
+    book.log = kept
+    local n, oldest, oldestAt = 0, nil, nil
+    for sig, at in pairs(seen) do
+        n = n + 1
+        at = tonumber(at) or 0
+        if not oldestAt or at < oldestAt then oldest, oldestAt = sig, at end
+    end
+    if n > C.INBOX_SEEN_CAP and oldest then seen[oldest] = nil end
+end
+
+--- WITNESS the open inbox once: every mail whose fingerprint is new is appended
+--- to the ledger. Returns how many were new. Never throws, never writes without
+--- a saved table, and a closed mailbox (GetInboxNumItems 0) is a no-op.
+function C.ObserveInbox(now)
+    now = tonumber(now) or Epoch()
+    local n = tonumber(ns.Call("GetInboxNumItems")) or 0
+    if n <= 0 then return 0 end
+    local book = InboxBook(true)
+    if not book then return 0 end
+    local seen = book.seen
+    local got = 0
+    for i = 1, math.min(n, 100) do
+        local head = InboxHeader(i)
+        if head then
+            local items = InboxItems(i)
+            local sig = InboxSig(head.sender, head.subject, head.money, items)
+            if seen[sig] == nil then
+                seen[sig] = now
+                local kind = "other"
+                if head.money > 0 then kind = "sold"
+                elseif #items > 0 then kind = "returned" end
+                book.log[#book.log + 1] = {
+                    at = now, kind = kind, sender = head.sender, subject = head.subject,
+                    copper = head.money, ask = nil, items = items,
+                }
+                got = got + 1
+            end
+        end
+    end
+    InboxPrune(book, now)
+    return got
+end
+
+--- Everything the digest needs about the mails witnessed AFTER `at` (nil = all
+--- of them), aggregated. Never a guess and never a write.
+---   mails      every witnessed mail in the window
+---   soldMails  mails that carried gold
+---   gold       copper received, summed
+---   soldItems  { { id, name, count }, ... } the sold mails attached
+---   returned   { { id, name, count, ask }, ... } items that came back
+function C.InboxSince(at)
+    at = tonumber(at)
+    local out = { mails = 0, soldMails = 0, gold = 0, soldItems = {}, returned = {} }
+    local book = InboxBook(false)
+    if not book or type(book.log) ~= "table" then return out end
+    for _, rec in ipairs(book.log) do
+        local stamp = type(rec) == "table" and tonumber(rec.at) or nil
+        if stamp and (not at or stamp > at) then
+            out.mails = out.mails + 1
+            if rec.kind == "sold" then
+                out.soldMails = out.soldMails + 1
+                out.gold = out.gold + math.floor(tonumber(rec.copper) or 0)
+                for _, it in ipairs(type(rec.items) == "table" and rec.items or {}) do
+                    out.soldItems[#out.soldItems + 1] = it
+                end
+            elseif rec.kind == "returned" then
+                for _, it in ipairs(type(rec.items) == "table" and rec.items or {}) do
+                    out.returned[#out.returned + 1] = {
+                        id = tonumber(it.id), name = it.name, count = tonumber(it.count),
+                        ask = tonumber(rec.ask),
+                    }
+                end
+            end
+        end
+    end
+    return out
+end
+
+--- How many rows the ledger holds (a count of rows, fresh or not).
+function C.InboxCount()
+    local book = InboxBook(false)
+    return book and #book.log or 0
+end
+
 -- ------------------------------------------------------------------ /fac debug
 
 --- "credit: Amelia +14g 50s (optimistic, 3h)" -- one clause per open
@@ -677,13 +869,21 @@ pcall(boot.RegisterEvent, boot, "MAIL_SEND_SUCCESS")
 pcall(boot.RegisterEvent, boot, "MAIL_SEND_INFO_UPDATE")
 pcall(boot.RegisterEvent, boot, "MAIL_SHOW")
 pcall(boot.RegisterEvent, boot, "MAIL_CLOSED")
+-- QM-239: the inbox arrives while the mailbox is open; MAIL_INBOX_UPDATE is the
+-- event that says the client just read it. Witnessing both means a mailbox that
+-- was already open when the addon loaded is still recorded.
+pcall(boot.RegisterEvent, boot, "MAIL_INBOX_UPDATE")
 boot:SetScript("OnEvent", function(_, event)
     if event == "MAIL_SEND_SUCCESS" then
         pcall(C.Capture)
         return
     end
-    if event == "MAIL_SHOW" then
-        pcall(C.Arm)
+    if event == "MAIL_SHOW" or event == "MAIL_INBOX_UPDATE" then
+        if event == "MAIL_SHOW" then pcall(C.Arm) end
+        -- QM-239: record the auction mail this open witnessed (sold gold /
+        -- returned items) for the session digest. Guarded: a client that never
+        -- exposes the inbox readers simply records nothing.
+        pcall(C.ObserveInbox)
     end
     -- MAIL_SEND_INFO_UPDATE / MAIL_CLOSED / MAIL_SHOW: stash the amount before
     -- the client resets the send page (QM-066's one witness for a hand-typed

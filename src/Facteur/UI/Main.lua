@@ -4708,6 +4708,19 @@ SlashCmdList.FACTEUR = function(msg)
         ns.Print("gold: retired - see Midas (net worth + /midas trades)")
         return
     end
+    -- /fac digest -- QM-239: the session digest on demand. The LOGIN one is
+    -- gated by FacteurDB.flags.digest (absent = on); this path always prints and
+    -- refreshes the account-wide stamp. It reads the last judged pass and the
+    -- inbox ledger, and never touches the client.
+    if msg:match("^digest") then
+        local digest = ns.Digest
+        if type(digest) ~= "table" or type(digest.Run) ~= "function" then
+            ns.Print("digest: module not loaded (Logic/Digest.lua)")
+            return
+        end
+        digest.Run()
+        return
+    end
     -- /fac feature orders on|off -- the console escape hatch for the ORDERS
     -- tab's flag (QM-080). The SWITCH on the settings page is the door; this is
     -- the one line a report can carry when the switch itself is the question.

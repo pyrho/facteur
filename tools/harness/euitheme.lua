@@ -710,6 +710,11 @@ local function run(files)
                         owner = "posting switch on-state"
                     elseif rawget(f, "__name") == "FacteurPostVendorBox" then
                         owner = "posting vendor floor on-state"
+                    -- QM-239: the SESSION DIGEST switch is the same job (an
+                    -- on-state control painted in the accent), so it is named
+                    -- rather than called stray.
+                    elseif rawget(f, "__name") == "FacteurDigestToggleBox" then
+                        owner = "digest switch on-state"
                     -- QM-119: the header mark is a DRAWN logo now -- a plate
                     -- painted from the live accent with an italic F on it, which
                     -- is the point of the card, not a stray.
@@ -740,6 +745,16 @@ local function run(files)
         end
         check("[2] the Item tooltip switch's on-square is the accent (an on-state)",
             swBox ~= nil and swFill ~= nil, swBox and fmt(swFill and rawget(swFill, "__vc")))
+        -- QM-239: the session digest switch's filled square is the same job.
+        local dgBox = _G.FacteurDigestToggleBox
+        local dgFill
+        if dgBox then
+            for _, k in ipairs(kids(dgBox)) do
+                if sameRGB(rawget(k, "__vc"), { 1, 0, 0 }) then dgFill = k end
+            end
+        end
+        check("[2] the SESSION DIGEST switch's on-square is the accent (an on-state)",
+            dgBox ~= nil and dgFill ~= nil, dgBox and fmt(dgFill and rawget(dgFill, "__vc")))
         -- QM-229: the title-band mark is the MARK ART now (white ink on
         -- transparent, the player's pick), so it never wears the accent. That IS
         -- the rule: a badge that went back to an accent plate would be QM-119's

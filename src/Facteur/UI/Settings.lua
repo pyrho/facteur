@@ -667,6 +667,91 @@ local function BuildOrdersSwitch(top)
     PaintOrdersSwitch()
 end
 
+-- QM-239: the SESSION DIGEST switch -- one chat block after login. A BUTTON,
+-- never a slash command (the house rule; `/fac digest` prints on demand and is
+-- NOT gated by this switch). Same shape as the Orders switch: a checkbox on the
+-- page's own band, the state in the label, and the ONE reader
+-- (`ns.Digest.Enabled`) shared with the login path -- absent flag = ON.
+local digestSwitch
+local function PaintDigestSwitch()
+    if not digestSwitch or not digestSwitch.fill then return end
+    local digest = ns.Digest
+    local on = true
+    if type(digest) == "table" and type(digest.Enabled) == "function" then
+        on = digest.Enabled() and true or false
+    end
+    digestSwitch.on = on
+    digestSwitch.fill:SetShown(on)
+    if digestSwitch.label then
+        digestSwitch.label:SetText(on and "SESSION DIGEST \194\183 ON"
+            or "SESSION DIGEST \194\183 OFF")
+    end
+end
+Settings.PaintDigestSwitch = PaintDigestSwitch
+
+local function BuildDigestSwitch(top)
+    local skinT = ns.Skin and ns.Skin.T
+    -- the same checkbox rung of the surface ladder the other switches wear
+    local ground = (ns.Skin and ns.Skin.Rung and ns.Skin.Rung("checkbox")) or { 1, 1, 1, 0.06 }
+    local accent = (skinT and skinT.accent) or { 0.310, 0.545, 0.741, 0.90 }
+    local border = (skinT and skinT.borderControl) or { 1.000, 1.000, 1.000, 0.30 }
+    local hover = (skinT and skinT.hover) or { 1.000, 1.000, 1.000, 0.07 }
+
+    local sw = CreateFrame("Button", "FacteurDigestToggle", frame)
+    sw:SetSize(280, 20)
+    sw:SetPoint("TOPLEFT", 20, -top)
+
+    local box = CreateFrame("Frame", "FacteurDigestToggleBox", sw)
+    box:SetSize(16, 16)
+    box:SetPoint("TOPLEFT", 0, -2)
+    local bg = box:CreateTexture(nil, "BACKGROUND", nil, -4)
+    bg:SetTexture(WHITE8X8)
+    bg:SetAllPoints(box)
+    ns.PaintTex(bg, ground, ground[4] or 1)
+    OutlineSquare(box, border)
+    local fill = box:CreateTexture(nil, "ARTWORK", nil, 1)
+    fill:SetTexture(WHITE8X8)
+    fill:SetPoint("TOPLEFT", 4, -4)
+    fill:SetPoint("BOTTOMRIGHT", -4, 4)
+    ns.PaintTex(fill, accent, accent[4] or 0.9)
+    sw.fill = fill
+
+    local label = FS(sw, "GameFontNormalSmall", "body")
+    label:SetPoint("LEFT", box, "RIGHT", 8, 0)
+    label:SetText("SESSION DIGEST \194\183 ON")
+    ns.PaintText(label, ns.Ink("text"))
+    sw.label = label
+
+    local hl = sw:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture(WHITE8X8)
+    hl:SetAllPoints(sw)
+    ns.PaintTex(hl, hover, hover[4] or 0.07)
+
+    sw:SetScript("OnClick", function()
+        local digest = ns.Digest
+        if type(digest) ~= "table" or type(digest.SetFlag) ~= "function" then
+            ns.Print("digest: module not loaded (Logic/Digest.lua)")
+            return
+        end
+        local on = not digest.Enabled()
+        digest.SetFlag(on)
+        PaintDigestSwitch()
+        if on then
+            ns.Print("digest: ON - the block prints at the next login; /fac digest any time")
+        else
+            ns.Print("digest: OFF - the next login stays quiet; /fac digest still prints")
+        end
+    end)
+
+    local hint = FS(frame, "GameFontNormalSmall", "meta")
+    hint:SetPoint("TOPLEFT", 20, -(top + 20))
+    hint:SetText("one chat block after login - sold, returned, short, buy")
+    ns.PaintText(hint, ns.Ink("textDim"))
+
+    digestSwitch = sw
+    PaintDigestSwitch()
+end
+
 -- ------------------------------------------------- QM-132: posting (AH panel)
 -- The one free band of the gold column: under the item-tooltip switch's hint
 -- (312) and above the Orders switch (396). Three rows of 20/18, so the group
@@ -927,6 +1012,8 @@ function Settings.RefreshPage()
     -- QM-080: the Orders switch follows the saved flag (it can be flipped by
     -- /fac feature orders on from another window and must read the truth here).
     if Settings.PaintOrdersSwitch then Settings.PaintOrdersSwitch() end
+    -- QM-239: the digest switch reads the same flag through ns.Digest.Enabled().
+    if Settings.PaintDigestSwitch then Settings.PaintDigestSwitch() end
     -- QM-132: the posting rows follow the saved per-toon book (a switch flipped
     -- from the Diagnostics probe or by /fac is the truth here on the next reveal).
     if Settings.PaintPostingGroup then Settings.PaintPostingGroup() end
@@ -1151,6 +1238,13 @@ function Settings.BuildPage(parent, width, height, pageLevel)
     RefreshChips()
     -- QM-199: the "Everyone needs" list that stood under the toon chips is
     -- retired with the account-wide floor; that band is empty now.
+    -- QM-239: the session digest's ONE switch lives in it. A BUTTON with the
+    -- state in its label (the FacteurBankPanelToggle shape), reading the flag
+    -- through ns.Digest.Enabled() -- the SAME reader the login path asks, so a
+    -- flag written anywhere repaints from here on the next reveal. Absent = ON.
+    -- The automatic print happens at the next login; `/fac digest` ignores the
+    -- switch, because that is a deliberate ask.
+    BuildDigestSwitch(300)
     -- QM-049 / QM-109: the tooltip switch stands in the GOLD column, on the next
     -- free row under the AXIS switch and its hint (BuildGold hands that row back:
     -- 282).
