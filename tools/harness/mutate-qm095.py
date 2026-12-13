@@ -14,6 +14,10 @@ bottom of the selection wash.
   ME  the chip goes back to the row's centre       -> reason and chip leave the name line
   MF  the icon + border go back to the row's centre -> the icon leaves the name line
 
+QM-218 re-aimed MF's BORDER line: the quality ring is ONE DEVICE pixel a side,
+so `row.iconBorder` now anchors at `9 - rim` (not the bare 8). The pair still
+mutates together; the expected FAIL is unchanged.
+
 Run:  python tools/harness/mutate-qm095.py
 CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
 SURVIVED = PASS lines and no FAIL naming it.
@@ -49,7 +53,7 @@ HEIGHT = '    local h = (mine > ROW_H) and mine or ROW_H\n'
 CHIP = '    row.chip:SetPoint("RIGHT", row, "RIGHT", -10, rowH / 2 - topPad - labelBox / 2)\n'
 
 ICON = '    row.icon:SetPoint("LEFT", row, "LEFT", 9, rowH / 2 - topPad - labelBox / 2)\n'
-BORDER_IC = '    row.iconBorder:SetPoint("LEFT", row, "LEFT", 8, rowH / 2 - topPad - labelBox / 2)\n'
+BORDER_IC = '    row.iconBorder:SetPoint("LEFT", row, "LEFT", 9 - rim, rowH / 2 - topPad - labelBox / 2)\n'
 
 G_WASH ="no texture on HIGHLIGHT covers a row or a chip"
 G_REASON = "every reason fits its column or ends in ..."

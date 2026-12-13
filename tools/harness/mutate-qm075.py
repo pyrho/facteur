@@ -27,6 +27,11 @@ owns the window's mark (block [8] is the QM-075 block).
   E  /fac debug back to the old line, without layer/level/mouse/shown
         -> must FAIL: [8] /fac debug prints the coverability line.
 
+QM-229 re-aimed E: the line's last field is now `art=%s` (the 128px master the
+badge draws). The retired `ink=`/`font=` pair answered for a plate + serif F
+that no longer exists, so the mutant strips the coverability facts from the
+CURRENT format string instead of the QM-119 one. Expected FAIL unchanged.
+
 Run:  python tools/harness/mutate-qm075.py
 CAUGHT   = the run printed a real `FAIL  ` line naming the assertion.
 SURVIVED = PASS lines and no FAIL.
@@ -56,7 +61,7 @@ MARK_CREATE = ('    local mark = markHost:CreateTexture("FacteurHeaderMark", "OV
 LEVEL = "    markHost:SetFrameLevel(frameLevel + MARK_HOST_LEVEL)"
 MOUSE = "    markHost:EnableMouse(false)"
 NEW_LINE = ('    local line = ("mark %.1fx%.1f UI at (%.1f, %.1f) -> %s device px, '
-            '%s/%d, level %d (frame %d), host mouse=%s, shown=%s, ink=%s font=%s"):format(')
+            '%s/%d, level %d (frame %d), host mouse=%s, shown=%s, art=%s"):format(')
 OLD_LINE = '    local line = ("mark %.1fx%.1f UI at (%.1f, %.1f) -> %s device px"):format('
 
 # tag, suite, [(file, exact old text, new text)], the FAIL fragment it must print

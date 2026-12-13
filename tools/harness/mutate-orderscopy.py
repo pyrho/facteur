@@ -26,6 +26,10 @@ REFUSED write, and M2/M10 stay on the answers the fallback reads from A.Export:
   M9  opening + ORDER leaves the copy popup over it       -> "opening + ORDER closes it"
   M10 nothing to copy: Export invents a payload           -> [16] ...the fallback says there is nothing to copy
 
+QM-228 re-aimed M1: the click's first call is now `shop.Trip` (the module opens
+Auctionator's Shopping tab after refreshing the list), not `shop.Sync`. The
+mutant still injects the clipboard call into the click; expected FAIL unchanged.
+
 A mutant counts as CAUGHT only when a real FAIL line naming the expected check appears. ``0 PASS / 0 FAIL`` is
 SUITE-DID-NOT-RUN, a pattern that no longer exists is INVALID, a suite that fails elsewhere is not "caught".
 
@@ -60,9 +64,9 @@ CLIP = 'pcall(rawget(_G, "CopyToClipboard") or function() end, %s)'
 
 MUTANTS = [
     ("M1 the click calls CopyToClipboard again", [
-        (ORD, "    local ranSync, report = pcall(shop.Sync)\n",
+        (ORD, "    local ranTrip, report = pcall(shop.Trip)\n",
          "    " + (CLIP % "tostring(shop.NAME)") + "\n"
-         "    local ranSync, report = pcall(shop.Sync)\n"),
+         "    local ranTrip, report = pcall(shop.Trip)\n"),
     ], "[11] ...and the clipboard was never called"),
     ("M2 A.Export calls CopyToClipboard", [
         (AUC, '    if text == "" then return false, "no open orders" end\n    return true, text\n',

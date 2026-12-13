@@ -15,6 +15,13 @@ orders.lua must print a real `FAIL  <check name>` line naming the check below.
   ME  Search does not build the index (typing leaves built=no)
   MF  an ah-only hit outranks the bag row that matches the same query
 
+QM-231 rewrote Search into the plain `Scan` loop (a bounded top-K insert; the
+candidate array, `Rank(Fold(name))` and its `S.names` head are gone). MB and MF
+re-aim at Scan's own head/`Rank` line; the filter and the rank-0 promotion are
+the same defects, and both expected FAILs are unchanged. QM-231 also gave the
+empty state a second sentence ("... · AH: N items scanned by Auctionator"), so
+MC mutates the branch the fixture actually reaches.
+
 Run:  python tools/harness/mutate-qm161.py [tag ...]
 CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
 SURVIVED = PASS lines and no FAIL naming it.
@@ -44,17 +51,21 @@ POOL_READS = ("    read(\"bags\", BagSet)\n"
               "    read(\"recipe\", RecipeSet)\n"
               "    read(\"order\", OrderSet)\n"
               "    read(\"ah\", AucSet)")
-# Search's candidate loop head
+# Scan's loop head (QM-231: the candidate array is gone, this is the top-K scan)
 SEARCH_HEAD = ("        local name = S.names[id]\n"
-               "        if name then\n"
-               "            local rank = Rank(Fold(name), fq)")
+               "        if name ~= nil then\n"
+               "            local folded = S.fold[id]")
+# Scan's rank line, where MF promotes an ah-only hit
+SEARCH_RANK = ("            local rank = Rank(folded, query)\n"
+               "            if rank then")
 # Search's lazy door (Resolve has its own Ensure(false), so the block is the anchor)
 SEARCH_LAZY = ("    if #fq < Q.minChars then return {} end\n"
                "    Ensure(false)\n"
                "    local want = math.floor(tonumber(limit) or Q.limit)")
-# SearchRepaint's no-match sentence
-EMPTY_TEXT = ("            emptyText = (\"no match for \\\"%s\\\" in %d known names - paste a link or an id\")\n"
-              "                :format(query, known)")
+# SearchRepaint's no-match sentence -- QM-231: the branch the fixture reaches
+# (4 priced AH keys are scanned, so ahPool > 0) names the AH pool too.
+EMPTY_TEXT = ("            emptyText = (\"no match for \\\"%s\\\" in %d known names \\194\\183 AH: %d items scanned by Auctionator\")\n"
+              "                :format(query, known, ahPool)")
 EMPTY_COUNT = "                known = tonumber(st.known) or 0"
 
 # (tag, what, file, old, new, suite, needle that must appear in a FAIL line)
@@ -66,11 +77,11 @@ MUTANTS = [
      ('        local rec = S.ids[id]\n'
       '        local name = S.names[id]\n'
       '        if rec and rec.ah and not rec.bags then name = nil end\n'
-      '        if name then\n'
-      '            local rank = Rank(Fold(name), fq)'),
+      '        if name ~= nil then\n'
+      '            local folded = S.fold[id]'),
      "itemindex.lua", "[10] (a) a name ONLY the ah pool knows is found by the + ORDER search"),
     ("MC", "the empty state claims a match", ORDERS, EMPTY_TEXT,
-     '            emptyText = ("all %d known names match \\"%s\\""):format(known, query)',
+     '            emptyText = ("all %d known names match \\"%s\\""):format(known, query)   -- MUTANT MC',
      "orders.lua", "[20k] (d) ...and the no-match row IS that sentence, verbatim"),
     ("MD", "the empty state quotes the indexed ids, not the known names", ORDERS, EMPTY_COUNT,
      "                known = tonumber(st.indexed) or 0",
@@ -82,12 +93,11 @@ MUTANTS = [
     # (b) is a no-regression pin: it needs an ah-only name that MATCHES the bag
     # query, or the "bag row still ranks first" assertion cannot fail. This
     # mutant promotes exactly that row (the fixture's 9803 "Linen Scrap Bundle").
-    ("MF", "an ah-only hit outranks the bag row that matches the same query", INDEX, SEARCH_HEAD,
-     ('        local name = S.names[id]\n'
-      '        if name then\n'
-      '            local rank = Rank(Fold(name), fq)\n'
+    ("MF", "an ah-only hit outranks the bag row that matches the same query", INDEX, SEARCH_RANK,
+     ('            local rank = Rank(folded, query)\n'
       '            local grec = S.ids[id]\n'
-      '            if rank and grec and grec.ah and not grec.bags then rank = 0 end'),
+      '            if rank and grec and grec.ah and not grec.bags then rank = 0 end\n'
+      '            if rank then'),
      "itemindex.lua", "[10] (b) with the ah pool ON a bag name still ranks first"),
 ]
 

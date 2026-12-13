@@ -11,6 +11,8 @@ baseline refuses to score.
 
   QA  the min-size clamp is ignored -- a drag below the floor leaves the window
       at 400x300 and the floor is a silent no-op
+      QM-232 nested the clamp under the resize kill switch (`if on then`), so the
+      re-aim carries the 8-space indent; the clamp itself is unchanged.
   QB  a hardcoded 592 in a layout path -- the content area stops following the
       frame and a wider window keeps the default row width
   QC  the pages are not told the frame moved -- STOCK's ONE column table stays
@@ -47,8 +49,8 @@ SUITE = "ux1.lua"
 
 # The floor, applied in the addon's own OnSizeChanged (the client's bounds are
 # the other half; this is the half that still answers a refused SetResizeBounds).
-FLOOR = """    if fw < WIN_W then fw = WIN_W end
-    if fh < WIN_H then fh = WIN_H end"""
+FLOOR = """        if fw < WIN_W then fw = WIN_W end
+        if fh < WIN_H then fh = WIN_H end"""
 # The ONE derivation of the content area.
 CONTENT = "    L.content = w - GUTTER"
 # The ONE derivation of the name column (it absorbs the slack; REASON_W/CHIP_W keep theirs).
@@ -66,8 +68,8 @@ GRIP = '        local ok = pcall(frame.StartSizing, frame, "BOTTOMRIGHT")'
 
 MUTANTS = [
     ("QA", "the min-size clamp is ignored (a drag below the floor is allowed)", MAIN, FLOOR,
-     """    if false then fw = WIN_W end
-    if false then fh = WIN_H end""",
+     """        if false then fw = WIN_W end
+        if false then fh = WIN_H end""",
      SUITE, "[18] dragging below the floor clamps to exactly 620x560"),
     ("QB", "a hardcoded 592 in a layout path (the content stops following the frame)", MAIN, CONTENT,
      "    L.content = 592",
