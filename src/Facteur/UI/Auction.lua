@@ -1374,6 +1374,217 @@ function Panel.IconFailed(id)
     return true
 end
 
+-- ------------------------------------------------ QM-241: the CAP WATCH block
+-- While the auction house is up: the open orders whose own quote is BELOW the
+-- cap they carry -- "buy it now, it is cheap".
+--
+--   CAP WATCH
+--     Enchanted Water   6s 30c <= 12s  (need 20)
+--     Mageweave Cloth   1s 5c <= 2s    (need 40)
+--
+-- It OWNS no arithmetic. The rows are Logic/Orders' own computed rows (ONE
+-- reader: `r.price` is the ORDERS page's PRICE / unit cell, `r.requested` its
+-- NEED cell) and the cap test is the logic layer's one cap rule (O.Cap). This
+-- block only filters, sorts, and draws.
+--
+-- The gap is (cap - quote) / cap, biggest first, and the block stops at five
+-- rows: a wall of rows is not a watch. NOTHING qualifying means NO block: the
+-- caption and the five row frames are built lazily on the first draw that has
+-- a row, so a panel that never qualifies carries no CAP WATCH frame at all
+-- (hiding pooled frames would leave them existing, which the card forbids).
+--
+-- It lists; the player buys. No search, no bid, no post, and no click handler
+-- on any row of this block.
+local CAP = {
+    MAX = 5,            -- rows the block may draw
+    AIR = 3,            -- PHYSICAL px of air above and below one line
+    TITLE_GAP = 4,      -- under the caption (the floor block's own gap)
+    LABEL_GAP = 6,      -- between the name and the price sentence
+    header = nil,       -- the caption, built on the first draw WITH a row
+    pool = {},          -- the row frames, same rule (never built for nothing)
+    rows = {},          -- what the last draw listed (/fac debug + the suite)
+}
+
+--- The line box of ONE string at its own role size, rounded up (QM-070's rule:
+--- a literal here once clipped the descenders of a caption).
+local function LineBox(fs, role)
+    local skin = ns.Skin
+    if fs and type(skin) == "table" and type(skin.TextBox) == "function" then
+        local px = (type(skin.PX) == "table" and skin.PX[role or "meta"]) or 7
+        local ok, h = pcall(skin.TextBox, fs, px)
+        if ok and type(h) == "number" and h > 0 then return h end
+    end
+    return Px(11)
+end
+
+--- The cap rule, through the logic layer that owns it: O.Cap answers nil for
+--- nil, 0 and negatives. A tree without it lists nothing -- this file never
+--- restates the rule.
+local function OrderCap(n)
+    local orders = ns.Orders
+    if type(orders) ~= "table" or type(orders.Cap) ~= "function" then return nil end
+    local ok, cap = pcall(orders.Cap, n)
+    if not ok then return nil end
+    return tonumber(cap)
+end
+
+--- One copper amount in the ORDERS page's OWN formatter (O.ShortCoin), so the
+--- same number reads the same on both surfaces. Fail-open: a bare number, never
+--- a guess dressed as money.
+local function Coin(n, short)
+    if type(short) == "function" then
+        local ok, text = pcall(short, n)
+        if ok and type(text) == "string" and text ~= "" then return text end
+    end
+    return tostring(math.floor(tonumber(n) or 0)) .. "c"
+end
+
+--- Every open order whose quote is strictly below its own cap, biggest gap
+--- first, at most CAP.MAX of them. `quote == cap` is NOT listed: the card's
+--- boundary. An order with no cap is never listed, whatever its quote.
+function CAP.Rows()
+    local out = {}
+    local orders = ns.Orders
+    if type(orders) ~= "table" or type(orders.List) ~= "function" then return out end
+    local ok, rows = pcall(orders.List, orders, { state = "open" })
+    if not ok or type(rows) ~= "table" then return out end
+    for _, r in ipairs(rows) do
+        local cap = OrderCap(r.maxUnit)
+        local quote = tonumber(r.price)
+        if cap and quote and quote < cap then
+            out[#out + 1] = {
+                itemID = r.itemID, toon = r.toon,
+                name = r.name or ("item " .. tostring(r.itemID)),
+                quote = quote, cap = cap,
+                need = math.floor(tonumber(r.requested) or 0),
+                gap = (cap - quote) / cap,
+            }
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.gap ~= b.gap then return a.gap > b.gap end
+        if a.name ~= b.name then return a.name < b.name end
+        return tostring(a.toon) < tostring(b.toon)
+    end)
+    while #out > CAP.MAX do table.remove(out) end
+    return out
+end
+Panel.CapWatchRows = CAP.Rows
+
+--- The one sentence a CAP WATCH row prints: the quote, the cap it beats, the
+--- order's NEED -- "6s 30c <= 12s  (need 20)". ASCII `<=` on purpose: whether
+--- the player's face carries U+2264 is unverified here, and the panel already
+--- keeps its ellipsis ASCII for the same reason.
+function CAP.Text(d)
+    local orders = ns.Orders
+    local short = type(orders) == "table" and orders.ShortCoin or nil
+    d = type(d) == "table" and d or {}
+    return ("%s <= %s  (need %d)"):format(
+        Coin(d.quote, short), Coin(d.cap, short), math.floor(tonumber(d.need) or 0))
+end
+Panel.CapRowText = CAP.Text
+
+--- One reusable CAP WATCH row: the item's name, and its sentence against the
+--- right edge. No press, no drag, no tooltip: this block exists to be READ.
+local function CapRow(i)
+    local row = CAP.pool[i]
+    if row then return row end
+    row = CreateFrame("Frame", "FacteurCapWatch" .. i, content)
+    row.label = FS(row, "GameFontNormalSmall", "body")
+    row.label:SetJustifyH("LEFT")
+    row.label:SetWordWrap(false)
+    row.label:SetNonSpaceWrap(false)
+    ns.PaintText(row.label, C.text)
+    row.detail = FS(row, "GameFontNormalSmall", "meta")
+    row.detail:SetJustifyH("RIGHT")
+    row.detail:SetWordWrap(false)
+    row.detail:SetNonSpaceWrap(false)
+    ns.PaintText(row.detail, C.textDim)
+    CAP.pool[i] = row
+    return row
+end
+
+--- PASS 1: write every row's FULL text and measure the width it needs. Returns
+--- the block's height and its width need; a slot no longer used is hidden here,
+--- and an empty block hides its caption (the block is then absent, never an
+--- empty state).
+local function BindCaps(list)
+    CAP.rows = list
+    local need, h = 0, 0
+    local rowH = LineBox(nil, "meta")
+    if #list > 0 and CAP.header == nil then
+        CAP.header = FS(content, "GameFontNormalSmall", "meta")
+        CAP.header:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
+        CAP.header:SetJustifyH("LEFT")
+        CAP.header:SetWordWrap(false)
+        CAP.header:SetNonSpaceWrap(false)
+        CAP.header:SetText("CAP WATCH")
+        ns.PaintText(CAP.header, C.textMuted)
+        rowH = LineBox(CAP.header, "meta")
+    elseif CAP.header then
+        rowH = LineBox(CAP.header, "meta")
+    end
+    for i = 1, #list do
+        local d = list[i]
+        local row = CapRow(i)
+        rawset(row, "__cap", d)
+        row.label:SetText(d.name)
+        row.detail:SetText(CAP.Text(d))
+        local rn = Ink(row.label) + CAP.LABEL_GAP + Ink(row.detail)
+        if rn > need then need = rn end
+        h = h + (LineBox(row.label, "body") + 2 * Px(CAP.AIR)) + ROW_GAP
+    end
+    for i = #list + 1, #CAP.pool do CAP.pool[i]:Hide() end
+    if #list > 0 then
+        CAP.header:Show()
+        local hn = Ink(CAP.header)
+        if hn > need then need = hn end
+        h = h - ROW_GAP + CAP.TITLE_GAP + rowH + BUY_SECTION_GAP
+    elseif CAP.header then
+        CAP.header:Hide()
+    end
+    return h, need + 2 * EDGE + 2 * PAD
+end
+
+--- PASS 2: cut the name to the live width, stack the rows under the caption at
+--- `y0` and return the y the next block starts at. The sentence is never cut
+--- (it is a number the player needs); the name ends in ELLIPSIS when it must.
+local function LayCaps(list, Wr, y0)
+    local y = tonumber(y0) or 0
+    local n = #list
+    if n == 0 then return y end
+    CAP.header:SetWidth(Wr)
+    CAP.header:ClearAllPoints()
+    CAP.header:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -y)
+    y = y + LineBox(CAP.header, "meta") + CAP.TITLE_GAP
+    for i = 1, n do
+        local d, row = list[i], CAP.pool[i]
+        local detailW = Ink(row.detail)
+        local avail = Wr - detailW - CAP.LABEL_GAP
+        if avail < 1 then avail = 1 end
+        local cut = FitName(row.label, d.name, "", avail)
+        rawset(row, "__cut", cut and { d.name } or nil)
+        local rowH = LineBox(row.label, "body") + 2 * Px(CAP.AIR)
+        row:SetSize(Wr, rowH)
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -y)
+        row.label:ClearAllPoints()
+        row.label:SetPoint("LEFT", row, "LEFT", 0, 0)
+        row.label:SetPoint("RIGHT", row.detail, "LEFT", -CAP.LABEL_GAP, 0)
+        row.detail:ClearAllPoints()
+        row.detail:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+        row:Show()
+        row.label:Show()
+        row.detail:Show()
+        if ns.Skin and type(ns.Skin.RowStripe) == "function" then ns.Skin.RowStripe(row, i) end
+        y = y + rowH + ROW_GAP
+    end
+    return y - ROW_GAP + BUY_SECTION_GAP
+end
+
+CAP.Bind, CAP.Lay = BindCaps, LayCaps
+Panel.CapWatch = CAP
+
 --- QM-139: the room a side has for the panel, in UI units (negative = none).
 local function SideRoom(ah, screen, side)
     if side == "RIGHT" then return (screen.right - 2) - (ah.right + GAP) end
@@ -1615,6 +1826,21 @@ function Panel.Draw()
         if sn > need then need = sn end
         PumpAsk(unquoted or {})
     end
+    -- QM-241: the CAP WATCH block -- the open orders below their cap, biggest
+    -- gap first. Its rows are Logic/Orders' own (one reader); this pass only
+    -- measures them, the way the floor block above is measured. `watch` is a
+    -- local on purpose: Draw is at the upvalue target (check.js), and a field
+    -- of Panel costs it nothing.
+    --
+    -- Bind runs on EVERY draw, the empty one included: the pass that hides the
+    -- slots a shorter list no longer uses lives there, so an order that climbs
+    -- back over its cap takes its row off screen in the same tick instead of
+    -- leaving the last draw's rows behind. (Hiding is not "absent" -- only a
+    -- panel that NEVER qualified carries no CAP WATCH frame at all.)
+    local watch = Panel.CapWatch
+    local caps = watch.Rows()
+    local capH, capNeed = watch.Bind(caps)
+    if #caps > 0 and capNeed > need then need = capNeed end
     -- QM-181: ONE read for the whole draw. The money column shows what a press
     -- would post, so it exists only when posting is ON for this toon; with the
     -- switch off the panel draws exactly the rows it drew before this card.
@@ -1654,7 +1880,7 @@ function Panel.Draw()
     end
     for i = n + 1, #pool do pool[i]:Hide() end
     if shownCount > 0 then blocks = blocks - ROW_GAP end   -- the last row needs no gap
-    blocks = blocks + shortH
+    blocks = blocks + shortH + capH
     -- QM-213: the pile names itself too. The caption is part of the pile BLOCK
     -- (its box plus the same BUY_TITLE_GAP the floor block uses), so an empty
     -- pile draws exactly the pre-QM-213 panel and a block that empties hides its
@@ -1684,6 +1910,9 @@ function Panel.Draw()
     local Wr = ListW()
     local y0 = 0
     if shorts and #shorts > 0 then y0 = LayShorts(shorts, Wr) end
+    -- QM-241: the watch sits between the floor block and the sell pile, on the
+    -- same y the previous block's own layout handed over.
+    if #caps > 0 then y0 = watch.Lay(caps, Wr, y0) end
     local clipped = Lay(list, n, Wr, y0, capBand)
 
     content:SetSize(Wr, math.max(blocks + PAD, 1))
@@ -1705,7 +1934,7 @@ function Panel.Draw()
     else
         subFS:SetText(("%d %s"):format(n, n == 1 and "item" or "items"))
     end
-    emptyFS:SetShown(n == 0 and not (shorts and #shorts > 0))
+    emptyFS:SetShown(n == 0 and not (shorts and #shorts > 0) and #caps == 0)
     return n
 end
 Panel.Refresh = Panel.Draw
@@ -2318,6 +2547,11 @@ function Panel.Info()
         posting = state.posting and true or false,
         -- QM-184: row-local feedback from the last staging attempt.
         buyStage = state.buyStage,
+        -- QM-241: the CAP WATCH block. How many orders it listed in the LAST
+        -- draw, and the rows themselves, so a paste says what the panel thought
+        -- was cheap without a screenshot.
+        caps = #(CAP.rows or {}),
+        capRows = CAP.rows,
     }
 end
 

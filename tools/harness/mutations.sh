@@ -318,6 +318,10 @@ SCRIPTS=(
     # AMBER, the defect the QM-235 render shows). Both are named failures in
     # orders [27] pin 1.
     mutate-qm238.py
+    # QM-241: the AH panel's CAP WATCH. MA slips the boundary to `quote <= cap`
+    # (an order exactly ON its cap offered as cheap), MB removes the five-row
+    # cut (a wall of rows). Both are named failures in ahpanel [18] (c) / (e).
+    mutate-qm241.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
