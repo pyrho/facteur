@@ -1,0 +1,122 @@
+-- QM-241: the CAP WATCH block, drawn at the player's OWN UI scale, 0.64, for
+-- tools/media/render-qm241.sh.
+--
+-- The block is the auction house's "buy it now, it is cheap" list: the OPEN
+-- ORDERS whose own quote is strictly BELOW the cap they carry, biggest gap
+-- first, five rows at most, absent when nothing qualifies. This file is the
+-- picture, not the rules -- the rules are pinned in the stub suite
+-- (tools/harness/ahpanel.lua [18]) with the two mutants that prove them.
+--
+-- What a render can prove here: the caption and the two rows are BUILT, sit in
+-- the panel's own stack (under the floor block, above the pile), print their
+-- sentence on one line each at 0.64, and the text is the player's own face --
+-- stage.sh registers EllesmereUI's Expressway (QM-235) and copies his TTF. What
+-- it cannot prove: that the block looks right. That is his call, in his client.
+--
+-- Prices: the emulator has no Midas addon, so the test STUBS the public API v1
+-- global (`MidasAPI`) that Data/Prices.lua reads -- same shape the real addon
+-- answers (`IsReady` true, `GetFairPrice(item)` in copper). Nothing in
+-- src/Facteur knows the difference; the rows are the panel's real rows.
+--
+-- Scale: `SetCVar("uiScale", "0.64")` is the client's own path (the world
+-- profile only accepts slider values, 0.65+), and the test ASSERTS the
+-- resulting effective scale, so a render that silently stayed at another scale
+-- is a red run, not a screenshot someone reads as the player's.
+
+import test, expect, config from "wowlua:test"
+import * as mock from "wowlua:mock"
+
+config({ profile = "ahpanel", screen = { width = 2560, height = 1440 } })
+
+local COPPER_ORE, LIGHT_LEATHER = 2770, 2318
+
+local function panel()
+    return _G.FacteurAuctionPanel
+end
+
+local function content()
+    return _G.FacteurAuctionContent
+end
+
+-- Every child of the panel's content frame (the one stack every block draws in):
+-- the block ROWS are frames, the caption and the row text are regions
+-- (FontStrings never appear in GetChildren() -- the client's own rule).
+local function kids()
+    local c = content()
+    if not c then return {} end
+    local list = {}
+    for _, k in ipairs({ c:GetChildren() }) do list[#list + 1] = k end
+    for _, k in ipairs({ c:GetRegions() }) do list[#list + 1] = k end
+    return list
+end
+
+-- The CAP WATCH caption, when the last draw showed one.
+local function capHeader()
+    for _, k in ipairs(kids()) do
+        if k:GetObjectType() == "FontString" and k:IsShown()
+            and (k:GetText() or "") == "CAP WATCH" then
+            return k
+        end
+    end
+end
+
+-- The shown CAP WATCH rows, top to bottom (the block names its own frames).
+local function capRows()
+    local list = {}
+    for _, k in ipairs(kids()) do
+        local name = k.GetName and (k:GetName() or "") or ""
+        if k:IsShown() and name:find("FacteurCapWatch", 1, true) then
+            list[#list + 1] = k
+        end
+    end
+    table.sort(list, function(a, b) return a:GetTop() > b:GetTop() end)
+    return list
+end
+
+local function rowText(r)
+    return (r.label:GetText() or "") .. "  |  " .. (r.detail:GetText() or "")
+end
+
+@test("CAP WATCH at 0.64")
+local function capWatch()
+    -- the player's scale, through the client's own CVars
+    SetCVar("useUiScale", "1")
+    SetCVar("uiScale", "0.64")
+    expect(math.abs(UIParent:GetEffectiveScale() - 0.64) < 0.001).toBe(true)
+
+    -- Midas, stubbed in the shape Data/Prices.lua reads (public API v1)
+    local priced = { [COPPER_ORE] = 630, [LIGHT_LEATHER] = 105 }
+    _G["MidasAPI"] = {
+        IsReady = function() return true end,
+        GetFairPrice = function(item)
+            return priced[tonumber(item) or -1]
+        end,
+        GetCurrentPrice = function(item)
+            return priced[tonumber(item) or -1]
+        end,
+    }
+
+    -- two orders that a cap makes cheap: 6s 30c under 12s, 1s 5c under 2s.
+    -- The ORDERS store is behind its own feature flag (absent = OFF, every
+    -- reader answers empty), so the fixture turns it on the way the player does.
+    local ns = _G.Facteur
+    ns.Orders.SetFlag(true)
+    ns.Orders.Add("Brinwen", COPPER_ORE, 20, 1200)
+    ns.Orders.Add("Brinwen", LIGHT_LEATHER, 40, 400)
+
+    mock.fireEvent("AUCTION_HOUSE_SHOW")
+    expect(panel()).toBeShown()
+
+    local rows = capRows()
+    expect(#rows).toBe(2)
+    expect(capHeader()).never.toBe(nil)
+    -- gap order: Light Leather is 73.75% under, Copper Ore 47.5%
+    expect(rowText(rows[1])).toBe("Light Leather  |  1s 5c <= 4s  (need 40)")
+    expect(rowText(rows[2])).toBe("Copper Ore  |  6s 30c <= 12s  (need 20)")
+    -- the caption sits above the first row, and the rows are stacked
+    expect(capHeader():GetTop() >= rows[1]:GetTop()).toBe(true)
+    expect(rows[1]:GetTop() > rows[2]:GetTop()).toBe(true)
+    -- and the block hangs from the panel's own content top, inside the window
+    expect(rows[2]:GetBottom() >= panel():GetBottom()).toBe(true)
+    expect(#mock.errors()).toBe(0)
+end

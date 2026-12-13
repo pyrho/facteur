@@ -3675,6 +3675,304 @@ local function run(files)
                 tostring(caps[2] and caps[2].box and caps[2].box.w), Wr2))
     end
 
+    -- ========== 18 QM-241: CAP WATCH -- the open orders below their cap =======
+    -- The player-approved block: while the AH is open, the open orders whose own
+    -- quote is BELOW the cap they carry -- "buy it now, it is cheap" -- ordered
+    -- by (cap - quote) / cap, biggest first, at most five rows, and ABSENT (no
+    -- caption, no frames) when nothing qualifies.
+    --
+    -- What is pinned here, in the card's order:
+    --   (a) two qualifying + one over-cap -> exactly two rows, gap order, one header
+    --   (b) nothing qualifies -> the block does not EXIST (frames, not visibility)
+    --   (c) quote == cap is NOT listed -- strictly below, never equal (mutant a)
+    --   (d) an order without a cap is never listed, whatever the quote -- and a
+    --       SAVE carrying the refused 0 is no cap either (O.Cap's own rule)
+    --   (e) six qualifying -> five rows, the sixth's name absent (mutant b)
+    --   (f) the block is a READER: no click, no drag, no press on any row
+    --   (g) refreshed on the events the panel already listens to -- a price that
+    --       moves the order under the cap makes the row appear, no OnUpdate poll
+    --   (h) geometry: the panel never covers the AH's buy button, at 1280x720
+    --       and 2560x1440, at the player's 0.64 and at 1.0
+    do
+        local A, B, C = 9101, 9102, 9103
+
+        local function def(id, name)
+            ITEMS[id] = { name = name, classID = 7, sub = 1, ilvl = 1, q = 1,
+                sell = 0, stack = 200 }
+        end
+        def(A, "Enchanted Water")
+        def(B, "Mageweave Cloth")
+        def(C, "Runecloth")
+
+        local function kids()
+            local c = _G.FacteurAuctionContent
+            return c and (rawget(c, "__children") or {}) or {}
+        end
+
+        --- The CAP WATCH caption, when the last draw SHOWED one (and how many).
+        local function capHeader()
+            local n = 0
+            local found = nil
+            for _, k in ipairs(kids()) do
+                if rawget(k, "__kind") == "FontString" and rawget(k, "__shown")
+                    and (k:GetText() or "") == "CAP WATCH" then
+                    n = n + 1
+                    found = found or k
+                end
+            end
+            return found, n
+        end
+
+        --- The shown CAP WATCH rows, top to bottom (the order they are drawn in).
+        local function capRows()
+            local list = {}
+            for _, k in ipairs(kids()) do
+                if rawget(k, "__shown") and rawget(k, "__cap") then list[#list + 1] = k end
+            end
+            local function top(r) local b = rectIn(r); return b and b.top or -999 end
+            table.sort(list, function(a, b) return top(a) > top(b) end)
+            return list
+        end
+
+        local function texts(field)
+            local out = {}
+            for i, r in ipairs(capRows()) do
+                out[i] = r[field] and r[field]:GetText() or ""
+            end
+            return table.concat(out, "|")
+        end
+        local function names() return texts("label") end
+        local function sentences() return texts("detail") end
+
+        --- The panel's own "Nothing to put up" line, and whether it is shown.
+        local function emptyShown()
+            local p = panel()
+            for _, f in ipairs(p and (rawget(p, "__children") or {}) or {}) do
+                local t = type(f.GetText) == "function" and f:GetText() or nil
+                if type(t) == "string" and t:find("Nothing to put up", 1, true) then
+                    return rawget(f, "__shown") and true or false
+                end
+            end
+            return nil
+        end
+
+        --- A fresh world. `screen` is UIParent's size in UI units (the client's
+        --- own: pixels / uiScale), `ah` the fake AuctionHouseFrame's rect.
+        local function world(opts)
+            opts = opts or {}
+            local ns = openAH(files, { bags = opts.bags or { [0] = { 4444 } },
+                noShow = true, scale = opts.scale, ah = opts.ah })
+            if opts.screen then rect(_G.UIParent, 0, 0, opts.screen[1], opts.screen[2]) end
+            ns.db.flags = ns.db.flags or {}
+            ns.db.flags.orders = true
+            if opts.prices then
+                override("Auctionator", InstallAuctionator({ prices = opts.prices }))
+            end
+            for i = 1, #(opts.orders or {}) do
+                local o = opts.orders[i]
+                ns.Orders.Add(o[1], o[2], o[3], o[4])
+            end
+            fireEvent("AUCTION_HOUSE_SHOW")
+            return ns
+        end
+
+        -- (a) two qualifying and one over-cap ----------------------------------
+        local ns = world({
+            prices = { ["9101"] = 630, ["9102"] = 105, ["9103"] = 300 },
+            orders = {
+                { "Brinwen", A, 20, 1200 },   -- 6s 30c <= 12s   gap 47.5%
+                { "Brinwen", B, 40, 400 },    -- 1s 5c  <= 4s    gap 73.75%
+                { "Brinwen", C, 10, 200 },    -- 3s over a 2s cap -> never listed
+            },
+        })
+        local rows = capRows()
+        check("[18] (a) fixture: two orders below their cap and one over -> exactly two rows",
+            #rows == 2, ("rows=%d"):format(#rows))
+        check("[18] (a) ...ordered by the gap as a fraction of the cap, biggest first",
+            names() == "Mageweave Cloth|Enchanted Water", names())
+        check("[18] (a) ...each row prints the quote, its own cap and the order's NEED",
+            sentences() == "1s 5c <= 4s  (need 40)|6s 30c <= 12s  (need 20)", sentences())
+        local hdr, hcount = capHeader()
+        check("[18] (a) ...the header appears ONCE, above the first row",
+            hdr ~= nil and hcount == 1
+                and rectIn(hdr) ~= nil and rectIn(rows[1]) ~= nil
+                and rectIn(hdr).top >= rectIn(rows[1]).top,
+            ("headers=%d"):format(hcount))
+        check("[18] (a) ...and the empty state is NOT shown while the block is",
+            emptyShown() == false, tostring(emptyShown()))
+
+        -- (b) nothing qualifies -> the block does not EXIST -------------------
+        ns = world({
+            prices = { ["9101"] = 1200, ["9102"] = 300 },
+            orders = {
+                { "Brinwen", A, 5, 1200 },    -- quote == cap: not below
+                { "Brinwen", B, 5, 100 },     -- over cap
+            },
+        })
+        check("[18] (b) nothing qualifies -> the block does not exist (no frame, no header)",
+            _G.FacteurCapWatch1 == nil and _G.FacteurCapWatch2 == nil
+                and capHeader() == nil and #capRows() == 0,
+            ("row1=%s rows=%d"):format(tostring(_G.FacteurCapWatch1), #capRows()))
+
+        -- (c) quote == cap is NOT listed --------------------------------------
+        ns = world({
+            prices = { ["9101"] = 1200, ["9102"] = 105 },
+            orders = {
+                { "Brinwen", A, 5, 1200 },    -- exactly at the cap: NOT below
+                { "Brinwen", B, 5, 400 },     -- below: listed (the control)
+            },
+        })
+        check("[18] (c) quote == cap is NOT listed -- strictly below, never equal",
+            #capRows() == 1 and names() == "Mageweave Cloth", names())
+        local function readerNames()
+            local out = {}
+            for i, r in ipairs(ns.AuctionPanel.CapWatchRows()) do out[i] = r.name end
+            return table.concat(out, "|")
+        end
+        check("[18] (c) ...the reader agrees: one row, the one BELOW its cap",
+            readerNames() == "Mageweave Cloth", readerNames())
+
+        -- (d) an order without a cap is never listed --------------------------
+        ns = world({
+            prices = { ["9101"] = 1, ["9102"] = 10 },
+            orders = {
+                { "Brinwen", A, 5 },          -- no cap at all
+                { "Brinwen", B, 5, 400 },     -- below its cap: listed
+            },
+        })
+        check("[18] (d) an order without a cap is never listed, whatever the quote",
+            #capRows() == 1 and names() == "Mageweave Cloth", names())
+        -- ...and a SAVE that carries the box's refused 0 (written by an older
+        -- build or a hand edit) is no cap either: O.Cap is the one rule.
+        local key = ns.Orders.Key("Brinwen")
+        local book = type(ns.db.stock) == "table" and ns.db.stock[key] or nil
+        local rowA = type(book) == "table" and book[tostring(A)] or nil
+        if type(rowA) == "table" then rowA.maxUnit = 0 end
+        ns.AuctionPanel.Draw()
+        check("[18] (d) ...and a saved cap of 0 is not a cap (the + ORDER box's own rule)",
+            type(rowA) == "table" and rowA.maxUnit == 0
+                and #capRows() == 1 and names() == "Mageweave Cloth",
+            ("stored=%s rows=%d"):format(tostring(type(rowA) == "table" and rowA.maxUnit),
+                #capRows()))
+
+        -- (e) six qualifying -> five rows -------------------------------------
+        local sixIDs = { 9201, 9202, 9203, 9204, 9205, 9206 }
+        -- the biggest gap first: 90% down to 40% (the sixth, cut)
+        local sixNames = { "Sixth Away", "Fiveth Away", "Fourth Away",
+            "Third Away", "Second Away", "Closest To Cap" }
+        local sixPrices, sixOrders = {}, {}
+        for i = 1, 6 do
+            def(sixIDs[i], sixNames[i])
+            sixPrices[tostring(sixIDs[i])] = i * 100
+            sixOrders[i] = { "Brinwen", sixIDs[i], 10, 1000 }
+        end
+        ns = world({ prices = sixPrices, orders = sixOrders })
+        rows = capRows()
+        check("[18] (e) six qualifying orders -> five rows",
+            #rows == 5, ("rows=%d"):format(#rows))
+        check("[18] (e) ...the sixth's name is absent (the smallest gap is cut)",
+            has(names(), "Sixth Away") and not has(names(), "Closest To Cap"), names())
+        check("[18] (e) ...and the last drawn row is the fifth by gap",
+            names() == "Sixth Away|Fiveth Away|Fourth Away|Third Away|Second Away", names())
+
+        -- (f) the block is a READER: nothing to press ------------------------
+        local presses = 0
+        for _, r in ipairs(rows) do
+            if scriptOf(r, "OnClick") then presses = presses + 1 end
+            if rawget(r, "__clicks") then presses = presses + 1 end
+            if rawget(r, "__drags") then presses = presses + 1 end
+            if rawget(r, "__kind") ~= "Frame" then presses = presses + 1 end
+        end
+        check("[18] (f) no CAP WATCH row is a button, a click or a drag -- it lists, you buy",
+            presses == 0, ("presses=%d"):format(presses))
+
+        -- (g) refreshed on the panel's own events -----------------------------
+        ns = world({
+            prices = { ["9101"] = 5000 },
+            orders = { { "Brinwen", A, 5, 1200 } },
+        })
+        check("[18] (g) fixture: the one order is ABOVE its cap, so no row",
+            #capRows() == 0 and _G.FacteurCapWatch1 == nil
+                and ns.AuctionPanel.Info().caps == 0,
+            ("rows=%d"):format(#capRows()))
+        override("Auctionator", InstallAuctionator({ prices = { ["9101"] = 630 } }))
+        fireEvent("COMMODITY_SEARCH_RESULTS_RECEIVED", 9101)
+        _G.RUN_TIMERS(50)
+        check("[18] (g) a scan-arrival event redraws it: the now-cheap order appears",
+            #capRows() == 1 and names() == "Enchanted Water"
+                and ns.AuctionPanel.Info().caps == 1,
+            ("rows=%d caps=%s"):format(#capRows(), tostring(ns.AuctionPanel.Info().caps)))
+        -- ...and the SAME event takes it away again when the price climbs back
+        -- over the cap: a block that stops qualifying leaves nothing on screen
+        -- (its frames may exist hidden -- that is a panel that once qualified --
+        -- but a shown header or a shown row would be the last draw's leftovers).
+        override("Auctionator", InstallAuctionator({ prices = { ["9101"] = 5000 } }))
+        fireEvent("COMMODITY_SEARCH_RESULTS_RECEIVED", 9101)
+        _G.RUN_TIMERS(50)
+        local ghostHeader = capHeader()
+        local ghostRow = _G.FacteurCapWatch1
+        check("[18] (g) ...and the same event removes it when the quote climbs back over the cap",
+            #capRows() == 0 and ghostHeader == nil
+                and ghostRow ~= nil and not rawget(ghostRow, "__shown")
+                and ns.AuctionPanel.Info().caps == 0,
+            ("rows=%d header=%s caps=%s"):format(#capRows(), tostring(ghostHeader),
+                tostring(ns.AuctionPanel.Info().caps)))
+
+        -- (h) geometry: the panel never covers the AH's buy button -----------
+        --- The client's BUY button: AuctionHouseBuyoutFrameTemplate's 110x22
+        --- "Buyout" button, anchored RIGHT in the buyout frame, which sits at the
+        --- item buy frame's BOTTOMRIGHT (Blizzard_AuctionHouseSharedTemplates.xml:150,
+        --- Blizzard_AuctionHouseItemBuyFrame.xml:34). The 10/8 insets are the buy
+        --- frame's own edges inside the 800x538 window
+        --- (Blizzard_AuctionHouseFrame.xml:5).
+        local function buyButton()
+            local ah = _G.AuctionHouseFrame
+            return { left = ah:GetRight() - 120, right = ah:GetRight() - 10,
+                bottom = ah:GetBottom() + 8, top = ah:GetBottom() + 30 }
+        end
+        --- The screen in UI units (the client's own: pixels / uiScale) and the
+        --- 800x538 window CENTERED in it -- both from the client's FrameXML.
+        local function geometry(wpx, hpx, scale)
+            local upw, uph = wpx / scale, hpx / scale
+            return {
+                screen = { upw, uph },
+                ah = { l = (upw - 800) / 2, b = (uph - 538) / 2, w = 800, h = 538 },
+            }
+        end
+        local cases = {
+            { "1280x720 at 1.0", 1280, 720, 1.0 },
+            { "1280x720 at the player's 0.64", 1280, 720, 0.64 },
+            { "2560x1440 at 1.0", 2560, 1440, 1.0 },
+            { "2560x1440 at the player's 0.64", 2560, 1440, 0.64 },
+        }
+        for _, case in ipairs(cases) do
+            local tag, wpx, hpx, scale = case[1], case[2], case[3], case[4]
+            local g = geometry(wpx, hpx, scale)
+            ns = world({
+                scale = scale, screen = g.screen, ah = g.ah,
+                prices = { ["9101"] = 630 },
+                orders = { { "Brinwen", A, 20, 1200 } },
+            })
+            geoReset()
+            local pr = panelRect()
+            local btn = buyButton()
+            local side = ns.AuctionPanel.Info().side
+            check(("[18] (h) %s: the block is drawn (%s)"):format(tag, tostring(side)),
+                #capRows() == 1 and pr ~= nil and side ~= nil,
+                ("rows=%d side=%s"):format(#capRows(), tostring(side)))
+            check(("[18] (h) %s: the panel does not overlap the AH's buy button"):format(tag),
+                pr ~= nil and not rectsOverlap(pr, btn),
+                pr and ("panel %.0f..%.0f x %.0f..%.0f vs button %.0f..%.0f x %.0f..%.0f")
+                    :format(pr.left, pr.right, pr.bottom, pr.top,
+                        btn.left, btn.right, btn.bottom, btn.top) or "no panel rect")
+            check(("[18] (h) %s: ...and stays on the screen"):format(tag),
+                pr ~= nil and pr.left >= -0.01 and pr.right <= g.screen[1] + 0.01
+                    and pr.bottom >= -0.01 and pr.top <= g.screen[2] + 0.01,
+                pr and ("%.0f..%.0f x %.0f..%.0f of %.0fx%.0f"):format(pr.left, pr.right,
+                    pr.bottom, pr.top, g.screen[1], g.screen[2]) or "no panel rect")
+        end
+    end
+
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
     if failures > 0 then error("ahpanel failures: " .. failures) end
 end

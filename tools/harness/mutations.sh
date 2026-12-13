@@ -322,6 +322,10 @@ SCRIPTS=(
     # words. MA rephrases the vendor clause in the reader, MB prints an unknown
     # quote as `0c`. Both are named failures in the new qm240 suite ([1], [5]).
     mutate-qm240.py
+    # QM-241: the AH panel's CAP WATCH. MA slips the boundary to `quote <= cap`
+    # (an order exactly ON its cap offered as cheap), MB removes the five-row
+    # cut (a wall of rows). Both are named failures in ahpanel [18] (c) / (e).
+    mutate-qm241.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

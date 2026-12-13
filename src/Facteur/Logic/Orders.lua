@@ -687,6 +687,16 @@ end
 
 -- -------------------------------------------------------------------- the edits
 
+--- QM-241: the ONE cap rule. A cap is a positive per-unit ceiling; nil, 0 and
+--- negatives are NO cap (the + ORDER box has always refused them). One
+--- definition, three readers: Add, Edit and the AH panel's CAP WATCH -- so a
+--- save can never carry a "cap" the box would refuse and the watch would list.
+function O.Cap(maxUnit)
+    local cap = tonumber(maxUnit)
+    if not cap or cap <= 0 then return nil end
+    return math.floor(cap)
+end
+
 --- Add (or replace) an order: "toon wants qty of itemID, at <= maxUnit each".
 --- Refuses a guess: a non-numeric toon/item or a qty <= 0 writes nothing and
 --- says why. Restores a cancelled row (the order was asked for again).
@@ -696,8 +706,7 @@ function O.Add(toon, itemID, qty, maxUnit, note)
     if type(toon) ~= "string" or toon == "" then return false, "no toon" end
     if not id then return false, "no item" end
     if n <= 0 then return false, "no quantity" end
-    local cap = tonumber(maxUnit)
-    if cap and cap <= 0 then cap = nil end
+    local cap = O.Cap(maxUnit)
     local book, key = ToonStore(toon, true)
     if not book then return false, "no save" end
     local ik = ItemKey(id)
@@ -705,7 +714,7 @@ function O.Add(toon, itemID, qty, maxUnit, note)
     if type(row) ~= "table" then row = { at = Epoch() }; book[ik] = row end
     row.toon = tostring(toon)
     row.order = n
-    row.maxUnit = cap and math.floor(cap) or nil
+    row.maxUnit = cap
     row.note = (type(note) == "string" and note ~= "") and note or nil
     row.name = O.Name(id)
     row.at = Epoch()
@@ -735,8 +744,7 @@ function O.Edit(toon, itemID, qty, maxUnit, note)
         end
     end
     if maxUnit ~= nil then
-        local cap = tonumber(maxUnit)
-        row.maxUnit = (cap and cap > 0) and math.floor(cap) or nil
+        row.maxUnit = O.Cap(maxUnit)
     end
     if note ~= nil then
         note = tostring(note):match("^%s*(.-)%s*$")
