@@ -9,11 +9,30 @@ literal replacement in a copy of src; itemindex.lua must print a real
 
   MA  the search is case-sensitive (Fold stops lowercasing)
   MB  Resolve picks the first of several matches (the guess)
-  MC  a cold name is not filled in when ITEM_DATA_LOAD_RESULT arrives
-  MD  the load-request queue is unbounded
+  MC  a cold name is not filled in when ITEM_DATA_LOAD_RESULT arrives (Learn forgets it)
+  MD  the per-tick ask budget is unbounded (the client is asked for the whole pool at once)
   ME  one throwing pool is not isolated (it takes the build down)
   MF  the index writes into the neighbour's price table
   MG  the name cache grows for ids no pool produced
+  MH  the snapshot is empty while the names are resolved (so nothing is persisted)
+
+QM-239 RE-AIMED four of these after QM-231 replaced the bounded `S.queue` with the
+cursor drip (`Step`/`Schedule`, Q.perTick asks per tick, Q.tries per id, one
+scheduled callback guarded by `S.scheduled`). The rules all still ship; only the
+code that wears them moved:
+  MC  Learn no longer rewrites S.names itself: it asks `Remember` and only
+      notifies on a real change (`local learned = S.ids[id] and Remember(...)`).
+      The mutant makes that answer false -- the name arrives and is dropped.
+  MD  the queue cap (`#S.queue >= Q.qmax`) is gone with the queue. The live bound
+      is the tick's own ask budget (`asked < Q.perTick`); unbounded means one
+      tick asks the whole pool, which is the frame the player reported.
+  MG  WriteName's guard reads the record (`local rec = S.ids[id]`), not the id
+      directly; the mutant hands it a fresh record so an id no pool produced is
+      written into the cache.
+  MH  the snapshot ordering rule (S.ids assigned BEFORE the names resolve, so
+      WriteName can persist them) survives; the old two-line pattern moved. The
+      mutant assigns an EMPTY snapshot at the same point, which is what an
+      "assigned after the resolution" build observes: nothing is written.
 
 Run:  python tools/harness/mutate-qm122.py [tag ...]
 CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
@@ -21,7 +40,7 @@ SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
            EXACTLY ONCE. An unappliable mutant is a RED (the sweep fails on
            invalid > 0), never a skip.
--- anchors: Logic/ItemIndex.lua: Fold, Resolve, Learn, Queue, Build, Held, WriteName
+-- anchors: Logic/ItemIndex.lua: Fold, Resolve, Learn, Build, Held, WriteName, Schedule, Step
 """
 import os
 import shutil
@@ -39,14 +58,17 @@ INDEX = "Logic/ItemIndex.lua"
 
 FOLD_LOWER = '    local s = tostring(text or ""):lower()'
 RESOLVE_ONE = "    if #hits == 1 then return hits[1] end"
-LEARN_FILL = ("    if S.ids[id] and S.names[id] ~= name then S.names[id] = name end\n"
-              "    Notify()")
-QUEUE_CAP = "    if #S.queue >= Q.qmax then"
+# QM-239: QM-231 moved the fill from an inline S.names write into Remember().
+LEARN_LINE = "    local learned = S.ids[id] and Remember(id, name) or false"
+# QM-239: the bounded S.queue is gone; the live bound is the tick's ask budget.
+ASK_BUDGET = "asked < Q.perTick and visits < Q.perTick * 32"
 POOL_ISOLATION = "        local ok, set, why = pcall(reader)"
 AUC_LOOP = "    local set, bad = {}, 0"
-NAME_GUARD = "    if not S.ids[id] then return false end"
-SNAPSHOT_FIRST = ("    S.ids, S.order = pool, order\n"
-                  "    local names, pending = {}, 0")
+# QM-239: the guard now reads the pool record, not the id.
+WRITE_GUARD = ("local function WriteName(id, name)\n"
+               "    local rec = S.ids[id]\n"
+               "    if not rec then return false end")
+SNAP_ASSIGN = "    S.ids, S.order = pool, order"
 
 # (tag, what, file, old, new, needle that must appear in a FAIL line)
 MUTANTS = [
@@ -56,23 +78,23 @@ MUTANTS = [
     ("MB", "Resolve picks the first of several matches", INDEX, RESOLVE_ONE,
      "    if #hits >= 1 then return hits[1] end",
      "[2] an ambiguous name answers nil"),
-    ("MC", "a cold name never lands on ITEM_DATA_LOAD_RESULT", INDEX, LEARN_FILL,
-     "    Notify()",
+    ("MC", "a cold name never lands on ITEM_DATA_LOAD_RESULT", INDEX, LEARN_LINE,
+     "    local learned = false",
      "[3] it APPEARS once ITEM_DATA_LOAD_RESULT arrives"),
-    ("MD", "the load-request queue is unbounded", INDEX, QUEUE_CAP,
-     "    if false then",
-     "[9] name requests for 15000 cold keys are bounded by the queue cap"),
+    ("MD", "the per-tick ask budget is unbounded", INDEX, ASK_BUDGET,
+     "asked < 100000 and visits < Q.perTick * 32",
+     "[4] the first tick made exactly 8 requests"),
     ("ME", "a throwing pool is not isolated", INDEX, POOL_ISOLATION,
      "        local ok, set, why = true, reader()",
      "[5] Syndicator throwing: no throw out of Search"),
     ("MF", "the index writes into the neighbour's price table", INDEX, AUC_LOOP,
      "    book.mutated = true\n" + AUC_LOOP,
      "[6] the Auctionator price table is byte-identical after a build/search"),
-    ("MG", "the name cache grows for ids no pool produced", INDEX, NAME_GUARD,
-     "    if false then return false end",
+    ("MG", "the name cache grows for ids no pool produced", INDEX, WRITE_GUARD,
+     "local function WriteName(id, name)\n    local rec = S.ids[id] or {}",
      "[3] a name for an id no pool produced is NOT cached"),
-    ("MH", "the snapshot is assigned only after the names are resolved",
-     INDEX, SNAPSHOT_FIRST, "    local names, pending = {}, 0",
+    ("MH", "the snapshot is empty while the names are resolved",
+     INDEX, SNAP_ASSIGN, "    S.ids, S.order = {}, order",
      "[1] the first build writes the names it resolved into ns.db.itemNames"),
 ]
 
