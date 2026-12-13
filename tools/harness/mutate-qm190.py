@@ -21,8 +21,8 @@ check are the same reading.
       -> "[5] the bank containers come from Enum.BagIndex"
   MD  the click moves a second stack (a loop's first iteration)
       -> "[7] ONE click makes exactly TWO client calls"
-  ME  a partial move is reported as complete
-      -> "[10] taking one stack reports what REMAINS in the bank"
+  ME  a partial move is reported as complete (QM-237: the store-only verb)
+      -> "[7] the chat line reports what moved and what is left"
   MF  a bare GetItemInfo is called (the global 16001 dropped)
       -> "[12] no bare GetItemInfo call in the panel"
   MG  the panel is built at load instead of on the bank event
@@ -77,14 +77,16 @@ MOVE_BAD = ('    ns.PCall({ "C_Container.PickupContainerItem" }, srcBag, srcSlot
             '    local name = ItemName(itemID, link)\n'
             '    local left\n')
 
-# ME: a partial move reported as complete.
+# ME: a partial move reported as complete. QM-237: Bank:MoveRow is the store-only
+# verb now, so this is the bags -> bank tail, and bankpanel [7]'s chat line is
+# the check that reads it.
 TAIL_OK = ('    local tail\n'
            '    if left > 0 then\n'
-           '        tail = ("%d still %s"):format(left, (kind == "store") and "in your bags" or "in the bank")\n'
+           '        tail = ("%d still in your bags"):format(left)\n'
            '    else\n'
-           '        tail = ("nothing left %s"):format((kind == "store") and "in your bags" or "in the bank")\n'
+           '        tail = "nothing left in your bags"\n'
            '    end\n')
-TAIL_BAD = '    local tail = "nothing left"   -- MUTANT ME: a partial move reported as complete\n'
+TAIL_BAD = '    local tail = "nothing left in your bags"   -- MUTANT ME: a partial move reported as complete\n'
 
 # MF: a bare GetItemInfo (there is no bare global on 16001). The call sits behind
 # `if false` so the mutant proves the STATIC guardrail alone -- a bare call that
@@ -110,7 +112,7 @@ MUTANTS = [
     ("MD", "the click moves a second stack", [(MOVE_OK, MOVE_BAD)],
      "[7] ONE click makes exactly TWO client calls"),
     ("ME", "a partial move is reported as complete", [(TAIL_OK, TAIL_BAD)],
-     "[10] taking one stack reports what REMAINS"),
+     "[7] the chat line reports what moved and what is left"),
     ("MF", "a bare GetItemInfo is called", [(ITEM_OK, ITEM_BAD)],
      "[12] no bare GetItemInfo call in the panel"),
     ("MG", "the panel is built at load", [(LOAD_ANCHOR, LOAD_BAD)],

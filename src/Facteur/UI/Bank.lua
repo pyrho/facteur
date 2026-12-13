@@ -1,31 +1,38 @@
 -- UI/Bank.lua
 -- QM-190: the bank side panel. While the bank is open, Facteur opens a small
--- panel beside the banker's window and lists TWO piles, named by DIRECTION --
+-- panel beside the banker's window and lists the piles named by DIRECTION --
 -- what goes in, what comes out -- never by a verdict:
 --
 --   STORE     -- bags -> bank:  what this toon's bags hold and the player judged `bank`
---   RETRIEVE  -- bank -> bags:  what comes OUT of the bank
+--   RETRIEVE  -- bank -> bags:  what the bank holds that ANOTHER TOON is short of
 --
 -- QM-236 (and the player's correction the same day): the report was "80
 -- Enchanted Water in my Bank, Brinwen needs 20, the panel shows no action", and
 -- his verdict on the first shape was blunt -- "'RETRIEVE' should be take out,
 -- '(bank rows you judged bank' for 'RETRIEVE' does not make sense". So there is
--- NO third section: RETRIEVE is the bank -> bags direction, and it carries two
--- kinds of row, in this order:
+-- NO third section: RETRIEVE is the bank -> bags direction, and its row is the
+-- DEMAND row -- the bank holds an item ANOTHER TOON is short of. Label
+-- `Enchanted Water . TAKE 20`, hint `bank 80 . need 20 . <his sentence>`. One
+-- click takes EXACTLY the shortfall (a split when the stack is bigger).
 --
---   1. the DEMAND row -- the bank holds an item ANOTHER TOON is short of. Label
---      `Enchanted Water . TAKE 20`, hint `bank 80 . need 20 . <his sentence>`.
---      One click takes EXACTLY the shortfall (a split when the stack is bigger).
---   2. the STAGED row -- the bank holds an item the player judged `bank`
---      (staged to stay), kept in the same pile because he can still decide to
---      pull one stack back: one click, one stack, the shipped QM-190 verb.
+-- QM-237 (the player, 2026-12-12): "I don't think 'IN BANK' is useful, the bank
+-- is opened I can see what's in it." The second kind of row RETRIEVE used to
+-- carry -- the STAGED row, bank stock the player judged `bank`, offered with a
+-- one-stack take -- was the old misnamed pile under a new heading, and he is
+-- right that it earns nothing: the bank window is open beside the panel, so it
+-- only listed what he could already see, and the single case it served (pull a
+-- stack out for an item nobody is short of) is two clicks in the bank frame
+-- itself. Kind 2 is GONE -- no container read for it, no per-row verdict pass,
+-- no label, no click path -- and RETRIEVE is not drawn at all while it is empty
+-- (no `RETRIEVE (0)` header, no placeholder row): with nobody short the panel
+-- reads as STORE alone. STORE is untouched -- bags -> bank is the direction the
+-- bank window cannot tell him.
 --
 -- The demand row exists because the demanded item is judged for whoever wants
 -- it (a `mail` row), so the verdict-filtered piles never showed it, and
 -- Judge:BankDemand only turns the bank alt's BAG stacks into a delivery -- with
 -- the stock in the bank the ORDERS row had nothing to send. The demand row is
--- that missing middle step, and it supersedes the staged row for the same item
--- (one item, one row).
+-- that missing middle step, and one item gets one row.
 --
 -- The amount is computed, never assumed:
 --
@@ -36,11 +43,11 @@
 -- BankDemand is about to mail. A row whose take is 0 is not drawn, and a second
 -- click re-reads both terms, so one take can never withdraw twice.
 --
--- The verdict gates apply exactly as they do for the staged rows, asked through
--- Judge.SkipReason (bound / conjured / quest / equipment set / player override),
--- so a bound or overridden item never appears as a demand row either. Nothing is
--- mailed by this file: once the units are in the bags Judge:BankDemand turns
--- them into the mail row and ORDERS / FILL / SEND delivers the way it did.
+-- The verdict gates apply to the demand row too, asked through Judge.SkipReason
+-- (bound / conjured / quest / equipment set / player override), so a bound or
+-- overridden item never appears as a demand row either. Nothing is mailed by
+-- this file: once the units are in the bags Judge:BankDemand turns them into the
+-- mail row and ORDERS / FILL / SEND delivers the way it did.
 --
 -- Model limit this file does NOT change: `gap` is Syndicator's `Held` for the
 -- demanding toon, so it stays non-zero until that toon's inventory is re-read.
@@ -48,9 +55,10 @@
 -- same staleness Judge:CapDeliveries and Judge:BankDemand already live with.
 --
 -- One row per item (stacks grouped, like /fac), the count and the row's own
--- reason sentence. A hover shows the item; a left click moves ONE stack (or the
--- exact take, split off the stack); a right click reclassifies the item to
--- `keep` through ns.ApplyVerdict (the AH panel's verb) and redraws.
+-- reason sentence. A hover shows the item; on a STORE row a left click moves ONE
+-- stack into the bank, on a demand row it takes the exact shortfall (split off
+-- the stack); a right click reclassifies the item to `keep` through
+-- ns.ApplyVerdict (the AH panel's verb) and redraws.
 --
 -- Rules this file keeps (the spec's automation boundary, notes/bank-panel-spec.md):
 --   * Facteur COMPUTES; the player clicks. Nothing moves without this file's
@@ -79,10 +87,10 @@
 --     refusal prints WHICH gate fired -- never a generic "can't".
 --   * No second ledger. STORE is the judged rows (Judge.last / Judge:Verdicts)
 --     filtered on the verdict; RETRIEVE is the bank containers read through
---     C_Container and judged through ns.Scan:Entry + Judge:Verdict, so the
---     switch, the bound guard and the equip floor all answer; TAKE OUT is the
---     same bank read joined with Judge.Demand. ns.db.overrides stays the only
---     store of a player call.
+--     C_Container and joined with Judge.Demand -- the demand passes a row only
+--     when it survives ns.Scan:Entry + Judge:Verdict + Judge.SkipReason, so the
+--     switch, the bound guard and the equip floor all answer. ns.db.overrides
+--     stays the only store of a player call.
 --   * While ns.db.flags.bank is off (absent = OFF) NOTHING is built and nothing
 --     is read: Bank:Open() returns before Build(), and the event handler never
 --     draws. The switch itself is asked through Judge.BankOn() -- this file
@@ -155,8 +163,11 @@ local COUNT_HEX = "|cffa2a5a9"
 local state = {
     shown = false, side = nil, anchored = nil, moved = false,
     rows = {}, store = {}, retrieve = {},
-    -- QM-236: the third pile and what the last take did. `take` is the row list,
-    -- `takeUnits` the units it offers in total (the /fac debug line prints both).
+    -- QM-236/237: the demand pile and what the last take did. `take` is the row
+    -- list, `takeUnits` the units it offers in total (the /fac debug line prints
+    -- both). QM-237: RETRIEVE carries nothing but these, so `retrieve` and `take`
+    -- are the same rows -- both keys stay because /fac debug and the probe read
+    -- them by name.
     take = {}, takeUnits = 0, lastTake = nil, takenUnits = 0,
     clicks = 0, movedStacks = 0, lastMove = nil, lastBlock = nil,
     kept = 0, lastKeep = nil, bags = {}, cacheHits = 0, cacheScans = 0,
@@ -472,7 +483,7 @@ end
 
 --- QM-236: TAKE OUT -- one row per item the bank holds AND another toon is short
 --- of. `held` is the bank read Collect already paid for (one walk per draw).
---- The take is min(bank units, gap - units already staged in this toon's bags);
+--- The take is min(bank units, gap - units already in this toon's bags);
 --- 0 is not a row. Membership is the demand plus Judge.SkipReason -- the same
 --- gates RETRIEVE answers to.
 local function CollectTake(held)
@@ -525,14 +536,19 @@ local function CollectTake(held)
     return take
 end
 
---- STORE, RETRIEVE -- the two piles, named by DIRECTION. STORE first (what goes
---- in), then RETRIEVE (what comes out). RETRIEVE carries the DEMAND rows first
---- -- the bank -> bags move the player asked for, one exact take per click --
---- then the STAGED rows (bank stock the player judged `bank`, one stack back per
---- click). `held` is read ONCE and shared, so a draw costs one container walk.
+--- STORE, RETRIEVE -- the piles, named by DIRECTION. STORE first (what goes in),
+--- then RETRIEVE (what comes out). QM-237: RETRIEVE carries the DEMAND rows and
+--- nothing else -- one exact take per click, for an item another toon is short
+--- of. The staged kind (bank stock the player judged `bank`) is gone with the
+--- container read that fed it: the bank window is open beside the panel, so a
+--- list of what is IN it told the player nothing, and the one case it served
+--- (pull a stack for a non-demanded item) is two clicks in the bank frame. An
+--- empty RETRIEVE is not drawn at all (Draw hides the section), so a panel with
+--- nobody short reads as STORE alone. `held` is read ONCE and handed to the
+--- demand pass, so a draw costs one container walk.
 function Bank.Collect()
-    local store, retrieve = {}, {}
-    if not BankOn() then return store, retrieve end
+    local store = {}
+    if not BankOn() then return store, {} end
     local byStore = {}
     for _, r in ipairs(JudgeRows()) do
         local e = type(r) == "table" and type(r.entry) == "table" and r.entry or nil
@@ -546,45 +562,20 @@ function Bank.Collect()
             })
         end
     end
-    local held = Bank.Held()
-    -- 1. the demand rows: one item, one row -- a demand row SUPERSEDES the
-    -- staged row for the same id (two rows for one pile of stock is a trap).
-    local demand = CollectTake(held)
-    local taken = {}
-    for _, d in ipairs(demand) do taken[d.itemID] = true end
-    -- 2. the staged rows the player judged `bank`, when no demand covers them.
-    local staged, byRetr = {}, {}
-    for _, s in ipairs(held) do
-        if not taken[s.itemID] then
-            local entry = EntryFor(s.itemID, s.link, s.count, s.bag, s.slot, s.bound)
-            local verdict, reason = VerdictOf(entry)
-            if verdict == "bank" then
-                AddGroup(staged, byRetr, {
-                    itemID = s.itemID, entry = entry, kind = "retrieve",
-                    name = ItemName(s.itemID, s.link), reason = reason or "You set this",
-                    stacks = 1, total = s.count, bag = s.bag, slot = s.slot,
-                })
-            end
-        end
-    end
     local function byName(a, b)
         local an, bn = tostring(a.name):lower(), tostring(b.name):lower()
         if an ~= bn then return an < bn end
         return a.itemID < b.itemID
     end
     table.sort(store, byName)
-    table.sort(staged, byName)
-    -- demand rows first (they are the action for someone else), then the staged
-    -- ones; CollectTake already sorted its own list by name.
-    for _, d in ipairs(demand) do retrieve[#retrieve + 1] = d end
-    for _, g in ipairs(staged) do retrieve[#retrieve + 1] = g end
-    return store, retrieve
+    local held = Bank.Held()
+    return store, CollectTake(held)
 end
 
 -- ------------------------------------------------------------------ the frame
 
 local frame, scroll, content, titleFS, subFS, hintFS
-local storeHead, retrHead, storeEmpty, retrEmpty
+local storeHead, retrHead, storeEmpty
 local pool = {}                -- row buttons, reused
 local panelH = 240
 local refreshQueued, cacheQueued = false, false
@@ -717,7 +708,6 @@ local function Build()
         return fs
     end
     storeEmpty = GroupEmpty("Nothing in your bags is judged for the bank.")
-    retrEmpty = GroupEmpty("Nothing in the bank is coming out.")
 
     hintFS = FS(frame, "GameFontNormalSmall", "meta")
     hintFS:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", EDGE + PAD, 7)
@@ -772,9 +762,7 @@ local function RowAt(i)
         end
         local dir = rawget(self, "__direction")
         local what
-        if dir == "retrieve" then
-            what = "Click: take one stack back"
-        elseif dir == "takeout" then
+        if dir == "takeout" then
             what = ("Click: take %s out to your bags for %s"):format(
                 tostring(rawget(self, "__take") or "?"),
                 tostring(rawget(self, "__toon") or "another toon"))
@@ -784,7 +772,7 @@ local function RowAt(i)
         GameTooltip:AddLine(what, ns.Shade(C.textDim))
         GameTooltip:AddLine("Right-click: keep it (stop offering it here)",
             ns.Shade(C.textDim))
-        GameTooltip:AddLine("One stack per click - nothing moves on its own",
+        GameTooltip:AddLine("One transaction per click - nothing moves on its own",
             ns.Shade(C.textMuted))
         GameTooltip:Show()
     end)
@@ -798,7 +786,7 @@ local function RowAt(i)
     end)
     row:SetScript("OnClick", function(self, button)
         if button == "RightButton" then return Bank:KeepRow(self) end
-        -- QM-236: the third verb. Its own click path (one exact take), never a
+        -- QM-236: the demand verb. Its own click path (one exact take), never a
         -- branch inside the stack mover.
         if rawget(self, "__direction") == "takeout" then return Bank:TakeOut(self) end
         return Bank:MoveRow(self)
@@ -928,7 +916,8 @@ function Bank.Draw()
     Build()
     local store, retrieve = Bank.Collect()
     state.store, state.retrieve = store, retrieve
-    -- the demand share of RETRIEVE, for /fac debug (rows + units it would take)
+    -- QM-237: RETRIEVE is the demand rows and nothing else, so this is the same
+    -- list -- kept as its own state because /fac debug names it the take.
     local demand, units = {}, 0
     for _, d in ipairs(retrieve) do
         if d.kind == "takeout" then
@@ -948,8 +937,10 @@ function Bank.Draw()
         head:ClearAllPoints()
         head:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -y)
         head:SetText(("%s (%d)"):format(label, #list))
+        head:Show()
         y = y + GROUP_HEAD
         if #list == 0 then
+            if not empty then return end   -- QM-237: no placeholder, no header
             empty:ClearAllPoints()
             empty:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -y)
             empty:SetText(emptyText)
@@ -957,7 +948,7 @@ function Bank.Draw()
             y = y + GROUP_EMPTY
             return
         end
-        empty:Hide()
+        if empty then empty:Hide() end
         for _, d in ipairs(list) do
             idx = idx + 1
             local row = RowAt(idx)
@@ -999,8 +990,7 @@ function Bank.Draw()
                 row.label:SetText(tostring(d.name) .. count)
                 local stacks = (d.stacks > 1)
                     and (("%d in %d stacks"):format(d.total, d.stacks)) or "1 stack"
-                local where = (d.kind == "retrieve") and " in the bank" or ""
-                row.hint:SetText(stacks .. where .. " \194\183 " .. tostring(d.reason or ""))
+                row.hint:SetText(stacks .. " \194\183 " .. tostring(d.reason or ""))
                 row.__take, row.__toon = nil, nil
             end
             if ns.Skin and type(ns.Skin.RowStripe) == "function" then
@@ -1010,8 +1000,18 @@ function Bank.Draw()
         end
     end
     DrawGroup(storeHead, "STORE", storeEmpty, store, "Nothing in your bags is judged for the bank.")
-    y = y + GROUP_GAP
-    DrawGroup(retrHead, "RETRIEVE", retrEmpty, retrieve, "Nothing in the bank is coming out.")
+    -- QM-237: RETRIEVE is drawn ONLY when it has a row -- no `RETRIEVE (0)`
+    -- header and no placeholder row -- so a panel with nobody short reads as
+    -- STORE alone. The text is CLEARED as well as hidden: a hidden FontString
+    -- that still carried "RETRIEVE (0)" would read as a section to anything
+    -- that scrapes text.
+    if #retrieve > 0 then
+        y = y + GROUP_GAP
+        DrawGroup(retrHead, "RETRIEVE", nil, retrieve, nil)
+    else
+        retrHead:SetText("")
+        retrHead:Hide()
+    end
     for i = idx + 1, #pool do pool[i]:Hide() end
 
     -- The window height carries the pads: content's footprint is PAD + blocks +
@@ -1022,8 +1022,10 @@ function Bank.Draw()
     panelH = HEAD_H + FOOT_H + 2 * EDGE + 2 * PAD + viewH
     frame:SetHeight(panelH)
 
-    if #rows > 0 then
+    if #retrieve > 0 then
         subFS:SetText(("%d store \194\183 %d retrieve"):format(#store, #retrieve))
+    elseif #store > 0 then
+        subFS:SetText(("%d store"):format(#store))
     else
         subFS:SetText("0 items")
     end
@@ -1099,12 +1101,16 @@ local function Refuse(why)
     return false
 end
 
---- ONE stack, ONE transaction. Two client calls, adjacent, no loop, no timer,
---- and every gate re-asked right before them.
+--- ONE stack, ONE transaction, bags -> bank. Two client calls, adjacent, no loop,
+--- no timer, and every gate re-asked right before them.
+---
+--- QM-237: this is the only stack move the panel has left. The bank -> bags
+--- direction belongs to the demand row (Bank:TakeOut) -- only somebody else's
+--- shortfall justifies a withdrawal, and the bank frame itself is where the
+--- player pulls a stack out for anything nobody is short of.
 function Bank:MoveRow(row)
-    local kind = type(row) == "table" and rawget(row, "__direction") or nil
     local itemID = type(row) == "table" and tonumber(rawget(row, "__itemID")) or nil
-    if not kind or not itemID then return Refuse("the row lost its item") end
+    if not itemID then return Refuse("the row lost its item") end
     if not BankOn() then return Refuse("the bank category is off") end
     if InCombat() then return Refuse("not while in combat") end
     local _, frameName = ShownWindow()
@@ -1114,21 +1120,14 @@ function Bank:MoveRow(row)
     end
     local scan = ns.Scan
     local bagBags = (type(scan) == "table" and type(scan.BAGS) == "table") and scan.BAGS or { 0 }
-    local srcBags = (kind == "store") and bagBags or Bank.BankBags()
-    local srcBag, srcSlot, count, link, bound = FindSlot(srcBags, itemID)
-    if not srcBag then
-        return Refuse(kind == "store" and "that stack is no longer in your bags"
-            or "that stack is no longer in the bank")
-    end
+    local srcBag, srcSlot, count, link, bound = FindSlot(bagBags, itemID)
+    if not srcBag then return Refuse("that stack is no longer in your bags") end
     local entry = EntryFor(itemID, link, count, srcBag, srcSlot, bound)
     if VerdictOf(entry) ~= "bank" then
         return Refuse("it is no longer judged for the bank")
     end
-    local dstBags = (kind == "store") and Bank.BankBags() or bagBags
-    local dstBag, dstSlot = FirstFree(dstBags, srcBag, srcSlot)
-    if not dstBag then
-        return Refuse(kind == "store" and "no free bank slot" or "your bags are full")
-    end
+    local dstBag, dstSlot = FirstFree(Bank.BankBags(), srcBag, srcSlot)
+    if not dstBag then return Refuse("no free bank slot") end
     -- Both ends are re-read IMMEDIATELY before the calls: a stack that moved, a
     -- destination that was taken, or a client that disagrees stops the click.
     local srcInfo = ns.Call({ "C_Container.GetContainerItemInfo" }, srcBag, srcSlot)
@@ -1156,27 +1155,22 @@ function Bank:MoveRow(row)
     end
     local name = ItemName(itemID, link)
     local left
-    if kind == "store" then
-        local okCarried, carried = pcall(scan.Carried, scan, itemID)
-        left = (okCarried and tonumber(carried)) or 0
-    else
-        left = Bank.Carried(itemID)
-    end
+    local okCarried, carried = pcall(scan.Carried, scan, itemID)
+    left = (okCarried and tonumber(carried)) or 0
     state.lastMove = {
-        kind = kind, itemID = itemID, name = name, count = moved,
+        kind = "store", itemID = itemID, name = name, count = moved,
         bag = srcBag, slot = srcSlot, toBag = dstBag, toSlot = dstSlot,
-        side = (kind == "store") and "bank" or "bags", left = left, at = ns.Now(),
+        side = "bank", left = left, at = ns.Now(),
     }
     state.movedStacks = (state.movedStacks or 0) + 1
     state.lastBlock = nil
-    local where = (kind == "store") and "the bank" or "your bags"
     local tail
     if left > 0 then
-        tail = ("%d still %s"):format(left, (kind == "store") and "in your bags" or "in the bank")
+        tail = ("%d still in your bags"):format(left)
     else
-        tail = ("nothing left %s"):format((kind == "store") and "in your bags" or "in the bank")
+        tail = "nothing left in your bags"
     end
-    ns.Print(("bank: moved %s x%d to %s (%s)"):format(name, moved, where, tail))
+    ns.Print(("bank: moved %s x%d to the bank (%s)"):format(name, moved, tail))
     -- A move fires BAG_UPDATE on the client; draw now as well so the row can
     -- never keep contradicting the bags (the KeepRow rule, one verb over).
     Bank.Draw()
@@ -1376,7 +1370,8 @@ function Bank.Info()
         rows = #state.rows,
         store = #state.store,
         retrieve = #state.retrieve,
-        -- QM-236: the third pile -- how many rows it offers and how many units.
+        -- QM-236/237: the demand pile -- how many rows it offers, how many
+        -- units. RETRIEVE holds exactly these rows now.
         take = #state.take,
         takeUnits = state.takeUnits or 0,
         takeList = state.take,
