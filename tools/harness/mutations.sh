@@ -309,6 +309,11 @@ SCRIPTS=(
     # for a need of 20), MB swaps the exact take's split for a whole-stack
     # pickup. Both are named failures in bankpanel [15].
     mutate-qm236.py
+    # QM-238: the ORDERS row's state ink. MA paints every dot in the quiet ink
+    # (missing as textMuted), MB puts the state ink back on the NAME (missing ->
+    # AMBER, the defect the QM-235 render shows). Both are named failures in
+    # orders [27] pin 1.
+    mutate-qm238.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
