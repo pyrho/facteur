@@ -624,7 +624,10 @@ local function run(files)
             table.concat(pageText, " | "))
         -- QM-038 spec 4: the column shrank to fit. The keep rows sit just under
         -- the header now (the ledger used to push them ~250px down) and they do
-        -- not overlap: a 52px pitch for a 22px box.
+        -- not overlap. QM-245: the pitch is MEASURED now (label 13 + the page's
+        -- 8 + a 22 box + the page's 8 = 51), so the pin states the property --
+        -- a pitch of at least the box plus the page's own gap -- instead of the
+        -- literal 52 that the old fixed rows happened to sit at.
         local function yOffset(w)
             local pts = rawget(w, "__pts") or {}
             return type(pts[1]) == "table" and type(pts[1][3]) == "number" and pts[1][3] or nil
@@ -633,8 +636,8 @@ local function run(files)
         check("[8] QM-038: the keep rows sit just under the GOLD header (no ledger-sized gap)",
             ay ~= nil and ty ~= nil and ay >= -120 and ay <= -60 and ty < ay,
             tostring(ay) .. " / " .. tostring(ty))
-        check("[8] QM-038: ...and the two rows do not overlap (52px pitch, 22px box)",
-            ay ~= nil and ty ~= nil and (ay - ty) == 52,
+        check("[8] QM-038: ...and the two rows do not overlap (pitch >= 22px box + the page's 8)",
+            ay ~= nil and ty ~= nil and (ay - ty) >= 22 + 8,
             tostring(ay) .. " / " .. tostring(ty))
         -- QM-034 re-pin: the "Quest items: shown/hidden" switch is gone. The
         -- rule itself (a quest row is never drawn) is pinned in qm016.lua;
