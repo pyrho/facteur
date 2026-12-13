@@ -13,8 +13,8 @@
 -- clear of every other child with the page's own GAP between stacked blocks.
 --
 --   [1] the page builds at both scales and owns ONE cursor (Settings.LAYOUT.GAP)
---   [2] 0.64: every visible child is clear of every other; stacked blocks keep
---       the page's GAP
+--   [2] 0.64: EVERY visible child is clear of EVERY other child (same block
+--       included); stacked blocks keep the page's GAP
 --   [3] 1.0: the same page, the same rule
 --   [4] the digest row and the fade row are two places, and no two CONTROLS on
 --       the page share a top
@@ -281,11 +281,17 @@ end
 ---   a) two blocks in one column keep the page's GAP between them
 ---   b) every content child lies INSIDE the box of a block (a row whose height
 ---      was under-reserved leaves a child sticking out -- that is the check)
----   c) children of DIFFERENT blocks do not intersect (follows from a+b, and is
----      the literal assertion the card asks for)
+---   c) EVERY two measured children do not intersect -- same block included:
+---      acceptance 1 is pairwise over the whole page, so a label drawn through
+---      its own row's control is caught here
 ---   d) a child that is in no block at all (the footer row, the Orders row --
 ---      both anchored to the page's bottom edge) intersects no block and no
 ---      other free child
+---
+--- KNOWN LIMIT (QM-245 review, not a defect today): a block that UNDER-reserves
+--- its height and is the LAST one in its column gets reclassified "free" and is
+--- not flagged, because nothing sits below it to collide with. The moment a row
+--- is appended under it, its children overlap the floating one and (b)/(c) fire.
 local function layoutReport(L)
     local GAP = tonumber(L and L.GAP) or 8
     local columns = (type(L) == "table" and L.columns) or {}
@@ -297,7 +303,7 @@ local function layoutReport(L)
             bad[#bad + 1] = "block without a top/height (" .. tostring(b.col) .. ")"
         end
     end
-    local clashes = {}
+    local clashes, pairs = {}, {}
 
     -- (a) blocks vs blocks, in their own column
     for i = 1, #blocks do
@@ -356,7 +362,10 @@ local function layoutReport(L)
                 tostring(hit.t), tostring(hit.b))
         end
     end
-    -- (c) different blocks, and (d) free children
+    -- (c) EVERY pair of measured children, same block included, and (d) free
+    -- children. Acceptance 1 is pairwise over the whole page: a label or a hint
+    -- drawn through its own row's control is exactly what a per-block exemption
+    -- would let through, so there is no same-block skip here (QM-245 review).
     local function clash(a, b)
         local xo = (a.l < b.r - EPS) and (b.l < a.r - EPS)
         local yo = (a.t < b.b - EPS) and (b.t < a.b - EPS)
@@ -365,25 +374,25 @@ local function layoutReport(L)
     for i = 1, #rects do
         for j = i + 1, #rects do
             local a, b = rects[i], rects[j]
-            if a.block ~= b.block and not exemptPair(a.f, b.f) and clash(a, b) then
-                clashes[#clashes + 1] = labelOf(a.f) .. " x " .. labelOf(b.f) .. " OVERLAP"
+            if not exemptPair(a.f, b.f) and clash(a, b) then
+                pairs[#pairs + 1] = labelOf(a.f) .. " x " .. labelOf(b.f) .. " OVERLAP"
             end
         end
     end
     for _, r in ipairs(free) do
         for i = 1, #rects do
             if clash(r, rects[i]) then
-                clashes[#clashes + 1] = labelOf(r.f) .. " x " .. labelOf(rects[i].f)
+                pairs[#pairs + 1] = labelOf(r.f) .. " x " .. labelOf(rects[i].f)
                     .. " OVERLAP (row outside the stack)"
             end
         end
         for _, o in ipairs(free) do
             if o ~= r and clash(r, o) and not exemptPair(r.f, o.f) then
-                clashes[#clashes + 1] = labelOf(r.f) .. " x " .. labelOf(o.f) .. " OVERLAP (both free)"
+                pairs[#pairs + 1] = labelOf(r.f) .. " x " .. labelOf(o.f) .. " OVERLAP (both free)"
             end
         end
     end
-    return clashes, #blocks, #rects + #free, unresolved, outside, stray, free
+    return clashes, pairs, #blocks, #rects + #free, unresolved, outside, stray, free
 end
 
 --- The first content child whose text is exactly `want`.
@@ -414,7 +423,7 @@ local function run(files)
     local GAP = (type(L) == "table" and tonumber(L.GAP)) or 8
 
     -- =================================================== [2] no overlap at 0.64
-    local clash64, blocks64, counted64, unresolved64, outside64, stray64, free64 =
+    local clash64, pair64, blocks64, counted64, unresolved64, outside64, stray64, free64 =
         layoutReport(L)
     check("[2] every page child's anchor resolves (nothing is unmeasurable)",
         #unresolved64 == 0, table.concat(unresolved64, ", "))
@@ -422,6 +431,8 @@ local function run(files)
         #outside64 == 0, table.concat(outside64, ", "))
     check("[2] 0.64: the page's blocks keep the page's GAP (no two rows can collide)",
         #clash64 == 0, table.concat(clash64, " | "))
+    check("[2] 0.64: no two visible children intersect (same block included)",
+        #pair64 == 0, table.concat(pair64, " | "))
     check("[2] 0.64: every child sits inside its block's own measured box",
         #stray64 == 0, table.concat(stray64, " | "))
     check("[2] ...and the pin really walked the page (>= 14 blocks, >= 36 children)",
@@ -433,7 +444,7 @@ local function run(files)
     check("[3] the page builds at uiScale 1.0 too",
         type(pageFrame()) == "table" and near(pageH(), 497),
         tostring(pageFrame() and pageH()))
-    local clash10, blocks10, counted10, unresolved10, outside10, stray10, free10 =
+    local clash10, pair10, blocks10, counted10, unresolved10, outside10, stray10, free10 =
         layoutReport(ns10.Settings and ns10.Settings.LAYOUT)
     check("[3] 1.0: every anchor resolves", #unresolved10 == 0,
         table.concat(unresolved10, ", "))
@@ -441,6 +452,8 @@ local function run(files)
         #outside10 == 0, table.concat(outside10, ", "))
     check("[3] 1.0: the page's blocks keep the page's GAP", #clash10 == 0,
         table.concat(clash10, " | "))
+    check("[3] 1.0: no two visible children intersect (same block included)",
+        #pair10 == 0, table.concat(pair10, " | "))
     check("[3] 1.0: every child sits inside its block's own measured box",
         #stray10 == 0, table.concat(stray10, " | "))
     check("[3] ...and it measured the same page (>= 14 blocks, >= 36 children)",

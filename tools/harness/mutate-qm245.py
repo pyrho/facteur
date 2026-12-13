@@ -12,6 +12,9 @@ the suite must print a real `FAIL  <check name>` naming it:
       [4] "the digest row and the fade row are at DIFFERENT tops"
   MB  the digest row reserves no height for its own hint -- CAUGHT by [2]
       "every child sits inside its block's own measured box"
+  MC  the digest hint is placed inside its own row's control band, same block
+      on the cursor -- CAUGHT by [2] "no two visible children intersect (same
+      block included)", the assertion the round-2 review asked for by name
 
 The unmutated tree is scored FIRST: a red baseline refuses to score, because
 from a red baseline a survivor and a broken check read the same.
@@ -49,6 +52,11 @@ FADE_LITERAL = "    local top = 306"
 # The other half of the class: the row is on the cursor but its box forgets the
 # hint's own line -- the next row is then only 8 units below the CONTROL.
 DIGEST_NO_HEIGHT = '    local top = Take("who", 20)'
+# The review's third case (QM-245 round 2): the guard that said "only compare
+# children of different blocks" let a hint drawn through its own row's control
+# pass. Same block, both children inside the box, and still unreadable.
+DIGEST_HINT_PLACE = '    hint:SetPoint("TOPLEFT", 20, -(top + 20 + HINT_AIR))'
+DIGEST_HINT_IN_ROW = '    hint:SetPoint("TOPLEFT", 20, -(top + 4))   -- MUTANT: inside the button band'
 
 # (tag, description, file, [(old, new), ...], expected FAIL substring)
 MUTANTS = [
@@ -58,6 +66,9 @@ MUTANTS = [
     ("MB", "the digest row reserves no height for its own hint",
      SETTINGS, [(DIGEST_TAKE, DIGEST_NO_HEIGHT)],
      "[2] 0.64: every child sits inside its block's own measured box"),
+    ("MC", "the digest hint is drawn inside its own row's control band (same block)",
+     SETTINGS, [(DIGEST_HINT_PLACE, DIGEST_HINT_IN_ROW)],
+     "[2] 0.64: no two visible children intersect"),
 ]
 
 

@@ -99,11 +99,14 @@ MUTANTS = [
      "Enter in the one box the page still has does nothing"),
     ("B profession-box-back", "autocomplete.lua",
      os.path.join("UI", "Settings.lua"),
-     "        RoleBox(role, role.label, y)\n        y = y + ROW_STEP\n    end\n",
-     "        RoleBox(role, role.label, y)\n        y = y + ROW_STEP\n    end\n"
-     "    RoleBox({ key = \"tailoring\", label = \"Tailoring\" }, \"Tailoring\", y)   -- MUTANT\n"
+     "        RoleBox(role, role.label)\n    end\n",
+     "        RoleBox(role, role.label)\n    end\n"
+     "    RoleBox({ key = \"tailoring\", label = \"Tailoring\" }, \"Tailoring\")   -- MUTANT\n"
      "    -- QM-092 re-aim: the expected FAIL is the two-box pin now; a third\n"
-     "    -- (profession) box breaks it exactly as it broke QM-031's one-box pin.\n",
+     "    -- (profession) box breaks it exactly as it broke QM-031's one-box pin.\n"
+     "    -- QM-245 re-aim: RoleBox no longer takes a cursor argument (the block\n"
+     "    -- consumes the page cursor itself), so the mutant appends one more call\n"
+     "    -- in the shape the loop emits instead of re-splicing the old two lines.\n",
      "QM-092: two role boxes on the page",
      "a third (profession) role box on the page"),
     ("C login-filler-back", "harness.lua",
