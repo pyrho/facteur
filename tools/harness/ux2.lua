@@ -1290,7 +1290,8 @@ local function run(files)
         ns.db.overrides = {}
         local want = "Click a row to select " .. DOT .. " shift = range " .. DOT .. " drag onto a group to move"
         local hint, old
-        for _, k in ipairs(kids(win)) do
+        -- QM-247: the row hint lives on the items page with the rows it describes.
+        for _, k in ipairs(kids(_G.FacteurItemsPage)) do
             if rawget(k, "__kind") == "FontString" then
                 local t = text(k)
                 if t == want then hint = k end
@@ -1518,8 +1519,11 @@ local function run(files)
         check("[8] ...it takes the row menu with it", _G.FacteurMenu:IsShown() == false)
         check("[8] ...and the retired minimum prompt is not even a frame any more",
             _G.FacteurMinPrompt == nil, tostring(_G.FacteurMinPrompt))
+        -- QM-247: IsVisible, not IsShown -- the client's IsShown is the frame's OWN
+        -- flag (a hidden window does not clear its children's flags); "is it on
+        -- screen" is IsVisible.
         check("[8] ...and the bulk bar (no popup survives the collapse)",
-            ns.Main.bulkBar:IsShown() == false)
+            ns.Main.bulkBar:IsVisible() == false)
         check("[8] the minimap icon is still there, still shown (nothing destroyed it)",
             mm ~= nil and mm:IsShown() == true and rawget(mm, "__parent") == Minimap,
             mm and tostring(rawget(mm, "__parent")))

@@ -417,11 +417,14 @@ local function run(files)
             #shownRows() == 7, #shownRows())
 
         local summaryFS
-        for _, k in ipairs(kids(_G.FacteurFrame)) do
+        -- QM-247: the summary line reports the ITEMS list, so it is parented to
+        -- the items page now (it used to sit on the window and show through
+        -- every other tab as soon as the fade was under 100 %).
+        for _, k in ipairs(kids(_G.FacteurItemsPage)) do
             if rawget(k, "__name") == "FacteurSummary" then summaryFS = k end
         end
         local summary = text(summaryFS)
-        check("[1] the summary bar is a FontString on the window", summaryFS ~= nil)
+        check("[1] the summary bar is a FontString on the items page", summaryFS ~= nil)
         -- QM-017: the summary counts DRAWN rows too (7: 8 stacks, Linen pairs).
         -- QM-029 re-pin: the AH row is mailed to the bank alt (Coppergate) in
         -- this world, so it counts in "mail" (4 = 3 mail rows + the AH one) and

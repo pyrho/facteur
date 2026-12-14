@@ -270,7 +270,15 @@ local function run(files)
             and win().__scripts.OnUpdate == nil,
         ("enter=%s leave=%s onupdate=%s"):format(tostring(type(enter)), tostring(type(leave)),
             tostring(win().__scripts.OnUpdate)))
+    -- QM-247: the lift and the drop EASE now (0.18 s, 12 C_Timer steps), so a
+    -- check that wants the ARRIVED alpha pumps the client's own timer queue to
+    -- the end of the curve first. The pin is unchanged: it ends at exactly 1.00
+    -- on the way in and exactly 0.60 on the way out. The cursor is put INSIDE the
+    -- window first: OnEnter and IsMouseOver are the same fact in the client, and
+    -- a fixture where they disagree lets the presence check reverse the curve.
+    rawset(win(), "__mouseOver", true)
     if enter then enter(win()) end
+    settle()
     check("[3] OnEnter lifts the window to 1.00 (the panel too) and leaves the save alone",
         near(win():GetAlpha(), 1.00) and panel ~= nil and near(panel:GetAlpha(), 1.00)
             and near(ns.db.fade, 0.60),
@@ -280,11 +288,13 @@ local function run(files)
     -- window's OnLeave fires while he is still IN it -- that is not a leave
     rawset(win(), "__mouseOver", true)
     if leave then leave(win()) end
+    settle()
     check("[3] a leave with the cursor still inside does NOT drop the lift",
         near(win():GetAlpha(), 1.00),
         ("window=%s over=%s"):format(tostring(win():GetAlpha()), tostring(rawget(win(), "__mouseOver"))))
     rawset(win(), "__mouseOver", false)
     if leave then leave(win()) end
+    settle()
     check("[3] OnLeave restores the saved value (0.60) and does not clobber db.fade",
         near(win():GetAlpha(), 0.60) and near(ns.db.fade, 0.60),
         ("window=%s db=%s"):format(tostring(win():GetAlpha()), tostring(ns.db.fade)))

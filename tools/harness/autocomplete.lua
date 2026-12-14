@@ -176,7 +176,10 @@ local function run(files)
     print(("\n%d failure(s)"):format(fails))
 
     -- ESC closing + the reclassify menu (both are player-facing promises).
-    ns.Main:Toggle()
+    -- QM-247: the window has to be UP for these (they were written against a stub
+    -- whose IsShown ignored the parent chain, so this block ran on a hidden
+    -- window and the menu still read "shown"); Show is the honest way to say it.
+    ns.Tabs.Show("items")
     local seen = {}
     for _, n in ipairs(UISpecialFrames) do seen[n] = true end
     check("ESC closes the main window", seen["FacteurFrame"] == true)

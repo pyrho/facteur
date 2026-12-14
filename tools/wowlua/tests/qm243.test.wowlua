@@ -78,12 +78,14 @@ local function openPage(label)
     expect(Facteur.Tabs.Current()).toBe(KEY[label])
 end
 
---- The mouse off every frame, then 0.3 s: the drag left the cursor on the
---- SLIDER, so the window's OnLeave never fires -- the Core's presence check
---- (0.25 s) is what brings the fade back, and this is the only way to see it.
+--- The mouse off every frame, then long enough for the fade to arrive: the drag
+--- left the cursor on the SLIDER, so the window's OnLeave never fires -- the
+--- Core's presence check (0.25 s) is what brings the fade back, and this is the
+--- only way to see it. QM-247: the drop EASES (0.18 s in 12 steps), so the clock
+--- has to cover the presence look AND the curve -- 0.25 + 0.18 < 0.60.
 local function leave()
     mock.hover(nil)
-    mock.advanceTime(0.30)
+    mock.advanceTime(0.60)
 end
 
 --- Drag the fade thumb the way the player does, from the SETTINGS page.

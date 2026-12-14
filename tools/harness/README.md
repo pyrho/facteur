@@ -130,8 +130,11 @@ run from the repo. Nothing here touches the game install.
   the window) with the cursor (`GetCursorPosition`), modifier keys, `InCombatLockdown` and "what is under
   the mouse" (`GetMouseFoci`, or the legacy `GetMouseFocus`) stubbed, and spies on `Judge:SetOverride`,
   `Main.Refresh` and `ns.ApplyVerdict`. `mutate-ux2.sh <tag>` breaks 28 lines in scratch copies; all 28 must
-  FAIL the suite. The stub hides every child when a parent hides and never re-shows it: do not assert
-  `IsShown()` on children of a frame the addon hides at build time (the bulk bar buttons, the hint).
+  FAIL the suite. QM-247: the stub now models the CLIENT's shown semantics (verified in the emulator's own
+  engine source, `wowlua-engine-core/src/widgets.rs`): `Hide()`/`Show()` set a frame's OWN flag and fire its
+  descendants' `OnHide`, `IsShown()` answers that own flag, and `IsVisible()` is the one that walks the
+  parents. So "is it on screen" for a child (the bulk bar buttons, the hint) is `IsVisible()` -- asserting
+  `IsShown()` there says only "nobody called Hide() on it".
 - `media.lua`: the addon's own mark on the minimap button (QM-056; replaces RUN, run it on its own):
   `node run.js <repo>/src/Facteur harness.lua media.lua`. Asserts the icon texture path, that the
   Blizzard ring/border overlays stay hidden (one border, one owner), and parses the shipped
@@ -149,10 +152,10 @@ run from the repo. Nothing here touches the game install.
   `python tools/harness/mutate-qm075.py` proves it: 5 mutants (mark back on the window's ARTWORK,
   host level not raised, host mouse-enabled, host over the whole window, debug line without
   layer/level), all caught.
-  NOTE: `media.lua` overrides `Hide`/`Show`/`IsShown` on the worlds it builds, because it needs to
-  model the client rule (Hide/Show set the frame's OWN flag, IsShown walks the parent chain). Inside
-  this suite a child of a re-shown window reads shown; the raw stub caveat above still holds for the
-  other suites.
+  NOTE: `media.lua` still overrides `Hide`/`Show`/`IsShown` on the worlds it builds, making `IsShown` walk
+  the parent chain INSIDE THAT SUITE ONLY. QM-247 measured the client (emulator `widgets.rs`): `IsShown` is
+  the frame's own flag and `IsVisible` is the ancestor-walking one, which is what `harness.lua` now models --
+  so that local override is a divergence this suite carries, not the rule for the others.
 - `ctafit.lua`: QM-042/061's Fill-CTA fit (each replaces RUN, run on its own). `ctafit` runs FIVE
   scales -- 0.5 / 0.64 / 0.75 / 1.0 / 1.25 -- because the player runs
   3840x1600 and tried 0.5 and 0.75 before settling on 0.64, and pins QM-062's outline headroom per label:

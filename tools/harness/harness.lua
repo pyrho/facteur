@@ -160,18 +160,46 @@ local function NewWidget(kind, name, parent)
             end
         end
         if key == "Hide" then
+            -- QM-247: a hidden frame's CHILDREN get their OnHide too, exactly as
+            -- on the client -- but their own shown flag is NOT cleared. IsShown()
+            -- is "this frame AND every ancestor" (see below), so a child reads
+            -- hidden while a parent is down and comes back with it. The old
+            -- version wrote __shown = false down the tree for good, so ONE hide
+            -- of the window (or one tab switch, now that the ITEMS view is a
+            -- page) left every widget on it reading hidden for the rest of the
+            -- run -- and a suite can no longer see what the client draws.
+            local function hideDown(w)
+                local sc = rawget(w, "__scripts") or {}
+                if sc.OnHide then pcall(sc.OnHide, w) end
+                for _, kid in ipairs(rawget(w, "__children") or {}) do hideDown(kid) end
+            end
             return function(s)
                 rawset(s, "__shown", false)
-                local cb = rawget(s, "__scripts").OnHide
-                if cb then pcall(cb, s) end
-                -- the client hides every child of a hidden frame
-                for _, kid in ipairs(rawget(s, "__children") or {}) do
-                    local h = kid.Hide
-                    if h then h(kid) end
-                end
+                hideDown(s)
             end
         end
-        if key == "IsShown" or key == "IsVisible" then return function(s) return s.__shown end end
+        if key == "IsShown" then
+            -- QM-247: IsShown is the frame's OWN flag, exactly as this client has
+            -- it (wowlua engine-core/widgets.rs `is_shown`; `IsVisible` below is
+            -- the one that walks the parents). Reading it as "shown with every
+            -- parent" made a page read hidden inside the window's own OnHide and
+            -- turned the addon's "is this page already up" question into an
+            -- ancestor test.
+            return function(s) return rawget(s, "__shown") ~= false end
+        end
+        if key == "IsVisible" then
+            -- QM-247: `IsVisible()` = shown with every parent (widgets.rs
+            -- `is_visible` / `visible`). This is the question "is it on screen",
+            -- which is what a suite asks of a child of a page.
+            return function(s)
+                local f = s
+                while type(f) == "table" do
+                    if rawget(f, "__shown") == false then return false end
+                    f = rawget(f, "__parent")
+                end
+                return true
+            end
+        end
         -- QM-197: the resize surface. The stub RECORDS the call shape and
         -- answers the two readings a suite needs (is it resizable, what bounds
         -- were stated). It does NOT move the frame: the engine's drag is the

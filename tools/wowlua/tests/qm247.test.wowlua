@@ -1,0 +1,204 @@
+-- QM-247: the ITEMS page under every tab at a fade below 100 %, drawn by the
+-- emulated client at the player's own UI scale (0.64). The stub suite
+-- (tools/harness/qm247.lua) pins the frames; this file pins the PIXELS: one
+-- render of each of the four tabs at 0.65, the value from the player's report.
+--
+-- Four shots, each one test of tools/media/render-qm247.sh:
+--
+--   qm247-064-items.png     ITEMS at 0.65 (the items view IS the page)
+--   qm247-064-orders.png    ORDERS at 0.65
+--   qm247-064-stock.png     STOCK at 0.65
+--   qm247-064-settings.png  SETTINGS at 0.65 -- the tab in the screenshot: the
+--                           ITEMS content (chips, keep counts, FILL MAIL /
+--                           REFRESH, the list) must NOT be visible through it
+--
+-- Every move goes through the PLAYER's path -- /facteur, a hit-tested tab
+-- click, a real thumb drag (mock.slide, which fires OnValueChanged(value, true)
+-- as the client does) -- so a render that quietly forgot to apply the value is a
+-- red run, not a screenshot someone reads as the feature.
+--
+-- Two client facts this file encodes, both measured on the emulator:
+--   * Frame:GetAlpha is 8-bit (0.65 -> 0.6509804), so every alpha compare is a
+--     tolerance, never `==`;
+--   * QM-247: the fade EASES (0.18 s in 12 steps), so a leave has to advance the
+--     clock past the presence look (0.25 s) AND the curve -- `leave()` below.
+import test, expect, config, beforeEach from "wowlua:test"
+import * as mock from "wowlua:mock"
+
+config({ profile = "his", screen = { width = 2560, height = 1440 } })
+
+local KEY = { ORDERS = "orders", STOCK = "stock", ITEMS = "items", SETTINGS = "settings" }
+-- Frame:GetAlpha is stored in 8 bits.
+local ALPHA_EPS = 0.005
+local FADE = 0.65
+
+local function alphaIs(frame, want)
+    return math.abs(frame:GetAlpha() - want) < ALPHA_EPS
+end
+
+local function walk(root, fn, depth)
+    depth = depth or 0
+    if fn(root) then return root end
+    if depth > 6 then return nil end
+    for _, c in ipairs({ root:GetChildren() }) do
+        local r = walk(c, fn, depth + 1)
+        if r then return r end
+    end
+end
+
+local function buttonWhere(root, pred)
+    return walk(root, function(f)
+        return f:GetObjectType() == "Button" and f.label and f.label.GetText
+            and pred(f.label:GetText() or "")
+    end)
+end
+
+--- The player's scale, through the client's own CVars.
+local function playerScale()
+    SetCVar("useUiScale", "1")
+    SetCVar("uiScale", "0.64")
+    return UIParent:GetEffectiveScale()
+end
+
+@beforeEach
+local function closed()
+    local f = _G["FacteurFrame"]
+    if f and f:IsShown() then f:Hide() end
+end
+
+--- The four tabs exist only with the ORDERS feature flag on -- the same switch
+--- the player runs -- and Tabs reads it once, at build.
+local function fourTabs()
+    Facteur.db.flags = Facteur.db.flags or {}
+    Facteur.db.flags.orders = true
+end
+
+--- `/facteur` TOGGLES, so a page opened twice closes the window on the second
+--- call. Hide first: that is the state beforeEach leaves for the first open.
+local function openPage(label)
+    local f = _G["FacteurFrame"]
+    if f and f:IsShown() then f:Hide() end
+    mock.slash("/facteur")
+    local b = buttonWhere(FacteurFrame, function(t) return t == label end)
+    expect(b).toBeVisible()
+    mock.click(b)
+    expect(Facteur.Tabs.Current()).toBe(KEY[label])
+end
+
+--- The mouse off every frame, then long enough for the eased fade to arrive:
+--- 0.25 s presence look + 0.18 s curve, with margin.
+local function leave()
+    mock.hover(nil)
+    mock.advanceTime(0.60)
+end
+
+--- Drag the fade thumb to `to` from the SETTINGS page, the way the player does.
+local function setFade(to)
+    openPage("SETTINGS")
+    local slider = _G["FacteurFadeSlider"]
+    expect(slider).toBeTruthy()
+    mock.slide(slider, to)
+    expect(Facteur.Fade.Percent(Facteur.db.fade)).toBe(math.floor(to * 100 + 0.5))
+    return slider
+end
+
+local PAGES = {
+    items = "FacteurItemsPage",
+    orders = "FacteurOrders",
+    stock = "FacteurStock",
+    settings = "FacteurSettings",
+}
+
+--- The ITEMS view's own frames: the ones that used to show through every tab.
+local ITEMS_PARTS = { "FacteurScrollFrame", "FacteurBulkBar", "FacteurFilterBox" }
+
+--- The page up, and it is the only one.
+local function onlyPageIs(key)
+    local up = {}
+    for k, frame in pairs(PAGES) do
+        local f = _G[frame]
+        if f and f:IsShown() then up[#up + 1] = k end
+    end
+    expect(#up).toBe(1)
+    expect(up[1]).toBe(key)
+    return _G[PAGES[key]]
+end
+
+--- On a tab that is not ITEMS, the items view must be gone -- not drawn, not
+--- peeking through the page at 65 %. IsVisible() is the client's "on screen"
+--- question (shown with every parent): the page is hidden, so its content is.
+local function itemsViewIsHidden(where)
+    expect(_G["FacteurItemsPage"]:IsShown()).toBe(false)
+    for _, name in ipairs(ITEMS_PARTS) do
+        local f = _G[name]
+        expect(f).toBeTruthy()
+        expect(f:IsVisible()).toBe(false)
+    end
+    -- the window itself is still the faded one, so this is not "everything hidden"
+    expect(alphaIs(FacteurFrame, FADE)).toBe(true)
+    expect(math.abs(playerScale() - 0.64) < 0.001).toBe(true)
+    expect(#mock.errors()).toBe(0)
+end
+
+-- ===================================================== the four tabs at 0.65
+
+@test("ITEMS at 0.64 on a 65% fade")
+local function itemsAt65()
+    playerScale()
+    fourTabs()
+    setFade(FADE)
+    openPage("ITEMS")
+    leave()
+    local page = onlyPageIs("items")
+    expect(page:IsShown()).toBe(true)
+    -- the items view is the page: its parts are up with it
+    expect(_G["FacteurScrollFrame"]:IsVisible()).toBe(true)
+    expect(_G["FacteurFilterBox"]:IsVisible()).toBe(true)
+    -- ...and it still TAKES CLICKS through the page frame that now parents it: a
+    -- host that ate the mouse would make the items page read-only. The KEEP mute
+    -- chip is the shortest real control (the bags are empty, so no row to click).
+    local chip = buttonWhere(_G["FacteurItemsPage"], function(t) return t:find("KEEP", 1, true) ~= nil end)
+    expect(chip).toBeTruthy()
+    mock.click(chip)
+    expect(Facteur.Main.IsMuted("keep")).toBe(true)
+    mock.click(chip)
+    expect(Facteur.Main.IsMuted("keep")).toBe(false)
+    expect(alphaIs(FacteurFrame, FADE)).toBe(true)
+    expect(math.abs(playerScale() - 0.64) < 0.001).toBe(true)
+    expect(#mock.errors()).toBe(0)
+end
+
+@test("ORDERS at 0.64 on a 65% fade")
+local function ordersAt65()
+    playerScale()
+    fourTabs()
+    setFade(FADE)
+    openPage("ORDERS")
+    leave()
+    onlyPageIs("orders")
+    itemsViewIsHidden("orders")
+end
+
+@test("STOCK at 0.64 on a 65% fade")
+local function stockAt65()
+    playerScale()
+    fourTabs()
+    setFade(FADE)
+    openPage("STOCK")
+    leave()
+    onlyPageIs("stock")
+    itemsViewIsHidden("stock")
+end
+
+@test("SETTINGS at 0.64 on a 65% fade")
+local function settingsAt65()
+    playerScale()
+    fourTabs()
+    setFade(FADE)
+    openPage("SETTINGS")
+    leave()
+    onlyPageIs("settings")
+    -- the page the player sent us: nothing of the ITEMS view may be visible
+    -- through it, chips / keep counts / FILL MAIL / REFRESH included
+    itemsViewIsHidden("settings")
+end
