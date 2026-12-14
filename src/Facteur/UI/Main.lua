@@ -476,8 +476,11 @@ end
 
 --- A 44x18 flat chip. `kind` "Button" is clickable; "Frame" only draws (it
 --- must not eat the click meant for the section header under it).
-local function MakeChip(parent, kind)
-    local chip = CreateFrame(kind, nil, parent)
+--- QM-247: `name` is optional, and the ITEMS filter chips pass one -- a frame the
+--- player can see through a faded window has to answer for itself by name in
+--- tools/harness/qm247.lua, so the next leak is a FAIL and not a screenshot.
+local function MakeChip(parent, kind, name)
+    local chip = CreateFrame(kind, name, parent)
     chip:SetSize(CHIP_W, CHIP_H)
 
     chip.bg = Solid(chip, "BACKGROUND", -4, C.panelAlt)
@@ -4251,7 +4254,7 @@ function Main.BuildFilterRow(px)
     end
     local prev
     for _, v in ipairs(CycleList()) do
-        local chip = MakeChip(Main.itemsPage, "Button")
+        local chip = MakeChip(Main.itemsPage, "Button", "FacteurChip" .. v)
         if prev then
             chip:SetPoint("LEFT", prev, "RIGHT", 4, 0)
         else
@@ -4434,8 +4437,10 @@ end
 function Main.BuildFooter(px)
     -- 56px footer band with 1px top divider (QM-037 keeps the height: only the
     -- controls inside it change). QM-247: items content -- the footer's buttons
-    -- act on the list, so it lives on the items page.
-    local footer = CreateFrame("Frame", nil, Main.itemsPage)
+    -- act on the list, so it lives on the items page, and it is NAMED: the band
+    -- is one of the three regions the player saw through SETTINGS at 65 %, so the
+    -- suite pins it ("FacteurFooter") and a re-parent back to the window is a FAIL.
+    local footer = CreateFrame("Frame", "FacteurFooter", Main.itemsPage)
     footer:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", px, px)
     footer:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -px, px)
     footer:SetHeight(FOOT_H)

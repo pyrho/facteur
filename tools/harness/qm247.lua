@@ -27,11 +27,19 @@
 --       linear curve is indistinguishable -- so the quarter points carry that
 --       mutant and p = 0.5 stays as the positive control that the curve is
 --       symmetric.
+--   [8] a HIDDEN window schedules no timer at all on enter or leave (the
+--       "no animation while the window is hidden" clause of Part B.3), the
+--       [6] shape with every surface down
 --
 -- Mutants this suite is written to kill (tools/harness/mutate-qm247.py):
 --   MA the ease replaced by a straight line -> CAUGHT by [7]
 --   MB the leave curve left running when the cursor comes back (no token) ->
 --      CAUGHT by [5]
+--   MC the summary line back on the window (the 0.29.47 defect) -> CAUGHT by [1]
+--   MD the FILL MAIL / REFRESH footer band back on the window (round-1 review
+--      finding: unnamed + unpinned, so it reverted green) -> CAUGHT by [1]
+--   ME the filter chip row back on the window (same finding) -> CAUGHT by [1]
+--   MF the "no animation while the window is hidden" guard deleted -> CAUGHT [8]
 --
 -- Run AFTER harness.lua (it replaces RUN):
 --   node run.js <addonDir> harness.lua qm247.lua
@@ -208,9 +216,24 @@ local PAGES = {
 --- SETTINGS at 65 %. Pinned by NAME so a future leak has to answer for itself.
 --- (The summary line is a named FontString and the stub does not publish those as
 --- globals, so it is looked up on the page below.)
-local LEAKED = {
-    "FacteurFilterBox", "FacteurScrollFrame", "FacteurBulkBar",
+---
+--- QM-247 round 1: the report names THREE regions, and the first pin only held
+--- the list's own frames. The filter chip row and the FILL MAIL / REFRESH footer
+--- band were unnamed, so re-parenting either back onto the window restored the
+--- 0.29.47 leak with this suite still green. They are named in src now
+--- (`FacteurChip<verdict>`, `FacteurFooter`) and pinned here, literally.
+local CHIPS = {
+    keep       = "FacteurChipkeep",
+    mail       = "FacteurChipmail",
+    auction    = "FacteurChipauction",
+    disenchant = "FacteurChipdisenchant",
+    vendor     = "FacteurChipvendor",
+    look       = "FacteurChiplook",
 }
+local CHIP_ORDER = { "keep", "mail", "auction", "disenchant", "vendor", "look" }
+
+local LEAKED = { "FacteurFilterBox", "FacteurScrollFrame", "FacteurBulkBar", "FacteurFooter" }
+for _, v in ipairs(CHIP_ORDER) do LEAKED[#LEAKED + 1] = CHIPS[v] end
 
 --- The summary FontString on the items page, by name.
 local function summaryFS()
@@ -292,14 +315,36 @@ local function run(files)
         check("[1] ...which is a child of the window",
             itemsPage ~= nil and rawget(itemsPage, "__parent") == win())
 
-        -- the positive control: back on ITEMS the filter row and the list are up
-        -- again (the bulk bar only appears with a selection, so it is not part of
-        -- this control -- it is covered by the "parented to the page" check above)
+        -- the three regions the player named, one at a time, so a partial revert
+        -- names itself: the chip row, the list, the footer band
+        local named = {}
+        for _, v in ipairs(CHIP_ORDER) do
+            if _G[CHIPS[v]] then named[#named + 1] = CHIPS[v] end
+        end
+        check("[1] the six filter chips the player saw are all NAMED (keep/mail/auction/disenchant/vendor/look)",
+            #named == #CHIP_ORDER, table.concat(named, ","))
+        check("[1] ...and the bank chip is absent while the category is switched off",
+            _G.FacteurChipbank == nil, tostring(_G.FacteurChipbank))
+        check("[1] the footer band the player saw is NAMED and hangs on the items page",
+            _G.FacteurFooter ~= nil and inside(_G.FacteurFooter, itemsPage),
+            tostring(_G.FacteurFooter))
+        check("[1] ...and so does the chip row",
+            _G[CHIPS.keep] ~= nil and inside(_G[CHIPS.keep], itemsPage),
+            tostring(_G[CHIPS.keep]))
+        check("[1] ...(the whole ITEMS view is 11 frames: filter box, list, bulk bar, footer, 6 chips)",
+            #LEAKED == 10, #LEAKED)
+
+        -- the positive control: back on ITEMS the filter row, the chips, the list
+        -- and the footer are up again (the bulk bar only appears with a selection,
+        -- so it is not part of this control -- the "parented to the page" check above
+        -- carries it)
         ns.Tabs.Select("items")
-        check("[1] ...positive control: on ITEMS the filter box and the list are visible again",
+        check("[1] ...positive control: on ITEMS the filter box, the chip row, the list and the footer are visible again",
             _G.FacteurFilterBox:IsVisible() == true and _G.FacteurScrollFrame:IsVisible() == true
+            and _G[CHIPS.keep]:IsVisible() == true and _G.FacteurFooter:IsVisible() == true
             and pageOf("items"):IsShown() == true,
-            tostring(_G.FacteurFilterBox:IsVisible()) .. "/" .. tostring(_G.FacteurScrollFrame:IsVisible()))
+            tostring(_G.FacteurFilterBox:IsVisible()) .. "/" .. tostring(_G.FacteurScrollFrame:IsVisible())
+            .. "/" .. tostring(_G[CHIPS.keep]:IsVisible()) .. "/" .. tostring(_G.FacteurFooter:IsVisible()))
         check("[1] ...and SETTINGS is down", pageOf("settings"):IsShown() == false)
     end
 
@@ -491,6 +536,33 @@ local function run(files)
         check("[7] ...(it differs from a linear curve by >= 0.04 there)",
             step3 ~= nil and math.abs(step3 - liner) >= 0.04,
             step3 and tostring(math.abs(step3 - liner)) or "-")
+    end
+
+    -- ========================= [8] a hidden window has nothing to animate
+    do
+        local ns = world(files, 0.65)
+        local enter = win().__scripts.OnEnter
+        local leave = win().__scripts.OnLeave
+        check("[8] (the window is on screen first: the fade has a surface to paint)",
+            ns.Fade.Live() == true)
+        win():Hide()
+        check("[8] (the window is now down: no surface on screen)", ns.Fade.Live() == false)
+
+        -- QM-247 round 1: Part B.3's second clause ("no animation while the window
+        -- is hidden") lived in code only -- deleting the guard left this suite green.
+        local before = scheduled
+        rawset(win(), "__mouseOver", true)
+        enter(win())
+        check("[8] a HIDDEN window schedules NO timer when the cursor enters",
+            scheduled == before, scheduled - before)
+        check("[8] ...and starts no curve", ns.Fade.State().animating == false,
+            tostring(ns.Fade.State().animating))
+        rawset(win(), "__mouseOver", false)
+        leave(win())
+        check("[8] ...nor when it leaves", scheduled == before, scheduled - before)
+        check("[8] ...with nothing queued and the save still reading 0.65",
+            animPending() == 0 and near(ns.db.fade, 0.65),
+            tostring(ns.Fade.State().alpha) .. " / " .. tostring(ns.db.fade))
     end
 
     out(("\n%d passed, %d failure(s)"):format(passes, failures))

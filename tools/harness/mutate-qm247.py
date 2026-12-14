@@ -69,6 +69,19 @@ SUMMARY_ON_PAGE = '    summaryFS = Main.Px(ns.FontString(Main.itemsPage, "Facteu
 # every page and visible through them at any fade below 100 %.
 SUMMARY_ON_WINDOW = '    summaryFS = Main.Px(ns.FontString(frame, "FacteurSummary"'
 
+# The footer band and the chip row, parented where QM-247 put them (round 1 of
+# this card left both unnamed and unpinned, so both could go back on the window
+# with the suite green -- the reviewer's finding).
+FOOTER_ON_PAGE = '    local footer = CreateFrame("Frame", "FacteurFooter", Main.itemsPage)'
+FOOTER_ON_WINDOW = '    local footer = CreateFrame("Frame", "FacteurFooter", frame)'
+CHIP_ON_PAGE = '        local chip = MakeChip(Main.itemsPage, "Button", "FacteurChip" .. v)'
+CHIP_ON_WINDOW = '        local chip = MakeChip(frame, "Button", "FacteurChip" .. v)'
+
+# Fade.Animate's "nothing on screen" clause, verbatim. Without it a hidden window
+# still queues a 0.18 s, 12-step curve nobody can see (Part B.3).
+LIVE_GUARD = "    if math.abs(from - target) < 1e-6 or not Fade.Live() or not timer then"
+NO_LIVE_GUARD = "    if math.abs(from - target) < 1e-6 or not timer then"
+
 # (tag, description, file, [(old, new), ...], expected FAIL substring)
 MUTANTS = [
     ("MA", "the ease replaced by a straight line",
@@ -80,6 +93,15 @@ MUTANTS = [
     ("MC", "the ITEMS content back on the window (the 0.29.47 leak)",
      MAIN, [(SUMMARY_ON_PAGE, SUMMARY_ON_WINDOW)],
      "[1] every ITEMS widget is parented to the items page"),
+    ("MD", "the FILL MAIL / REFRESH footer band back on the window",
+     MAIN, [(FOOTER_ON_PAGE, FOOTER_ON_WINDOW)],
+     "[1] the leaked ITEMS frame FacteurFooter is not visible under SETTINGS"),
+    ("ME", "the filter chip row back on the window",
+     MAIN, [(CHIP_ON_PAGE, CHIP_ON_WINDOW)],
+     "[1] the leaked ITEMS frame FacteurChipkeep is not visible under SETTINGS"),
+    ("MF", "the hidden-window guard deleted (a hidden window animates)",
+     CORE, [(LIVE_GUARD, NO_LIVE_GUARD)],
+     "[8] a HIDDEN window schedules NO timer when the cursor enters"),
 ]
 
 
