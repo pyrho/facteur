@@ -16,7 +16,11 @@
 --   [3] OnEnter lifts to 1.00, OnLeave puts the saved value back and never
 --       touches the save; a leave that still has the cursor inside (a mouse-
 --       enabled child took the focus) does not drop the lift -- that is the
---       blink the player would otherwise see row to row
+--       blink the player would otherwise see row to row. The eased lift is
+--       asserted on the HANDLER alone: [3a] drains the 0.25 s presence poll and
+--       drops its reschedules by DELAY (ease = 0.015 s), so an empty OnEnter
+--       cannot be masked by the fallback (QM-248), and [3b] pins that fallback
+--       on its own so the poll's promise is still proven.
 --   [4] the read clamps: 0.2 (below the floor) is 1.00 and not an error, 0.4 is
 --       the floor, 0.87 lands on 0.85, "0.8" is ACCEPTED as 0.8 (the one choice
 --       the card allows), "word" and 1.2 are 1.00 -- and a read never rewrites
@@ -276,14 +280,56 @@ local function run(files)
     -- on the way in and exactly 0.60 on the way out. The cursor is put INSIDE the
     -- window first: OnEnter and IsMouseOver are the same fact in the client, and
     -- a fixture where they disagree lets the presence check reverse the curve.
+    --
+    -- QM-248: this must be the HANDLER's own lift. `Fade.Sync` arms a 0.25 s
+    -- presence poll that reads `Fade.Over()` and sets `hovering` ITSELF, so a
+    -- fixture that just pumps the queue passed this check with `OnEnter` EMPTIED
+    -- -- that is how `mutate-qm243.py` MA survived on 0.29.48 while the window in
+    -- game stopped getting brighter under the mouse. The two chains are told
+    -- apart by their DELAY (ease = 0.18/12 = 0.015 s, presence = 0.25 s): for
+    -- this subcase the queue keeps the ease's one-shots and DROPS the poll, so
+    -- the only route to 1.00 left for the assertion below is Fade.Hover(true).
+    -- The filter keys on "slower than any ease step" rather than on 0.25 exactly:
+    -- move the presence cadence and the BASELINE goes red (loud) instead of MA
+    -- going green again (silent).
+    local realAfter = _G.C_Timer.After
+    local easeSteps, presenceDropped = 0, 0
+    _G.C_Timer.After = function(delay, fn)
+        if (tonumber(delay) or 0) > 0.05 then
+            presenceDropped = presenceDropped + 1      -- the poll: not this subcase
+            return
+        end
+        easeSteps = easeSteps + 1                      -- the ease's own step
+        return realAfter(delay, fn)
+    end
+    -- drain what is already queued with the cursor OUTSIDE: the poll armed by the
+    -- slider move above fires once (no change) and its reschedule is dropped, so
+    -- nothing is in flight when the handler is called.
+    rawset(win(), "__mouseOver", false)
+    settle()
+    check("[3] (a) nothing lifts the window before the handler runs (the fallback poll is drained)",
+        near(win():GetAlpha(), 0.60) and near(F.Alpha(), 0.60) and presenceDropped >= 1,
+        ("alpha=%s want=%s presence_dropped=%s"):format(tostring(win():GetAlpha()),
+            tostring(F.Alpha()), tostring(presenceDropped)))
     rawset(win(), "__mouseOver", true)
     if enter then enter(win()) end
-    settle()
+    local curve = F.State()
+    check("[3] OnEnter SCHEDULES the eased lift (one 0.015 s step queued, the poll stays out)",
+        curve.animating == true and easeSteps == 1 and near(win():GetAlpha(), 0.60),
+        ("animating=%s steps=%s alpha=%s"):format(tostring(curve.animating),
+            tostring(easeSteps), tostring(win():GetAlpha())))
+    _G.RUN_TIMERS(1)                                   -- ONE step of the curve
+    local mid = win():GetAlpha()
+    check("[3] ...its first step lands strictly inside the curve (it EASES, never snaps)",
+        mid > 0.60 + 1e-6 and mid < 1.00 - 1e-6,
+        ("mid=%.4f between 0.60 and 1.00"):format(mid))
+    settle()                                           -- the rest of the curve
     check("[3] OnEnter lifts the window to 1.00 (the panel too) and leaves the save alone",
         near(win():GetAlpha(), 1.00) and panel ~= nil and near(panel:GetAlpha(), 1.00)
             and near(ns.db.fade, 0.60),
         ("window=%s panel=%s db=%s"):format(tostring(win():GetAlpha()),
             tostring(panel and panel:GetAlpha()), tostring(ns.db.fade)))
+    _G.C_Timer.After = realAfter                       -- the poll is real again
     -- the child-focus guard: a row (or the slider) takes the mouse focus and the
     -- window's OnLeave fires while he is still IN it -- that is not a leave
     rawset(win(), "__mouseOver", true)
@@ -298,6 +344,23 @@ local function run(files)
     check("[3] OnLeave restores the saved value (0.60) and does not clobber db.fade",
         near(win():GetAlpha(), 0.60) and near(ns.db.fade, 0.60),
         ("window=%s db=%s"):format(tostring(win():GetAlpha()), tostring(ns.db.fade)))
+    -- QM-248 (3b): the FALLBACK keeps its own promise -- a cursor that arrived
+    -- without an OnEnter (a mouse-enabled child took the focus) is lifted by the
+    -- 0.25 s presence poll alone. This is the path that masked MA, so it is
+    -- pinned here, separately; it also proves the [3a] filter was RESTORED
+    -- (a leaked filter would leave the window at 0.60 and fail this check).
+    rawset(win(), "__mouseOver", false)
+    F.Set(0.60)              -- the player's own writer: re-arms the poll
+    settle()                 -- one poll with the cursor outside: nothing to do
+    local beforePoll = win():GetAlpha()
+    rawset(win(), "__mouseOver", true)
+    settle()                 -- the poll fires; `enter` is NEVER called here
+    check("[3] a cursor that arrived with no OnEnter is lifted by the presence poll",
+        near(beforePoll, 0.60) and near(win():GetAlpha(), 1.00)
+            and panel ~= nil and near(panel:GetAlpha(), 1.00) and near(ns.db.fade, 0.60),
+        ("before=%s after=%s panel=%s db=%s"):format(tostring(beforePoll),
+            tostring(win():GetAlpha()), tostring(panel and panel:GetAlpha()),
+            tostring(ns.db.fade)))
 
     -- ==================================================== [4] the read clamps
     local function reads(fade)
