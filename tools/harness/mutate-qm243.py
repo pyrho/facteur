@@ -9,6 +9,14 @@ and qm243.lua must print a real `FAIL  <check name>` naming it:
 
   MA  the window's OnEnter no longer lifts the fade -- CAUGHT by [3]
       (the "hover restores full opacity" behaviour the card is built on)
+      QM-248: this mutant SURVIVED for one release because qm243 [3] pumped the
+      whole timer queue, and the 0.25 s presence fallback lifts the window by
+      itself as soon as `__mouseOver` is true -- the emptied handler was masked.
+      [3] now isolates the handler (eases are 0.18/12 = 0.015 s; the poll's
+      one-shots are dropped by delay for that subcase, and [3b] pins the fallback
+      separately). If [3] ever goes back to a plain settle() before the arrival
+      check, this mutant goes green again: re-read the [3a] filter, do not
+      weaken the expectation.
   MB  the READ skips the clamp (tonumber(value) or 1.00) -- CAUGHT by [4]
       (0.2 below the floor would be drawn at 20 %, an unreadable window)
   MC  the bank panel never registers its frame -- CAUGHT by [2]
