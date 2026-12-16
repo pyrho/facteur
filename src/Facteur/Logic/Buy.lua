@@ -188,6 +188,10 @@ end
 --- QM-172: when the recorder has no line (or no usable price in it) the PRICE
 --- SOURCE answers with its current price -- a shortfall BUY's ceiling is "what
 --- buying costs now", and that number exists even before the recorder scanned.
+--- QM-251: the LIVE source is asked FIRST and the stored series only second.
+--- The recorder is retired (Logic/Market.lua): a saved scan's age is not a
+--- live-market age and no rescan can refresh it, so it must never outrank the
+--- price the player can see today. A stored line comes back `frozen = true`.
 --- READ-ONLY: Market.Series reads the saved table and asks the client nothing.
 function B.MarketLine(itemID)
     local id = tonumber(itemID)
@@ -196,19 +200,20 @@ function B.MarketLine(itemID)
     if type(market) ~= "table" or type(market.Series) ~= "function" then
         return SourceLine(id, "the market recorder is not loaded")
     end
+    local noLine = "no market line for it: the recorder has not scanned it"
+    local live = SourceLine(id, noLine)
+    if live then return live end
     local series = NewestSeries(market, id)
-    if type(series) ~= "table" or #series == 0 then
-        return SourceLine(id, "no market line for it: the recorder has not scanned it")
-    end
+    if type(series) ~= "table" or #series == 0 then return nil, noLine end
     local last = series[#series]
     local d5, min = Num(last.d5), Num(last.min)
     local unit, kind = d5, "5th unit"
     if not unit or unit <= 0 then unit, kind = min, "min" end
-    if not unit or unit <= 0 then return SourceLine(id, "the newest scan has no usable price") end
+    if not unit or unit <= 0 then return nil, "the newest scan has no usable price" end
     local t = Num(last.t) or 0
     local now = Epoch()
     local age = (now > 0 and t > 0) and (now - t) or nil
-    return { unit = unit, kind = kind, t = t, age = age }
+    return { unit = unit, kind = kind, t = t, age = age, frozen = true }
 end
 
 -- --------------------------------------------------------------------- the floor
@@ -524,8 +529,15 @@ local function Cap(itemID, maxUnit)
     if not line then return nil, why end
     local age = line.age
     if age and age > B.LINE_MAX_AGE then
-        return nil, ("the market line is %d days old: rescan before buying")
-            :format(math.floor(age / 86400)), line, "market line"
+        -- QM-251: the two ages are different facts. A live line's age can be
+        -- refreshed by a scan, so the advice is to rescan. The retired
+        -- recorder's store stopped ageing in QM-174 and nothing writes it any
+        -- more, so its age must never wear the live sentence's advice.
+        local sentence = line.frozen
+            and ("the saved market scan for it is %d days old and the recorder is "
+                .. "retired: Facteur cannot price a buy from it")
+            or ("the market line is %d days old: rescan before buying")
+        return nil, sentence:format(math.floor(age / 86400)), line, "market line"
     end
     local mult = B.Mult()
     local text = mult == math.floor(mult) and ("%d"):format(mult) or ("%.1f"):format(mult)

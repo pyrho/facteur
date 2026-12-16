@@ -514,9 +514,63 @@ local function run(files)
             ok == false and has(why, "no market line for it: the recorder has not scanned it"),
             tostring(why))
 
-        ns = world({ open = true, commodity = commodity, scanAt = CLOCK - 9 * 86400 })
+        -- QM-251: the LIVE source outranks the frozen recorder store. The old
+        -- order walked `ns.Market.Series` first, so a stored scan's age was
+        -- reported as a live-market age -- and the "rescan" it advised could
+        -- never be done, because nothing writes that store any more (QM-174).
+        -- (a) a 9-day-old stored scan PLUS a live Midas line: the line is
+        -- Midas's, unmarked as frozen, and the plan STAGES.
+        ns = world({ open = true, commodity = { [2589] = { { 52, 5, 400 } } },
+            scanAt = CLOCK - 9 * 86400 })
+        InstallMidas({ current = { ["2589"] = 400 },
+            info = { ["2589"] = { lastSeen = CLOCK } } })
+        local liveLine, liveWhy = ns.Buy.MarketLine(2589)
+        check("[4] (a) a live Midas line outranks a 9-day-old stored scan",
+            type(liveLine) == "table" and liveLine.unit == 400
+                and liveLine.kind == "midas current" and liveLine.frozen == nil
+                and liveWhy == nil,
+            ("unit=%s kind=%s frozen=%s why=%s"):format(tostring(liveLine and liveLine.unit),
+                tostring(liveLine and liveLine.kind), tostring(liveLine and liveLine.frozen),
+                tostring(liveWhy)))
+        ok, why, plan = ns.Buy.PreFlight(2589, 2)
+        check("[4] (a) ...so the plan STAGES instead of refusing on that age",
+            ok == true and type(plan) == "table" and plan.cost == 800,
+            ("ok=%s why=%s cost=%s"):format(tostring(ok), tostring(why),
+                tostring(plan and plan.cost)))
+        -- ...and the ceiling is 3 x the MIDAS price (12s), not 3 x the stored
+        -- 1s: a 12s 01c lot is refused and the sentence names both numbers.
+        ns = world({ open = true, commodity = { [2589] = { { 53, 5, 1201 } } },
+            scanAt = CLOCK - 9 * 86400 })
+        InstallMidas({ current = { ["2589"] = 400 },
+            info = { ["2589"] = { lastSeen = CLOCK } } })
         ok, why = ns.Buy.PreFlight(2589, 2)
-        check("[4] a 9-day-old market line refuses instead of capping with it",
+        check("[4] (a) ...and the cap is 3x the Midas current price, named",
+            ok == false and has(why, "over the 3x cap 12s 00c")
+                and has(why, "(market line 4s 00c)"), tostring(why))
+
+        -- (b) no Midas, no Auctionator: the stored scan is all there is, and its
+        -- age is the FROZEN store's -- the refusal must say so instead of
+        -- sending him to rescan something no code path can refresh.
+        ns = world({ open = true, commodity = commodity, scanAt = CLOCK - 9 * 86400 })
+        local frozenLine, frozenWhy = ns.Buy.MarketLine(2589)
+        check("[4] (b) with no live source the stored line is marked frozen",
+            type(frozenLine) == "table" and frozenLine.unit == 100
+                and frozenLine.frozen == true and frozenWhy == nil,
+            ("unit=%s frozen=%s why=%s"):format(tostring(frozenLine and frozenLine.unit),
+                tostring(frozenLine and frozenLine.frozen), tostring(frozenWhy)))
+        ok, why = ns.Buy.PreFlight(2589, 2)
+        check("[4] (b) a frozen stored line names the retired recorder, not a rescan",
+            ok == false and why == "the saved market scan for it is 9 days old "
+                .. "and the recorder is retired: Facteur cannot price a buy from it",
+            tostring(why))
+
+        -- (c) the LIVE age is still a real one: Midas scanned it 9 days ago, so
+        -- "rescan before buying" is advice he can actually follow.
+        ns = world({ open = true, commodity = commodity, scanAt = CLOCK - 9 * 86400 })
+        InstallMidas({ current = { ["2589"] = 400 },
+            info = { ["2589"] = { lastSeen = CLOCK - 9 * 86400 } } })
+        ok, why = ns.Buy.PreFlight(2589, 2)
+        check("[4] (c) a 9-day-old Midas line still refuses with the rescan sentence",
             ok == false and why == "the market line is 9 days old: rescan before buying",
             tostring(why))
 
