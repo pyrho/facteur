@@ -11,8 +11,10 @@
 --       written `fade` (absent = opaque, so an existing install draws exactly
 --       what 0.29.45 drew -- and nothing is written until he moves it)
 --   [2] moving it writes ns.db.fade AND paints the same number on the window
---       (the pair), the label follows, and a SIDE PANEL built while a fade is
---       set wears it too -- a 60 % window beside a 100 % panel is a bug
+--       (the pair), the label follows -- and a SIDE PANEL built while a fade is
+--       set does NOT wear it: QM-250, the player's call, is that a panel is a
+--       reading surface, so it stands at 1.00, is not a faded surface at all
+--       (surfaces == 1) and its cursor does not lift the window
 --   [3] OnEnter lifts to 1.00, OnLeave puts the saved value back and never
 --       touches the save; a leave that still has the cursor inside (a mouse-
 --       enabled child took the focus) does not drop the lift -- that is the
@@ -32,7 +34,8 @@
 -- Mutants this suite is written to kill (tools/harness/mutate-qm243.py):
 --   MA the OnEnter handler no longer lifts -> CAUGHT by [3]
 --   MB the read skips the clamp -> CAUGHT by [4]
---   MC the bank panel never registers its frame -> CAUGHT by [2]
+--   MC a panel registers itself AFTER its build (ns.Fade.Watch(FacteurBankPanel))
+--      -> CAUGHT by [2]
 --
 -- Run AFTER harness.lua (it replaces RUN):
 --   node run.js <addonDir> harness.lua qm243.lua
@@ -251,20 +254,29 @@ local function run(files)
         near(ns.db.fade, 0.85) and near(win():GetAlpha(), 0.85) and near(s:GetValue(), 0.85),
         ("db=%s alpha=%s thumb=%s"):format(tostring(ns.db.fade), tostring(win():GetAlpha()),
             tostring(s:GetValue())))
-    -- the SIDE PANEL: built through the bank panel's own entry (empty bags), it
-    -- must wear the same number, then follow the next move
+    -- the SIDE PANEL: built through the bank panel's own entry (empty bags).
+    -- QM-250 (the player's words: "the fading of Facteur's UI should not fade
+    -- side panels"): a panel is a reading surface, so it draws at 1.00 whatever
+    -- the window's fade says and it is not part of the faded set at all.
     ns.db.flags = { bank = true }
     local built = pcall(ns.BankPanel.Draw)
     local panel = _G.FacteurBankPanel
-    check("[2] the bank panel builds and wears the window's fade",
-        built and type(panel) == "table" and near(panel:GetAlpha(), 0.85) and F.Surfaces() == 2,
+    check("[2] the bank panel builds and does NOT wear the window's fade",
+        built and type(panel) == "table" and near(panel:GetAlpha(), 1.00) and F.Surfaces() == 1,
         ("built=%s panel=%s alpha=%s surfaces=%s"):format(tostring(built), tostring(panel),
             tostring(panel and panel:GetAlpha()), tostring(F.Surfaces())))
+    -- the cursor over the PANEL is not over the WINDOW: the window keeps its
+    -- saved value (0.60, never the lifted 1.00) and the panel stays at 1.00.
+    -- This is also the pin on `Fade.Over()` reading the window's own rectangle.
+    rawset(win(), "__mouseOver", false)
+    if panel then rawset(panel, "__mouseOver", true) end
     if value then value(s, 0.60, true) end
-    check("[2] ...and follows the next move (window and panel agree at 0.60)",
-        near(win():GetAlpha(), 0.60) and panel ~= nil and near(panel:GetAlpha(), 0.60),
-        ("window=%s panel=%s"):format(tostring(win():GetAlpha()),
-            tostring(panel and panel:GetAlpha())))
+    check("[2] ...and does not follow the next move (window 0.60, panel 1.00, the panel never lifts it)",
+        near(win():GetAlpha(), 0.60) and panel ~= nil and near(panel:GetAlpha(), 1.00)
+            and F.Over() == false,
+        ("window=%s panel=%s over=%s"):format(tostring(win():GetAlpha()),
+            tostring(panel and panel:GetAlpha()), tostring(F.Over())))
+    if panel then rawset(panel, "__mouseOver", false) end
 
     -- ================================================== [3] hover and leave
     local enter = win().__scripts and win().__scripts.OnEnter
@@ -324,7 +336,7 @@ local function run(files)
         mid > 0.60 + 1e-6 and mid < 1.00 - 1e-6,
         ("mid=%.4f between 0.60 and 1.00"):format(mid))
     settle()                                           -- the rest of the curve
-    check("[3] OnEnter lifts the window to 1.00 (the panel too) and leaves the save alone",
+    check("[3] OnEnter lifts the window to 1.00 (the panel stays 1.00) and leaves the save alone",
         near(win():GetAlpha(), 1.00) and panel ~= nil and near(panel:GetAlpha(), 1.00)
             and near(ns.db.fade, 0.60),
         ("window=%s panel=%s db=%s"):format(tostring(win():GetAlpha()),
@@ -355,7 +367,7 @@ local function run(files)
     local beforePoll = win():GetAlpha()
     rawset(win(), "__mouseOver", true)
     settle()                 -- the poll fires; `enter` is NEVER called here
-    check("[3] a cursor that arrived with no OnEnter is lifted by the presence poll",
+    check("[3] a cursor that arrived with no OnEnter is lifted by the presence poll (panel still 1.00)",
         near(beforePoll, 0.60) and near(win():GetAlpha(), 1.00)
             and panel ~= nil and near(panel:GetAlpha(), 1.00) and near(ns.db.fade, 0.60),
         ("before=%s after=%s panel=%s db=%s"):format(tostring(beforePoll),
