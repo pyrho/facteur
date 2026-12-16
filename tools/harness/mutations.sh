@@ -347,6 +347,11 @@ SCRIPTS=(
     # the ITEMS content back on the window (the 0.29.47 leak). Named failures in
     # qm247 [7], [5] and [1].
     mutate-qm247.py
+    # QM-251: the BUY cap reads the LIVE price source, not the frozen recorder
+    # store. MA restores the store-first order in B.MarketLine, MB drops Cap's
+    # frozen sentence split, MC stops marking a stored line frozen. Named
+    # failures in buy [4].
+    mutate-qm251.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
