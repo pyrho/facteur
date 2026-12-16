@@ -85,9 +85,12 @@ NIL_BAD = (
 FAIR_OK = "        local fair = FairLine(id)"
 FAIR_BAD = "        local fair = nil"
 
-# MD: the market line refuses instead of asking the source's current price.
-SOURCE_OK = '        return SourceLine(id, "no market line for it: the recorder has not scanned it")'
-SOURCE_BAD = '        return nil, "no market line for it: the recorder has not scanned it"'
+# MD: the market line never asks the source's current price.
+# QM-251 moved the live call above the stored-series walk and gave the sentence a
+# local (`noLine`), so the old two-line needle no longer exists. The mutation is
+# the same fact either way: SourceLine is never consulted.
+SOURCE_OK = "    local live = SourceLine(id, noLine)"
+SOURCE_BAD = "    local live = nil -- mutant MD: never ask the source"
 
 # ME: the debug source line stops counting the getter that answered.
 DBG_OK = (
