@@ -3,9 +3,9 @@
 reverted: the hover LIFT, and the clamp on READ.
 
 QM-243 added `ns.Fade` (Core) -- one number (`ns.db.fade`), one reader, one
-writer -- plus the SETTINGS slider, the hover pair on the window and the side
-panels that wear the same value. Three mutants break exactly one promise each
-and qm243.lua must print a real `FAIL  <check name>` naming it:
+writer -- plus the SETTINGS slider, the hover pair on the window and (until
+QM-250) the side panels that wore the same value. Three mutants break exactly
+one promise each and qm243.lua must print a real `FAIL  <check name>` naming it:
 
   MA  the window's OnEnter no longer lifts the fade -- CAUGHT by [3]
       (the "hover restores full opacity" behaviour the card is built on)
@@ -19,8 +19,11 @@ and qm243.lua must print a real `FAIL  <check name>` naming it:
       weaken the expectation.
   MB  the READ skips the clamp (tonumber(value) or 1.00) -- CAUGHT by [4]
       (0.2 below the floor would be drawn at 20 %, an unreadable window)
-  MC  the bank panel never registers its frame -- CAUGHT by [2]
-      (a 60 % window beside a 100 % panel is the disagreement the card names)
+  MC  a panel registers itself AFTER its build (`ns.Fade.Watch(frame)` right
+      after the bank panel's CreateFrame) -- CAUGHT by [2]. QM-250 made the
+      panels opaque on purpose, so this is the mutation that puts the old
+      behaviour back: a 0.60 window beside a panel that also dims to 0.60 (and
+      that lifts the window from its own cursor) is the disagreement [2] names.
 
 The unmutated tree is scored FIRST: a red baseline refuses to score, because
 from a red baseline a survivor and a broken check read the same.
@@ -66,11 +69,12 @@ CLAMPED = "    return Fade.Clamp(db and db.fade)"
 # The read with the clamp skipped: a hand-edited 0.2 is drawn at 0.2.
 UNCLAMPED = "    return tonumber(db and db.fade) or Fade.CEIL"
 
-# The panel's registration, verbatim from UI/Bank.lua's Build().
-PANEL = """    -- QM-243: the panel fades with the window -- ONE value (ns.Fade), so a panel
-    -- standing beside a 60 % window can never draw at 100 %.
+# QM-250: the panel registration this card deleted, re-added AFTER the build --
+# the shape a "make the panels fade again" edit would take. Anchored on the
+# panel's own CreateFrame, because the QM-243 block MC used to patch is gone.
+PANEL_BUILD = '    frame = CreateFrame("Frame", "FacteurBankPanel", UIParent)'
+PANEL_REREGISTER = PANEL_BUILD + """
     if ns.Fade and type(ns.Fade.Watch) == "function" then ns.Fade.Watch(frame) end"""
-NO_PANEL = """    -- QM-243 (mutant MC): the panel keeps its own alpha."""
 
 MUTANTS = [
     ("MA", "the window's OnEnter no longer lifts the fade",
@@ -79,9 +83,9 @@ MUTANTS = [
     ("MB", "the read skips the clamp (a save at 0.2 draws at 20 %)",
      CORE, CLAMPED, UNCLAMPED,
      SUITE, "[4] a save with fade = 0.2 reads 1.00"),
-    ("MC", "the bank panel never registers (window 60 %, panel 100 %)",
-     BANK, PANEL, NO_PANEL,
-     SUITE, "[2] the bank panel builds and wears the window's fade"),
+    ("MC", "the bank panel registers itself after its build (it fades again, and lifts the window)",
+     BANK, PANEL_BUILD, PANEL_REREGISTER,
+     SUITE, "[2] the bank panel builds and does NOT wear the window's fade"),
 ]
 
 

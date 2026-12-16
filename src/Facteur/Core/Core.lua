@@ -594,9 +594,12 @@ end
 --- no-op (nothing is lifted, no presence check runs, no frame is repainted).
 --- The floor is 0.40, because a window he cannot read is a bug, not a setting.
 ---
---- Surfaces: the /fac window and the side panels that stand beside it (AH,
---- bank, vendor). A window at 60 % next to a panel at 100 % reads as a bug, so
---- they share the one value and the one lift.
+--- Surfaces: ONE -- the /fac window. QM-250, the player's own call ("the fading
+--- of Facteur's UI should not fade side panels"): a side panel (AH, bank,
+--- vendor) is a reading surface, not a backdrop, so it stands at full opacity
+--- and is simply never registered. That is also why no counter-alpha exists:
+--- `Fade.Over` reads the window's own rectangle, so the cursor over a panel
+--- leaves the window at its saved value instead of lifting it.
 local Fade = {}
 ns.Fade = Fade
 
@@ -801,7 +804,8 @@ local function Presence(myToken)
 end
 
 --- Re-state everything: the saved value, the lift, and the presence check.
---- Called by the window's OnShow, by every slider move and by a panel build.
+--- Called by the window's OnShow and by every slider move (QM-250: a side panel
+--- no longer registers, so a panel build has nothing to re-state).
 function Fade.Sync()
     token = token + 1
     hovering = Fade.Over()
@@ -811,8 +815,9 @@ function Fade.Sync()
 end
 
 --- The window went down: nothing is hovered (a hidden frame's alpha is nobody's
---- business, but the next show must start honest). The presence check keeps
---- running only if another surface -- an open side panel -- is still up.
+--- business, but the next show must start honest). The window is the only faded
+--- surface (QM-250), so the presence check stops on its own once it is hidden --
+--- there is no open side panel left that could keep it alive.
 function Fade.Close()
     hovering = false
     Fade.Apply()
@@ -848,6 +853,8 @@ end
 
 --- A surface that fades with the window states itself here once, at build: it
 --- wears the value straight away, lifts under the cursor and drops on leave.
+--- QM-250: the /fac window (`UI/Main.lua`) is the ONLY caller. A side panel is
+--- a reading surface and stands at full opacity -- do not register one here.
 function Fade.Watch(frame)
     if type(frame) ~= "table" or type(frame.SetAlpha) ~= "function" then return false end
     surfaces[frame] = true

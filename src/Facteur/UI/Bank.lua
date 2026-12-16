@@ -621,9 +621,6 @@ local function Build()
         this:StopMovingOrSizing()
     end)
     frame:SetScript("OnHide", function() state.shown = false end)
-    -- QM-243: the panel fades with the window -- ONE value (ns.Fade), so a panel
-    -- standing beside a 60 % window can never draw at 100 %.
-    if ns.Fade and type(ns.Fade.Watch) == "function" then ns.Fade.Watch(frame) end
 
     -- A dedicated header hit-area, so dragging by the title band works even
     -- where row content sits below.

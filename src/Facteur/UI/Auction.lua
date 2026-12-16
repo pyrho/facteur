@@ -888,9 +888,6 @@ local function Build()
         this:StopMovingOrSizing()
         ParkCorner(this)          -- QM-139: grow inward from the near edge
     end)                          -- QM-198: ...and remember that anchor
-    -- QM-243: the panel fades with the window -- ONE value (ns.Fade), so a panel
-    -- standing beside a 60 % window can never draw at 100 %.
-    if ns.Fade and type(ns.Fade.Watch) == "function" then ns.Fade.Watch(frame) end
 
     -- A dedicated header hit-area: dragging by the title band moves the panel.
     local hdr = CreateFrame("Frame", nil, frame)

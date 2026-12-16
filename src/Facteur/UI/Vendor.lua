@@ -521,9 +521,6 @@ local function Build()
         this:StopMovingOrSizing()
         ParkCorner(this)          -- QM-198: nearest corner + remember it
     end)
-    -- QM-243: the panel fades with the window -- ONE value (ns.Fade), so a panel
-    -- standing beside a 60 % window can never draw at 100 %.
-    if ns.Fade and type(ns.Fade.Watch) == "function" then ns.Fade.Watch(frame) end
     -- QM-186: hiding the panel puts the confirmation away with it, and an offer
     -- cannot survive its vendor (MERCHANT_CLOSED calls Close(), which hides the
     -- frame). Registered on the window alone: UISpecialFrames hides every shown
