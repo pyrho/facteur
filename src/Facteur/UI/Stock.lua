@@ -87,7 +87,7 @@ local TABLE_W = 618 - PAD * 2
 local COLUMNS = {
     { key = "name",  head = "ITEM",   w = 250 },
     { key = "have",  head = "HAVE",   w = 70 },
-    { key = "floor", head = "FLOOR",  w = 70 },
+    { key = "floor", head = "RESTOCK", w = 70 },
     { key = "short", head = "SHORT",  w = 56 },
     { key = "chip",  head = "TIMING", w = 124, right = true },
 }
@@ -543,6 +543,10 @@ function UI.WhoLines(rec)
     local function line(name, parts, held, floor, isBank)
         local text = tostring(name)
         if isBank then text = text .. " (bank)" end
+        -- QM-256: this line's own toon decides the quantity's wording, not the
+        -- loop's -- a holder "keeps 20 here", the toon you are stocking
+        -- "restocks to 20".
+        local selectedHere = not isBank and sel and ns.SameToon(name, sel)
         if parts then
             text = text .. " bags " .. Show(parts.bags)
                 .. " " .. DOT .. " bank " .. Show(parts.bank)
@@ -551,10 +555,16 @@ function UI.WhoLines(rec)
             -- no answer at all: today's line, byte for byte
             text = text .. " hold " .. (held ~= nil and tostring(held) or "?")
         end
-        text = text .. " " .. DOT .. " floor " .. (floor and tostring(floor) or "-")
+        -- QM-256: the quantity, in the player's words. On the toon you are
+        -- STOCKING it is what he restocks to; on any other holder it is what
+        -- that holder keeps here. `floor` stays a /fac debug word only.
+        if floor then
+            text = text .. " " .. DOT .. " " .. (selectedHere and ("restock to " .. tostring(floor))
+                or ("keep " .. tostring(floor) .. " here"))
+        end
         local need = needs[name:lower()]
         if need then text = text .. " " .. DOT .. " needs " .. tostring(need) end
-        if not isBank and sel and ns.SameToon(name, sel) then
+        if selectedHere then
             text = text .. " " .. DOT .. " selected"
         end
         out[#out + 1] = text
@@ -601,7 +611,7 @@ function UI.RowTipLines(rec)
     if not id then return out end
     out[#out + 1] = tostring(rec.name or ItemName(id))
     out[#out + 1] = UI.TimingSentence(rec.fair, rec.current)
-    out[#out + 1] = "characters " .. DOT .. " hold " .. DOT .. " own floor"
+    out[#out + 1] = "characters " .. DOT .. " hold " .. DOT .. " keep or restock"
     for _, line in ipairs(UI.WhoLines(rec)) do out[#out + 1] = line end
     return out
 end

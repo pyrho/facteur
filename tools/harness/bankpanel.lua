@@ -849,8 +849,8 @@ do
     check("[11] the panel's own counters recorded the keep",
         ns.BankPanel.Info().kept == 1, tostring(ns.BankPanel.Info().kept))
     -- QM-189's wirings are untouched: the category keys still answer
-    check("[11] the /fac category keys are unchanged (BANK tag, Bank word)",
-        ns.Main.VerdictTag("bank") == "BANK" and ns.Main.VerdictWord("bank") == "Bank",
+    check("[11] the /fac category keys are unchanged (VAULT tag, Vault word -- QM-256)",
+        ns.Main.VerdictTag("bank") == "VAULT" and ns.Main.VerdictWord("bank") == "Vault",
         tostring(ns.Main.VerdictTag("bank")) .. "/" .. tostring(ns.Main.VerdictWord("bank")))
     check("[11] ...and the judged rows still say `bank` for a bank call",
         (function()

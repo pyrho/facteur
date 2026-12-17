@@ -337,7 +337,7 @@ local function run(files)
         check("[2] the summary counts only the two real items",
             layout and has(layout.summary, "2 items"), layout and layout.summary)
         check("[2] no keep pile from the quest item", layout and layout.summary
-            and has(layout.summary, "keep 0"), layout and layout.summary)
+            and has(layout.summary, "stay 0"), layout and layout.summary)
         local questSection = false
         for _, s in ipairs((layout and layout.sections) or {}) do
             if s.key == "keep" and s.count > 0 then questSection = true end
@@ -427,7 +427,7 @@ local function run(files)
         local layout = ns.Main.LayoutInfo()
         check("[2b] the summary counts one item and one mail row",
             layout and has(layout.summary, "1 item")
-            and has(layout.summary, "mail 1 (Coppergate 1)"), layout and layout.summary)
+            and has(layout.summary, "bank 1 (Coppergate 1)"), layout and layout.summary)
         check("[2b] the Fill button carries that one pile",
             layout and layout.mailButton == "FILL " .. DOT .. " 1",
             layout and tostring(layout.mailButton))
@@ -473,7 +473,7 @@ local function run(files)
             layout and layout.rowsShown)
         check("[2c] ...no quest section and a one-item summary",
             layout and has(layout.summary, "1 item")
-            and has(layout.summary, "mail 1 (Coppergate 1)"), layout and layout.summary)
+            and has(layout.summary, "bank 1 (Coppergate 1)"), layout and layout.summary)
         check("[2c] ...and one Fill pile, not two",
             layout and layout.mailButton == "FILL " .. DOT .. " 1",
             layout and tostring(layout.mailButton))

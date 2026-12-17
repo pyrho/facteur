@@ -250,7 +250,7 @@ local function run(files)
         check("[1] ...and one icon, once, not one per stack",
             linen and rawget(linen.icon, "__size")[1] == 16, linen and tostring(rawget(linen.icon, "__size")))
         check("[1] the item's own chip still reads its verdict",
-            linen and has(text(linen.chip.label), "MAIL"), linen and text(linen.chip.label))
+            linen and has(text(linen.chip.label), "BANK"), linen and text(linen.chip.label))
         check("[1] the grouped row keeps the first stack's entry for the tooltip/click",
             linen and rawget(linen, "__itemID") == 2589, linen and tostring(rawget(linen, "__itemID")))
 
@@ -263,7 +263,7 @@ local function run(files)
         -- and the summary can never disagree.
         check("[1] the summary reads 2 rows", has(info.summary, "2 items"), info.summary)
         check("[1] ...and its mail count is rows, not stacks",
-            has(info.summary, "mail 2 (Coppergate 2)"), info.summary)
+            has(info.summary, "bank 2 (Coppergate 2)"), info.summary)
 
         -- Selection and ApplyVerdict stay per itemID: one group, one override.
         local calls = 0
