@@ -41,15 +41,19 @@ Run:  python3 tools/harness/test-mutguard.py [script ...]
       python3 tools/harness/test-mutguard.py --verbose      (print each pass's lines)
 Exit: 0 when every runner refuses truncation and scores complete output normally.
 """
+import atexit
 import contextlib
+import glob
 import hashlib
 import io
 import os
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -419,6 +423,28 @@ def unit_checks():
     return problems
 
 
+def fixture_root():
+    """A per-run fixture dir that cannot outlive the run.
+
+    Each run unpacks ~1.2 GB of mutant trees into the temp root, and
+    qa-release.sh drives this file from a 20-minute cron: leaving the dir
+    behind grew one profile's scratch cache to 30 GB in a day and filled the
+    disk. atexit covers the normal exit, an exception and sys.exit; the sweep
+    on the way in covers a run that was SIGKILLed before it could clean up.
+    """
+    parent = tempfile.gettempdir()
+    now = time.time()
+    for stale in glob.glob(os.path.join(parent, "qm253-fixture-*")):
+        try:
+            if now - os.path.getmtime(stale) > 3600:
+                shutil.rmtree(stale, ignore_errors=True)
+        except OSError:
+            pass
+    root = tempfile.mkdtemp(prefix="qm253-fixture-")
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    return root
+
+
 def main():
     verbose = "--verbose" in sys.argv
     wanted = [a for a in sys.argv[1:] if not a.startswith("--")]
@@ -428,7 +454,7 @@ def main():
     scripts = [os.path.join(HERE, s) for s in registered()]
     if wanted:
         scripts = [s for s in scripts if os.path.basename(s) in wanted or s in wanted]
-    root = tempfile.mkdtemp(prefix="qm253-fixture-")
+    root = fixture_root()
     passed = failed = 0
     for script in scripts:
         name = os.path.basename(script)
