@@ -559,8 +559,8 @@ function UI.WhoLines(rec)
         -- STOCKING it is what he restocks to; on any other holder it is what
         -- that holder keeps here. `floor` stays a /fac debug word only.
         if floor then
-            text = text .. " " .. DOT .. " " .. (selectedHere and ("restock to " .. tostring(floor))
-                or ("keep " .. tostring(floor) .. " here"))
+            text = text .. " " .. DOT .. " " .. (selectedHere and ("Restock to " .. tostring(floor))
+                or ("Keep " .. tostring(floor) .. " here"))
         end
         local need = needs[name:lower()]
         if need then text = text .. " " .. DOT .. " needs " .. tostring(need) end
@@ -1439,7 +1439,7 @@ end
 local function PaintRow(row, r)
     row.fsName:SetText(tostring(r.name or ""))
     row.fsHave:SetText(r.held ~= nil and ("have " .. tostring(r.held)) or "have ?")
-    row.fsFloor:SetText(r.floor and ("floor " .. tostring(r.floor)) or "floor -")
+    row.fsFloor:SetText(r.floor and ("Restock to " .. tostring(r.floor)) or "Restock to -")
     if r.short == nil then
         row.fsShort:SetText("?")
         ns.PaintText(row.fsShort, Ink("textMuted"))
