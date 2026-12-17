@@ -842,19 +842,19 @@ local function run(files)
         check("[11] the DE row is drawn as one section", #info.sections == 1, keysOf(info))
         check("[11] ...under mail:<enchanter>, with NO disenchant key",
             keysOf(info) == "mail:" .. ENCH .. "=1", keysOf(info))
-        check("[11] ...labelled Mail to <enchanter>",
-            info.sections[1] and info.sections[1].label == "Mail to " .. ENCH,
+        check("[11] ...labelled Send to <enchanter> (QM-256: Bank is the bank alt only)",
+            info.sections[1] and info.sections[1].label == "Send to " .. ENCH,
             info.sections[1] and info.sections[1].label)
-        check("[11] ...the header's chip reads MAIL (the action, not the verdict)",
-            has(tostring(headerChip("mail:" .. ENCH)), "MAIL"), tostring(headerChip("mail:" .. ENCH)))
+        check("[11] ...the header's chip reads BANK (the action, not the verdict)",
+            has(tostring(headerChip("mail:" .. ENCH)), "BANK"), tostring(headerChip("mail:" .. ENCH)))
         local dropV, dropTo = ns.Main.DropVerdict(headerOf("mail:" .. ENCH))
         check("[11] ...and a drop on it writes a MAIL to the enchanter",
             dropV == "mail" and dropTo == ENCH, tostring(dropV) .. "/" .. tostring(dropTo))
         check("[11] ...and the row's own chip reads DE",
             has(tostring(chipText(rowOf(A_UNBOUND))), "DE"), tostring(chipText(rowOf(A_UNBOUND))))
-        local want = "1 item " .. DOT .. " keep 0 " .. DOT .. " mail 1 (" .. ENCH .. " 1)"
-            .. " " .. DOT .. " AH 0 " .. DOT .. " DE 1 " .. DOT .. " vendor 0 " .. DOT .. " look 0"
-        check("[11] the summary reads the mail pile AND DE 1 (one row, two numbers)",
+        local want = "1 item " .. DOT .. " stay 0 " .. DOT .. " bank 1 (" .. ENCH .. " 1)"
+            .. " " .. DOT .. " sell 0 " .. DOT .. " DE 1 " .. DOT .. " vendor 0"
+        check("[11] the summary reads the bank pile AND DE 1 (one row, two numbers)",
             info.summary == want, info.summary)
         check("[11] /fac debug still prints 092's de: line after the UI pass",
             has(ns.Debug.Build(), "de         : 812 de_src=Auctionator"))
@@ -874,8 +874,8 @@ local function run(files)
         local info = ns.Main.LayoutInfo() or { sections = {} }
         check("[12] the enchanter's own window has the disenchant section",
             keysOf(info) == "disenchant=1", keysOf(info))
-        check("[12] ...labelled Disenchant",
-            info.sections[1] and info.sections[1].label == "Disenchant",
+        check("[12] ...labelled DE",
+            info.sections[1] and info.sections[1].label == "DE",
             info.sections[1] and info.sections[1].label)
         check("[12] ...its header chip reads DE", has(tostring(headerChip("disenchant")), "DE"),
             tostring(headerChip("disenchant")))
@@ -883,9 +883,9 @@ local function run(files)
             ns.Main.DropVerdict(headerOf("disenchant")) == "disenchant",
             tostring(ns.Main.DropVerdict(headerOf("disenchant"))))
         check("[12] ...and it carries a count", info.sections[1] and info.sections[1].count == 1)
-        local want = "1 item " .. DOT .. " keep 0 " .. DOT .. " mail 0 " .. DOT .. " AH 0 " .. DOT
-            .. " DE 1 " .. DOT .. " vendor 0 " .. DOT .. " look 0"
-        check("[12] the summary carries DE 1 and no mail pile", info.summary == want, info.summary)
+        local want = "1 item " .. DOT .. " stay 0 " .. DOT .. " bank 0 " .. DOT .. " sell 0 " .. DOT
+            .. " DE 1 " .. DOT .. " vendor 0"
+        check("[12] the summary carries DE 1 and no bank pile", info.summary == want, info.summary)
     end
 
     -- =================================================================== 13

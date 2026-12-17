@@ -793,7 +793,7 @@ local function run(files)
         check("[3] picking a toon calls ApplyVerdict('mail', that toon) on the whole selection",
             #s.applied == 1 and s.applied[1].verdict == "mail" and s.applied[1].to == "Brigid"
             and s.applied[1].ids == "2770,2771" and #s.set == 2 and s.set[2].to == "Brigid", #s.applied)
-        check("[3] ...one line in chat: '2 items -> mail to Brigid'", said("2 items -> mail to Brigid") == 1,
+        check("[3] ...one line in chat: '2 items -> mail to Brigid'", said("2 items -> Send to Brigid") == 1,
             table.concat(chat, " / "))
         check("[3] ...and the menu closes", menu:IsShown() == false)
 
@@ -1001,8 +1001,8 @@ local function run(files)
         end
 
         -- a bulk-bar button is a drop target; so is anything inside a header
-        drag(ns.Main.bulkButtons.look)
-        check("[4] dropping on a bulk-bar button applies that verdict", #s.applied == 1 and s.applied[1].verdict == "look"
+        drag(ns.Main.bulkButtons.vendor)
+        check("[4] dropping on a bulk-bar button applies that verdict", #s.applied == 1 and s.applied[1].verdict == "vendor"
             and s.applied[1].ids == one, #s.applied .. " :: " .. ns.Main.DropInfo())
 
         drag(headerFor("mail:Coppergate").chip)
