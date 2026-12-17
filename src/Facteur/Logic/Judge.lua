@@ -1447,12 +1447,16 @@ end
 local skipped = { total = 0, bound = 0, quest = 0, override = 0, equip = 0, conjured = 0 }
 Judge.skipped = skipped
 
---- The rule that puts this row off limits to the cap pass, or nil. QM-021's
---- "a floor beats the player's MAIL override" exception went with the floor
---- model (QM-199): every ROUTE classification stands. QM-200: a `keep` call is
---- a route too, not a quantity -- with the toon's own floor for the item it is
---- capped like any other floored row (see `own` below).
-local function SkipReason(row, own, ov)
+--- QM-255: the mailbox's PHYSICAL gates -- the kinds no floor may lift, whatever
+--- the player called the item, and whatever route the row would otherwise take.
+--- Split out of SkipReason so the bank alt's demand pass asks the SAME test
+--- without its category half (a `keep` / `vendor` / `auction` / `bank` / `look`
+--- call is a ROUTE, and on the sender side a route never blocks a short toon's
+--- floor -- the player's rule: "a character being short on an item the bank alt
+--- holds should ALWAYS override any other category this item belongs to").
+--- The order is SkipReason's own, so every answer it printed before is unchanged:
+--- equipment set (QM-183), conjured (QM-210), bound, quest.
+local function HardGate(row)
     local entry = type(row) == "table" and row.entry
     if type(entry) ~= "table" then return nil end
     -- QM-183: a set item's units never become surplus, spare stock or a floor's
@@ -1466,6 +1470,21 @@ local function SkipReason(row, own, ov)
     if ConjuredEntry(entry) then return "conjured" end
     if entry.bound == true then return "bound" end
     if row.questItem or entry.quest or entry.classID == QUEST then return "quest" end
+    return nil
+end
+
+--- The rule that puts this row off limits to the cap pass, or nil. QM-021's
+--- "a floor beats the player's MAIL override" exception went with the floor
+--- model (QM-199): every ROUTE classification stands. QM-200: a `keep` call is
+--- a route too, not a quantity -- with the toon's own floor for the item it is
+--- capped like any other floored row (see `own` below).
+--- QM-255: the hard kinds are HardGate's, above -- one rule, two callers (the
+--- demand pass asks the same test without the override half).
+local function SkipReason(row, own, ov)
+    local entry = type(row) == "table" and row.entry
+    if type(entry) ~= "table" then return nil end
+    local hard = HardGate(row)
+    if hard then return hard end
     ov = ov or PlayerOverride(entry)
     if ov then
         -- QM-200: the player's `keep` is a ROUTE veto ("never sell it or route it
@@ -1715,7 +1734,13 @@ function Judge:ApplyKeepCounts(rows)
             local sentBy = (not onBankAlt) and SentByBank(id, bank) or nil
             if onBankAlt then
                 -- The bank alt is where the surplus lands: keep the lot.
+                -- QM-255: ...and that is a QUANTITY the player set on the sink
+                -- itself, not a category, so the demand pass must not hand it to
+                -- a short toon either. The mark travels on the row; SkipReason
+                -- answers "override" here for a `keep` call, which the demand
+                -- pass is no longer allowed to read as a veto.
                 row.verdict, row.reason, row.to = "keep", ("Keep %d here (bank alt)"):format(cap), nil
+                row.sinkKeep = true
                 row.sendCount, row.keepCount = nil, nil
             elseif sentBy and not capOwn then
                 -- Same shape: keep the lot, and say who sent it.
@@ -2159,20 +2184,27 @@ function Judge:BankDemand(rows, heldCache)
     local byItem, itemOrder, unknown = got.byItem, got.order, got.unknown
     if #itemOrder == 0 then return 0 end
 
-    -- 3. what the bank alt can still send: every judged row nobody has claimed.
-    -- A row already going somewhere (mail/auction/DE, or a floor's `parts`) is
-    -- not stock, and SkipReason's four gates (bound, quest, equipment set,
-    -- player override) keep the mailbox's own rules.
+    -- 3. what the bank alt can still send: every judged row nobody has CLAIMED.
+    -- QM-255, the player's rule verbatim: "a character being short on an item the
+    -- bank alt holds should ALWAYS override any other category this item belongs
+    -- to." So `claimed` is a NAMED recipient (a `mail` / `disenchant` override
+    -- that names a toon, `DeliveryTo`'s own answer), a floor's `parts`, or the
+    -- quantity the player set on the sink itself (`sinkKeep`, written by
+    -- ApplyKeepCounts' onBankAlt branch). It is NEVER the row's category: the
+    -- route an auction / vendor / keep / look / recipientless-disenchant row
+    -- would otherwise take is exactly what the floor may override. What still
+    -- blocks is the mailbox's physical gate (HardGate: equipment set, conjured,
+    -- bound, quest) -- conjured and set items can never be sent, and a set item
+    -- never leaves its toon.
     local free, dropped, newRows = {}, {}, {}
     for _, row in ipairs(rows) do
         local e = type(row) == "table" and row.entry or nil
         local id = type(e) == "table" and tonumber(e.itemID) or nil
         if id and byItem[id] and not row.floor then
-            local verdict = row.verdict
             local claimed = Judge.DeliveryTo(row) ~= nil
-                or verdict == "mail" or verdict == "auction" or verdict == "disenchant"
+                or row.sinkKeep == true
                 or (type(row.parts) == "table" and #row.parts > 0)
-            if not claimed and SkipReason(row, false) == nil then
+            if not claimed and HardGate(row) == nil then
                 local list = free[id]
                 if not list then list = {}; free[id] = list end
                 local n = math.max(1, math.floor(tonumber(e.count) or 1))

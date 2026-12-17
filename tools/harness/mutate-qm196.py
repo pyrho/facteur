@@ -18,8 +18,9 @@ would put the report back -- each MUST be a named FAIL, never a load error:
                 re-aim keeps the block's tail and replaces only the unknown branch.
   secondbook    the pass writes a second ledger beside ns.db.stock
                 -> "[45] ...no second stock book and no order row"
-  mailgates     SkipReason is dropped, so a bound / quest / equipment-set /
-                overridden stack is mailed anyway
+  mailgates     the demand gate is dropped, so a bound / quest / equipment-set
+                stack is mailed anyway (QM-255 re-aim: the gate is HardGate now,
+                and a player CATEGORY is deliberately not one)
                 -> "[50] bound / quest / equipment-set stacks are never demanded"
   autofill      the scan mails by itself instead of staging one row per click
                 -> "[45] ...the scan itself mails nothing (one click, one fill)"
@@ -88,7 +89,10 @@ HELD_NEW = """            if h == false then
                 d.gap = math.max(0, d.floor - h)"""
 
 # the mailbox's own gates
-GATES_OLD = "            if not claimed and SkipReason(row, false) == nil then"
+# QM-255 re-aim: the demand gate now asks HardGate (the physical kinds) instead of
+# SkipReason's category half -- a `keep` / `vendor` / `auction` call no longer
+# vetoes a short toon's floor. The mutant is the same defect (no gate at all).
+GATES_OLD = "            if not claimed and HardGate(row) == nil then"
 GATES_NEW = "            if not claimed then"
 
 # a second ledger beside ns.db.stock
@@ -99,8 +103,12 @@ BOOK_NEW = ('                        ns.db.demand = ns.db.demand or {}\n'
 
 # the one-click rule: the scan stages a row, it never sends
 FILL_OLD = "                        bankPass.rows = bankPass.rows + 1"
+# QM-255: `Mail:Fill` is a METHOD (Mail:Fill(delivery)). The old mutant called it
+# with the dot, so `delivery` was nil and the suite died at Mail.lua:409 AFTER
+# [45] had already failed -- under QM-253's end-line guard that run is INVALID,
+# not CAUGHT. The mutant now drives the real call shape.
 FILL_NEW = ('                        if ns.Mail and ns.Mail.Fill then\n'
-            '                            ns.Mail.Fill({ to = d.toon, items = pieces })\n'
+            '                            ns.Mail:Fill({ to = d.toon, items = pieces })\n'
             '                        end\n'
             '                        bankPass.rows = bankPass.rows + 1')
 

@@ -1768,8 +1768,10 @@ local function run(files)
         ns.db.stock.brinwen["16971"] = { hold = 20, toon = "Brinwen" }
         check("[50] the player overrides the demanded item", ns.Judge:SetOverride(16971, "vendor") == true)
         rows = rowsFor(ns, { clam(20, 1) })
-        check("[50] ...and the override keeps its own verdict",
-            #mailRows(rows) == 0 and rows[1] and rows[1].verdict == "vendor", snap(rows))
+        -- QM-255 RE-AIMED this check (it pinned the old behaviour): a category is
+        -- not a gate on the sender side -- the short toon's floor overrides it.
+        check("[50] ...and a vendor call no longer vetoes the demand (QM-255)",
+            #mailRows(rows) == 1 and mailedTo(rows, "Brinwen") == 20, snap(rows))
         ns.Judge:ClearOverride(16971)
     end
 
@@ -2133,6 +2135,211 @@ local function run(files)
             (mailText:match("conjured%s*: ([^\n]*)") or "<none>")
             .. " | " .. (dump:match("skipped=%d+") or "<none>"))
         out("      [62] chat: " .. table.concat(chat, " | "))
+    end
+
+    -- ================================================================ 16
+    -- QM-255: the player's rule, verbatim -- "a character being short on an item
+    -- the bank alt holds should ALWAYS override any other category this item
+    -- belongs to". The demand pass used to skip every row whose verdict was
+    -- mail/auction/disenchant AND every row the player had called keep/vendor/
+    -- auction/bank/look, so a PRICED trade good -- which Judge always routes
+    -- `auction` -- could never fill anybody's floor. The live case: Nocturne's
+    -- STOCK floor 20 of a reagent held 0, Amelia holding 20 + 12 judged `auction`,
+    -- and FILL MAIL staging nothing.
+    --
+    -- A trade good (classID 7) is the smallest honest fixture for it: no price
+    -- stub is involved, Judge's own route answers `auction`, and on the bank alt
+    -- `AuctionDestination()` answers nil -- so the row carries `to = nil` and the
+    -- old gate blocked it on the verdict alone.
+    local function trade(count, slot)
+        return { itemID = 51001, count = count or 1, link = "item:51001",
+            name = "Linen Cloth", classID = 7, bag = 0, slot = slot or 1 }
+    end
+    local function nocturneCloth()
+        return { nocturne = { ["51001"] = { hold = 20, toon = "Nocturne" } } }
+    end
+
+    -- (a) the live case, plus the numbers the row must carry.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        local heldCalls = 0
+        ns.Synd.Held = function() heldCalls = heldCalls + 1 return 0 end
+        -- control: the automatic route for a reagent on the bank alt is `auction`
+        -- with NO destination -- that is the row the old gate refused.
+        local auto = rowsFor(ns, { trade(20, 1) })
+        check("[63] control: a trade good on the bank alt is `auction` with no destination",
+            auto[1] and auto[1].verdict == "auction" and auto[1].to == nil, snap(auto))
+        -- with a short toon's floor the same stack is the demand row
+        ns.db.stock = nocturneCloth()
+        local rows = rowsFor(ns, { trade(20, 1), trade(12, 2) })
+        local mail = mailRows(rows)
+        check("[63] (a) a priced stack becomes the demand row",
+            #mail == 1 and mailedTo(rows, "Nocturne") == 20
+            and mail[1].to == "Nocturne", snap(rows))
+        check("[63] (a) ...and its reason is CapWord's own sentence",
+            mail[1] and mail[1].reason == "Nocturne has 0, floor 20 - send 20",
+            mail[1] and tostring(mail[1].reason))
+        check("[63] (a) ...the rest of the pile keeps its auction verdict",
+            #rows == 2 and rows[1].verdict == "auction"
+            and tonumber(rows[1].units or rows[1].entry.count) == 12, snap(rows))
+        local to, items = ns.Judge:FirstDeliveryFrom(rows)
+        check("[63] (a) FirstDeliveryFrom stages the 20 for Nocturne",
+            to == "Nocturne" and staged(items) == 20,
+            tostring(to) .. "/" .. tostring(staged(items)))
+        check("[63] (g) one Held read for the one (toon, item)", heldCalls == 1,
+            tostring(heldCalls))
+    end
+
+    -- (a2) the change is the SENDER's: on any other toon the same trade good
+    -- still rides to the bank alt and the demand pass never runs there, so a
+    -- stack can never be mailed twice.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Nocturne"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = function() return 0 end
+        -- her floor is on ANOTHER item on purpose: her own cap must not decide
+        -- this row (QM-194 keeps its own behaviour, and that is not this card).
+        ns.db.stock = { nocturne = { ["51003"] = { hold = 20, toon = "Nocturne" } } }
+        local rows = rowsFor(ns, { trade(20, 1) })
+        local to, items = ns.Judge:FirstDeliveryFrom(rows)
+        check("[63] (a2) off the bank alt the same stack rides to Amelia, once",
+            #rows == 1 and rows[1].verdict == "auction" and rows[1].to == "Amelia"
+            and to == "Amelia" and staged(items) == 20, snap(rows))
+    end
+
+    -- (b) a CATEGORY never blocks: keep, vendor, then the category's own auction
+    -- call -- the same single stack answers the floor every time.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = function() return 0 end
+        ns.db.stock = nocturneCloth()
+        check("[63] (b) the player calls the reagent keep",
+            ns.Judge:SetOverride(51001, "keep") == true)
+        local rows = rowsFor(ns, { trade(20, 1) })
+        check("[63] (b) a `keep` call on the bank alt does not veto the demand",
+            #mailRows(rows) == 1 and mailedTo(rows, "Nocturne") == 20, snap(rows))
+        ns.Judge:ClearOverride(51001)
+        check("[63] (b) ...the player calls it vendor",
+            ns.Judge:SetOverride(51001, "vendor") == true)
+        rows = rowsFor(ns, { trade(20, 1) })
+        check("[63] (b) a `vendor` call does not veto the demand either",
+            #mailRows(rows) == 1 and mailedTo(rows, "Nocturne") == 20, snap(rows))
+        ns.Judge:ClearOverride(51001)
+        check("[63] (b) ...and the category's own auction call answers the same",
+            ns.Judge:SetOverride(51001, "auction") == true)
+        rows = rowsFor(ns, { trade(20, 1) })
+        check("[63] (b) an `auction` call does not veto the demand",
+            #mailRows(rows) == 1 and mailedTo(rows, "Nocturne") == 20, snap(rows))
+        ns.Judge:ClearOverride(51001)
+    end
+
+    -- (c) a RECIPIENT is not a category: a mail call naming another toon owns
+    -- the stack and the demand takes nothing when it is the only stack.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = function() return 0 end
+        ns.db.stock = nocturneCloth()
+        check("[63] (c) the bank alt mails the reagent to Brigid",
+            ns.Judge:SetOverride(51001, "mail", "Brigid") == true)
+        local rows = rowsFor(ns, { trade(20, 1) })
+        local mail = mailRows(rows)
+        check("[63] (c) a named recipient owns the stack: no demand row for Nocturne",
+            #mail == 1 and mail[1].to == "Brigid" and mailedTo(rows, "Nocturne") == 0,
+            snap(rows))
+        check("[63] (c) ...and the one click goes to Brigid",
+            ns.Judge:FirstDeliveryFrom(rows) == "Brigid",
+            tostring(ns.Judge:FirstDeliveryFrom(rows)))
+    end
+
+    -- (d) a straddling stack: 20 in the bag, 5 held, floor 20 -> 15 rides and the
+    -- row keeps its own auction verdict with `units` = what is left.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = function() return 5 end
+        ns.db.stock = nocturneCloth()
+        local rows = rowsFor(ns, { trade(20, 1) })
+        local mail = mailRows(rows)
+        check("[63] (d) a straddling stack mails 15 and keeps 5 under `auction`",
+            #mail == 1 and mailedTo(rows, "Nocturne") == 15
+            and #rows == 2 and rows[1].verdict == "auction"
+            and tonumber(rows[1].units) == 5, snap(rows))
+        check("[63] (d) ...and the reason quotes the held number",
+            mail[1] and mail[1].reason == "Nocturne has 5, floor 20 - send 15",
+            mail[1] and tostring(mail[1].reason))
+    end
+
+    -- (e) the mailbox's physical gates are untouched: a set item, a conjured
+    -- stack, a soulbound one and a quest item are never claimed by a floor. The
+    -- player's ruling of 2026-12-17 makes conjured and set items the same kind
+    -- of never-send as soulbound.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = function() return 0 end
+        ns.Equip.SetName = function(id) return id == 51004 and "PVP" or nil end
+        local bound = trade(20, 1); bound.itemID, bound.bound = 51002, true
+        local quest = trade(20, 2); quest.itemID, quest.quest = 51003, "item"
+        local setItem = trade(20, 3); setItem.itemID, setItem.classID = 51004, 4
+        local conjured = { itemID = 51005, count = 20, link = "item:51005",
+            name = "Conjured Spring Water", classID = 0, bag = 0, slot = 4 }
+        ns.db.stock = { nocturne = {
+            ["51002"] = { hold = 20, toon = "Nocturne" },
+            ["51003"] = { hold = 20, toon = "Nocturne" },
+            ["51004"] = { hold = 20, toon = "Nocturne" },
+            ["51005"] = { hold = 20, toon = "Nocturne" },
+        } }
+        local rows = rowsFor(ns, { bound, quest, setItem, conjured })
+        check("[63] (e) bound / quest / equipment-set / conjured are never claimed",
+            #mailRows(rows) == 0 and mailedTo(rows, "Nocturne") == 0, snap(rows))
+        check("[63] (e) ...and none of them staged a delivery",
+            ns.Judge:FirstDeliveryFrom(rows) == nil, snap(rows))
+    end
+
+    -- (f) the player's QUANTITY on the sink still owns the stack: "Keep 20 here
+    -- (bank alt)" is a number he set, not a category.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = function() return 0 end
+        ns.db.stock = nocturneCloth()
+        ns.db.keepCounts = { [51001] = 20 }
+        local rows = rowsFor(ns, { trade(20, 1) })
+        check("[63] (f) the bank alt's own `Keep 20 here (bank alt)` row keeps its claim",
+            #mailRows(rows) == 0 and rows[1] and rows[1].verdict == "keep"
+            and rows[1].reason == "Keep 20 here (bank alt)"
+            and rows[1].sinkKeep == true, snap(rows))
     end
 
     _G.print = realPrint

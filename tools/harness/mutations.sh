@@ -352,6 +352,13 @@ SCRIPTS=(
     # frozen sentence split, MC stops marking a stored line frozen. Named
     # failures in buy [4].
     mutate-qm251.py
+    # QM-255: a short toon's floor claims the bank alt's stack whatever category
+    # the item sits in (the player's rule: "should ALWAYS override any other
+    # category this item belongs to"). MA restores the `auction` verdict as a
+    # claim, MB drops HardGate, MC puts SkipReason's category half back as the
+    # demand gate, MD drops the sink's own `Keep N here (bank alt)` mark. Named
+    # failures in mailmoney [63] (a) / (e) / (b) / (f).
+    mutate-qm255.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.
