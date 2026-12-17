@@ -1380,6 +1380,14 @@ function Judge:Verdicts()
     -- what this pass sends) instead of re-deriving a second number.
     self:BankDemand(rows, heldCache)
     self:CapDeliveries(rows, heldCache)
+    -- QM-257: and the mirror leg -- a toon that is NOT the bank alt returns the
+    -- part of its own stock another toon's floor is short of to the bank alt.
+    -- AFTER the delivery budget, deliberately: the budget's own unknown-holdings
+    -- branch must run on its own read of the shared cache (a row this pass adds
+    -- first would pre-fill that entry and the branch would never run), and the
+    -- amount it carries is already the GAP -- the sink's `Keep N here` is a
+    -- quantity it keeps, not a cap on what may arrive.
+    self:HolderDemand(rows, heldCache)
     -- Verdict and reason stay Judge's own; the hint pass only adds display text
     -- (and now skips the rows the cap already labelled).
     if ns.Synd and ns.Synd.Annotate then ns.Synd:Annotate(rows, heldCache) end
@@ -2272,6 +2280,243 @@ function Judge:BankDemand(rows, heldCache)
     for i = #rows, 1, -1 do rows[i] = nil end
     for i, row in ipairs(out) do rows[i] = row end
     return #newRows
+end
+
+--------------------------------------------------------------------------------
+-- QM-257: the HOLDER side of the same demand -- the far half of the player's own
+-- sentence (2026-12-17): "toons mail to the bank alt: whatever is a stock surplus
+-- they have, things to sell on the AH, things other toons need but they don't."
+--
+-- QM-194 mails a toon's surplus above its OWN floor to the bank alt, and QM-255
+-- (the pass above) has the bank alt send a short toon's gap back out. Nothing on a
+-- normal toon's side ever read ANOTHER toon's floor, so Brinwen holding 200
+-- Mageweave Bandages while Nocturne wants 20 mailed nothing: the bank alt had to
+-- already own the stack for QM-255 to forward it.
+--
+-- On every toon that is NOT the bank alt, for each item some other toon is short
+-- of, the part of this toon's stock ABOVE its own floor -- at most the total gap
+-- -- becomes a `mail` row to the bank alt. Never to the short toon directly: STOCK
+-- and ORDERS stay the only legs that move stock OFF the bank alt (the player's
+-- ruling, "Make it go to the bank alt for now, it's a simpler model").
+--
+-- The amount is `min(held - own floor, total known gap)` and the units already
+-- going to the bank alt are subtracted, so the pass adds nothing on an item
+-- `ApplyKeepCounts` already returns -- it fills the rows nothing was routing
+-- (vendor / look / keep, and the auction rows with no destination). A toon with
+-- no floor of its own therefore mails at most the gap, never its whole stock:
+-- postage is 30 copper an attachment and the player's rule is "send only what is
+-- worth it". `0` is never a row.
+--
+-- The gates are the SAME functions the other passes ask, never a copy: `HardGate`
+-- (equipment set, conjured, bound, quest -- the kinds no floor may lift) plus the
+-- `claimed` test QM-255 introduced, because a NAMED recipient, a floor's `parts`
+-- and the sink's own `sinkKeep` are people and quantities, not categories. A
+-- category (`keep` / `vendor` / `auction` / `look`) does NOT veto the demand --
+-- the same rule as QM-255, read in the other direction.
+--
+-- `held` counts ROUTABLE BAG units only: a bound/set/conjured stack can never be
+-- the supply, so it is not in the number either, and the bank's own stock is not
+-- this toon's to give away. An item the bank alt SENT here stays (QM-100), unless
+-- the toon holds its own floor for it -- then the surplus above the floor is
+-- already QM-194's row.
+--
+-- One click, one mail: this pass only rewrites verdicts. Mail:Fill still needs
+-- the player's press and keeps every guard (mailbox, combat, cursor, bound,
+-- conjured) -- and `Mail`'s own gates still run downstream.
+local holderPass = { rows = 0, units = 0, items = {}, why = nil }
+
+--- The holder-side demand pass's last run, read by /fac debug (read-only).
+---   rows   how many bag rows became mail rows
+---   units  how many units those rows carry
+---   items  one { id, name, toon, floor, held, send, to, word } per item acted on
+---   why    the sentence for a read that failed closed (nil when it answered)
+function Judge.HolderDemandPass()
+    return holderPass
+end
+
+--- ONE composer for a holder-side demand sentence -- CapWord's sibling, so the
+--- row, Fill's chat line and /fac debug can never spell the same request two
+--- ways. `more` counts the other short toons the same stack also answers.
+---   Nocturne has 0, floor 20 - send 20 to the bank alt
+---   Nocturne has 0, floor 20 (+1 more) - send 50 to the bank alt
+local function HolderWord(d, send, more)
+    local extra = (more and more > 0) and ((" (+%d more)"):format(more)) or ""
+    return ("%s has %d, floor %d%s - send %d to the bank alt"):format(
+        ShortName(d.toon), d.held, d.floor, extra, send)
+end
+
+--- Turn this toon's bag stacks of an item ANOTHER toon's floor is short of into
+--- `mail` rows for the bank alt. Mutates `rows` in place (the table Judge.last
+--- keeps): a stack that gives everything changes verdict, a straddled one carries
+--- `sendCount`/`keepCount` exactly as ApplyKeepCounts does, so Mail:Fill splits
+--- instead of moving the whole stack. Returns how many rows it rewrote.
+--- READ-ONLY from the neighbours' point of view: no write, no order, and the
+--- short toon's `held` comes from the ONE reader (Judge.Demand) the BUY list and
+--- the bank alt's own pass use, through the same shared heldCache.
+function Judge:HolderDemand(rows, heldCache)
+    holderPass.rows, holderPass.units, holderPass.items, holderPass.why = 0, 0, {}, nil
+    if type(rows) ~= "table" then return 0 end
+    local orders = type(ns.Orders) == "table" and ns.Orders or nil
+    local rowsFor = type(orders) == "table" and orders.Rows or nil
+    if type(rowsFor) ~= "function" then return 0 end
+    -- The bank alt is the DESTINATION. Its own client runs QM-255's pass instead,
+    -- and that pass owns the whole question there -- one reader, one direction.
+    local bank = ns.Alts and ns.Alts:Bank()
+    if type(bank) ~= "string" or bank == "" then return 0 end
+    local me = MyName()
+    if me == "" or ns.SameToon(bank, me) then return 0 end
+
+    -- 1. who is short of what, from the ONE reader (QM-199). It leaves THIS toon
+    -- out: a toon that is short of its own floor cannot supply it, and that floor
+    -- is QM-194's cap, not a request here.
+    -- No work, no reads: is there ANY floored item in the book that this toon's
+    -- bags can supply for somebody else? This walk reads the SAME book (no
+    -- Syndicator answer), so a toon holding none of the demanded items never pays
+    -- for the holdings read at all. It decides nothing else -- Demand below is
+    -- still the ONE reader of who is short and by how much.
+    local mine, anyMine = {}, false
+    for _, row in ipairs(rows) do
+        local e = type(row) == "table" and row.entry or nil
+        local id = type(e) == "table" and tonumber(e.itemID) or nil
+        if id and not mine[id] then
+            mine[id], anyMine = true, true
+        end
+    end
+    if not anyMine then return 0 end
+    local wanted = false
+    local okBook, book = pcall(rowsFor)
+    if okBook and type(book) == "table" then
+        for _, rec in ipairs(book) do
+            local savedRow = type(rec) == "table" and rec.row or nil
+            local id = type(rec) == "table" and tonumber(rec.itemID) or nil
+            -- NOT named `hold`: an 8-space anchor for Demand's own line would
+            -- match inside this deeper one (a substring, not a line), and a
+            -- mutant that cannot be applied reads as a red sweep.
+            local wantHold = type(savedRow) == "table" and tonumber(savedRow.hold) or nil
+            if id and mine[id] and wantHold and math.floor(wantHold) > 0
+                and type(rec) == "table" and rec.toonKey ~= "*" then
+                local name = type(savedRow) == "table" and savedRow.toon or rec.toon
+                if type(name) == "string" and name ~= ""
+                    and not ns.SameToon(name, me) and not ns.SameToon(name, bank) then
+                    wanted = true
+                    break
+                end
+            end
+        end
+    end
+    if not wanted then return 0 end
+    -- The SHARED held cache (Verdicts hands the same table to CapDeliveries and
+    -- Annotate), so one (toon, item) still costs ONE Syndicator answer per pass.
+    local got = Judge.Demand(heldCache, me)
+    local byItem, itemOrder = got.byItem, got.order
+    -- 2. which of those requests this side answers: a KNOWN positive gap only.
+    -- The bank alt's own floor is the sink's `Keep N here` (QM-255), never a
+    -- demand to drain the account into.
+    local gap, first, more = {}, {}, {}
+    for _, id in ipairs(itemOrder) do
+        local want, top, extra = 0, nil, 0
+        for _, d in ipairs(byItem[id]) do
+            if not ns.SameToon(d.toon, bank) and d.gap and d.gap > 0 then
+                if top == nil then top = d else extra = extra + 1 end
+                want = want + d.gap
+            end
+        end
+        if top then gap[id], first[id], more[id] = want, top, extra end
+    end
+    -- "unknown" is never a zero: a pair Syndicator could not answer is left out
+    -- of the sum and NAMED, so it can neither fabricate a request nor hide one.
+    if #got.unknown > 0 then holderPass.why = table.concat(got.unknown, "; ") end
+    local any = false
+    for _ in pairs(gap) do any = true break end
+    if not any then return 0 end
+
+    -- 3. what this toon can give: its own BAG stacks of the demanded items.
+    -- A row a PERSON routed (`Judge.DeliveryTo`) or a QUANTITY already owns (a
+    -- floor's parts, the sink's sinkKeep) is not a source; a row already going to
+    -- the bank alt counts as held AND as done, so nothing is mailed twice.
+    local pool, heldById, routedById = {}, {}, {}
+    for _, row in ipairs(rows) do
+        local e = type(row) == "table" and row.entry or nil
+        local id = type(e) == "table" and tonumber(e.itemID) or nil
+        if id and gap[id] and HardGate(row) == nil then
+            local n = math.max(1, math.floor(tonumber(e.count) or 1))
+            local to = Judge.DeliveryTo(row)
+            if to and ns.SameToon(to, bank) then
+                heldById[id] = (heldById[id] or 0) + n
+                routedById[id] = (routedById[id] or 0) + (tonumber(row.sendCount) or n)
+            elseif not (to or row.sinkKeep == true
+                or (type(row.parts) == "table" and #row.parts > 0)) then
+                heldById[id] = (heldById[id] or 0) + n
+                local list = pool[id]
+                if not list then list = {}; pool[id] = list end
+                list[#list + 1] = { row = row, was = n, left = n }
+            end
+        end
+    end
+
+    -- 4. one shippable number per item: what is above this toon's own floor, at
+    -- most the account's remaining gap, minus what is already on its way.
+    for _, id in ipairs(itemOrder) do
+        local list = pool[id]
+        if gap[id] and list then
+            -- the toon's own floor, read through the SAME book QM-194 reads;
+            -- soft: a missing/throwing Orders module or a non-numeric hold
+            -- leaves no floor (today's behaviour), never a broken scan.
+            local floorDo = 0
+            local rowFor = orders.Row
+            if type(rowFor) == "function" then
+                local okRow, saved = pcall(rowFor, me, id)
+                if okRow and type(saved) == "table" then
+                    local hold = math.floor(tonumber(saved.hold) or 0)
+                    if hold > 0 then floorDo = hold end
+                elseif not okRow then
+                    holderPass.why = holderPass.why or ("orders threw: " .. tostring(saved))
+                end
+            end
+            local surplus = (heldById[id] or 0) - floorDo
+            local send = math.min(surplus, gap[id]) - (routedById[id] or 0)
+            if surplus > 0 and send > 0 then
+                local left, name = send, nil
+                for _, pc in ipairs(list) do
+                    if left <= 0 then break end
+                    -- NOT `take`: CapDeliveries' own line is anchored by a mutant
+                    -- at this same indent, and a duplicated anchor reads as a red
+                    -- sweep (a substring match, not a line match).
+                    local give = math.min(pc.left, left)
+                    if give > 0 then
+                        local row, count = pc.row, pc.was
+                        -- QM-100: an item the bank alt SENT here stays -- unless
+                        -- the toon holds its own floor for it, in which case the
+                        -- surplus above that floor is QM-194's row already. A
+                        -- letter the bank just sent is never bounced here.
+                        local bounce = floorDo == 0 and SentByBank(id, bank) ~= nil
+                        if not bounce then
+                            name = name or (type(row.entry) == "table" and row.entry.name) or nil
+                            row.verdict, row.to = "mail", bank
+                            row.reason = HolderWord(first[id], give, more[id])
+                            row.sendCount = give
+                            row.keepCount = (give < count) and (count - give) or nil
+                            pc.left = pc.left - give
+                            left = left - give
+                            holderPass.rows = holderPass.rows + 1
+                            holderPass.units = holderPass.units + give
+                        end
+                    end
+                end
+                local used = send - math.max(0, left)
+                if used > 0 then
+                    holderPass.items[#holderPass.items + 1] = {
+                        id = id, name = name, toon = first[id].toon,
+                        floor = first[id].floor, held = first[id].held,
+                        send = used, to = bank,
+                        -- ONE composer again, with the item's whole number: the
+                        -- record is per item, the rows carry their own slice.
+                        word = HolderWord(first[id], used, more[id]) }
+                end
+            end
+        end
+    end
+    return holderPass.rows
 end
 
 --------------------------------------------------------------------------------

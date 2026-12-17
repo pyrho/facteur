@@ -359,6 +359,13 @@ SCRIPTS=(
     # demand gate, MD drops the sink's own `Keep N here (bank alt)` mark. Named
     # failures in mailmoney [63] (a) / (e) / (b) / (f).
     mutate-qm255.py
+    # QM-257: the HOLDER side of the same demand -- a toon's surplus above its own
+    # floor goes to the bank alt when ANOTHER toon's floor is short of it. MA
+    # removes the pass from the scan, MB ignores the gap (sends the whole
+    # surplus), MC forgets the holder's own floor, MD drops the mailbox's
+    # physical gates, ME bounces back an item the bank alt sent here. Named
+    # failures in mailmoney [64] (a) / (a) / (b) / (c) / (h).
+    mutate-qm257.py
 )
 
 # 2026-12-06: --changed <ref> = the FAST tier (see select_changed below). The full sweep is unchanged.

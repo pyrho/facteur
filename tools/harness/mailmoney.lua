@@ -2342,6 +2342,325 @@ local function run(files)
             and rows[1].sinkKeep == true, snap(rows))
     end
 
+    -- ================================================================ 17
+    -- QM-257: the HOLDER side. The player's sentence has three legs -- "whatever
+    -- is a stock surplus they have, things to sell on the AH, things other toons
+    -- need but they don't" -- and only the first two existed: QM-194 mails a
+    -- toon's surplus above its OWN floor, QM-255 has the bank alt send a short
+    -- toon's gap back out, and nothing on a normal toon's side ever read ANOTHER
+    -- toon's floor. Brinwen holding 200 with Nocturne 20 short mailed nothing.
+    --
+    -- The fixture is a vendorable consumable (Clamlette Surprise, classID 0, no
+    -- AH price in this world), so on a non-bank toon the row is `vendor` with no
+    -- destination -- exactly the pile the demand now claims. (A trade good would
+    -- already ride to the bank alt as `auction`, which is QM-029's route and not
+    -- this card's.)
+    local function nocturneClam(hold)
+        return { nocturne = { ["16971"] = { hold = hold or 20, toon = "Nocturne" } } }
+    end
+    -- one short toon's held count, keyed by the demand row's own key
+    local function heldFor(book)
+        return function(toon, id)
+            local rec = type(book) == "table" and book[tostring(toon):lower()]
+            local row = type(rec) == "table" and rec[tostring(id)]
+            return row and tonumber(row.held) or 0
+        end
+    end
+    -- The pass's own record, read without assuming the module HAS the function:
+    -- on a tree that does not implement the holder leg yet this answers -1, so
+    -- the check FAILS BY NAME instead of dying on a nil field (a RUN error is
+    -- not scoreable evidence).
+    local function holderRows(ns)
+        local f = ns.Judge.HolderDemandPass
+        if type(f) ~= "function" then return -1 end
+        local ok, pass = pcall(f)
+        if not ok or type(pass) ~= "table" then return -1 end
+        return tonumber(pass.rows) or 0
+    end
+    local function holderPassOf(ns)
+        local f = ns.Judge.HolderDemandPass
+        if type(f) ~= "function" then return {} end
+        local ok, pass = pcall(f)
+        return (ok and type(pass) == "table") and pass or {}
+    end
+
+    -- (control) nobody short -> the pile is exactly what it always was.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = function() return 0 end
+        local rows = rowsFor(ns, { clam(200, 1) })
+        check("[64] control: with nobody short the pile keeps its vendor verdict",
+            verdictsOnly(rows) == "vendor" and mailedTo(rows, "Amelia") == 0,
+            snap(rows))
+        check("[64] control: ...and the pass reports no row",
+            holderRows(ns) == 0, tostring(holderRows(ns)))
+    end
+
+    -- (a) the report's own case: 200 held, no own floor, Nocturne 20 short ->
+    -- ONE mail row to the bank alt carrying exactly the gap, not the stack.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        -- No work, no reads: the book below floors an item this toon does NOT
+        -- hold, so the pass must not even ask Syndicator about holdings.
+        local asked = {}
+        local read = heldFor({ nocturne = { ["16973"] = { held = 0 } } })
+        ns.Synd.Held = function(toon, id)
+            asked[tostring(toon):lower() .. ":" .. tostring(id)] = true
+            return read(toon, id)
+        end
+        ns.db.stock = { nocturne = { ["16973"] = { hold = 20, toon = "Nocturne" } } }
+        local rows = rowsFor(ns, { clam(200, 1) })
+        check("[64] control: a floor on an item the bags lack costs no Syndicator read",
+            next(asked) == nil and verdictsOnly(rows) == "vendor"
+            and holderRows(ns) == 0, snap(rows) .. " asked=" .. tostring(next(asked)))
+    end
+
+    -- (a) the report's own case: 200 held, no own floor, Nocturne 20 short ->
+    -- ONE mail row to the bank alt carrying exactly the gap, not the stack.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        local read = heldFor({ nocturne = { ["16971"] = { held = 0 } } })
+        ns.Synd.Held = read
+        ns.db.stock = nocturneClam(20)
+        local rows = rowsFor(ns, { clam(200, 1) })
+        local mail = mailRows(rows)
+        check("[64] (a) Brinwen holds 200, floor 0, Nocturne's gap 20 -> ONE mail row of 20",
+            #mail == 1 and mail[1].to == "Amelia" and mailedTo(rows, "Amelia") == 20
+            and mail[1] ~= nil and tonumber(mail[1].sendCount) == 20, snap(rows))
+        check("[64] (a) ...the stack straddles: 20 rides and 180 stay",
+            mail[1] ~= nil and tonumber(mail[1].keepCount) == 180, snap(rows))
+        check("[64] (a) ...and its reason is HolderWord's own sentence",
+            mail[1] ~= nil and mail[1].reason
+            == "Nocturne has 0, floor 20 - send 20 to the bank alt",
+            mail[1] and tostring(mail[1].reason))
+        local to, items = ns.Judge:FirstDeliveryFrom(rows)
+        check("[64] (a) FirstDeliveryFrom stages exactly 20 for Amelia",
+            to == "Amelia" and staged(items) == 20,
+            tostring(to) .. "/" .. tostring(staged(items)))
+        -- (g) /fac debug: the dump's own row line prints the row's sentence, so
+        -- the number the player reads there is the number the row carries. The
+        -- dump never scans -- it reads Judge.last, the table this pass rewrote.
+        local text = ns.Debug.Build()
+        local shown = text:match("send %d+ to the bank alt")
+        check("[64] (g) /fac debug names the same number the row carries",
+            mail[1] ~= nil and mail[1].reason ~= nil and has(text, mail[1].reason)
+            and shown == ("send %s to the bank alt"):format(tostring(mail[1].sendCount)),
+            shown or "<no holder line>")
+    end
+
+    -- (a2) a stack SMALLER than the gap goes whole: sendCount = the stack,
+    -- keepCount = nil (no split, nothing left behind under the old verdict).
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = heldFor({ nocturne = { ["16971"] = { held = 0 } } })
+        ns.db.stock = nocturneClam(40)
+        local rows = rowsFor(ns, { clam(12, 1) })
+        local mail = mailRows(rows)
+        check("[64] (a2) a 12 stack against a gap of 40 goes whole",
+            #mail == 1 and mailedTo(rows, "Amelia") == 12
+            and mail[1] ~= nil and tonumber(mail[1].sendCount) == 12
+            and mail[1].keepCount == nil, snap(rows))
+    end
+
+    -- (a3) the amount is the TOTAL remaining gap across every short toon, and
+    -- the sentence names the biggest one plus the count of the others.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = heldFor({ brigid = { ["16971"] = { held = 0 } },
+            nocturne = { ["16971"] = { held = 0 } } })
+        ns.db.stock = {
+            brigid = { ["16971"] = { hold = 30, toon = "Brigid" } },
+            nocturne = { ["16971"] = { hold = 20, toon = "Nocturne" } },
+        }
+        local rows = rowsFor(ns, { clam(200, 1) })
+        local mail = mailRows(rows)
+        check("[64] (a3) two short toons: 30 + 20 = 50 units ride, not 200",
+            #mail == 1 and mailedTo(rows, "Amelia") == 50, snap(rows))
+        check("[64] (a3) ...and the reason names the biggest gap and the rest",
+            mail[1] ~= nil and mail[1].reason
+            == "Brigid has 0, floor 30 (+1 more) - send 50 to the bank alt",
+            mail[1] and tostring(mail[1].reason))
+    end
+
+    -- (b) a toon with her OWN floor mails 150, not 200: QM-194's row already
+    -- carries the surplus above the floor, so the demand pass must add nothing
+    -- (a second row here would be the double-send this card exists to avoid).
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = heldFor({ nocturne = { ["16971"] = { held = 0 } } })
+        ns.db.stock = {
+            brinwen = { ["16971"] = { hold = 50, toon = "Brinwen" } },
+            nocturne = { ["16971"] = { hold = 300, toon = "Nocturne" } },
+        }
+        local rows = rowsFor(ns, { clam(200, 1) })
+        check("[64] (b) 200 held, floor 50, gap 300 -> 150 rides (the surplus, once)",
+            mailedTo(rows, "Amelia") == 150, snap(rows))
+        check("[64] (b) ...and it is QM-194's row, not a second demand row",
+            #mailRows(rows) == 1 and holderRows(ns) == 0, snap(rows))
+        check("[64] (b) ...the floor's own 50 stay in the bags",
+            tonumber(rows[1] and rows[1].keepCount) == 50, snap(rows))
+    end
+
+    -- (b2) the floor term, where it is OBSERVABLE: QM-194 does not cap a row the
+    -- player classified (`vendor`), so this pass is the only one that can send it
+    -- -- and it must send the surplus ABOVE the floor (150), never the stock.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = heldFor({ nocturne = { ["16971"] = { held = 0 } } })
+        ns.db.stock = {
+            brinwen = { ["16971"] = { hold = 50, toon = "Brinwen" } },
+            nocturne = { ["16971"] = { hold = 300, toon = "Nocturne" } },
+        }
+        check("[64] (b2) the player calls the stack vendor",
+            ns.Judge:SetOverride(16971, "vendor") == true)
+        local rows = rowsFor(ns, { clam(200, 1) })
+        check("[64] (b2) a floored stack the player called vendor mails 150, not 200",
+            mailedTo(rows, "Amelia") == 150, snap(rows))
+        check("[64] (b2) ...and the floor's own 50 stay in the bags",
+            tonumber(rows[1] and rows[1].keepCount) == 50, snap(rows))
+        ns.Judge:ClearOverride(16971)
+    end
+
+    -- (c) the mailbox's physical gates are untouched -- asked through HardGate,
+    -- the same function QM-255's pass uses: a bound, a quest, an equipment-set
+    -- and a conjured stack are never supply.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = function() return 0 end
+        ns.Equip.SetName = function(id) return id == 51004 and "PVP" or nil end
+        local bound = clam(20, 1); bound.itemID, bound.bound = 51002, true
+        local quest = clam(20, 2); quest.itemID, quest.quest = 51003, "item"
+        local setItem = clam(20, 3); setItem.itemID, setItem.classID = 51004, 4
+        local conjured = clam(20, 4); conjured.itemID, conjured.name = 51005, "Conjured Spring Water"
+        ns.db.stock = { nocturne = {
+            ["51002"] = { hold = 20, toon = "Nocturne" },
+            ["51003"] = { hold = 20, toon = "Nocturne" },
+            ["51004"] = { hold = 20, toon = "Nocturne" },
+            ["51005"] = { hold = 20, toon = "Nocturne" },
+        } }
+        local rows = rowsFor(ns, { bound, quest, setItem, conjured })
+        check("[64] (c) bound / quest / equipment-set / conjured are never supply",
+            #mailRows(rows) == 0 and mailedTo(rows, "Amelia") == 0
+            and holderRows(ns) == 0, snap(rows))
+    end
+
+    -- (d) a gap already met is no request: D.satisfied -- 20 wanted, 20 held.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = heldFor({ nocturne = { ["16971"] = { held = 20 } } })
+        ns.db.stock = nocturneClam(20)
+        local rows = rowsFor(ns, { clam(200, 1) })
+        check("[64] (d) a satisfied floor is no row at all",
+            verdictsOnly(rows) == "vendor" and mailedTo(rows, "Amelia") == 0
+            and holderRows(ns) == 0, snap(rows))
+    end
+
+    -- (e) Syndicator off is UNKNOWN, never a zero: no row, and the dump's own
+    -- words say which read failed closed.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = function() return nil end
+        ns.db.stock = nocturneClam(20)
+        local rows = rowsFor(ns, { clam(200, 1) })
+        local pass = holderPassOf(ns)
+        check("[64] (e) an unknown gap is never a zero: no row",
+            verdictsOnly(rows) == "vendor" and mailedTo(rows, "Amelia") == 0
+            and pass.rows == 0, snap(rows))
+        check("[64] (e) ...and the pass names the read that failed closed",
+            type(pass.why) == "string" and has(pass.why, "held unknown"),
+            tostring(pass.why))
+    end
+
+    -- (f) the bank alt is never a sender here: its client runs QM-255's pass, and
+    -- that is the one that answers a short toon there (no double direction).
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Amelia"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = heldFor({ nocturne = { ["16971"] = { held = 0 } } })
+        ns.db.stock = nocturneClam(20)
+        local rows = rowsFor(ns, { clam(200, 1) })
+        check("[64] (f) on the bank alt the holder pass makes no row",
+            holderRows(ns) == 0, snap(rows))
+        check("[64] (f) ...and QM-255's own pass is the one that answers",
+            mailedTo(rows, "Nocturne") == 20, snap(rows))
+    end
+
+    -- (h) QM-100 keeps working: an item the bank alt SENT here is not bounced
+    -- back just because somebody else is short of it.
+    world()
+    do
+        local w = mailPage()
+        local ns = loadFresh(files)
+        ns.db.roles = { bank = "Amelia" }
+        me = "Brinwen"
+        ns.Synd.Short = function() return {} end
+        ns.Synd.Held = heldFor({ nocturne = { ["16971"] = { held = 0 } } })
+        ns.db.stock = nocturneClam(20)
+        ns.db.sent = { [16971] = { to = "Brinwen", from = "Amelia", at = epoch, count = 20 } }
+        local rows = rowsFor(ns, { clam(200, 1) })
+        -- QM-100 answers at the VERDICT level too ("Sent here by Amelia"), so the
+        -- row arrives here as `keep` -- and the demand pass must leave it there.
+        check("[64] (h) a stack the bank alt sent here stays here (QM-100)",
+            verdictsOnly(rows) == "keep"
+            and rows[1] and rows[1].reason == "Sent here by Amelia"
+            and mailedTo(rows, "Amelia") == 0
+            and holderRows(ns) == 0, snap(rows))
+    end
+
     _G.print = realPrint
     reset()
     out(("\n%d passed, %d failure(s)"):format(passes, failures))
