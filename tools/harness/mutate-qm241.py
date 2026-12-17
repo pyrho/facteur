@@ -15,11 +15,19 @@ card's pins 1-6 plus the reader-only and event-refresh rules).
 Run:  python3 tools/harness/mutate-qm241.py [MA MB]
 CAUGHT   = the run printed real `FAIL  ` lines naming EVERY expected check.
 SURVIVED = PASS lines and no FAIL naming one of them.
-INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
-           EXACTLY ONCE. An unappliable mutant is a RED (the sweep fails on
-           invalid > 0), never a skip.
+INVALID  = the suite never ran, or it stopped before its own end-of-suite
+           summary (a truncated run -- mutguard.py), or the pattern is not in
+           the file EXACTLY ONCE. An unappliable mutant is a RED (the sweep
+           fails on invalid > 0), never a skip.
 Env: QM_SRC (the addon dir to copy), QM_MUT (scratch root), QM_REPO, QM_HARNESS.
 -- anchors: UI/Auction.lua: CAP.Rows
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
+tools/harness/test-mutguard.py proves it for every registered runner.
 """
 import os
 import re

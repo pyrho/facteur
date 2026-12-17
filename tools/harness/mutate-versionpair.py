@@ -43,6 +43,13 @@ SURVIVED = the mutated copy still passed a red expectation, or a green control
            went red -- the gate is not guarding what it claims.
 INVALID  = the pattern was not applied, or toccheck did not really run
            (exit 2, a crash with no FAIL line): nothing was proven.
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
+tools/harness/test-mutguard.py proves it for every registered runner.
 """
 import os
 import re

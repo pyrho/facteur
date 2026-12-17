@@ -2,6 +2,13 @@
 
 """
 -- anchors: Logic/Judge.lua: Judge
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
+tools/harness/test-mutguard.py proves it for every registered runner.
 """
 # mutate-qm023.py -- QM-023: professions affinity off. Each mutant is ONE literal
 # replacement in a copy of src/Facteur; the suite that owns the behaviour
@@ -12,6 +19,7 @@
 #
 # Copies land in scratch/qm023/mut/<tag>.
 import os, shutil, subprocess, sys
+import mutguard   # QM-253: a mutant run must reach its suite's end line to count
 
 IS_WIN = (os.name == "nt")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -72,7 +80,7 @@ M = [
 def run(srcdir, suite):
     r = subprocess.run([NODE, "run.js", srcdir, "harness.lua", suite + ".lua"], cwd=HARNESS,
                        env=env, capture_output=True, text=True)
-    lines = (r.stdout + r.stderr).splitlines()
+    lines = mutguard.guard_out(r).splitlines()
     p = sum(1 for l in lines if l.startswith("PASS"))
     f = [l for l in lines if l.startswith("FAIL")]
     if p == 0 and not f:

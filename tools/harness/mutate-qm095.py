@@ -23,11 +23,20 @@ CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
 SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = the suite never ran (no PASS/FAIL), or the pattern was gone.
 -- anchors: UI/Main.lua: RowAt, row.hover, row.selBorder, row.hint, Fit, ROW_H, row.chip, row.icon
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
+tools/harness/test-mutguard.py proves it for every registered runner.
 """
 import os
 import shutil
 import subprocess
 import sys
+
+import mutguard   # QM-253: a mutant run must reach its suite's end line to count
 
 REPO = os.environ.get("QM_REPO", "C:/Users/black/wow-addons/quartermaster")
 HARNESS = os.environ.get("QM_HARNESS", REPO + "/tools/harness")
@@ -123,7 +132,8 @@ def run_node(addon_dir, suite):
         cwd=HARNESS, env=env, capture_output=True, text=True, encoding="utf-8",
         errors="replace", timeout=900,
     )
-    return proc.stdout + proc.stderr
+    return mutguard.guard_out(proc)   # QM-253: a run that stops before the suite's
+                                      # end line is INVALID, never SURVIVED
 
 
 def main():

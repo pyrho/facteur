@@ -37,8 +37,16 @@ INVALID  = a pattern is not in the file EXACTLY ONCE, or the suite did not run.
 -- anchors: Logic/Judge.lua: BankDemand, BankDemandPass, CapWord, SkipReason
 -- anchors (card spelling): src/Facteur/Logic/Judge.lua: Judge:BankDemand
 -- suite:   mailmoney.lua
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
+tools/harness/test-mutguard.py proves it for every registered runner.
 """
 import os, shutil, subprocess, tempfile
+import mutguard   # QM-253: a mutant run must reach its suite's end line to count
 
 REPO = os.environ.get("QM_REPO", os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 HARNESS = os.environ.get("QM_HARNESS", REPO + "/tools/harness")
@@ -129,16 +137,21 @@ SUITES = ["mailmoney.lua"]
 
 def run(src):
     env = dict(os.environ, NODE_PATH=NODE_PATH)
-    passes, fails, out = [], [], ""
+    passes, fails, out, cut = [], [], "", []
     for suite in SUITES:
         p = subprocess.run([NODE, HARNESS + "/run.js", src, HARNESS + "/harness.lua",
                             HARNESS + "/" + suite],
                            cwd=HARNESS, env=env, capture_output=True, text=True, timeout=600)
-        text = p.stdout + p.stderr
+        # QM-253: a suite that stopped before its own end line has no scoreable
+        # evidence; the guard hands back one RUN error line and we name it here,
+        # because `passes` also carries the OTHER suite's lines.
+        text = mutguard.guard_out(p)
+        if not mutguard.complete(text):
+            cut.append(suite)
         out += text
         passes += [x for x in text.splitlines() if x.startswith("PASS")]
         fails += [x for x in text.splitlines() if x.startswith("FAIL")]
-    return passes, fails, out
+    return passes, fails, out, cut
 
 
 def main():
@@ -146,9 +159,9 @@ def main():
     try:
         base = tmp + "/base"
         shutil.copytree(SRC, base)
-        passes, fails, out = run(base)
+        passes, fails, out, cut = run(base)
         print("baseline: %d PASS / %d FAIL" % (len(passes), len(fails)))
-        if not passes or fails or "RUN error" in out:
+        if not passes or fails or cut or "RUN error" in out:
             print("BASELINE IS NOT GREEN -- refusing to score mutants")
             return 2
         caught = survived = invalid = 0
@@ -162,9 +175,13 @@ def main():
                 invalid += 1
                 continue
             open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
-            ps, fs, result = run(dst)
+            ps, fs, result, cuts = run(dst)
             hit = next((line for line in fs if needle in line), None)
-            if hit:
+            if cuts:
+                print("INVALID %s: %s stopped before its end line (nothing scoreable)"
+                      % (name, ", ".join(cuts)))
+                invalid += 1
+            elif hit:
                 print("CAUGHT %s: %s" % (name, hit))
                 caught += 1
             elif not ps:

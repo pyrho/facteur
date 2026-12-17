@@ -19,11 +19,19 @@ runs qm240.lua. CAUGHT means a real ``FAIL`` line naming the expected check;
 INVALID, and a suite that ends in ``RUN error`` is RUN-ERROR -- never "caught".
 
     python3 tools/harness/mutate-qm240.py [--keep]
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
+tools/harness/test-mutguard.py proves it for every registered runner.
 """
 import os
 import shutil
 import subprocess
 import sys
+import mutguard   # QM-253: a mutant run must reach its suite's end line to count
 
 IS_WIN = (os.name == "nt")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -86,7 +94,7 @@ def main():
     os.makedirs(MUTROOT, exist_ok=True)
 
     base = run_suite(SRC)
-    base_out = base.stdout + base.stderr
+    base_out = mutguard.guard_out(base)
     base_p = sum(1 for l in base_out.splitlines() if l.startswith("PASS"))
     base_f = sum(1 for l in base_out.splitlines() if l.startswith("FAIL"))
     print("baseline: %d PASS / %d FAIL" % (base_p, base_f))
@@ -113,7 +121,7 @@ def main():
             fh.write(code.replace(old, new))
 
         res = run_suite(dest)
-        text = res.stdout + res.stderr
+        text = mutguard.guard_out(res)
         passes = sum(1 for l in text.splitlines() if l.startswith("PASS"))
         fails = sum(1 for l in text.splitlines() if l.startswith("FAIL"))
         if passes == 0 and fails == 0:

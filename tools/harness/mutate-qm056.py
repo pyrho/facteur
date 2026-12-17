@@ -2,6 +2,13 @@
 
 """
 -- anchors: UI/Minimap.lua: Minimap
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
+tools/harness/test-mutguard.py proves it for every registered runner.
 """
 """mutate-qm056.py -- prove the QM-056 checks are not vacuous.
 
@@ -30,6 +37,7 @@ import os
 import shutil
 import subprocess
 import sys
+import mutguard   # QM-253: a mutant run must reach its suite's end line to count
 
 # QM-155: resolve off this file, not one operator's home. The Windows defaults
 # sent every copy to a path the gateway cannot create, so the script died before
@@ -135,7 +143,7 @@ def run_toccheck(addon_src):
 
 def check_mediasuite(addon_src, want, breaks):
     res = run_suite(addon_src)
-    text = res.stdout + res.stderr
+    text = mutguard.guard_out(res)
     passes = sum(1 for l in text.splitlines() if l.startswith("PASS"))
     fails = sum(1 for l in text.splitlines() if l.startswith("FAIL"))
     # A failing suite raises at the end on purpose ("media failures: N"), so a
@@ -162,7 +170,7 @@ def main():
     os.makedirs(MUTROOT, exist_ok=True)
 
     base = run_suite(SRC)
-    base_out = base.stdout + base.stderr
+    base_out = mutguard.guard_out(base)
     base_p = sum(1 for l in base_out.splitlines() if l.startswith("PASS"))
     base_f = sum(1 for l in base_out.splitlines() if l.startswith("FAIL"))
     print(f"baseline: {base_p} PASS / {base_f} FAIL")
@@ -246,7 +254,7 @@ def main():
         with open(tocpath, "wb") as fh:
             fh.write(mutant)
         res = run_toccheck(dest)
-        out = res.stdout + res.stderr
+        out = (res.stdout or "") + (res.stderr or "")   # toccheck, not a suite: no end line to wait for
         rejected = res.returncode != 0 and "cannot load" in out and "FacteurIcon32.tga" in out
         print(f"M2 a Media line in the toc: {'CAUGHT' if rejected else 'SURVIVED'} "
               f"(toccheck exit={res.returncode}) -- a texture line in the toc stops the addon loading")

@@ -30,6 +30,13 @@ SURVIVED = PASS lines and no FAIL.
 INVALID  = the suite never ran (no PASS/FAIL), e.g. a load error -- OR it stopped
            before its own end line (`N passed, M failure(s)`), which is a
            truncated run, not a verdict (QM-252).
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
+tools/harness/test-mutguard.py proves it for every registered runner.
 """
 import os
 import re

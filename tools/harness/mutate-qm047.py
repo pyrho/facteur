@@ -3,6 +3,13 @@
 """
 -- anchors: UI/Main.lua: Main
 -- anchors: UI/Settings.lua: Settings
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
+tools/harness/test-mutguard.py proves it for every registered runner.
 """
 """mutate-qm047.py -- QM-047 (rename to Facteur) mutation sweep.
 
@@ -22,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import mutguard   # QM-253: a mutant run must reach its suite's end line to count
 
 # QM-155: resolve off this file, not one operator's home. The Windows defaults
 # sent every copy to a path the gateway cannot create, and MUT_ROOT was joined
@@ -83,7 +91,7 @@ def run_suite(addon_dir):
     out = subprocess.run(
         [NODE, "run.js", addon_dir, "harness.lua", "identity.lua"],
         cwd=HARNESS, env=env, capture_output=True, text=True, timeout=180)
-    return out.stdout + out.stderr
+    return mutguard.guard_out(out)
 
 
 def run_toc(addon_dir):

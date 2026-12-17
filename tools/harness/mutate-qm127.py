@@ -26,11 +26,20 @@ INVALID  = the suite never ran (no PASS/FAIL), or the pattern was gone.
 Exit 0 only when every mutant is CAUGHT (caught == 6, survived == 0, invalid == 0).
 
 -- anchors: UI/Vendor.lua: RowBox, LayoutRow, subFS, blocks, OnMouseWheel
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
+tools/harness/test-mutguard.py proves it for every registered runner.
 """
 import os
 import shutil
 import subprocess
 import sys
+
+import mutguard   # QM-253: a mutant run must reach its suite's end line to count
 
 def winpath(p):
     """A native exe cannot open an MSYS /c/... path (the sweep exports QM_MUT
@@ -138,7 +147,8 @@ def run_node(addon_dir, suite):
         cwd=HARNESS, env=env, capture_output=True, text=True, encoding="utf-8",
         errors="replace", timeout=900,
     )
-    return proc.stdout + proc.stderr
+    return mutguard.guard_out(proc)   # QM-253: a run that stops before the suite's
+                                      # end line is INVALID, never SURVIVED
 
 
 def main():
