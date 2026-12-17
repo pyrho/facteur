@@ -352,6 +352,36 @@ def bare_complete_calls():
     return problems
 
 
+def doc_claim_consistency():
+    """A header may only name the mechanism the file really has.
+
+    QM-253 round 3: one `mutguard.guard_out() ... enforces that here` block was
+    pasted into all 129 registered runners, 8 of which never import mutguard --
+    7 enforce the rule with their own inline END regex and mutate-versionpair.py
+    runs no suite at all. A reader who greps for the helper, finds nothing and
+    deletes the real check reopens exactly the truncation hole this card closed,
+    so the prose is pinned to the code it describes.
+    """
+    problems = []
+    for name in registered():
+        try:
+            text = open(os.path.join(HERE, name), encoding="utf-8").read()
+        except OSError:
+            problems.append("%s: registered but not readable" % name)
+            continue
+        imports = re.search(r"^\s*import mutguard\b", text, re.M)
+        inline = re.search(r"^END\s*=\s*re\.compile", text, re.M)
+        if "enforces that here" in text and "guard_out()" in text and not imports:
+            problems.append("%s: its header says mutguard.guard_out() enforces the rule, "
+                            "but the file never imports mutguard" % name)
+        if "this runner's own END check" in text and not inline:
+            problems.append("%s: its INVALID block names its own END check, but the file "
+                            "defines no END regex" % name)
+        if "It imports no mutguard" in text and imports:
+            problems.append("%s: its header says it imports no mutguard, but it does" % name)
+    return problems
+
+
 def unit_checks():
     """mutguard's own promises, before any runner is trusted."""
     problems = []
@@ -377,6 +407,7 @@ def unit_checks():
             problems.append("%s: is_complete() said %r, complete()[0] said %r"
                             % (name, flag, ok))
     problems += bare_complete_calls()
+    problems += doc_claim_consistency()
     if mutguard.guard(green) != green:
         problems.append("guard() rewrote a complete run -- it must be a no-op")
     if "RUN error" not in mutguard.guard(cut, "x.lua"):

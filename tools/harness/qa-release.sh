@@ -24,6 +24,9 @@
 #   2. tools/harness/countall.sh                 (every suite, whole tree)
 #   3. tools/harness/compile51.sh                (real Lua 5.1 compiler)
 #   4. tools/harness/toccheck.sh                 (toc <-> disk <-> version pair)
+#   4b. tools/harness/test-mutguard.py           (every registered mutant runner refuses a
+#                                                 truncated suite; its header names the real
+#                                                 mechanism -- QM-253)
 #   5. tools/harness/mutations.sh                (every SELECTED mutant must be caught)
 #
 # Writes <PREFIX>.md with the numbers and ONE last line: `VERDICT: GO` or `VERDICT: NO-GO
@@ -243,6 +246,28 @@ say "## toc"
 TOC="$(bash "$HARNESS/toccheck.sh" "$SRC" 2>&1 | tail -1)"
 say "- $TOC"
 echo "$TOC" | grep -q '^OK' || nogo "toccheck: $TOC"
+
+# --- 4b. runner fixture -----------------------------------------------------
+# QM-253: every registered mutant runner must refuse a TRUNCATED suite -- a run
+# that printed PASS lines and died before its end line scores INVALID, never
+# SURVIVED or CAUGHT -- and each header must name the mechanism it really has.
+# 14 s for all 127 suite-running runners; skipped under --fixture, whose stub
+# harness has no runner inventory to drive.
+say "## runner fixture (truncated suites)"
+if [ -z "$FIXTURE" ]; then
+    python3 "$HARNESS/test-mutguard.py" > "$PREFIX.mutguard.log" 2>&1
+    FIX_RC=$?
+    FLINE="$(grep '^scripts: ' "$PREFIX.mutguard.log" 2>/dev/null | tail -1)"
+    say "- ${FLINE:-no summary line (the fixture did not run)}"
+    if [ "$FIX_RC" != "0" ] || ! echo "$FLINE" | grep -qE ' 0 FAIL'; then
+        grep -E '^(FAIL|scripts: )' "$PREFIX.mutguard.log" 2>/dev/null | head -10 \
+            | sed 's/^/    /' | tee -a "$REPORT"
+        nogo "runner fixture: ${FLINE:-no summary line}"
+    fi
+    echo "$FLINE" | grep -qE 'scripts: [1-9]' || nogo "runner fixture ran no script: $FLINE"
+else
+    say "- SKIPPED under --fixture (stub harness, no runner inventory)"
+fi
 
 # --- 5. mutation sweep ------------------------------------------------------
 say "## mutation sweep"
