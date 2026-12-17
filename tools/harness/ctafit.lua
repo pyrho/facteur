@@ -1072,6 +1072,28 @@ local function run(files)
         end
     end
 
+    -- ================== [rule] the SIZE fallback is a whole pixel too (QM-252)
+    -- QM-061's rule ("no size literal is a half pixel") was pinned only by the
+    -- static scan below, so a `12.5` in Skin.Font's own fallback was invisible to
+    -- every fixture: the scan caught it, no runtime behaviour did. Drive the
+    -- fallback the way the client does -- a string whose GetFont answers no size,
+    -- so Skin.Font has nothing to read and must use its own literal -- and demand
+    -- the number that reaches SetFont is WHOLE. A .5 there is Polestar's bug:
+    -- fractional at EVERY uiScale, so no scale can round it away.
+    do
+        local ns = world(files, 8, true, 0.64)
+        local fs = { GetFont = function() return "Fonts\\FAKE.TTF", nil, nil end }
+        rawset(fs, "SetFont", function(self, p, sz, fl)
+            rawset(self, "__font", { p, tonumber(sz), fl })
+        end)
+        ns.Skin.Font(fs, nil, nil)
+        local rec = rawget(fs, "__font")
+        local got = rec and rec[2]
+        check("[rule] Skin.Font's size fallback is a WHOLE physical pixel (never a .5 literal)",
+            tonumber(got) ~= nil and tonumber(got) == math.floor(tonumber(got)),
+            tostring(got))
+    end
+
     -- ================== [rule] the OUTLINE box rule as PRODUCTION answers it
     -- Round 2: the +2 used to be a coincidence of the CTA's 30-unit box, which
     -- is why no mutant could "drop" it. It is now Skin.TextBox, and this pins its
