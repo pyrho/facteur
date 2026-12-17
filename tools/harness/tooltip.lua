@@ -364,7 +364,7 @@ local function run(files)
     local texts = tipTexts(tip)
     local cols = tipColours(tip)
     check("[3] keep override: header + decision, nothing else (2 lines)",
-        #texts == 2 and texts[1] == ns.DisplayName and texts[2] == "KEEP - You set this",
+        #texts == 2 and texts[1] == ns.DisplayName and texts[2] == "Stay - You set this",
         join(texts))
     check("[3] the header is drawn in the live accent token",
         sameColour(cols[1], wantR, wantG, wantB), join({ cols[1] and cols[1][1], cols[1] and cols[1][2] }))
@@ -385,12 +385,12 @@ local function run(files)
     tip = hover(1234)
     texts = tipTexts(tip)
     check("[3] a quest item is shown, reason Quest item (the window hides it)",
-        #texts == 2 and texts[2] == "KEEP - Quest item", join(texts))
+        #texts == 2 and texts[2] == "Stay - Quest item", join(texts))
 
     tip = hover(4444)
     texts = tipTexts(tip)
     check("[3] auction on an alt: the reason already names the bank alt", #texts == 2
-        and texts[2] == "AH - You set this -> bank alt", join(texts))
+        and texts[2] == "Bank - You set this -> bank alt", join(texts))
     check("[3] ...so the destination is not said a second time",
         countText(join(texts), "-> bank alt") == 1)
 

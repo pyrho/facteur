@@ -479,7 +479,7 @@ local function run(files)
             s.setIds() == "2589,2770,2771" and s.set[1].verdict == "mail" and s.set[1].to == "Coppergate"
             and s.set[3].to == "Coppergate")
         check("[1] ...and exactly one Refresh() at the end", s.refresh == 1, s.refresh)
-        check("[1] ...one chat line, the card's wording", #chat == 1 and has(chat[1], "3 items -> mail to Coppergate"),
+        check("[1] ...one chat line, the card's wording", #chat == 1 and has(chat[1], "3 items -> Bank to Coppergate"),
             table.concat(chat, " / "))
         check("[1] returns how many took it", n == 3, n)
         check("[1] the overrides are really stored", ns.db.overrides[2589].verdict == "mail"
@@ -487,7 +487,7 @@ local function run(files)
         -- QM-017: 3 itemIDs make 3 rows (the two Linen stacks are one group).
         -- QM-091: the priced Linen is also a mail row now (it rides the bank
         -- alt), so the three re-classified items join it under the one header.
-        check("[1] the redraw put them in the new section", sectionKeys(ns) == "keep=2 mail:Coppergate=4 vendor=1",
+        check("[1] the redraw put them in the new section", sectionKeys(ns) == "stay=2 mail:Coppergate=4 vendor=1",
             sectionKeys(ns))
 
         s.reset() capture()
@@ -504,7 +504,7 @@ local function run(files)
 
         s.reset() capture()
         ns.ApplyVerdict({ 2589 }, "auction", nil, "Linen Cloth")
-        check("[1] one item with a label keeps the old chip line", said("Linen Cloth -> AH") == 1,
+        check("[1] one item with a label keeps the old chip line", said("Linen Cloth -> BANK") == 1,
             table.concat(chat, " / "))
 
         s.reset() capture()
@@ -534,8 +534,8 @@ local function run(files)
             and ns.db.overrides[7001] and ns.db.overrides[7001].verdict == "auction",
             #s.applied .. "/" .. tostring(s.applied[1] and s.applied[1].verdict))
         check("[1b] ...and the row it wrote rides the Mail header with its own AH chip",
-            sectionKeys(ns) == "keep=2 mail:Coppergate=5"
-            and text(rowFor("Tattered Rag").chip.label) == "|cff6bd999AH|r",
+            sectionKeys(ns) == "stay=2 mail:Coppergate=5"
+            and text(rowFor("Tattered Rag").chip.label) == "|cff6bd999BANK|r",
             sectionKeys(ns) .. " / " .. tostring(text(rowFor("Tattered Rag").chip.label)))
     end
 
@@ -678,24 +678,26 @@ local function run(files)
 
         -- muted rows are dimmed and never part of Ctrl+A
         local chips = ns.Main.filterChips
-        chips.auction.__scripts.OnClick(chips.auction, "LeftButton")
+        chips.mail.__scripts.OnClick(chips.mail, "LeftButton")
         ctrlA(win)
-        check("[2] Ctrl+A leaves out muted rows (the two Linen stacks)", selSet(ns) == "1234,2318,2770,2771,3322,7001",
+        -- QM-256: the BANK chip mutes the whole route (mail + auction), so every
+        -- outgoing row is out of the sweep, not only the Linen pair.
+        check("[2] Ctrl+A leaves out every muted row (the whole BANK route)", selSet(ns) == "1234,3322,7001",
             selSet(ns))
         -- a shift-range does not sweep in muted rows it only passes over (its two ends always count)
         chips.vendor.__scripts.OnClick(chips.vendor, "LeftButton")      -- the rag joins Linen under Muted
         clickRow(rowFor("Copper Ore"))
         clickRow(rowFor("Tattered Rag"), "shift")
-        check("[2] a shift-range passes over muted rows (Linen) but takes its muted end (the rag)",
-            selSet(ns) == "2318,2770,2771,7001", selSet(ns))
+        check("[2] a shift-range takes its two ends and nothing it only passes over",
+            selSet(ns) == "2770,7001", selSet(ns))
         chips.vendor.__scripts.OnClick(chips.vendor, "LeftButton")
-        chips.auction.__scripts.OnClick(chips.auction, "LeftButton")
+        chips.mail.__scripts.OnClick(chips.mail, "LeftButton")
 
         -- folded sections are not visible: Ctrl+A skips them
-        clickHeader(headerFor("keep"))
+        clickHeader(headerFor("stay"))
         ctrlA(win)
         check("[2] Ctrl+A leaves out the rows of a folded section", selSet(ns) == "2318,2589,2770,2771,7001", selSet(ns))
-        clickHeader(headerFor("keep"))
+        clickHeader(headerFor("stay"))
 
         -- closing the window forgets the selection
         ctrlA(win)
@@ -744,13 +746,15 @@ local function run(files)
             and barPt[5] == 56 and bar.__h == 34, barPt and (barPt[1] .. "/" .. tostring(barPt[5])) or "no point")
         clickRow(rows[4], "shift")
         check("[3] two selected: '2 selected ->'", barLabel() == "2 selected ->", tostring(barLabel()))
-        check("[3] the bar has Keep, Mail to v, AH, Vendor, Look and Clear",
-            b.keep and b.mail and b.auction and b.vendor and b.look and b.clear
-            and text(b.keep.label) == "Keep" and text(b.mail.label) == "Mail to v" and text(b.auction.label) == "AH"
-            and text(b.vendor.label) == "Vendor" and text(b.look.label) == "Look" and text(b.clear.label) == "Clear")
+        check("[3] the bar has Stay, Bank to v, Sell, Vendor and Clear (the second STAY write is gone)",
+            b.keep and b.mail and b.auction and b.vendor and b.clear and b.look == nil
+            and text(b.keep.label) == "Stay" and text(b.mail.label) == "Bank to v" and text(b.auction.label) == "Sell"
+            and text(b.vendor.label) == "Vendor" and text(b.clear.label) == "Clear")
 
         -- each button -> ApplyVerdict with its verdict
-        local expect = { { "keep", "keep" }, { "auction", "auction" }, { "vendor", "vendor" }, { "look", "look" } }
+        -- QM-256: four writes on the bar -- the LOOK button is gone (STAY is the
+        -- "nothing happens" write).
+        local expect = { { "keep", "keep" }, { "auction", "auction" }, { "vendor", "vendor" } }
         for _, e in ipairs(expect) do
             s.reset()
             local btn = b[e[1]]
@@ -789,7 +793,7 @@ local function run(files)
         check("[3] picking a toon calls ApplyVerdict('mail', that toon) on the whole selection",
             #s.applied == 1 and s.applied[1].verdict == "mail" and s.applied[1].to == "Brigid"
             and s.applied[1].ids == "2770,2771" and #s.set == 2 and s.set[2].to == "Brigid", #s.applied)
-        check("[3] ...one line in chat: '2 items -> mail to Brigid'", said("2 items -> mail to Brigid") == 1,
+        check("[3] ...one line in chat: '2 items -> mail to Brigid'", said("2 items -> Send to Brigid") == 1,
             table.concat(chat, " / "))
         check("[3] ...and the menu closes", menu:IsShown() == false)
 
@@ -997,8 +1001,8 @@ local function run(files)
         end
 
         -- a bulk-bar button is a drop target; so is anything inside a header
-        drag(ns.Main.bulkButtons.look)
-        check("[4] dropping on a bulk-bar button applies that verdict", #s.applied == 1 and s.applied[1].verdict == "look"
+        drag(ns.Main.bulkButtons.vendor)
+        check("[4] dropping on a bulk-bar button applies that verdict", #s.applied == 1 and s.applied[1].verdict == "vendor"
             and s.applied[1].ids == one, #s.applied .. " :: " .. ns.Main.DropInfo())
 
         drag(headerFor("mail:Coppergate").chip)
@@ -1057,7 +1061,8 @@ local function run(files)
         local g = ns.Main.DragGhost()
         check("[4] dragging a row that is not selected selects just that row first", selSet(ns) == tostring(idOf(rows[7]))
             and g:IsShown() and has(text(g.label), "Tattered Rag"), selSet(ns) .. " / " .. tostring(g and text(g.label)))
-        foci = headerFor("keep")
+        -- QM-256: KEEP and LOOK are one STAY section (key `stay`).
+        foci = headerFor("stay")
         s.reset()
         rows[7].__scripts.OnDragStop(rows[7])
         check("[4] ...and the drop moves only that item", #s.set == 1 and s.set[1].id == 7001 and s.set[1].verdict == "keep",
@@ -1163,7 +1168,8 @@ local function run(files)
         watcher.__scripts.OnUpdate(watcher)
         g = ns.Main.DragGhost()
         check("[4] past 4px the drag starts", g ~= nil and g:IsShown() == true)
-        foci = headerFor("keep")
+        -- QM-256: the STAY header is keyed `stay` (KEEP + LOOK folded).
+        foci = headerFor("stay")
         s.reset()
         rows[3].__scripts.OnDragStop(rows[3])
         check("[4] ...and drops normally", #s.set == 1 and s.set[1].verdict == "keep", #s.set)
@@ -1215,13 +1221,15 @@ local function run(files)
         local okAll, err = pcall(function()
             setCombat(true)
             local b = ns.Main.bulkButtons
+            -- QM-256: the bulk bar is Stay · Bank to v · Sell · Vendor · Clear --
+            -- there is no "look" button any more (STAY is the do-nothing write).
             local allOff = true
-            for _, k in ipairs({ "keep", "mail", "auction", "vendor", "look", "clear" }) do
+            for _, k in ipairs({ "keep", "mail", "auction", "vendor", "clear" }) do
                 if b[k]:IsEnabled() ~= false then allOff = false end
             end
             check("[5] in combat: every bulk button is disabled", allOff)
             s.reset()
-            for _, k in ipairs({ "keep", "mail", "auction", "vendor", "look" }) do
+            for _, k in ipairs({ "keep", "mail", "auction", "vendor" }) do
                 b[k].__scripts.OnClick(b[k])
             end
             check("[5] ...and a click that gets through anyway changes nothing", #s.set == 0 and #s.applied == 0, #s.set)

@@ -381,12 +381,12 @@ local function run(files)
         -- bank alt (Coppergate), so it merges into that toon's Mail section --
         -- one header, one count, and the target list already named it.
         check("[1] sections in the required order, with the right counts",
-            sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Coppergate=1 mail:Zephyrine=1 vendor=1",
+            sectionKeys(ns) == "stay=2 mail:Brigid=2 mail:Coppergate=1 mail:Zephyrine=1 vendor=1",
             sectionKeys(ns))
         local labels = {}
         for _, h in ipairs(shownHeaders()) do labels[#labels + 1] = text(h.label) .. text(h.count) end
         check("[1] header rows read label + count, in that order",
-            table.concat(labels, " | ") == "Keep(2) | Mail to Brigid(2) | Mail to Coppergate(1) | Mail to Zephyrine(1) | Vendor(1)",
+            table.concat(labels, " | ") == "Stay(2) | Send to Brigid(2) | Bank to Coppergate(1) | Send to Zephyrine(1) | Vendor(1)",
             table.concat(labels, " | "))
         check("[1] the mail sections are sorted by item count, biggest first",
             info.sections[2].to == "Brigid" and info.sections[2].count == 2
@@ -394,19 +394,19 @@ local function run(files)
             and info.sections[4].to == "Zephyrine" and info.sections[4].count == 1,
             info.sections[2].to .. "/" .. info.sections[3].to .. "/" .. info.sections[4].to)
         check("[1] each header carries the verdict chip (TAG in COLOR)",
-            has(text(headerFor("keep").chip.label), "|cff4dd44dKEEP|r")
-            and has(text(headerFor("mail:Brigid").chip.label), "|cffffd200MAIL|r")
+            has(text(headerFor("stay").chip.label), "|cff4dd44dSTAY|r")
+            and has(text(headerFor("mail:Brigid").chip.label), "|cffffd200BANK|r")
             and has(text(headerFor("vendor").chip.label), "|cffa2a5a9VEND|r"))
         -- QM-091: the merged header's chip is the section's ACTION (MAIL), and
         -- no "Auction house" header is drawn here -- the row's own chip still
         -- reads AH, which is how the two facts stay distinguishable.
-        check("[1] the AH row rides the bank alt's MAIL header; no Auction house header",
+        check("[1] the AH row rides the bank alt's BANK header; no second Bank header",
             headerFor("auction") == nil
-            and text(rowFor("Linen Cloth").chip.label) == "|cff6bd999AH|r",
+            and text(rowFor("Linen Cloth").chip.label) == "|cff6bd999BANK|r",
             text(rowFor("Linen Cloth").chip.label))
         -- QM-030: the caret is exactly two hairlines -- the small turned square
         -- "dart" that used to sit in the apex is gone (it read as a third mark).
-        local caret = headerFor("keep").caret
+        local caret = headerFor("stay").caret
         check("[1] the header draws an open chevron caret (two turned arms, no third mark)",
             type(caret) == "table" and caret.open == true and #caret.arms == 2
             and caret.dart == nil
@@ -431,12 +431,12 @@ local function run(files)
         -- the target list names the bank alt.
         check("[1] summary says 7 rows", has(summary, "7 items"), summary)
         check("[1] summary carries each verdict count",
-            has(summary, "keep 2") and has(summary, "mail 4") and has(summary, "AH 1")
-            and has(summary, "vendor 1") and has(summary, "look 0"), summary)
+            has(summary, "stay 2") and has(summary, "bank 4") and has(summary, "sell 1")
+            and has(summary, "vendor 1"), summary)
         check("[1] summary names each mail target with its count",
             has(summary, "(Brigid 2, Coppergate 1, Zephyrine 1)"), summary)
         check("[1] summary joins the parts with the middle dot",
-            has(summary, "7 items " .. DOT .. " keep 2 " .. DOT .. " mail 4"), summary)
+            has(summary, "7 items " .. DOT .. " stay 2 " .. DOT .. " bank 4"), summary)
         -- The coin is summed over every BAG STACK, grouped or not: two Linen
         -- stacks of 6 at 5g net 28g 50s each, the rag 40c. Grouping must not
         -- lose the second stack's money.
@@ -525,7 +525,7 @@ local function run(files)
         -- QM-017: folding turns the chevron 90 degrees (open points down, folded
         -- points right). The two poses are the same bars with their centres
         -- moved round the apex, so the arms' anchors are what changes.
-        local caret = headerFor("keep").caret
+        local caret = headerFor("stay").caret
         local function armXY(c, i)
             local p = rawget(c.arms[i], "__pts") or {}
             p = p[#p]
@@ -535,7 +535,7 @@ local function run(files)
         check("[2] the open chevron's first arm sits right of and above the apex",
             openX and openY and openX > 18 and math.abs(openY + 0.13) < 0.1,
             tostring(openX) .. "/" .. tostring(openY))
-        headerFor("keep").__scripts.OnClick(headerFor("keep"))
+        headerFor("stay").__scripts.OnClick(headerFor("stay"))
         check("[2] collapsing Keep drops exactly its rows", #shownRows() == before - 2, #shownRows())
         local foldX, foldY = armXY(caret, 1)
         check("[2] the header stays and its chevron turns to the folded pose",
@@ -545,14 +545,14 @@ local function run(files)
             foldX and foldY and math.abs(foldY + 2.47) < 0.1 and math.abs(foldX - 16.13) < 0.1
             and math.abs(openY + 0.13) < 0.1,
             tostring(foldX) .. "/" .. tostring(foldY) .. " was " .. tostring(openX) .. "/" .. tostring(openY))
-        check("[2] the layout record marks it folded", has(sectionKeys(ns), "keep=2(folded)"), sectionKeys(ns))
-        check("[2] the header count still reads (2) while folded", text(headerFor("keep").count) == "(2)")
+        check("[2] the layout record marks it folded", has(sectionKeys(ns), "stay=2(folded)"), sectionKeys(ns))
+        check("[2] the header count still reads (2) while folded", text(headerFor("stay").count) == "(2)")
         local ok, err = pcall(ns.Main.Refresh)
         check("[2] a full Refresh with a folded section does not error", ok, err)
-        check("[2] the fold survives a Refresh", #shownRows() == before - 2 and has(sectionKeys(ns), "keep=2(folded)"))
+        check("[2] the fold survives a Refresh", #shownRows() == before - 2 and has(sectionKeys(ns), "stay=2(folded)"))
         headerFor("mail:Brigid").__scripts.OnClick(headerFor("mail:Brigid"))
         check("[2] a second fold drops its own rows too", #shownRows() == before - 4, #shownRows())
-        headerFor("keep").__scripts.OnClick(headerFor("keep"))
+        headerFor("stay").__scripts.OnClick(headerFor("stay"))
         headerFor("mail:Brigid").__scripts.OnClick(headerFor("mail:Brigid"))
         check("[2] unfolding both restores every row", #shownRows() == before, #shownRows())
         check("[2] fold state is not saved (session only)",
@@ -570,53 +570,53 @@ local function run(files)
             return real(self, id, verdict, to)
         end
 
-        -- Light Leather: mail (Zephyrine) -> AH -> DE -> VEND -> LOOK -> KEEP -> MAIL
-        -- QM-093: the chip cycle carries DISENCHANT between AH and VEND. No
-        -- enchanter is set in this fixture, so the click is "disenchant here"
-        -- (to = nil) and the row gets a Disenchant header of its own.
+        -- QM-256: four stops. A mail row starts on the BANK stop, so the walk is
+        -- MAIL -> DE -> VEND -> STAY -> MAIL; shift walks it back. The auction
+        -- verdict is the same ROUTE as mail, so no click writes it.
         local leather = rowFor("Light Leather")
-        check("[3] the leather starts under Mail to Zephyrine",
+        check("[3] the leather starts under Send to Zephyrine",
             leather and leather.__verdict == "mail" and leather.__to == "Zephyrine")
         clickChip(leather)
-        check("[3] a left click calls Judge:SetOverride with the next verdict (AH)",
-            #calls == 1 and calls[1].id == 2318 and calls[1].verdict == "auction" and calls[1].to == nil,
+        check("[3] a left click calls Judge:SetOverride with the next verdict (DE, no enchanter set)",
+            #calls == 1 and calls[1].id == 2318 and calls[1].verdict == "disenchant" and calls[1].to == nil,
             #calls .. ":" .. tostring(calls[1] and calls[1].verdict))
-        -- QM-091: an item overridden to auction on a regular toon is mailed to
-        -- the bank alt, so it lands in that toon's Mail section beside the priced
-        -- Linen row -- Light Leather's own verdict stays auction.
-        check("[3] the item moved into the bank alt's Mail section on that Refresh",
-            sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Coppergate=2 vendor=1", sectionKeys(ns))
-        check("[3] the chip now reads AH", has(text(rowFor("Light Leather").chip.label), "AH"))
-        clickChip(rowFor("Light Leather"))
-        check("[3] AH walks on to DISENCHANT (no enchanter set: disenchant here)",
-            calls[2].verdict == "disenchant" and calls[2].to == nil,
-            tostring(calls[2].verdict) .. "/" .. tostring(calls[2].to))
-        check("[3] ...and the row is drawn under its own Disenchant header",
-            sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Coppergate=1 disenchant=1 vendor=1",
-            sectionKeys(ns))
+        -- QM-093: no enchanter is set in this fixture, so the click is
+        -- "disenchant here" (to = nil) and the row gets a DE header of its own.
+        check("[3] the item moved under its own DE header on that Refresh",
+            sectionKeys(ns) == "stay=2 mail:Brigid=2 mail:Coppergate=1 disenchant=1 vendor=1", sectionKeys(ns))
         check("[3] the chip now reads DE", has(text(rowFor("Light Leather").chip.label), "DE"),
             text(rowFor("Light Leather").chip.label))
         clickChip(rowFor("Light Leather"))
+        check("[3] DE walks on to VEND", calls[2].verdict == "vendor",
+            tostring(calls[2].verdict) .. "/" .. tostring(calls[2].to))
+        check("[3] ...and the row is drawn under Vendor",
+            sectionKeys(ns) == "stay=2 mail:Brigid=2 mail:Coppergate=1 vendor=2",
+            sectionKeys(ns))
         clickChip(rowFor("Light Leather"))
-        check("[3] two more clicks walk VEND then LOOK",
-            calls[3].verdict == "vendor" and calls[4].verdict == "look",
-            tostring(calls[3].verdict) .. "," .. tostring(calls[4].verdict))
-        check("[3] the Look section appears, last", has(sectionKeys(ns), "vendor=1 look=1"), sectionKeys(ns))
+        check("[3] VEND walks on to STAY (one stop, not a second Look)", calls[3].verdict == "keep",
+            tostring(calls[3].verdict))
+        check("[3] ...and the row joins the one Stay section", has(sectionKeys(ns), "stay=3"), sectionKeys(ns))
         clickChip(rowFor("Light Leather"))
-        check("[3] LOOK wraps around to KEEP", calls[5].verdict == "keep", calls[5].verdict)
-        clickChip(rowFor("Light Leather"))
-        check("[3] KEEP goes to MAIL with a target (the bank alt: no profession route)",
-            calls[6].verdict == "mail" and calls[6].to == "Coppergate",
-            tostring(calls[6].verdict) .. "/" .. tostring(calls[6].to))
+        check("[3] STAY goes to BANK with a target (the bank alt: no profession route)",
+            calls[4].verdict == "mail" and calls[4].to == "Coppergate",
+            tostring(calls[4].verdict) .. "/" .. tostring(calls[4].to))
         shift = true
         clickChip(rowFor("Light Leather"))
         shift = false
-        check("[3] shift-click goes backwards (MAIL -> KEEP)", calls[7].verdict == "keep", calls[7].verdict)
+        check("[3] shift-click goes backwards (BANK -> STAY)", calls[5].verdict == "keep", calls[5].verdict)
         shift = true
         clickChip(rowFor("Light Leather"))
         shift = false
-        check("[3] shift-click again goes KEEP -> LOOK", calls[8].verdict == "look", calls[8].verdict)
-        check("[3] each click prints one confirmation line", said("Light Leather ->") == 8,
+        check("[3] shift-click again goes STAY -> VEND", calls[6].verdict == "vendor", calls[6].verdict)
+        check("[3] the walk never leaves the four stops", #calls == 6
+            and (function()
+                for _, c in ipairs(calls) do
+                    if c.verdict ~= "keep" and c.verdict ~= "mail"
+                        and c.verdict ~= "disenchant" and c.verdict ~= "vendor" then return false end
+                end
+                return true
+            end)(), tostring(#calls))
+        check("[3] each click prints one confirmation line", said("Light Leather ->") == 6,
             said("Light Leather ->"))
         check("[3] right-click on a chip opens the row menu, not a cycle",
             (function()
@@ -646,22 +646,22 @@ local function run(files)
             v3 == "mail" and t3 == "Coppergate", tostring(t3))
         local full = {}
         local at = "keep"
-        for _ = 1, 6 do
+        for _ = 1, 4 do
             local v = ns.Main.NextVerdict(e, at, false)
             full[#full + 1] = v
             at = v
         end
-        -- QM-093: the cycle gained DISENCHANT between AH and VEND.
-        check("[3] the full forward cycle is mail, auction, disenchant, vendor, look, keep",
-            table.concat(full, ",") == "mail,auction,disenchant,vendor,look,keep", table.concat(full, ","))
+        -- QM-256: four stops -- STAY, BANK, DE, VEND -- and the walk closes.
+        check("[3] the full forward cycle is mail, disenchant, vendor, keep",
+            table.concat(full, ",") == "mail,disenchant,vendor,keep", table.concat(full, ","))
         local back, bat = {}, "keep"
-        for _ = 1, 6 do
+        for _ = 1, 4 do
             local v = ns.Main.NextVerdict(e, bat, true)
             back[#back + 1] = v
             bat = v
         end
-        check("[3] the backward cycle is look, vendor, disenchant, auction, mail, keep",
-            table.concat(back, ",") == "look,vendor,disenchant,auction,mail,keep", table.concat(back, ","))
+        check("[3] the backward cycle is vendor, disenchant, mail, keep",
+            table.concat(back, ",") == "vendor,disenchant,mail,keep", table.concat(back, ","))
     end
 
     -- ====================================== 3b no mail role: MAIL is skipped
@@ -670,8 +670,10 @@ local function run(files)
     -- the rule under test is MAIL being skipped, not the item's bind state.
     local NINE = { [0] = { 1234, 3322, 2318, 2770, 2771, 2589, 2589, 7001, 1235 } }
     for _, scenario in ipairs({
-        { "no role is configured", {} },
-        { "the only role is the toon you are on", { bank = "Nocturne" } },
+        { "no role is configured", {}, 1 },
+        -- QM-256: the bank role being THIS toon makes the walk the bank alt's
+        -- three stops (no BANK stop is drawn), so no notice is owed here.
+        { "the only role is the toon you are on", { bank = "Nocturne" }, 0 },
     }) do
         local ns = openWindow(files, NINE, scenario[2], false)
         capture()
@@ -684,17 +686,18 @@ local function run(files)
         local mac = rowFor("Broken Charm")
         check("[3b] (" .. scenario[1] .. ") the unbound keep row starts on KEEP", mac and mac.__verdict == "keep")
         clickChip(mac)
-        check("[3b] (" .. scenario[1] .. ") keep -> next skips MAIL and lands on AH",
-            #calls == 1 and calls[1].verdict == "auction" and calls[1].to == nil, tostring(calls[1] and calls[1].verdict))
-        check("[3b] (" .. scenario[1] .. ") it says so in chat", said("skips MAIL") == 1, said("skips MAIL"))
+        check("[3b] (" .. scenario[1] .. ") keep -> next skips BANK and lands on DE",
+            #calls == 1 and calls[1].verdict == "disenchant" and calls[1].to == nil, tostring(calls[1] and calls[1].verdict))
+        check("[3b] (" .. scenario[1] .. ") the skipped-stop notice is said once, or not owed",
+            said("skips MAIL") == scenario[3], said("skips MAIL"))
         shift = true
         clickChip(rowFor("Broken Charm"))
         shift = false
-        check("[3b] (" .. scenario[1] .. ") going back from AH skips MAIL and lands on KEEP",
+        check("[3b] (" .. scenario[1] .. ") going back from DE skips BANK and lands on KEEP",
             calls[2].verdict == "keep", tostring(calls[2] and calls[2].verdict))
         clickChip(rowFor("Broken Charm"))
-        check("[3b] (" .. scenario[1] .. ") the notice is said once, not on every click",
-            said("skips MAIL") == 1, said("skips MAIL"))
+        check("[3b] (" .. scenario[1] .. ") the notice never repeats on a later click",
+            said("skips MAIL") == scenario[3], said("skips MAIL"))
         local mailed = false
         for _, c in ipairs(calls) do if c.verdict == "mail" then mailed = true end end
         check("[3b] (" .. scenario[1] .. ") no override was ever set to mail", not mailed)
@@ -733,7 +736,7 @@ local function run(files)
             verdictCalls .. "/" .. (reads.info - readsBefore))
         local summary = ns.Main.LayoutInfo().summary
         check("[4] the summary keeps the whole-bag totals and adds what is shown",
-            has(summary, "7 items") and has(summary, "keep 2") and has(summary, DOT .. " showing 1"), summary)
+            has(summary, "7 items") and has(summary, "stay 2") and has(summary, DOT .. " showing 1"), summary)
 
         box:SetText("LINEN ")
         box.__scripts.OnTextChanged(box, true)
@@ -746,7 +749,7 @@ local function run(files)
         box:SetText("")
         box.__scripts.OnTextChanged(box, true)
         check("[4] clearing the box restores all 7 rows", #shownRows() == 7, #shownRows())
-        check("[4] ...and every section", sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Coppergate=1 mail:Zephyrine=1 vendor=1",
+        check("[4] ...and every section", sectionKeys(ns) == "stay=2 mail:Brigid=2 mail:Coppergate=1 mail:Zephyrine=1 vendor=1",
             sectionKeys(ns))
         check("[4] a pattern character in the box is matched literally", (function()
             box:SetText("%")
@@ -760,23 +763,25 @@ local function run(files)
         -- Mute chips: dimmed, listed under "Muted", never hidden.
         local chips = ns.Main.filterChips
         local order = {}
-        for _, v in ipairs({ "keep", "mail", "auction", "vendor", "look" }) do
+        for _, v in ipairs({ "keep", "mail", "vendor" }) do
             order[#order + 1] = text(chips[v].label)
         end
-        check("[4] five chips in the filter row: KEEP MAIL AH VEND LOOK",
-            table.concat(order, " ") == "|cff4dd44dKEEP|r |cffffd200MAIL|r |cff6bd999AH|r |cffa2a5a9VEND|r |cff7a7d82LOOK|r",
-            table.concat(order, " "))
-        chips.auction.__scripts.OnClick(chips.auction, "LeftButton")
-        check("[4] muting AH keeps every row on screen", #shownRows() == 7, #shownRows())
-        check("[4] the muted rows sit under a Muted header, last",
-            sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Zephyrine=1 vendor=1 muted=1", sectionKeys(ns))
+        check("[4] four chips in the filter row: STAY BANK VEND -- one per route (no auction, no look)",
+            table.concat(order, " ") == "|cff4dd44dSTAY|r |cffffd200BANK|r |cffa2a5a9VEND|r"
+            and chips.auction == nil and chips.look == nil,
+            table.concat(order, " ") .. " / auction=" .. tostring(chips.auction ~= nil)
+            .. " look=" .. tostring(chips.look ~= nil))
+        chips.mail.__scripts.OnClick(chips.mail, "LeftButton")
+        check("[4] muting BANK keeps every row on screen", #shownRows() == 7, #shownRows())
+        check("[4] the muted rows sit under one Muted header, last",
+            sectionKeys(ns) == "stay=2 vendor=1 muted=4", sectionKeys(ns))
         local linen = rowFor("Linen Cloth")
         check("[4] a muted row is dimmed", linen and rawget(linen, "__alpha") and rawget(linen, "__alpha") < 0.6,
             linen and tostring(rawget(linen, "__alpha")))
         check("[4] a muted row still shows its real verdict chip",
-            linen and has(text(linen.chip.label), "AH"))
+            linen and has(text(linen.chip.label), "BANK"))
         check("[4] a row that is not muted is full strength", rawget(rowFor("Tattered Rag"), "__alpha") == 1)
-        check("[4] the muted chip is dimmed", rawget(chips.auction, "__alpha") < 0.6
+        check("[4] the muted chip is dimmed", rawget(chips.mail, "__alpha") < 0.6
             and rawget(chips.keep, "__alpha") == 1)
         check("[4] the Muted header says MUTED",
             has(text(headerFor("muted").chip.label), "MUTED") and text(headerFor("muted").label) == "Muted")
@@ -784,23 +789,12 @@ local function run(files)
         -- own name, so it can never advertise a section that is not drawn (the old
         -- check pinned the opposite: "AH 1" while no AH section existed).
         local mutedSummary = ns.Main.LayoutInfo().summary
-        check("[4] the summary files a muted verdict under muted, not under AH",
-            has(mutedSummary, "muted 1") and not has(mutedSummary, "AH 1"), mutedSummary)
-        chips.auction.__scripts.OnClick(chips.auction, "LeftButton")
-        check("[4] un-muting puts them back", sectionKeys(ns) == "keep=2 mail:Brigid=2 mail:Coppergate=1 mail:Zephyrine=1 vendor=1"
-            and rawget(rowFor("Linen Cloth"), "__alpha") == 1, sectionKeys(ns))
+        check("[4] the summary files the muted route under muted, not under bank/sell",
+            has(mutedSummary, "muted 4") and not has(mutedSummary, "bank 4")
+            and not has(mutedSummary, "sell 4"), mutedSummary)
         chips.mail.__scripts.OnClick(chips.mail, "LeftButton")
-        -- QM-091: muting MAIL honours the ROW's verdict -- the three mail rows go
-        -- to Muted, while the routed AH row keeps its Mail to Coppergate header
-        -- (mixedAuction=1: it is still an auction row, so MAIL is not its class).
-        check("[4] muting MAIL files every mail row under Muted; the routed AH row stays",
-            sectionKeys(ns) == "keep=2 mail:Coppergate=1 vendor=1 muted=3"
-            and (function()
-                for _, s in ipairs(ns.Main.LayoutInfo().sections) do
-                    if s.key == "mail:Coppergate" then return s.mixedAuction == 1 and s.count == 1 end
-                end
-                return false
-            end)(), sectionKeys(ns))
+        check("[4] un-muting puts them back", sectionKeys(ns) == "stay=2 mail:Brigid=2 mail:Coppergate=1 mail:Zephyrine=1 vendor=1"
+            and rawget(rowFor("Linen Cloth"), "__alpha") == 1, sectionKeys(ns))
         chips.mail.__scripts.OnClick(chips.mail, "LeftButton")
         check("[4] mute is session-only", ns.db.muted == nil and ns.db.mutedVerdict == nil)
     end
@@ -845,7 +839,7 @@ local function run(files)
         local ns2 = openWindow(files, { [0] = { 1234, 3322 } }, ROLES, false)
         local s2 = ns2.Main.LayoutInfo().summary
         check("[5] no price in the AH/vendor piles -> no ~ total", not has(s2, "~"), s2)
-        check("[5] two keeps read as 2 items", has(s2, "2 items") and has(s2, "keep 2"), s2)
+        check("[5] two stays read as 2 items", has(s2, "2 items") and has(s2, "stay 2"), s2)
         check("[5] empty state is blank while rows exist", ns2.Main.LayoutInfo().empty == nil)
 
         -- Unpriced vendor pile still totals (the rag is 40c at the vendor).
@@ -1238,7 +1232,7 @@ local function run(files)
         local mac = rowFor("Battered Trinket")
         check("[8] an overridden item reports its override as the current verdict", mac and mac.__verdict == "vendor")
         clickChip(mac)
-        check("[8] the click continues from the override (VEND -> LOOK)", ns.db.overrides[1234].verdict == "look",
+        check("[8] the click continues from the override (VEND -> STAY)", ns.db.overrides[1234].verdict == "keep",
             ns.db.overrides[1234].verdict)
         check("[8] the override is stored per item in FacteurDB", _G.FacteurDB.overrides[1234] ~= nil)
     end
@@ -1266,22 +1260,22 @@ local function run(files)
         local ns = openWindow(files, EIGHT, ROLES, true)
         local text = ns.Debug.Build()
         check("[9] after a draw: one count per section, in display order",
-            has(text, "sections   : keep 2, mail:Brigid 2, mail:Coppergate 1, mail:Zephyrine 1, vendor 1 (rows drawn=7)"),
+            has(text, "sections   : stay 2, mail:Brigid 2, mail:Coppergate 1, mail:Zephyrine 1, vendor 1 (rows drawn=7)"),
             text:match("sections   : ([^\n]*)"))
         check("[9] ...with folds, mutes and the filter on the next line",
             has(text, "folded=none muted=none filter=none"), text)
-        check("[9] ...and the window's summary line", has(text, "window: 7 items " .. DOT .. " keep 2 "), text)
+        check("[9] ...and the window's summary line", has(text, "window: 7 items " .. DOT .. " stay 2 "), text)
 
-        headerFor("keep").__scripts.OnClick(headerFor("keep"))
+        headerFor("stay").__scripts.OnClick(headerFor("stay"))
         ns.Main.filterChips.vendor.__scripts.OnClick(ns.Main.filterChips.vendor, "LeftButton")
         local box = _G.FacteurFilterBox
         box:SetText("o")
         box.__scripts.OnTextChanged(box, true)
         local t2 = ns.Debug.Build()
         check("[9] a fold, a mute and a filter all show up",
-            has(t2, "folded=keep muted=vendor filter=\"o\""), t2:match("folded=[^\n]*"))
+            has(t2, "folded=stay muted=vendor filter=\"o\""), t2:match("folded=[^\n]*"))
         check("[9] a folded section keeps its count, its rows are not drawn; the filter narrows the counts",
-            has(t2, "sections   : keep 1, mail:Brigid 2, mail:Coppergate 1 (rows drawn=3)"), t2:match("sections   : ([^\n]*)"))
+            has(t2, "sections   : stay 1, mail:Brigid 2, mail:Coppergate 1 (rows drawn=3)"), t2:match("sections   : ([^\n]*)"))
 
         -- Reading the dump moves nothing: not the bag reads, not the draw.
         local verdictCalls, layoutBefore = 0, ns.Main.LayoutInfo()
@@ -1348,8 +1342,8 @@ local function run(files)
         -- QM-088: 58 rows need every section open; the open state is 5 LOOK rows.
         OpenEverySection(ns)
         local info = ns.Main.LayoutInfo()
-        check("[10] 4 sections: Keep, Mail to Coppergate, Vendor, Look (every reagent is an AH row, mailed to the bank alt)",
-            sectionKeys(ns) == "keep=12 mail:Coppergate=35 vendor=6 look=5", sectionKeys(ns))
+        check("[10] 3 sections: Stay, Bank to Coppergate, Vendor (keep and look are one Stay; every reagent is an AH row)",
+            sectionKeys(ns) == "stay=17 mail:Coppergate=35 vendor=6", sectionKeys(ns))
         -- 4 Fine Silk at 100000c each, minus the 5% cut = 95000c each; 6 rags at 40c each.
         -- QM-029 re-pin: those AH stacks are mailed to the bank alt now, so
         -- "mail 35 (Coppergate 35)" beside "AH 35" -- the same rows, two facts.
@@ -1358,8 +1352,8 @@ local function run(files)
         -- (the 5 uncached Odd Thing). The coin total is unchanged: unpriced rows
         -- add no copper.
         check("[10] the summary is the card's line, with the total",
-            info.summary == "58 items " .. DOT .. " keep 12 " .. DOT .. " mail 35 (Coppergate 35) " .. DOT
-            .. " AH 35 " .. DOT .. " vendor 6 " .. DOT .. " look 5 " .. DOT .. " ~38g 2s", info.summary)
+            info.summary == "58 items " .. DOT .. " stay 17 " .. DOT .. " bank 35 (Coppergate 35) " .. DOT
+            .. " sell 35 " .. DOT .. " vendor 6 " .. DOT .. " ~38g 2s", info.summary)
         check("[10] the AH piles ride the Fill: the button states the count, the note the toon",
             info.mailButton == "FILL " .. DOT .. " 35"
             and info.footNote == "to Coppergate " .. DOT .. " 35 items",
@@ -1367,7 +1361,7 @@ local function run(files)
         check("[10] all 58 rows are drawn", #shownRows() == 58, #shownRows())
         -- Fold everything: no row left, headers stay, and nothing errors.
         for _, h in ipairs(shownHeaders()) do h.__scripts.OnClick(h) end
-        check("[10] folding every section leaves 4 headers and 0 rows", #shownRows() == 0 and #shownHeaders() == 4,
+        check("[10] folding every section leaves 3 headers and 0 rows", #shownRows() == 0 and #shownHeaders() == 3,
             #shownRows() .. "/" .. #shownHeaders())
         for _, h in ipairs(shownHeaders()) do h.__scripts.OnClick(h) end
         check("[10] unfolding brings all 58 back", #shownRows() == 58, #shownRows())
@@ -1395,8 +1389,8 @@ local function run(files)
         -- QM-093: AH's next chip is DISENCHANT now; no enchanter in this world,
         -- so the row is disenchanted here and leaves the bank alt's mail pile
         -- (35 -> 34) for a Disenchant header of its own.
-        check("[10] AH -> DE moves that one item and nothing else",
-            sectionKeys(ns) == "keep=12 mail:Coppergate=34 disenchant=1 vendor=6 look=5"
+        check("[10] BANK -> DE moves that one item and nothing else",
+            sectionKeys(ns) == "stay=17 mail:Coppergate=34 disenchant=1 vendor=6"
             and ns.db.overrides[itemId].verdict == "disenchant", sectionKeys(ns))
     end
 
@@ -1417,32 +1411,34 @@ local function run(files)
         local wrong, lookRows, keys = {}, 0, {}
         for _, s in ipairs(info.sections or {}) do
             keys[#keys + 1] = s.key .. (s.collapsed and "(folded)" or "(open)")
-            local want = (s.key ~= "look")
+            local want = (s.key ~= "stay")
             if (s.collapsed and true or false) ~= want then wrong[#wrong + 1] = s.key end
-            if s.key == "look" then lookRows = s.count end
+            if s.key == "stay" then lookRows = s.count end
         end
-        check("[11] on open: every header folded except LOOK",
-            #wrong == 0 and #info.sections == 6 and lookRows > 0, table.concat(keys, " "))
-        check("[11] ...and the render draws only LOOK's rows",
+        check("[11] on open: every header folded except STAY",
+            #wrong == 0 and #info.sections == 5 and lookRows > 0, table.concat(keys, " "))
+        check("[11] ...and the render draws only STAY's rows",
             lookRows > 0 and #shownRows() == lookRows,
             #shownRows() .. " drawn / look=" .. lookRows .. " :: " .. table.concat(keys, " "))
-        check("[11] ...with the chevrons in their poses (folded headers right, LOOK open)",
-            type(headerFor("keep").caret) == "table" and headerFor("keep").caret.open == false
-            and headerFor("look") ~= nil and headerFor("look").caret.open == true,
-            tostring(headerFor("keep").caret and headerFor("keep").caret.open)
-            .. "/" .. tostring(headerFor("look").caret and headerFor("look").caret.open))
+        check("[11] ...with the chevrons in their poses (folded headers right, STAY open)",
+            type(headerFor("mail:Brigid").caret) == "table" and headerFor("mail:Brigid").caret.open == false
+            and headerFor("stay") ~= nil and headerFor("stay").caret.open == true,
+            tostring(headerFor("mail:Brigid").caret and headerFor("mail:Brigid").caret.open)
+            .. "/" .. tostring(headerFor("stay").caret and headerFor("stay").caret.open))
 
         -- (2) a manual toggle works during the session, and the NEXT open is the
         -- default again: the reset lives on SHOW, not on build.
-        local keep = headerFor("keep")
-        keep.__scripts.OnClick(keep)
-        check("[11] a manual toggle still opens KEEP mid-session", #shownRows() == lookRows + 2, #shownRows())
+        local foldedHeader = headerFor("mail:Brigid")
+        foldedHeader.__scripts.OnClick(foldedHeader)
+        check("[11] a manual toggle still opens a folded section mid-session",
+            #shownRows() == lookRows + 2, #shownRows())
         ns.Main:Toggle()          -- hide
         ns.Main:Toggle()          -- show -> the default comes back
         local folded = {}
         for _, s in ipairs((ns.Main.LayoutInfo() or {}).sections or {}) do folded[s.key] = s.collapsed end
         check("[11] the next open is folded again (reset on SHOW, not on build)",
-            folded.keep == true and not folded.look and #shownRows() == lookRows, sectionKeys(ns))
+            folded["mail:Brigid"] == true and folded.stay == false
+            and #shownRows() == lookRows, sectionKeys(ns))
 
         -- (3) a SIXTH key the model can produce -- MUTED, from muting a verdict --
         -- is folded by the same rule; a hardcoded five-key list would leave it open.
@@ -1453,7 +1449,7 @@ local function run(files)
         local mutedSeen, mutedFolded, lookStillOpen = false, false, false
         for _, s in ipairs((ns.Main.LayoutInfo() or {}).sections or {}) do
             if s.key == "muted" then mutedSeen, mutedFolded = true, s.collapsed == true end
-            if s.key == "look" then lookStillOpen = not s.collapsed end
+            if s.key == "stay" then lookStillOpen = not s.collapsed end
         end
         check("[11] a sixth section is folded by the same rule, not by a key list",
             mutedSeen and mutedFolded and lookStillOpen, sectionKeys(ns))

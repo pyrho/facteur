@@ -18,12 +18,12 @@ check are the same reading.
       off -> "[10] ...so the saved bank row reads the automatic verdict (vendor), not bank"
   MC  SetOverride writes a SECOND ledger (ns.db.bank) beside ns.db.overrides ->
       "[10] ...and creates NO second ledger (ns.db.bank stays nil)"
-  MD  the chip cycle drops `bank` -> the category is unreachable by clicking ->
-      "[11] a chip click out of KEEP lands on BANK"
+  MD  the normal toon's chip cycle drops BANK -> the stop is unreachable by
+      clicking -> "[11] a chip click out of KEEP lands on BANK"
   ME  the override gate ignores the switch -> a bank call is written while the
       category is off -> "[10] flag off: a bank override is refused"
-  MF  CycleList ignores the switch -> the window draws a BANK chip while off ->
-      "[11] flag off: the filter row draws NO bank chip"
+  MF  CycleList ignores the switch -> the bank alt keeps the VAULT stop with the
+      category off -> "[11] ...with the category off the walk skips VAULT"
 
 Run:  python3 tools/harness/mutate-qm189.py [tag ...]
 CAUGHT   = the run printed a real `FAIL  ` line naming the expected check.
@@ -31,7 +31,7 @@ SURVIVED = PASS lines and no FAIL naming it.
 INVALID  = the suite never ran (no PASS/FAIL), or a pattern is not in the file
            EXACTLY ONCE. An unappliable mutant is a RED, never a skip.
 -- anchors: Logic/Judge.lua: DeliveryTo, VerdictOf, SetOverride, BankOn
--- anchors: UI/Main.lua: CYCLE, CycleList
+-- anchors: UI/Main.lua: CYCLE_NORMAL, CYCLE_BANKALT, CycleList
 -- suite:   qm183.lua
 
 QM-253: a mutant run counts only when its SUITE reached its own end line. A run
@@ -75,9 +75,9 @@ LEDGER_OK = '    if type(ns.db.overrides) ~= "table" then ns.db.overrides = {} e
 LEDGER_BAD = ('    if type(ns.db.overrides) ~= "table" then ns.db.overrides = {} end\n'
               '    ns.db.bank = ns.db.bank or {}   -- MUTANT MC: a second ledger\n')
 
-# MD: the chip cycle loses the category.
-CYCLE_OK = 'local CYCLE = { "keep", "bank", "mail", "auction", "disenchant", "vendor", "look" }\n'
-CYCLE_BAD = 'local CYCLE = { "keep", "mail", "auction", "disenchant", "vendor", "look" }   -- MUTANT MD\n'
+# MD: the normal toon's chip cycle loses the BANK stop.
+CYCLE_OK = 'local CYCLE_NORMAL = { "keep", "mail", "disenchant", "vendor" }\n'
+CYCLE_BAD = 'local CYCLE_NORMAL = { "keep", "disenchant", "vendor" }   -- MUTANT MD\n'
 
 # ME: the write gate stops asking the switch.
 WRITE_OK = ('    if verdict == "bank" and not BankOn() then\n'
@@ -87,10 +87,16 @@ WRITE_BAD = '    -- MUTANT ME: a bank call is written with the category off\n'
 
 # MF: the chip row is drawn whatever the switch says.
 LIST_OK = ('local function CycleList()\n'
-           '    if BankOn() then return CYCLE end\n'
-           '    return CYCLE_NO_BANK\n'
+           '    if IsBankAlt() then\n'
+           '        if BankOn() then return CYCLE_BANKALT end\n'
+           '        return CYCLE_NO_BANK\n'
+           '    end\n'
+           '    return CYCLE_NORMAL\n'
            'end\n')
-LIST_BAD = 'local function CycleList() return CYCLE end   -- MUTANT MF\n'
+LIST_BAD = ('local function CycleList()\n'
+            '    if IsBankAlt() then return CYCLE_BANKALT end\n'
+            '    return CYCLE_NORMAL\n'
+            'end   -- MUTANT MF\n')
 
 MUTANTS = [
     ("MA", "DeliveryTo accepts a bank row as a delivery",
@@ -110,7 +116,7 @@ MUTANTS = [
      "flag off: a bank override is refused"),
     ("MF", "the chip row ignores the switch",
      MAIN, [(LIST_OK, LIST_BAD)], "qm183.lua",
-     "flag off: the filter row draws NO bank chip"),
+     "with the category off the walk skips VAULT"),
 ]
 
 

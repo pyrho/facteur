@@ -375,11 +375,12 @@ local function run(files)
     check("[7] the underline is one pixel tall", h and rawget(h.__qmRule, "__h") == 1)
     check("[7] the count sits on a pill", h and h.__qmBadge ~= nil and rawget(h.__qmBadge, "__h") == 14)
     check("[7] the header label and count are still the QM-008 ones",
-        h and text(h.label) == "Keep" and text(h.count) == "(1)", h and (text(h.label) .. text(h.count)))
+        h and text(h.label) == "Stay" and text(h.count) == "(1)", h and (text(h.label) .. text(h.count)))
 
     -- ================================================== 8 the mute chip state
     local chips = ns.Main.filterChips
-    local auction = chips and chips.auction
+    -- QM-256: one chip per route -- the BANK chip covers mail and auction.
+    local auction = chips and chips.mail
     check("[8] the filter chips exist", auction ~= nil)
     auction.__scripts.OnClick(auction, "LeftButton")
     local edges = auction.__qmActive
@@ -387,7 +388,7 @@ local function run(files)
     for _, e in ipairs(edges or {}) do if e:IsShown() then shownEdges = shownEdges + 1 end end
     check("[8] muting a chip draws the accent box round it", shownEdges == 4, shownEdges)
     check("[8] the muted chip keeps its verdict colour and dims as before",
-        text(auction.label) == "|cff6bd999AH|r" and auction:GetAlpha() < 0.6,
+        text(auction.label) == "|cffffd200BANK|r" and auction:GetAlpha() < 0.6,
         text(auction.label) .. " alpha " .. tostring(auction:GetAlpha()))
     auction.__scripts.OnClick(auction, "LeftButton")
     shownEdges = 0
@@ -417,7 +418,7 @@ local function run(files)
         tc and tc[1] >= 0.7 and tc[2] >= 0.7 and tc[3] >= 0.7, tc and table.concat(tc, ","))
     check("[9] the hint sits on a translucent band, not a slab (alpha <= 0.25)",
         linen and linen.__qmStripe and rawget(linen.__qmStripe, "__vc")[4] <= 0.25)
-    check("[9] the hint never changes the verdict chip", linen and text(linen.chip.label) == "|cffffd200MAIL|r",
+    check("[9] the hint never changes the verdict chip", linen and text(linen.chip.label) == "|cffffd200BANK|r",
         linen and text(linen.chip.label))
     judge.Verdicts = realVerdicts
     ns.Main.Refresh()

@@ -222,15 +222,16 @@ local PAGES = {
 --- band were unnamed, so re-parenting either back onto the window restored the
 --- 0.29.47 leak with this suite still green. They are named in src now
 --- (`FacteurChip<verdict>`, `FacteurFooter`) and pinned here, literally.
+-- QM-256: one chip per ROUTE -- stay, bank, de, vend. The auction and look
+-- chips are gone (their routes are the BANK and STAY stops), so a re-parent of
+-- any remaining chip still restores the leak this suite exists to catch.
 local CHIPS = {
     keep       = "FacteurChipkeep",
     mail       = "FacteurChipmail",
-    auction    = "FacteurChipauction",
     disenchant = "FacteurChipdisenchant",
     vendor     = "FacteurChipvendor",
-    look       = "FacteurChiplook",
 }
-local CHIP_ORDER = { "keep", "mail", "auction", "disenchant", "vendor", "look" }
+local CHIP_ORDER = { "keep", "mail", "disenchant", "vendor" }
 
 local LEAKED = { "FacteurFilterBox", "FacteurScrollFrame", "FacteurBulkBar", "FacteurFooter" }
 for _, v in ipairs(CHIP_ORDER) do LEAKED[#LEAKED + 1] = CHIPS[v] end
@@ -321,7 +322,7 @@ local function run(files)
         for _, v in ipairs(CHIP_ORDER) do
             if _G[CHIPS[v]] then named[#named + 1] = CHIPS[v] end
         end
-        check("[1] the six filter chips the player saw are all NAMED (keep/mail/auction/disenchant/vendor/look)",
+        check("[1] the four filter chips the player saw are all NAMED (stay/bank/de/vend)",
             #named == #CHIP_ORDER, table.concat(named, ","))
         check("[1] ...and the bank chip is absent while the category is switched off",
             _G.FacteurChipbank == nil, tostring(_G.FacteurChipbank))
@@ -331,8 +332,8 @@ local function run(files)
         check("[1] ...and so does the chip row",
             _G[CHIPS.keep] ~= nil and inside(_G[CHIPS.keep], itemsPage),
             tostring(_G[CHIPS.keep]))
-        check("[1] ...(the whole ITEMS view is 11 frames: filter box, list, bulk bar, footer, 6 chips)",
-            #LEAKED == 10, #LEAKED)
+        check("[1] ...(the whole ITEMS view is 8 frames: filter box, list, bulk bar, footer, 4 route chips)",
+            #LEAKED == 8, #LEAKED)
 
         -- the positive control: back on ITEMS the filter row, the chips, the list
         -- and the footer are up again (the bulk bar only appears with a selection,

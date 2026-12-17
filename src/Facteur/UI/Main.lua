@@ -163,15 +163,22 @@ local COLOR = {
     vendor  = "ffa2a5a9",
     look    = "ff7a7d82",
 }
+-- QM-256: a chip names a ROUTE -- where the item goes -- not the judge rule that
+-- produced it. keep and look both mean "nothing happens here", so both read
+-- STAY; mail and auction are the same letter to the bank alt, so both read BANK
+-- (the row's reason still says which why: surplus above your floor, worth
+-- selling, another toon is short, you cannot wear it); the bank alt's own
+-- staging pile is VAULT. The VERDICTS are untouched -- rows, counts, the AH
+-- panel, Fill, /fac debug and Judge.DeliveryTo still read the old names.
 local TAG = {
-    keep    = "KEEP",
-    mail    = "MAIL",
-    auction = "AH",
+    keep    = "STAY",
+    look    = "STAY",
+    mail    = "BANK",
+    auction = "BANK",
+    bank    = "VAULT",
     disenchant = "DE",
     equip   = "EQUIP",
-    bank    = "BANK",
     vendor  = "VEND",
-    look    = "LOOK",
 }
 
 --- QM-049: the chip's word for a verdict, so the item tooltip labels a decision
@@ -183,7 +190,10 @@ end
 --- QM-093: the long word a tooltip line uses when the chip's abbreviation would
 --- read as a code ("DE - Disenchant here: ..." says nothing a player can parse).
 --- Falls back to the chip's own tag, so a verdict added later is never blank.
-local WORD = { disenchant = "Disenchant", equip = "Equip", bank = "Bank" }
+-- QM-256: the long word follows the route too -- the tooltip says BANK, VAULT
+-- and STAY exactly where the row's chip does.
+local WORD = { disenchant = "Disenchant", equip = "Equip", bank = "Vault",
+    keep = "Stay", look = "Stay", mail = "Bank", auction = "Bank", vendor = "Vendor" }
 function Main.VerdictWord(verdict)
     return WORD[verdict] or Main.VerdictTag(verdict)
 end
@@ -198,13 +208,18 @@ local DASH = "\226\128\148"         -- U+2014 em dash
 -- summary is the same defect as two font flags in one band, in miniature.
 Main.DOT = DOT
 
--- The order a chip click walks, and the section names the list uses.
-local CYCLE = { "keep", "bank", "mail", "auction", "disenchant", "vendor", "look" }
--- QM-189: a switched-off category draws NO chip and is no stop on the cycle, so
--- the list a consumer walks is the one the flag implies. Precomputed (never
--- built per draw) and returned SHARED -- every reader only iterates it.
+-- QM-256: the stops a chip click walks. The stop is named by the verdict it
+-- WRITES, and a stop is reached from any verdict on the same route: a BANK stop
+-- holds both mail and auction rows. Four stops everywhere --
+--   normal toon  : STAY -> BANK -> DE -> VEND
+--   bank alt     : STAY -> VAULT -> DE -> VEND   (it has no bank route to itself)
+-- A stop whose category is switched off is not drawn and is no stop (QM-189).
+local CYCLE_NORMAL = { "keep", "mail", "disenchant", "vendor" }
+local CYCLE_BANKALT = { "keep", "bank", "disenchant", "vendor" }
+-- Precomputed (never built per draw) and returned SHARED -- every reader only
+-- iterates it.
 local CYCLE_NO_BANK = {}
-for _, v in ipairs(CYCLE) do
+for _, v in ipairs(CYCLE_BANKALT) do
     if v ~= "bank" then CYCLE_NO_BANK[#CYCLE_NO_BANK + 1] = v end
 end
 --- QM-189: the bank switch, asked through Judge's one reader (never db.flags
@@ -214,16 +229,45 @@ local function BankOn()
     return type(judge) == "table" and type(judge.BankOn) == "function"
         and judge.BankOn() or false
 end
---- The chips this build draws and the cycle a click walks: CYCLE while the
---- category is on, today's six while it is off (flag off = 0.29.32's window).
-local function CycleList()
-    if BankOn() then return CYCLE end
-    return CYCLE_NO_BANK
+--- QM-256: the one toon whose outgoing pile is its own vault (Alts' role store,
+--- never a second copy of the name).
+local function IsBankAlt()
+    local alts = ns.Alts
+    if type(alts) ~= "table" or type(alts.IsMe) ~= "function" then return false end
+    local ok, me = pcall(alts.IsMe, alts, "bank")
+    return ok and me == true
 end
+--- The chips this build draws and the cycle a click walks: the bank alt's four
+--- (VAULT, not BANK) while the category is on, three while it is off.
+local function CycleList()
+    if IsBankAlt() then
+        if BankOn() then return CYCLE_BANKALT end
+        return CYCLE_NO_BANK
+    end
+    return CYCLE_NORMAL
+end
+--- QM-256: verdict -> its chip's route, and route -> the verdicts one mute chip
+--- (and one section) covers. On Main, not chunk locals: this file is at the
+--- 200-local cap check.js enforces.
+Main.ROUTE_OF = { keep = "stay", look = "stay", mail = "bank", auction = "bank",
+    bank = "vault", disenchant = "de", vendor = "vend", equip = "equip" }
+Main.ROUTE_VERDICTS = { stay = { "keep", "look" }, bank = { "mail", "auction" },
+    vault = { "bank" }, de = { "disenchant" }, vend = { "vendor" }, equip = { "equip" } }
+function Main.RouteOf(verdict)
+    return Main.ROUTE_OF[verdict] or verdict
+end
+--- QM-256: the section names the list uses. A section is a route (or a pile the
+--- player must not act on), never a judge rule.
+--- ...and a section that goes NOWHERE must not wear a route's word. The local
+--- auction pile (the bank alt itself, or a toon with no bank alt set -- its hint
+--- reads "no bank alt set - AH items stay here") is not the BANK route, so it
+--- reads `Sell`: the summary's own token and the bulk button's word, side by
+--- side with `Vendor` (which sells to the vendor, not the AH).
 local SECTION_LABEL = {
-    keep = "Keep", auction = "Auction house", disenchant = "Disenchant",
-    equip = "Equip", bank = "Bank",
-    vendor = "Vendor", look = "Look",
+    stay = "Stay", keep = "Stay", look = "Stay",
+    auction = "Sell", bank = "Vault",
+    disenchant = "DE", equip = "Equip",
+    vendor = "Vendor",
     muted = "Muted",
 }
 -- Item quality (GetItemInfo's 3rd return, stored by Scan as entry.quality) ->
@@ -241,6 +285,16 @@ local mutedVerdict = {}             -- verdict -> true (dimmed, listed under "Mu
 --- state and wins everywhere). It sits here, not by VerdictTag, because it has
 --- to come after the local it reads.
 function Main.IsMuted(verdict) return mutedVerdict[verdict] and true or false end
+--- QM-256: one mute chip per ROUTE. Muting STAY dims both the keep and the look
+--- rows -- a chip labelled STAY that dimmed only one of them would be a lie --
+--- so the chip asks this, and a click toggles every verdict of the route.
+function Main.MutedRoute(verdict)
+    local route = Main.RouteOf(verdict)
+    for _, v in ipairs(Main.ROUTE_VERDICTS[route] or { route }) do
+        if mutedVerdict[v] then return true end
+    end
+    return false
+end
 local filterText = ""               -- lower-cased, trimmed
 local selected = {}                 -- itemID -> true (session-only, never in SavedVariables)
 local lastClickedID, lastClickedRowIdx
@@ -840,17 +894,19 @@ end
 Main.DisenchantTarget = DisenchantTarget
 
 --- Where one chip click takes an item: verdict, mailTarget (nil unless mail).
---- Keep -> Mail -> AH -> Disenchant -> Vendor -> Look -> Keep; shift walks it
---- backwards. MAIL is skipped (and said so once) when no toon can receive.
---- nil = nowhere.
+--- QM-256: STAY -> BANK -> DE -> VEND (bank alt: STAY -> VAULT -> DE -> VEND);
+--- shift walks it backwards. A row already on a stop's ROUTE starts from that
+--- stop, so an AH row advances to DE instead of wrapping round to STAY. MAIL is
+--- skipped (and said so once) when no toon can receive. nil = nowhere.
 function Main.NextVerdict(entry, current, backwards)
     -- QM-189: the walked list is the flag's own (CycleList), so a switched-off
     -- BANK is never a stop and `current = "bank"` with the flag off just starts
     -- the walk from the top -- exactly today's behaviour.
     local list = CycleList()
+    local route = Main.RouteOf(current)
     local at
     for i, v in ipairs(list) do
-        if v == current then at = i end
+        if Main.RouteOf(v) == route then at = i end
     end
     at = at or #list                   -- unknown: the first forward click lands on keep
     local step = backwards and -1 or 1
@@ -909,8 +965,20 @@ Main.MailCandidates = MailCandidates
 --- Judge:SetOverride, one Refresh() at the end, and one summary chat line
 --- ("12 items -> mail to Coppergate"). Returns how many items took the verdict.
 --- `singleLabel` keeps the one-item line the chip always printed ("Linen -> AH").
-local DEST_WORD = { keep = "keep", auction = "AH", disenchant = "disenchant",
-    bank = "bank", vendor = "vendor", look = "look" }
+local DEST_WORD = { keep = "stay", look = "stay", auction = "bank", disenchant = "DE",
+    bank = "vault", vendor = "vendor" }
+--- QM-256: one composition point for "where this letter goes". The bank alt is
+--- the BANK; any other named toon (an enchanter, a manual mail override) is a
+--- SEND -- a disenchant row routed to the enchanter must never read "Bank to".
+function Main.DestLabel(to)
+    local name = tostring(to or "?")
+    local alts = ns.Alts
+    local bank = type(alts) == "table" and type(alts.Bank) == "function" and alts:Bank() or nil
+    if type(bank) == "string" and bank ~= "" and ns.SameToon(bank, name) then
+        return "Bank to " .. name
+    end
+    return "Send to " .. name
+end
 function ns.ApplyVerdict(itemIDs, verdict, to, singleLabel)
     if type(itemIDs) ~= "table" or #itemIDs == 0 then return 0 end
     local judge = ns.Judge or Judge
@@ -938,7 +1006,7 @@ function ns.ApplyVerdict(itemIDs, verdict, to, singleLabel)
         local tag = TAG[verdict] or tostring(verdict)
         ns.Print(("%s -> %s%s"):format(singleLabel, tag, to and (" " .. to) or ""))
     else
-        local dest = (verdict == "mail" and to) and ("mail to " .. tostring(to))
+        local dest = (verdict == "mail" and to) and Main.DestLabel(to)
             or DEST_WORD[verdict] or tostring(verdict)
         ns.Print(("%d %s -> %s%s"):format(applied, applied == 1 and "item" or "items", dest, tail))
     end
@@ -1154,12 +1222,15 @@ local function Analyze(rows)
     return d
 end
 
---- "58 items . keep 12 . mail 31 (Coppergate 18, Brigid 13) . AH 4 . DE 2
---- . vendor 6 . look 5 . ~14g 22s" -- the whole bag, never the filtered view.
+--- "58 items . stay 17 . bank 31 (Coppergate 18, Brigid 13) . sell 4 . de 2
+--- . vend 6 . ~14g 22s" -- the whole bag, never the filtered view.
+--- QM-256: the tokens are the chips' own words. keep and look are ONE quantity
+--- (STAY); the mail token is BANK; the bank verdict's pile is VAULT; the sale
+--- pile is SELL -- a quantity the AH tab posts, not a second route.
 local function SummaryText(d)
     local n = d.total
     if n == 0 then return "0 items" end
-    local mail = ("mail %d"):format(d.counts.mail)
+    local mail = ("bank %d"):format(d.counts.mail)
     if d.counts.mail > 0 then
         local parts = {}
         for _, to in ipairs(d.targets) do
@@ -1176,15 +1247,15 @@ local function SummaryText(d)
     if (d.counts.equip or 0) > 0 then
         out[#out + 1] = ("equip %d"):format(d.counts.equip)
     end
-    out[#out + 1] = ("keep %d"):format(d.counts.keep)
-    -- QM-189: the BANK pile sits beside KEEP (both are "stays with the account,
+    out[#out + 1] = ("stay %d"):format((d.counts.keep or 0) + (d.counts.look or 0))
+    -- QM-189: the VAULT pile sits beside STAY (both are "stays with the account,
     -- acted on here") and prints only when it has rows -- the DE token's rule, so
     -- a bag with no bank rows reads exactly as before.
     if (d.counts.bank or 0) > 0 then
-        out[#out + 1] = ("bank %d"):format(d.counts.bank)
+        out[#out + 1] = ("vault %d"):format(d.counts.bank)
     end
     out[#out + 1] = mail
-    out[#out + 1] = ("AH %d"):format(d.counts.auction)
+    out[#out + 1] = ("sell %d"):format(d.counts.auction)
     -- QM-093: the DE pile gets its own token, right beside AH, and only when it
     -- has rows (a permanent "DE 0" on every bag is noise). It is NOT added into
     -- the mail number: that one is what Fill sends, and QM-029 owns what it counts.
@@ -1192,7 +1263,7 @@ local function SummaryText(d)
         out[#out + 1] = ("DE %d"):format(d.counts.disenchant)
     end
     out[#out + 1] = ("vendor %d"):format(d.counts.vendor)
-    out[#out + 1] = ("look %d"):format(d.counts.look)
+    -- QM-256: LOOK has no token of its own any more -- it is part of STAY.
     if (d.counts.muted or 0) > 0 then
         out[#out + 1] = ("muted %d"):format(d.counts.muted)
     end
@@ -1235,27 +1306,31 @@ local function BuildSections(d)
         if filterText == "" or Name_of(e):lower():find(filterText, 1, true) then
             local v = VerdictOf(r)
             local s
-            -- QM-091: the AH pile on a regular toon IS the mail pile to the bank
-            -- alt. An auction row Judge routed there is filed under that toon's
-            -- Mail header -- one action, one section, one count -- while the
-            -- row's OWN verdict stays "auction" (so the value text, the
-            -- "-> bank alt" reason, d.counts.auction, the summary's "AH n", the
-            -- AH bulk button, Fill and /fac debug all keep reading it). A row
-            -- with no destination (the bank alt itself, or no bank alt set)
-            -- keeps the Auction house header. Mute is still checked first.
-            -- QM-093: a disenchant row follows the SAME rule -- mailed to the
-            -- enchanter it is one more Mail row (merged with the other mail
+            -- QM-256: ONE route, ONE header. The AH pile on a regular toon IS
+            -- the letter to the bank alt (QM-091), so it still files under that
+            -- toon's header, now named by where it goes -- "Bank to X" for the
+            -- bank alt, "Send to X" for any other named toon -- while the row's
+            -- OWN verdict stays "auction" (so the value text, the reason,
+            -- d.counts.auction, the summary's "sell n", the AH panel, Fill and
+            -- /fac debug all keep reading it). A row with no destination (the
+            -- bank alt itself, or no bank alt set) keeps the Bank header. Mute
+            -- is still checked first.
+            -- QM-093: a disenchant row follows the SAME rule -- sent to the
+            -- enchanter it is one more outgoing row (merged with the other
             -- piles); with no destination (this toon IS the enchanter) it gets
-            -- the Disenchant header. A regular toon therefore never shows a
-            -- Disenchant section, exactly as QM-091 removed the AH one there.
+            -- the DE header.
+            -- QM-256: keep and look are one STAY section -- "nothing happens
+            -- here" is one answer, and its reason text says which rule left it.
             local routedTo = ((v == "auction" or v == "disenchant") and DeliveryTo(r)) or nil
             if mutedVerdict[v] then
                 s = section("muted", "muted", SECTION_LABEL.muted)
             elseif routedTo then
-                s = section("mail:" .. routedTo, "mail", "Mail to " .. routedTo, routedTo)
+                s = section("mail:" .. routedTo, "mail", Main.DestLabel(routedTo), routedTo)
             elseif v == "mail" then
                 local to = (type(r.to) == "string" and r.to ~= "") and r.to or "?"
-                s = section("mail:" .. to, "mail", "Mail to " .. to, to)
+                s = section("mail:" .. to, "mail", Main.DestLabel(to), to)
+            elseif v == "keep" or v == "look" then
+                s = section("stay", "keep", SECTION_LABEL.stay)
             else
                 s = section(v, v, SECTION_LABEL[v])
             end
@@ -1263,17 +1338,17 @@ local function BuildSections(d)
             if v == "auction" then s.mixedAuction = s.mixedAuction + 1 end
         end
     end
-    -- QM-183: EQUIP draws FIRST -- above Keep. It is the one pile the player
+    -- QM-183: EQUIP draws FIRST -- above Stay. It is the one pile the player
     -- must never act on, so it is the row of headers he reads before anything
     -- else; `equip` never carries a destination, so it can never be routed into
     -- a mail:<toon> section (DeliveryTo refuses it).
-    -- QM-189: BANK follows Keep -- a local action like it, and it never carries a
-    -- destination, so it can never be filed under a mail:<toon> header either.
-    local seq = { "equip", "keep", "bank" }
+    -- QM-189: VAULT follows Stay -- a local action like it, and it never carries
+    -- a destination, so it can never be filed under a mail:<toon> header either.
+    local seq = { "equip", "stay", "bank" }
     for _, to in ipairs(d.targets) do seq[#seq + 1] = "mail:" .. to end
     -- QM-093: the local Disenchant pile sits where the AH pile does -- after the
     -- outgoing mail, before Vendor (it is loot you act on here, not a sale).
-    for _, key in ipairs({ "auction", "disenchant", "vendor", "look", "muted" }) do seq[#seq + 1] = key end
+    for _, key in ipairs({ "auction", "disenchant", "vendor", "muted" }) do seq[#seq + 1] = key end
     local out = {}
     for _, key in ipairs(seq) do
         local s = byKey[key]
@@ -1296,7 +1371,7 @@ end
 local function ResetFolds(sections)
     collapsed = {}
     for _, s in ipairs(sections or {}) do
-        if s.key ~= "look" then collapsed[s.key] = true end
+        if s.key ~= "stay" then collapsed[s.key] = true end
     end
 end
 
@@ -2188,7 +2263,7 @@ function Main.HeaderDrop(h, via, knownID)
         lastDrop = "no target: header " .. key
         if not Main.Drop.warnedTarget then
             Main.Drop.warnedTarget = true
-            ns.Print("That section can't take a drop - Keep, Mail, AH, Vendor and Look can.")
+            ns.Print("That section can't take a drop - Stay, Bank, Vault, Vendor and DE can.")
         end
         return false
     end
@@ -2348,7 +2423,16 @@ local function FillRow(widget, r, isMuted)
         widget.hint:SetText("")
         widget.hint:Hide()
     end
-    PaintChip(widget.chip, v)
+    -- QM-256: EQUIP and conjured rows are FLOORS, not routes -- they carry no
+    -- chip at all (the row's reason says why). The pool is reused, so the chip is
+    -- shown again for every row that does carry a route.
+    local conjured = type(ns.Judge) == "table" and ns.Judge.CONJURED_KEEP_WHY or nil
+    if v == "equip" or (conjured ~= nil and r.reason == conjured) then
+        widget.chip:Hide()
+    else
+        widget.chip:Show()
+        PaintChip(widget.chip, v)
+    end
     PaintRowSelection(widget, e.itemID ~= nil and selected[e.itemID] == true)
     -- The chip's combat state is SyncCombatState()'s job: it runs once per Render
     -- over every pooled row, including rows this pass did not draw. Doing it again
@@ -2672,7 +2756,7 @@ Render = function()
     end
     info.rowsShown = nRows
     for _, v in ipairs(CycleList()) do
-        if mutedVerdict[v] then info.muted[#info.muted + 1] = v end
+        if Main.MutedRoute(v) then info.muted[#info.muted + 1] = v end
     end
 
     -- Empty states, in the content area.
@@ -4245,10 +4329,13 @@ function Main.BuildFilterRow(px)
         for _, v in ipairs(CycleList()) do
             local chip = filterChips[v]
             if chip then
-                chip:SetAlpha(mutedVerdict[v] and 0.35 or 1)
+                -- QM-256: the chip is a ROUTE, so its state is the route's --
+                -- muting STAY dims both the keep and the look rows.
+                local on = Main.MutedRoute(v)
+                chip:SetAlpha(on and 0.35 or 1)
                 -- QM-013: a muted chip keeps its verdict colour and gains a
                 -- hairline accent box, so "muted" reads as a state, not decay.
-                if ns.Skin then ns.Skin.ChipActive(chip, mutedVerdict[v]) end
+                if ns.Skin then ns.Skin.ChipActive(chip, on) end
             end
         end
     end
@@ -4262,7 +4349,12 @@ function Main.BuildFilterRow(px)
         end
         PaintChip(chip, v)
         chip:SetScript("OnClick", function()
-            if mutedVerdict[v] then mutedVerdict[v] = nil else mutedVerdict[v] = true end
+            -- QM-256: one chip, one route -- the click toggles every verdict the
+            -- route covers, or the mute would hide half of its own word.
+            local on = not Main.MutedRoute(v)
+            for _, vv in ipairs(Main.ROUTE_VERDICTS[Main.RouteOf(v)] or { v }) do
+                if on then mutedVerdict[vv] = true else mutedVerdict[vv] = nil end
+            end
             PaintFilterChips()
             -- Re-analyse the scan already in hand: a mute moves rows between
             -- sections, and the summary bar and the Fill-mail button read the
@@ -4385,13 +4477,17 @@ function Main.BuildBulkBar(px)
         return b
     end
 
-    local bKeep = MakeBulk("Keep", 52, "keep", "Keep selected items here", function()
+    -- QM-256: the bar writes the same four routes the chips do -- Stay, Bank to
+    -- (the destination menu), Sell (the AH pile), Vendor, Clear. The old "Look"
+    -- button is gone: STAY is the "nothing happens" write, and a second control
+    -- that wrote the same visible word is the duplicate this card removes.
+    local bKeep = MakeBulk("Stay", 52, "keep", "Keep selected items here", function()
         HideMenu()
         ns.ApplyVerdict(SelectedIDs(), "keep")
     end)
     bKeep:SetPoint("LEFT", bulkLabel, "RIGHT", 6, 0)
 
-    bulkMailBtn = MakeBulk("Mail to v", 80, "mail", "Mail selected items to a configured toon", function()
+    bulkMailBtn = MakeBulk("Bank to v", 80, "mail", "Mail selected items to a configured toon", function()
         if bulkMailMenu and bulkMailMenu:IsShown() then
             HideBulkMailMenu()
         else
@@ -4400,7 +4496,7 @@ function Main.BuildBulkBar(px)
     end)
     bulkMailBtn:SetPoint("LEFT", bKeep, "RIGHT", 6, 0)
 
-    local bAH = MakeBulk("AH", 42, "auction", "Send selected items to the Auction House section", function()
+    local bAH = MakeBulk("Sell", 42, "auction", "Send selected items to the Auction House section", function()
         HideMenu()
         ns.ApplyVerdict(SelectedIDs(), "auction")
     end)
@@ -4412,12 +4508,6 @@ function Main.BuildBulkBar(px)
     end)
     bVendor:SetPoint("LEFT", bAH, "RIGHT", 6, 0)
 
-    local bLook = MakeBulk("Look", 50, "look", "Leave selected items as Look", function()
-        HideMenu()
-        ns.ApplyVerdict(SelectedIDs(), "look")
-    end)
-    bLook:SetPoint("LEFT", bVendor, "RIGHT", 6, 0)
-
     local bClear = MakeBulk("Clear", 52, nil, "Clear selection", function()
         HideMenu()
         Main.ClearSelection()
@@ -4428,7 +4518,7 @@ function Main.BuildBulkBar(px)
     Main.bulkBar = bulkBar
     Main.bulkButtons = {
         keep = bKeep, mail = bulkMailBtn, auction = bAH,
-        vendor = bVendor, look = bLook, clear = bClear,
+        vendor = bVendor, clear = bClear,
     }
 
 end

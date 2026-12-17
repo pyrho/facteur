@@ -793,10 +793,10 @@ local function run(files)
         ns.Main:Toggle()
         check("[2] Main answers whether a verdict is muted", type(ns.Main.IsMuted) == "function"
             and ns.Main.IsMuted("auction") == false)
-        local chip = ns.Main.filterChips and ns.Main.filterChips.auction
+        local chip = ns.Main.filterChips and ns.Main.filterChips.mail
         local click = scriptOf(chip, "OnClick")
         if click then pcall(click, chip) end
-        check("[2] muting AH in /fac is visible through Main.IsMuted",
+        check("[2] muting BANK in /fac is visible through Main.IsMuted (the route covers auction)",
             ns.Main.IsMuted("auction") == true and ns.Main.IsMuted("vendor") == false)
         ns.AuctionPanel.Draw()
         check("[2] a muted verdict lists nothing here", #ahRows() == 0 and ns.AuctionPanel.Info().rows == 0, ids())

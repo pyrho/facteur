@@ -306,9 +306,12 @@ end
 local function hoverTip(row)
     local tips = {}
     _G.GameTooltip.AddLine = function(_, line) tips[#tips + 1] = line end
-    local ok = fire(row, "OnEnter")
+    local ok, err = fire(row, "OnEnter")
     _G.GameTooltip.AddLine = nil
-    return tips, ok
+    -- QM-256: the error is handed back, never swallowed -- a hover that THREW
+    -- leaves one tip and reads as "the roster is missing", which is a different
+    -- defect from a wrong sentence.
+    return tips, ok, err
 end
 
 local function rectOf(w)
@@ -602,18 +605,18 @@ local function run(files)
             and tips[2] == ns.StockUI.TimingSentence(310, 245),
             table.concat(tips, " / "))
         check("[5] ...then one line per character: the split, his OWN floor, selected",
-            #tips == 7 and tips[3] == ("characters %s hold %s own floor"):format(DOT, DOT)
+            #tips == 7 and tips[3] == ("characters %s hold %s keep or restock"):format(DOT, DOT)
             and has(table.concat(tips, "\n"), "\nNocturne bags 20 " .. DOT .. " bank 0 "
-                .. DOT .. " mail 0 " .. DOT .. " floor -")
+                .. DOT .. " mail 0")
             and has(table.concat(tips, "\n"), "\nAmelia bags 25 " .. DOT .. " bank 0 "
-                .. DOT .. " mail 0 " .. DOT .. " floor -")
+                .. DOT .. " mail 0")
             -- QM-199: no `needs` segment -- the everyone-floor it came from is
             -- retired, and UI.RosterNeeds degrades to no entry (never invents one).
             and has(table.concat(tips, "\n"), "\nBrinwen bags 12 " .. DOT .. " bank 0 "
-                .. DOT .. " mail 0 " .. DOT .. " floor 20 " .. DOT .. " selected")
+                .. DOT .. " mail 0 " .. DOT .. " Restock to 20 " .. DOT .. " selected")
             and not has(table.concat(tips, "\n"), "\nBrinwen bags 12 " .. DOT .. " floor 20 "
                 .. DOT .. " needs")
-            and has(table.concat(tips, "\n"), "\nCoppegate (bank) hold 40 " .. DOT .. " floor -"),
+            and has(table.concat(tips, "\n"), "\nCoppegate (bank) hold 40"),
             table.concat(tips, " / "))
         check("[5] ...and the hover did not cost the row its OnClick editor path",
             lrow ~= nil and type(lrow.__scripts.OnClick) == "function"
@@ -853,21 +856,21 @@ local function run(files)
             ns.Tabs.Select("stock")
             ns.StockUI.Select("Brinwen")
             local row = findButton(page(), function(w) return rawget(w, "__id") == 2589 end)
-            local tips, okHover = hoverTip(row)
+            local tips, okHover, hoverErr = hoverTip(row)
             local join = table.concat(tips, "\n")
             check("[11] at uiScale " .. tag .. " the hover is the same sentence and the same roster",
                 okHover == true and #tips == 7
                 and tips[2] == ("stock up %s now 2s 45c %s fair 3s 10c %s rule: now < 0.8 x fair")
                     :format(DOT, DOT, DOT)
-                and has(join, "\nNocturne bags 20 " .. DOT .. " bank 0 " .. DOT .. " mail 0 "
-                    .. DOT .. " floor -")
-                and has(join, "\nAmelia bags 25 " .. DOT .. " bank 0 " .. DOT .. " mail 0 "
-                    .. DOT .. " floor -")
+                and has(join, "\nNocturne bags 20 " .. DOT .. " bank 0 " .. DOT .. " mail 0"
+                   )
+                and has(join, "\nAmelia bags 25 " .. DOT .. " bank 0 " .. DOT .. " mail 0"
+                   )
                 and has(join, "\nBrinwen bags 12 " .. DOT .. " bank 0 " .. DOT .. " mail 0 "
-                    .. DOT .. " floor 20 " .. DOT .. " selected")
-                and not has(join, "\nBrinwen bags 12 " .. DOT .. " floor 20 " .. DOT .. " needs")
-                and has(join, "\nCoppegate (bank) hold 40 " .. DOT .. " floor -"),
-                join)
+                    .. DOT .. " Restock to 20 " .. DOT .. " selected")
+                and not has(join, "\nBrinwen bags 12 " .. DOT .. " Restock to 20 " .. DOT .. " needs")
+                and has(join, "\nCoppegate (bank) hold 40"),
+                tostring(hoverErr) .. " / " .. join)
             -- the hover added words, not layout: the pool keeps 8 rows of
             -- 594x38, every DRAWN row keeps its pre-QM-188 top, and the meta
             -- line keeps ONE whole physical pixel size and still fits its box
@@ -916,10 +919,10 @@ local function run(files)
         local tips = hoverTip(row)
         local join = table.concat(tips, "\n")
         check("[12] ...and every character's line says `hold ?`, never `hold 0`",
-            has(join, "\nNocturne hold ? " .. DOT .. " floor -")
-            and has(join, "\nAmelia hold ? " .. DOT .. " floor -")
-            and has(join, "\nBrinwen hold ? " .. DOT .. " floor 20 " .. DOT .. " selected")
-            and has(join, "\nCoppegate (bank) hold ? " .. DOT .. " floor -")
+            has(join, "\nNocturne hold ?")
+            and has(join, "\nAmelia hold ?")
+            and has(join, "\nBrinwen hold ? " .. DOT .. " Restock to 20 " .. DOT .. " selected")
+            and has(join, "\nCoppegate (bank) hold ?")
             and not has(join, "hold 0"),
             join)
     end
@@ -971,12 +974,12 @@ local function run(files)
         local join = table.concat(hoverTip(row), "\n")
         check("[13] ...and every character's line says 0 in every field, never `?`",
             has(join, "\nBrinwen bags 0 " .. DOT .. " bank 0 " .. DOT .. " mail 0 "
-                .. DOT .. " floor 20 " .. DOT .. " selected")
-            and has(join, "\nNocturne bags 0 " .. DOT .. " bank 0 " .. DOT .. " mail 0 "
-                .. DOT .. " floor -")
-            and has(join, "\nAmelia bags 20 " .. DOT .. " bank 0 " .. DOT .. " mail 0 "
-                .. DOT .. " floor -")
-            and has(join, "\nCoppegate (bank) hold 0 " .. DOT .. " floor -")
+                .. DOT .. " Restock to 20 " .. DOT .. " selected")
+            and has(join, "\nNocturne bags 0 " .. DOT .. " bank 0 " .. DOT .. " mail 0"
+               )
+            and has(join, "\nAmelia bags 20 " .. DOT .. " bank 0 " .. DOT .. " mail 0"
+               )
+            and has(join, "\nCoppegate (bank) hold 0")
             and not has(join, "hold ?"), join)
         local dump = ns.Debug.Build()
         check("[13] /fac debug counts the zero as the shortfall (Brinwen floors=2 short=1 units=20)",
@@ -995,8 +998,8 @@ local function run(files)
         local brow = findButton(page(), function(w) return rawget(w, "__id") == CLAM end)
         local bjoin = table.concat(hoverTip(brow), "\n")
         check("[13] ...and the throw keeps `hold ?` on every line (it is not an answer)",
-            has(bjoin, "\nBrinwen hold ? " .. DOT .. " floor 20 " .. DOT .. " selected")
-            and has(bjoin, "\nCoppegate (bank) hold ? " .. DOT .. " floor -")
+            has(bjoin, "\nBrinwen hold ? " .. DOT .. " Restock to 20 " .. DOT .. " selected")
+            and has(bjoin, "\nCoppegate (bank) hold ?")
             and not has(bjoin, "hold 0"), bjoin)
     end
 
@@ -1040,17 +1043,17 @@ local function run(files)
         check("[14] ...its bank field is the bank (1)", has(brinwen, " bank 1 "), tostring(brinwen))
         check("[14] ...its mail field is the mail pile (0)", has(brinwen, " mail 0 "), tostring(brinwen))
         check("[14] ...so Brinwen's line is the split, in the page's own DOT style",
-            brinwen == ("Brinwen bags 32 %s bank 1 %s mail 0 %s floor 20 %s selected")
+            brinwen == ("Brinwen bags 32 %s bank 1 %s mail 0 %s Restock to 20 %s selected")
                 :format(DOTL, DOTL, DOTL, DOTL), tostring(brinwen))
         check("[14] ...and the three are never summed into one number",
             not has(join, "33") and not has(brinwen, "hold"), join)
         check("[14] an unanswered field prints `?` for that field ONLY (Amelia: mail)",
-            amelia == ("Amelia bags 25 %s bank 3 %s mail ? %s floor -")
-                :format(DOTL, DOTL, DOTL), tostring(amelia))
+            amelia == ("Amelia bags 25 %s bank 3 %s mail ?")
+                :format(DOTL, DOTL), tostring(amelia))
         check("[14] ...and the numbers it DID read are still on the line",
             has(amelia, "bags 25") and has(amelia, " bank 3 "), tostring(amelia))
         check("[14] the bank alt's line keeps its single `hold N` (bags 7 + bank 900 + mail 0)",
-            coppegate == ("Coppegate (bank) hold 907 %s floor -"):format(DOTL),
+            coppegate == "Coppegate (bank) hold 907",
             tostring(coppegate))
         check("[14] ONE GetInventoryInfoByItemID call answers the whole hover",
             count.n == 1 and count.items[2589] == 1 and count.items[2589] ~= 4,
@@ -1071,8 +1074,8 @@ local function run(files)
         local btips = hoverTip(brow)
         local bjoin = table.concat(btips, "\n")
         check("[14] no answer at all falls back to today's line byte for byte",
-            has(bjoin, "\nBrinwen hold ? " .. DOTL .. " floor 20 " .. DOTL .. " selected")
-            and has(bjoin, "\nCoppegate (bank) hold ? " .. DOTL .. " floor -")
+            has(bjoin, "\nBrinwen hold ? " .. DOTL .. " Restock to 20 " .. DOTL .. " selected")
+            and has(bjoin, "\nCoppegate (bank) hold ?")
             and not has(bjoin, "bags"), bjoin)
     end
 

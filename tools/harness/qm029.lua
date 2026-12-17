@@ -289,21 +289,21 @@ local function run(files)
         -- header is gone, and the row is still counted as an auction row.
         local ahSection = sectionFor(ns, "auction")
         local mailSection = sectionFor(ns, "mail:" .. BANK)
-        check("[1] the AH row rides the bank alt's Mail section; no Auction house header",
+        check("[1] the AH row rides the bank alt's Bank header; no second Bank header",
             ahSection == nil and mailSection ~= nil
-            and mailSection.label == "Mail to " .. BANK and mailSection.count == 1
+            and mailSection.label == "Bank to " .. BANK and mailSection.count == 1
             and mailSection.verdict == "mail" and mailSection.mixedAuction == 1,
             mailSection and (tostring(mailSection.label) .. "/" .. tostring(mailSection.count)
                 .. "/" .. tostring(mailSection.verdict) .. "/" .. tostring(mailSection.mixedAuction))
             or ("auction=" .. tostring(ahSection)))
         check("[1] /fac debug proves the merged row is still an auction row",
             has(ns.Debug.Build(), "auctionInMail=1"), (ns.Debug.Build():match("auctionInMail=%d") or "none"))
-        check("[1] the whole list is keep, then the bank alt's Mail -- one pile",
-            sectionKeys(ns) == "keep=1 mail:" .. BANK .. "=1", sectionKeys(ns))
-        check("[1] the summary counts the AH pile in its mail line",
-            info and has(info.summary, "mail 1 (" .. BANK .. " 1)"), info and info.summary)
-        check("[1] ...and still counts the AH section itself",
-            info and has(info.summary, "AH 1"), info and info.summary)
+        check("[1] the whole list is Stay, then the bank alt's Bank -- one pile",
+            sectionKeys(ns) == "stay=1 mail:" .. BANK .. "=1", sectionKeys(ns))
+        check("[1] the summary counts the AH pile in its bank line",
+            info and has(info.summary, "bank 1 (" .. BANK .. " 1)"), info and info.summary)
+        check("[1] ...and still counts the sale pile itself",
+            info and has(info.summary, "sell 1"), info and info.summary)
         local btn = fillButton(created)
         check("[1] the Fill button states the count, the note names the bank alt",
             btn and textOf(btn.label) == "FILL " .. DOT .. " 1"
@@ -359,10 +359,12 @@ local function run(files)
         ns.Main:Toggle()
         local info = ns.Main.LayoutInfo()
         -- QM-091: on the bank alt the AH pile keeps its own section -- there is
-        -- nowhere to mail it, and no Mail-to-self is invented.
+        -- nowhere to mail it, and no Mail-to-self is invented. QM-256: the label
+        -- is `Sell`, never `Bank` -- BANK is a ROUTE (to the bank alt) and this
+        -- pile stays right here.
         local ahSection = sectionFor(ns, "auction")
-        check("[3] the bank alt keeps a real Auction house section with its grouped row",
-            ahSection ~= nil and ahSection.label == "Auction house" and ahSection.count == 1
+        check("[3] the bank alt keeps a real Sell section with its grouped row",
+            ahSection ~= nil and ahSection.label == "Sell" and ahSection.count == 1
             and ahSection.verdict == "auction" and ahSection.mixedAuction == 1,
             ahSection and (tostring(ahSection.label) .. "/" .. tostring(ahSection.count)
                 .. "/" .. tostring(ahSection.mixedAuction)))
@@ -371,7 +373,7 @@ local function run(files)
             sectionKeys(ns))
         check("[3] /fac debug counts no routed rows on the bank alt",
             has(ns.Debug.Build(), "auctionInMail=0"), (ns.Debug.Build():match("auctionInMail=%d") or "none"))
-        check("[3] the summary has no mail pile", info and has(info.summary, "mail 0"),
+        check("[3] the summary has no bank pile", info and has(info.summary, "bank 0"),
             info and info.summary)
         local btn = fillButton(created)
         check("[3] the Fill button has nothing to state (disabled)",
@@ -416,10 +418,11 @@ local function run(files)
         instrument()
         ns.Main:Toggle()
         -- QM-091: nothing to route to -> the Auction house header stays, and no
-        -- mail section is invented for a bank alt that is not set.
+        -- mail section is invented for a bank alt that is not set. QM-256: the
+        -- heading is `Sell` (the pile stays here; BANK is the route's word).
         local ahSection = sectionFor(ns, "auction")
-        check("[4] no bank alt: the Auction house section is still drawn, alone",
-            ahSection ~= nil and ahSection.label == "Auction house" and ahSection.count == 1
+        check("[4] no bank alt: the Sell section is still drawn, alone",
+            ahSection ~= nil and ahSection.label == "Sell" and ahSection.count == 1
             and ahSection.verdict == "auction" and sectionKeys(ns) == "auction=1",
             sectionKeys(ns))
         local btn = fillButton(created)
