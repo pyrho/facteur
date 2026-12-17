@@ -3374,7 +3374,12 @@ local function run(files)
         end
 
         -- ----------------------------------------------------------- fixtures
-        local AH17 = { posted = 0 }
+        -- QM-254: `starts` / `confirms` are the purchase API's own counters. The
+        -- BUY press stages Blizzard's quantity control and never spends, so an
+        -- entry here is a regression made VISIBLE (block [13] proves the absence);
+        -- without the stubs a purchase call in this scenario was a nil-call that
+        -- killed the suite before its end line.
+        local AH17 = { posted = 0, starts = {}, confirms = {} }
         local contents, held
 
         --- The client's own search cache and the two post calls. `commodity` is
@@ -3408,6 +3413,19 @@ local function run(files)
                 CalculateItemDeposit = function() return nil end,
                 PostCommodity = function() AH17.posted = AH17.posted + 1; return true end,
                 PostItem = function() AH17.posted = AH17.posted + 1; return true end,
+                -- QM-254: the BUY press's own handoff is the client's native
+                -- quantity control, so these two are counted, never expected. A
+                -- non-empty counter means something spent gold behind the player's
+                -- back -- exactly what block [13] pins as absent, and what the
+                -- purchase mutant injects. Same shape as installAH13's pairs.
+                StartCommoditiesPurchase = function(id, qty)
+                    AH17.starts[#AH17.starts + 1] = { id = id, qty = qty }
+                    return false
+                end,
+                ConfirmCommoditiesPurchase = function(id, qty)
+                    AH17.confirms[#AH17.confirms + 1] = { id = id, qty = qty }
+                    return true
+                end,
             })
         end
 
@@ -3417,7 +3435,7 @@ local function run(files)
         --- scale (the uiScale the geometry reads).
         local function world(opts)
             opts = opts or {}
-            AH17 = { posted = 0 }
+            AH17 = { posted = 0, starts = {}, confirms = {} }
             local ns, bags, ah = openAH(files, { noShow = true, scale = opts.scale,
                 bags = opts.bags, bank = opts.bank })
             installClient({ commodity = opts.commodity })
@@ -3581,6 +3599,12 @@ local function run(files)
         geoReset()
         check("[17] (e) the press alone does not move N (Facteur buys nothing)",
             capText(1) == "FLOOR FILL " .. DOT .. " 2 items", tostring(capText(1)))
+        -- QM-254: the press's own client calls, from installClient's counters. A
+        -- stub that swallowed a purchase silently would let this scenario pass
+        -- while gold moved; the count is what makes that a FAIL instead.
+        check("[17] (e) ...and the BUY press made no purchase API call",
+            #AH17.starts + #AH17.confirms == 0,
+            ("starts=%d confirms=%d"):format(#AH17.starts, #AH17.confirms))
         -- the purchase lands: every floored toon now holds above its floor
         for i = 1, #held[ITEM_A] do held[ITEM_A][i].bags = 25 end
         ns.Synd.Invalidate()
