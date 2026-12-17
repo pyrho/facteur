@@ -1764,15 +1764,24 @@ function Judge:ApplyKeepCounts(rows)
                 -- QM-200: the row the player classified says so too, once.
                 local mine = capOwn and ov ~= nil
                 if already >= cap then
+                    -- QM-256: a BANK row must say WHY it banks. A STOCK-hold
+                    -- cap is "the surplus above your stock", so the sentence
+                    -- names that quantity instead of the old "Keep 20, mail 12"
+                    -- -- which read as a keep the player never asked for now
+                    -- that the chip says BANK. CapSentence stays the ONE
+                    -- composer (the `(you set keep)` tail rides it); the
+                    -- keep-cap sentence is untouched (no stock number in it).
                     row.verdict, row.reason, row.to = "mail",
-                        CapSentence(capOwn and ("Keep %d, mail %d%s"):format(cap, count, dest)
+                        CapSentence(capOwn
+                            and (("Mail %d above your stock of %d"):format(count, cap) .. dest)
                             or ("Keep %d, send the rest"):format(cap), mine), bank
                     row.sendCount, row.keepCount = count, nil
                 elseif already + count > cap then
                     local keepHere = cap - already
                     local send = count - keepHere
                     row.verdict, row.reason, row.to = "mail",
-                        CapSentence(capOwn and ("Keep %d, mail %d%s"):format(cap, send, dest)
+                        CapSentence(capOwn
+                            and (("Mail %d above your stock of %d"):format(send, cap) .. dest)
                             or ("Keep %d, mail %d"):format(cap, send), mine), bank
                     row.sendCount, row.keepCount = send, keepHere
                 else

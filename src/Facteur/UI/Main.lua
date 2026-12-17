@@ -2258,7 +2258,7 @@ function Main.HeaderDrop(h, via, knownID)
         lastDrop = "no target: header " .. key
         if not Main.Drop.warnedTarget then
             Main.Drop.warnedTarget = true
-            ns.Print("That section can't take a drop - Keep, Mail, AH, Vendor and Look can.")
+            ns.Print("That section can't take a drop - Stay, Bank, Vault, Vendor and DE can.")
         end
         return false
     end

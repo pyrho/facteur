@@ -791,16 +791,17 @@ local function run(files)
 
         -- the same quantity in ONE stack: the straddling row names both numbers
         rows = rowsFor(ns, { soup(47, 1) })
-        check("[31] one 47-stack splits 20/27 and reads 'Keep 20, mail 27 to Amelia'",
+        check("[31] one 47-stack splits 20/27 and reads 'Mail 27 above your stock of 20 to Amelia'",
             rows[1] and rows[1].verdict == "mail" and rows[1].sendCount == 27
-            and rows[1].keepCount == 20 and rows[1].reason == "Keep 20, mail 27 to Amelia",
+            and rows[1].keepCount == 20
+            and rows[1].reason == "Mail 27 above your stock of 20 to Amelia",
             rows[1] and (tostring(rows[1].reason) .. " send=" .. tostring(rows[1].sendCount)
                 .. " keep=" .. tostring(rows[1].keepCount)))
         check("[31] ...and the stack count comes from the bag, not the sent ledger",
             ns.db.sent[13931] ~= nil and ns.db.sent[13931].count == 40, "sent book missing")
         local dump = ns.Debug.Build()
         check("[31] ...and /fac debug's row line names the split and the destination",
-            has(dump, "mail 47x 13931 Nightfin Soup -> Amelia [Keep 20, mail 27 to Amelia]"),
+            has(dump, "mail 47x 13931 Nightfin Soup -> Amelia [Mail 27 above your stock of 20 to Amelia]"),
             dump:match("mail [^\n]*") or "<no row>")
 
         -- held exactly the floor: nothing to mail (the partner case of QM-193)
@@ -853,7 +854,7 @@ local function run(files)
         check("[34] a `keep` override WITH a floor is capped: 10 held, floor 5, 5 mailed",
             keepRow and keepRow.verdict == "mail" and keepRow.sendCount == 5
             and keepRow.keepCount == 5 and keepRow.to == "Amelia"
-            and keepRow.reason == "Keep 5, mail 5 to Amelia (you set keep)",
+            and keepRow.reason == "Mail 5 above your stock of 5 to Amelia (you set keep)",
             snap(capped))
         ns.Judge:SetOverride(13931, nil)
     end
@@ -873,7 +874,7 @@ local function run(files)
         check("[35] the retired everyone-floor does not answer: the per-toon hold does",
             rows[1] and tonumber(rows[1].keepCount) == 20 and tonumber(rows[1].sendCount) == 27
             and not has(tostring(rows[1].reason), "Everyone needs")
-            and has(tostring(rows[1].reason), "Keep 20, mail 27 to Amelia"),
+            and has(tostring(rows[1].reason), "Mail 27 above your stock of 20 to Amelia"),
             (snap(rows) .. " keep=" .. tostring(rows[1] and rows[1].keepCount)
                 .. " send=" .. tostring(rows[1] and rows[1].sendCount)))
     end
@@ -1889,14 +1890,14 @@ local function run(files)
             row and row.verdict == "mail" and row.sendCount == 12 and row.keepCount == 20
             and row.to == "Amelia", snap(rows))
         check("[55] ...and the row says both, in the player's own word",
-            row and row.reason == "Keep 20, mail 12 to Amelia (you set keep)",
+            row and row.reason == "Mail 12 above your stock of 20 to Amelia (you set keep)",
             row and tostring(row.reason))
         local to, items = ns.Judge:FirstDeliveryFrom(rows)
         check("[55] ...FirstDeliveryFrom stages exactly the 12 for Amelia",
             to == "Amelia" and staged(items) == 12, tostring(to) .. "/" .. tostring(staged(items)))
         local dump = ns.Debug.Build()
         check("[55] .../fac debug prints the amended sentence on the row",
-            has(dump, "mail 32x 8544 Mageweave Bandage -> Amelia [Keep 20, mail 12 to Amelia (you set keep)]"),
+            has(dump, "mail 32x 8544 Mageweave Bandage -> Amelia [Mail 12 above your stock of 20 to Amelia (you set keep)]"),
             dump:match("mail [^\n]*") or "<no row>")
         check("[55] ...and the own-floors line names the same split",
             has(dump, "own floors: 8544 Mageweave Bandage held 32, keep 20, mail 12 to Amelia"),

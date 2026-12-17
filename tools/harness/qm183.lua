@@ -534,7 +534,8 @@ local function run(files)
         check("[6] ...and one drawn row per set item", first and first.count == 2,
             first and tostring(first.count))
         local second = info and info.sections and info.sections[2] or nil
-        check("[6] ...and Keep still follows it", second and second.key == "keep",
+        -- QM-256: KEEP and LOOK are one STAY section (key `stay`).
+        check("[6] ...and Stay still follows it", second and second.key == "stay",
             second and tostring(second.key))
         check("[6] the summary bar counts the pile", has(info and info.summary, "equip 2"),
             info and tostring(info.summary))
@@ -726,36 +727,40 @@ local function run(files)
     end
 
     -- ================================================================== 11
-    -- VISIBLE: while the switch is on the chip cycles to BANK, with its own
-    -- tag/colour/word/label; while it is off the chip is not drawn at all.
+    -- VISIBLE: QM-256 -- ONE chip per ROUTE (STAY / BANK / VAULT / DE / VEND),
+    -- each in its category's colour and tag, and the walk is those stops in
+    -- order: a normal toon is STAY -> BANK -> DE -> VEND, the bank alt's second
+    -- stop is VAULT instead (it has no BANK route to itself), and a category
+    -- that is switched off is no stop at all.
     do
         SETS = {}
-        -- OFF: today's six chips, and the cycle never stops on bank.
+        -- A NORMAL TOON: four chips, none of them VAULT, and no stop is bank.
         local nsOff = boot(files)
         pcall(function() nsOff.Main:Toggle() end)
         local offChip = nsOff.Main.filterChips and nsOff.Main.filterChips.bank
-        check("[11] flag off: the filter row draws NO bank chip", offChip == nil, tostring(offChip))
+        check("[11] a normal toon draws no VAULT chip", offChip == nil, tostring(offChip))
         local vOff = nsOff.Main.NextVerdict({ itemID = PLAIN_A }, "keep", false)
-        check("[11] flag off: a chip click out of KEEP still lands on MAIL", vOff == "mail", tostring(vOff))
+        check("[11] a chip click out of KEEP lands on BANK", nsOff.Main.RouteOf(vOff) == "bank",
+            tostring(vOff))
         local backOff = nsOff.Main.NextVerdict({ itemID = PLAIN_A }, "keep", true)
-        check("[11] flag off: ...and backwards still lands on LOOK", backOff == "look", tostring(backOff))
+        check("[11] ...and backwards still lands on VEND", nsOff.Main.RouteOf(backOff) == "vend",
+            tostring(backOff))
 
-        -- ON: the chip is drawn, in its own colour and tag, and it is a stop.
-        -- The window is built AFTER the switch so the chip row reflects it (a
-        -- live flip rebuilds through QM-190's Settings button, not here).
+        -- The BANK chip is the mail verdict's stop: mail and auction are ONE
+        -- route, so the chip that mutes the route is the one the walk reaches.
         local ns = boot(files, { [0] = { SET_A, PLAIN_A, PLAIN_B, KEEP } })
         ns.Judge.SetBankFlag(true)
         local builtOk, builtErr = pcall(function() ns.Main:Toggle() end)
         check("[11] the window builds with the switch on", builtOk == true, tostring(builtErr))
-        local chip = ns.Main.filterChips and ns.Main.filterChips.bank
+        local chip = ns.Main.filterChips and ns.Main.filterChips.mail
         check("[11] the filter row draws a BANK chip", chip ~= nil, tostring(chip))
         local label = fsText(chip and chip.label)
-        check("[11] ...in the category's own colour and tag", has(label, "|cffe05050BANK|r"), label)
+        check("[11] ...in the category's own colour and tag", has(label, "|cffffd200BANK|r"), label)
         -- the hue is a MEASUREMENT, not a taste: >= 120 RGB units from every
         -- other chip's drawn colour (the tags must be told apart by eye).
-        local mineR, mineG, mineB = rgbOf("ffe05050")
+        local mineR, mineG, mineB = rgbOf("ffffd200")
         local nearest, nearestName = 1e9, "none"
-        for _, v in ipairs({ "keep", "mail", "auction", "disenchant", "vendor", "look" }) do
+        for _, v in ipairs({ "keep", "disenchant", "vendor" }) do
             local hex = labelHex(ns.Main.filterChips and ns.Main.filterChips[v])
             if hex then
                 local r, g, b = rgbOf(hex)
@@ -765,19 +770,20 @@ local function run(files)
         end
         check("[11] ...at least 120 RGB units from every other tag", nearest >= 120,
             ("nearest=%s %.1f"):format(tostring(nearestName), nearest))
-        check("[11] the chip tag is BANK", ns.Main.VerdictTag("bank") == "BANK",
-            tostring(ns.Main.VerdictTag("bank")))
-        check("[11] the tooltip word is Bank", ns.Main.VerdictWord("bank") == "Bank",
-            tostring(ns.Main.VerdictWord("bank")))
+        check("[11] the chip tag is BANK", ns.Main.VerdictTag("mail") == "BANK",
+            tostring(ns.Main.VerdictTag("mail")))
+        check("[11] the tooltip word is Bank", ns.Main.VerdictWord("mail") == "Bank",
+            tostring(ns.Main.VerdictWord("mail")))
 
         local fwd = ns.Main.NextVerdict({ itemID = PLAIN_A }, "keep", false)
-        check("[11] a chip click out of KEEP lands on BANK", fwd == "bank", tostring(fwd))
+        check("[11] a chip click out of KEEP lands on BANK", fwd == "mail" and ns.Main.RouteOf(fwd) == "bank",
+            tostring(fwd) .. "/" .. tostring(ns.Main.RouteOf(fwd)))
         local back = ns.Main.NextVerdict({ itemID = PLAIN_A }, "keep", true)
-        check("[11] shift-click out of KEEP wraps back to LOOK", back == "look", tostring(back))
-        local fromBank = ns.Main.NextVerdict({ itemID = PLAIN_A }, "bank", false)
-        check("[11] ...and BANK walks on to MAIL", fromBank == "mail", tostring(fromBank))
+        check("[11] shift-click out of KEEP wraps back to VEND", back == "vendor", tostring(back))
+        local fromBank = ns.Main.NextVerdict({ itemID = PLAIN_A }, "mail", false)
+        check("[11] ...and BANK walks on to DE", fromBank == "disenchant", tostring(fromBank))
 
-        -- The drawn list: its own section, labelled, right after Keep, counted
+        -- The drawn list: its own section, labelled, right after Stay, counted
         -- in the summary (the fixtures hold a keep row so the order is real).
         local okR, whyR = ns.Judge:SetOverride(PLAIN_A, "bank")
         check("[11] the row's own click writes a bank call", okR == true, tostring(whyR))
@@ -789,11 +795,34 @@ local function run(files)
         end
         check("[11] a bank row draws under its own section", at ~= nil, info and tostring(info.summary))
         local sec = at and info.sections[at] or nil
-        check("[11] ...labelled Bank", sec and sec.label == "Bank", sec and tostring(sec.label))
+        check("[11] ...labelled Vault", sec and sec.label == "Vault", sec and tostring(sec.label))
         local prev = at and at > 1 and info.sections[at - 1] or nil
-        check("[11] ...right after Keep", prev and prev.key == "keep", prev and tostring(prev.key))
-        check("[11] the summary counts it", has(info and info.summary, "bank 1"),
+        check("[11] ...right after Stay", prev and prev.key == "stay", prev and tostring(prev.key))
+        check("[11] the summary counts it", has(info and info.summary, "vault 1"),
             info and tostring(info.summary))
+
+        -- THE BANK ALT: its second stop is VAULT -- its own staging pile, the
+        -- only toon that can act on it -- drawn only while the category is on.
+        local nsAlt = boot(files, { [0] = { SET_A, PLAIN_A, PLAIN_B, KEEP } })
+        nsAlt.db.roles.bank = ME                       -- the toon playing IS the bank alt
+        nsAlt.Judge.SetBankFlag(true)
+        local altOk, altErr = pcall(function() nsAlt.Main:Toggle() end)
+        check("[11] the bank alt builds with the category on", altOk == true, tostring(altErr))
+        local vaultChip = nsAlt.Main.filterChips and nsAlt.Main.filterChips.bank
+        check("[11] the bank alt draws a VAULT chip", vaultChip ~= nil, tostring(vaultChip))
+        local vlabel = fsText(vaultChip and vaultChip.label)
+        check("[11] ...in its own colour and tag", has(vlabel, "|cffe05050VAULT|r"), vlabel)
+        local altFwd = nsAlt.Main.NextVerdict({ itemID = PLAIN_A }, "keep", false)
+        check("[11] the bank alt's walk out of KEEP lands on VAULT",
+            altFwd == "bank" and nsAlt.Main.RouteOf(altFwd) == "vault", tostring(altFwd))
+        local altNext = nsAlt.Main.NextVerdict({ itemID = PLAIN_A }, "bank", false)
+        check("[11] ...and VAULT walks on to DE", altNext == "disenchant", tostring(altNext))
+        -- switched off is no stop: the walk skips straight to DE and the chip is
+        -- not drawn at all (QM-189's rule, now read through the route list).
+        nsAlt.Judge.SetBankFlag(false)
+        local altSkip = nsAlt.Main.NextVerdict({ itemID = PLAIN_A }, "keep", false)
+        check("[11] ...with the category off the walk skips VAULT", altSkip == "disenchant",
+            tostring(altSkip))
     end
 
     -- ================================================================== 12

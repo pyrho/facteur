@@ -1061,7 +1061,8 @@ local function run(files)
         local g = ns.Main.DragGhost()
         check("[4] dragging a row that is not selected selects just that row first", selSet(ns) == tostring(idOf(rows[7]))
             and g:IsShown() and has(text(g.label), "Tattered Rag"), selSet(ns) .. " / " .. tostring(g and text(g.label)))
-        foci = headerFor("keep")
+        -- QM-256: KEEP and LOOK are one STAY section (key `stay`).
+        foci = headerFor("stay")
         s.reset()
         rows[7].__scripts.OnDragStop(rows[7])
         check("[4] ...and the drop moves only that item", #s.set == 1 and s.set[1].id == 7001 and s.set[1].verdict == "keep",
@@ -1167,7 +1168,8 @@ local function run(files)
         watcher.__scripts.OnUpdate(watcher)
         g = ns.Main.DragGhost()
         check("[4] past 4px the drag starts", g ~= nil and g:IsShown() == true)
-        foci = headerFor("keep")
+        -- QM-256: the STAY header is keyed `stay` (KEEP + LOOK folded).
+        foci = headerFor("stay")
         s.reset()
         rows[3].__scripts.OnDragStop(rows[3])
         check("[4] ...and drops normally", #s.set == 1 and s.set[1].verdict == "keep", #s.set)
@@ -1219,13 +1221,15 @@ local function run(files)
         local okAll, err = pcall(function()
             setCombat(true)
             local b = ns.Main.bulkButtons
+            -- QM-256: the bulk bar is Stay · Bank to v · Sell · Vendor · Clear --
+            -- there is no "look" button any more (STAY is the do-nothing write).
             local allOff = true
-            for _, k in ipairs({ "keep", "mail", "auction", "vendor", "look", "clear" }) do
+            for _, k in ipairs({ "keep", "mail", "auction", "vendor", "clear" }) do
                 if b[k]:IsEnabled() ~= false then allOff = false end
             end
             check("[5] in combat: every bulk button is disabled", allOff)
             s.reset()
-            for _, k in ipairs({ "keep", "mail", "auction", "vendor", "look" }) do
+            for _, k in ipairs({ "keep", "mail", "auction", "vendor" }) do
                 b[k].__scripts.OnClick(b[k])
             end
             check("[5] ...and a click that gets through anyway changes nothing", #s.set == 0 and #s.applied == 0, #s.set)

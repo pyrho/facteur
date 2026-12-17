@@ -306,9 +306,9 @@ local function run(files)
     do
         local ns = openWindow(files, BAGS, ROLES)
         check("[1] the window builds with a mail-to-Amelia section",
-            sectionKeys(ns) == "keep=1 mail:Amelia Bankerson=1 vendor=1", sectionKeys(ns))
+            sectionKeys(ns) == "stay=1 mail:Amelia Bankerson=1 vendor=1", sectionKeys(ns))
         local mail = headerFor("mail:Amelia Bankerson")
-        local keep = headerFor("keep")
+        local keep = headerFor("stay")
         check("[1] the headers carry the stock OnReceiveDrag drop script",
             mail and keep and type(mail.__scripts.OnReceiveDrag) == "function"
             and type(keep.__scripts.OnReceiveDrag) == "function",
@@ -333,14 +333,15 @@ local function run(files)
             type(ov) == "table" and ov.verdict == "mail" and ov.to == "Amelia Bankerson",
             ov and tostring(ov.verdict) .. "/" .. tostring(ov.to))
         check("[2] ...and the row re-sections into her section",
-            sectionKeys(ns) == "keep=1 mail:Amelia Bankerson=2", sectionKeys(ns))
+            sectionKeys(ns) == "stay=1 mail:Amelia Bankerson=2", sectionKeys(ns))
         check("[2] ...with the rag's row now inside it",
             rowFor("Tattered Rag") ~= nil and headerFor("mail:Amelia Bankerson").count:GetText() == "(2)",
             headerFor("mail:Amelia Bankerson").count:GetText())
         check("[2] the cursor item went back to its slot (ClearCursor once)", cur.clears == 1, cur.clears)
         check("[2] ...and the bags were never written", cur.pickups == 0, cur.pickups)
         check("[2] one chat line says what happened",
-            said("Tattered Rag") == 1 and said("MAIL Amelia Bankerson") == 1, said("Tattered Rag"))
+            said("Tattered Rag") == 1 and said("BANK Amelia Bankerson") == 1,
+            table.concat(chat, " || "))
         check("[2] the same write the chip makes (Judge override pipeline)",
             ns.Judge.OverrideCount() == 2, ns.Judge.OverrideCount())   -- fixture's cloth + this drop
     end
@@ -349,7 +350,7 @@ local function run(files)
     do
         local ns = openWindow(files, BAGS, ROLES)
         cur.id = 2589
-        local keep = headerFor("keep")
+        local keep = headerFor("stay")
         check("[3] the grouped Linen row starts in the mail section",
             has(text(rowFor("Linen Cloth").label), "x12"), text(rowFor("Linen Cloth").label))
         release(keep)
@@ -358,7 +359,7 @@ local function run(files)
             type(ov) == "table" and ov.verdict == "keep" and ov.to == nil,
             ov and tostring(ov.verdict))
         check("[3] ...both Linen stacks move as the ONE grouped row (QM-017)",
-            sectionKeys(ns) == "keep=2 vendor=1", sectionKeys(ns))
+            sectionKeys(ns) == "stay=2 vendor=1", sectionKeys(ns))
         check("[3] ...still reading Linen Cloth x12 with its stack subtext",
             has(text(rowFor("Linen Cloth").label), "x12")
             and has(text(rowFor("Linen Cloth").hint), "12 total in 2 stacks"),
@@ -372,7 +373,7 @@ local function run(files)
         local ns = openWindow(files, BAGS, ROLES)
         -- Mute the vendor verdict so a Muted section exists on screen.
         ns.Main.filterChips.vendor.__scripts.OnClick(ns.Main.filterChips.vendor, "LeftButton")
-        check("[4] muting vendor draws a Muted section", sectionKeys(ns) == "keep=1 mail:Amelia Bankerson=1 muted=1",
+        check("[4] muting vendor draws a Muted section", sectionKeys(ns) == "stay=1 mail:Amelia Bankerson=1 muted=1",
             sectionKeys(ns))
         local muted = headerFor("muted")
         check("[4] ...and Muted is NOT a drop target",
@@ -395,17 +396,17 @@ local function run(files)
         -- the bank-alt rule cannot route (no bank alt, the row stays local).
         local ns2 = openWindow(files, BAGS, ROLES, true)
         check("[4] priced Linen lands in the bank alt's Mail section on a regular toon",
-            sectionKeys(ns2) == "keep=1 mail:Amelia Bankerson=1 vendor=1", sectionKeys(ns2))
+            sectionKeys(ns2) == "stay=1 mail:Amelia Bankerson=1 vendor=1", sectionKeys(ns2))
         local ns3 = openWindow(files, BAGS, {}, true)
         check("[4] with no bank alt the same priced Linen is a real AH section",
-            sectionKeys(ns3) == "keep=1 auction=1 vendor=1", sectionKeys(ns3))
+            sectionKeys(ns3) == "stay=1 auction=1 vendor=1", sectionKeys(ns3))
         cur.id = 7001
         local ah = headerFor("auction")
         check("[4] the AH header is a drop target", ns3.Main.DropVerdict(ah) == "auction")
         release(ah)
         check("[4] ...and writes auction", ns3.db.overrides[7001].verdict == "auction",
             ns3.db.overrides[7001] and ns3.db.overrides[7001].verdict)
-        check("[4] ...re-sectioning the rag under AH", sectionKeys(ns3) == "keep=1 auction=2",
+        check("[4] ...re-sectioning the rag under AH", sectionKeys(ns3) == "stay=1 auction=2",
             sectionKeys(ns3))
         -- Piggy-backed rows: a header record is only a target when SetOverride
         -- would accept its verdict (Look included, Muted and a toonless Mail out).
@@ -421,7 +422,7 @@ local function run(files)
     do
         local ns = openWindow(files, BAGS, ROLES)
         ns.Main.filterChips.vendor.__scripts.OnClick(ns.Main.filterChips.vendor, "LeftButton")
-        local mail, keep, muted = headerFor("mail:Amelia Bankerson"), headerFor("keep"), headerFor("muted")
+        local mail, keep, muted = headerFor("mail:Amelia Bankerson"), headerFor("stay"), headerFor("muted")
         ns.Main.SyncDropTargets()
         check("[5] with no cursor nothing is highlighted",
             mail.__dropOn == false and keep.__dropOn == false and muted.__dropOn == false,
@@ -462,14 +463,14 @@ local function run(files)
         local ns = openWindow(files, BAGS, ROLES)
         override("InCombatLockdown", function() return true end)
         cur.id = 7001
-        local keep = headerFor("keep")
+        local keep = headerFor("stay")
         check("[6] in combat no header lights up", ns.Main.SyncDropTargets() == false
             and keep.__dropOn == false, tostring(keep.__dropOn))
         release(keep)
         check("[6] a drop in combat writes no override",
             ns.db.overrides[7001] == nil,
             ns.db.overrides[7001] and tostring(ns.db.overrides[7001].verdict))
-        check("[6] ...and the row stays where it was", sectionKeys(ns) == "keep=1 mail:Amelia Bankerson=1 vendor=1",
+        check("[6] ...and the row stays where it was", sectionKeys(ns) == "stay=1 mail:Amelia Bankerson=1 vendor=1",
             sectionKeys(ns))
         check("[6] ...the item still goes back to its slot", cur.clears == 1, cur.clears)
         check("[6] ...and the player is told once", said("combat") == 1, said("combat"))
@@ -479,7 +480,7 @@ local function run(files)
         -- Out of combat the same drop works.
         override("InCombatLockdown", function() return false end)
         cur.id = 7001
-        release(headerFor("keep"))
+        release(headerFor("stay"))
         check("[6] out of combat the drop lands", ns.db.overrides[7001] ~= nil
             and ns.db.overrides[7001].verdict == "keep",
             ns.db.overrides[7001] and ns.db.overrides[7001].verdict)
@@ -498,7 +499,7 @@ local function run(files)
             ns.Debug.Build():match("curs=[^\n]*"))
         -- A spell on the cursor is not a bag item: it is never classified.
         override("GetCursorInfo", function() return "spell", 133 end)
-        release(headerFor("keep"))
+        release(headerFor("stay"))
         check("[7] a spell on the cursor is not an item drop",
             ns.db.overrides[133] == nil and ns.Judge.OverrideCount() == 1)
     end
@@ -522,7 +523,7 @@ local function run(files)
             ns.db.overrides and ns.db.overrides[7001] and ns.db.overrides[7001].verdict)
         check("[8] ...naming the backstop in /fac debug",
             has(ns.Main.DropInfo(), "(poll)"), ns.Main.DropInfo())
-        check("[8] ...and the row moved", sectionKeys(ns) == "keep=1 mail:Amelia Bankerson=2", sectionKeys(ns))
+        check("[8] ...and the row moved", sectionKeys(ns) == "stay=1 mail:Amelia Bankerson=2", sectionKeys(ns))
 
         -- A drop handled by the drop script must NOT be applied twice: the poll
         -- sees the same pickup go away with nothing armed.
@@ -557,7 +558,7 @@ local function run(files)
         local roles9 = { tailoring = "Threadbare" }
         local ns = openWindow(files, { [0] = { 9999, 2770, 7001, 3333 } }, roles9)
         check("[9] Felcloth starts as an AH row with no price (QM-079: reagents go to the AH), tailor set or not",
-            sectionKeys(ns) == "keep=1 mail:Amelia Bankerson=1 auction=1 vendor=1",
+            sectionKeys(ns) == "stay=1 mail:Amelia Bankerson=1 auction=1 vendor=1",
             sectionKeys(ns))
         -- Exactly the acceptance: drag the Felcloth onto Mail-to-Amelia Bankerson.
         cur.id = 9999
@@ -570,7 +571,7 @@ local function run(files)
             has(dbg, "drop=Felcloth -> mail Amelia Bankerson via header mail:Amelia Bankerson")
             and has(dbg, "curs=none"), dbg:match("folded=[^\n]*"))
         check("[9] the row leaves Look for her section",
-            sectionKeys(ns) == "keep=1 mail:Amelia Bankerson=2 vendor=1", sectionKeys(ns))
+            sectionKeys(ns) == "stay=1 mail:Amelia Bankerson=2 vendor=1", sectionKeys(ns))
         check("[9] ...the drop is the only override it wrote, no bag write",
             ns.Judge.OverrideCount() == 2 and cur.pickups == 0,
             ns.Judge.OverrideCount() .. "/" .. cur.pickups)
