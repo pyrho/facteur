@@ -22,6 +22,7 @@ Env: QM_SRC (the addon dir to copy), QM_MUT (scratch root), QM_REPO, QM_HARNESS.
 -- anchors: UI/Auction.lua: CAP.Rows
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,13 @@ NODE_PATH = (os.environ.get("NODE_PATH")
 
 AUCTION = "UI/Auction.lua"
 SUITE = "ahpanel.lua"
+
+# ---- QM-252: a run is evidence only when the SUITE reached its own end line.
+# ahpanel's last act is `N passed, M failure(s)` (ahpanel.lua). A run killed
+# mid-file -- a Lua error, a V8 out-of-memory -- leaves PASS lines, no FAIL and
+# NO end line, and used to score SURVIVED: that is how 16 mutants read as
+# survivors while the same bytes caught every one of them from a complete run.
+END = re.compile(r"^\d+ passed, \d+ failure\(s\)$", re.M)
 
 # the boundary, as it ships (CAP.Rows)
 BOUNDARY = "        if cap and quote and quote < cap then"
@@ -100,6 +108,20 @@ def main():
     only = set(sys.argv[1:])
     if not os.path.isdir(MUT):
         os.makedirs(MUT)
+    # QM-252: the UNMUTATED suite first. A suite that cannot finish green proves
+    # nothing about a mutant, and mutations.sh reports that refusal by name
+    # (`BASELINE IS NOT GREEN`) instead of reading it as a survivor.
+    bout = run_node(fresh_copy("__baseline__"), SUITE)
+    blines = bout.splitlines()
+    bpass = [l for l in blines if l.startswith("PASS")]
+    bfail = [l for l in blines if l.startswith("FAIL")]
+    if not END.search(bout) or bfail or not bpass:
+        print("BASELINE IS NOT GREEN  the unmutated %s run is not a complete, green run" % SUITE)
+        print("baseline: %d PASS / %d FAIL (end line %s)"
+              % (len(bpass), len(bfail), "present" if END.search(bout) else "MISSING"))
+        print("\ncaught=0 survived=0 invalid=%d of %d" % (len(MUTANTS), len(MUTANTS)))
+        return 1
+    print("baseline: %d PASS / 0 FAIL (the suite reached its end line)" % len(bpass))
     caught = survived = invalid = total = 0
     for tag, what, old, new, needles in MUTANTS:
         if only and tag not in only:
@@ -119,8 +141,11 @@ def main():
                      if l.startswith("RUN error") or "LOAD error" in l or l.startswith("SYNTAX")]
         named = [l for l in fails if any(n in l for n in needles)]
         missing = [n for n in needles if not any(n in l for l in fails)]
-        if not passes and not fails:
-            print("INVALID  %-3s %s -- the suite did not run (SUITE-DID-NOT-RUN)" % (tag, what))
+        # QM-252: no end line = the suite stopped mid-file. Whatever it printed
+        # before that is not a verdict on this mutant.
+        if not END.search(out):
+            print("INVALID  %-3s %s -- the suite stopped before its end line (%d PASS, %d FAIL)"
+                  % (tag, what, len(passes), len(fails)))
             for l in run_error[:1]:
                 print("         " + l[:170])
             invalid += 1

@@ -27,9 +27,12 @@ Run:  python tools/harness/mutate-qm071.py
 CAUGHT   = the run printed the ASSERTION the mutant was aimed at (`FAIL  ` ...).
 CAUGHT?  = it printed some other FAIL -- a broken tree, not proof of this rule.
 SURVIVED = PASS lines and no FAIL.
-INVALID  = the suite never ran (no PASS/FAIL), e.g. a load error.
+INVALID  = the suite never ran (no PASS/FAIL), e.g. a load error -- OR it stopped
+           before its own end line (`N passed, M failure(s)`), which is a
+           truncated run, not a verdict (QM-252).
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -43,6 +46,13 @@ NODE_PATH = os.environ.get("QM_NODE_MODULES", "C:/Users/black/.local/facteur-too
 
 M = "UI/Main.lua"
 SUITE = "ctafit"
+
+# ---- QM-252: a run is evidence only when the SUITE reached its own end line.
+# ctafit's last act is `N passed, M failure(s)` (ctafit.lua). A run killed
+# mid-file -- a Lua error, a V8 out-of-memory -- leaves PASS lines, no FAIL and
+# NO end line, and used to score SURVIVED: that is how 16 mutants read as
+# survivors while the same bytes caught every one of them from a complete run.
+END = re.compile(r"^\d+ passed, \d+ failure\(s\)$", re.M)
 
 # QM-105: mutations.sh runs this sweep against a FROZEN export of the tree
 # and hands the tree over in QM_SRC / QM_HARNESS. A hardcoded repo would
@@ -117,9 +127,32 @@ def apply(root, rel, old, new):
     return True
 
 
+def counts(out):
+    """(PASS lines, FAIL lines, the suite's own end line or None)."""
+    lines = out.splitlines()
+    return ([l for l in lines if l.startswith("PASS")],
+            [l for l in lines if l.startswith("FAIL")],
+            END.search(out))
+
+
 def main():
     if not os.path.isdir(MUT):
         os.makedirs(MUT)
+    # QM-252: the UNMUTATED suite first. A suite that cannot finish green proves
+    # nothing about a mutant, and mutations.sh reports a refusal by that name
+    # (`BASELINE IS NOT GREEN`) instead of reading it as a survivor.
+    bout = run_node(fresh_copy("__baseline__"), SUITE)
+    bpass, bfail, bend = counts(bout)
+    if not bend or bfail or not bpass:
+        print("BASELINE IS NOT GREEN  %s"
+              % ("the suite stopped before its end line (%d PASS / %d FAIL)"
+                 % (len(bpass), len(bfail)) if not bend
+                 else "%d FAIL in the unmutated suite" % len(bfail)))
+        print("baseline: %d PASS / %d FAIL (end line %s)"
+              % (len(bpass), len(bfail), "present" if bend else "MISSING"))
+        print("\ncaught=0 survived=0 invalid=%d of %d" % (len(MUTANTS), len(MUTANTS)))
+        return 1
+    print("baseline: %d PASS / 0 FAIL (the suite reached its end line)" % len(bpass))
     caught = survived = invalid = 0
     for tag, edits, must in MUTANTS:
         root = fresh_copy(tag)
@@ -138,8 +171,11 @@ def main():
         fails = [l for l in lines if l.startswith("FAIL")]
         run_error = [l for l in lines if l.startswith("RUN error") or "LOAD FAILED" in l
                      or l.startswith("SYNTAX") or "load error" in l]
-        if not passes and not fails:
-            print("INVALID  %-40s suite did not run (%d output lines)" % (tag, len(lines)))
+        # QM-252: no end line = the suite stopped mid-file. Whatever it printed
+        # before that is not a verdict on this mutant.
+        if not END.search(out):
+            print("INVALID  %-40s the suite stopped before its end line (%d PASS, %d FAIL)"
+                  % (tag, len(passes), len(fails)))
             if run_error:
                 print("         " + run_error[0][:170])
             invalid += 1
