@@ -359,10 +359,12 @@ local function run(files)
         ns.Main:Toggle()
         local info = ns.Main.LayoutInfo()
         -- QM-091: on the bank alt the AH pile keeps its own section -- there is
-        -- nowhere to mail it, and no Mail-to-self is invented.
+        -- nowhere to mail it, and no Mail-to-self is invented. QM-256: the label
+        -- is `Sell`, never `Bank` -- BANK is a ROUTE (to the bank alt) and this
+        -- pile stays right here.
         local ahSection = sectionFor(ns, "auction")
-        check("[3] the bank alt keeps a real Bank section with its grouped row",
-            ahSection ~= nil and ahSection.label == "Bank" and ahSection.count == 1
+        check("[3] the bank alt keeps a real Sell section with its grouped row",
+            ahSection ~= nil and ahSection.label == "Sell" and ahSection.count == 1
             and ahSection.verdict == "auction" and ahSection.mixedAuction == 1,
             ahSection and (tostring(ahSection.label) .. "/" .. tostring(ahSection.count)
                 .. "/" .. tostring(ahSection.mixedAuction)))
@@ -416,10 +418,11 @@ local function run(files)
         instrument()
         ns.Main:Toggle()
         -- QM-091: nothing to route to -> the Auction house header stays, and no
-        -- mail section is invented for a bank alt that is not set.
+        -- mail section is invented for a bank alt that is not set. QM-256: the
+        -- heading is `Sell` (the pile stays here; BANK is the route's word).
         local ahSection = sectionFor(ns, "auction")
-        check("[4] no bank alt: the Bank section is still drawn, alone",
-            ahSection ~= nil and ahSection.label == "Bank" and ahSection.count == 1
+        check("[4] no bank alt: the Sell section is still drawn, alone",
+            ahSection ~= nil and ahSection.label == "Sell" and ahSection.count == 1
             and ahSection.verdict == "auction" and sectionKeys(ns) == "auction=1",
             sectionKeys(ns))
         local btn = fillButton(created)

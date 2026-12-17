@@ -258,9 +258,14 @@ function Main.RouteOf(verdict)
 end
 --- QM-256: the section names the list uses. A section is a route (or a pile the
 --- player must not act on), never a judge rule.
+--- ...and a section that goes NOWHERE must not wear a route's word. The local
+--- auction pile (the bank alt itself, or a toon with no bank alt set -- its hint
+--- reads "no bank alt set - AH items stay here") is not the BANK route, so it
+--- reads `Sell`: the summary's own token and the bulk button's word, side by
+--- side with `Vendor` (which sells to the vendor, not the AH).
 local SECTION_LABEL = {
     stay = "Stay", keep = "Stay", look = "Stay",
-    auction = "Bank", bank = "Vault",
+    auction = "Sell", bank = "Vault",
     disenchant = "DE", equip = "Equip",
     vendor = "Vendor",
     muted = "Muted",

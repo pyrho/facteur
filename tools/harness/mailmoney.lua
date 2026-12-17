@@ -815,6 +815,30 @@ local function run(files)
         check("[33] held 12: no mail row and no fabricated shortfall",
             #rows == 1 and rows[1].verdict == "keep" and rows[1].to == nil
             and not has(tostring(rows[1].reason), "short"), snap(rows))
+
+        -- QM-256: the SECOND branch of the amended BANK reason. Two stacks of
+        -- one item, the first already filling the hold: the second stack mails
+        -- in FULL, and that is the sentence the player reads. The straddling
+        -- branch is [31]; this one used to say "Keep 20, mail 10" and no check
+        -- anywhere pinned it, so a revert read as green.
+        rows = rowsFor(ns, { soup(25, 1), soup(10, 2) })
+        check("[31b] stack one fills the hold (25 vs 20): the split row mails 5",
+            rows[1] and rows[1].verdict == "mail" and rows[1].sendCount == 5
+            and rows[1].keepCount == 20
+            and rows[1].reason == "Mail 5 above your stock of 20 to Amelia", snap(rows))
+        check("[31b] ...and the stack behind a full hold mails whole, naming the stock",
+            rows[2] and rows[2].verdict == "mail" and rows[2].sendCount == 10
+            and rows[2].to == "Amelia" and rows[2].keepCount == nil
+            and rows[2].reason == "Mail 10 above your stock of 20 to Amelia",
+            rows[2] and (tostring(rows[2].reason) .. " send=" .. tostring(rows[2].sendCount)
+                .. " keep=" .. tostring(rows[2].keepCount)))
+        -- ...and the player's own call rides the same sentence.
+        ns.Judge:SetOverride(13931, "keep")
+        rows = rowsFor(ns, { soup(25, 1), soup(10, 2) })
+        check("[31b] the full-hold row keeps the 'you set keep' tail",
+            rows[2] and rows[2].reason == "Mail 10 above your stock of 20 to Amelia (you set keep)",
+            rows[2] and tostring(rows[2].reason))
+        ns.Judge:ClearOverride(13931)
     end
 
     -- [30b] a row the mailbox or the player owns keeps its verdict, exactly as

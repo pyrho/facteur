@@ -34,6 +34,10 @@
 --   [6] VISIBLE: the window draws an EQUIP section FIRST, with its label and
 --       count, and the summary grows "equip N"; with no set items the section
 --       and the token are both absent.
+--   [6b] QM-256 rule 5: an EQUIP row and a conjured row draw NO chip (they are
+--       floors, not routes) while the keep row beside them wears STAY -- and the
+--       pooled widget that drew the equip row draws its chip again once it
+--       carries a normal row.
 --   [7] /fac debug: the `equip:` line reports api/sets/read/ids and the
 --       `sections:` line carries the EQUIP count.
 --   [8] EVENTS + FAIL-OPEN: EQUIPMENT_SETS_CHANGED re-reads the client (a set
@@ -139,7 +143,7 @@ end
 -- controls (unbound gear with a vendor price / bound non-upgrade gear). All are
 -- plate chests a WARRIOR can wear, so Judge's wear note never suffixes the
 -- sentence under test.
-local SET_A, SET_B, PLAIN_A, PLAIN_B, KEEP = 60001, 60002, 60003, 60004, 60005
+local SET_A, SET_B, PLAIN_A, PLAIN_B, KEEP, CONJ = 60001, 60002, 60003, 60004, 60005, 60006
 local ME = "Demetrius Ironvale"
 local BANK = "Brigid"
 
@@ -565,6 +569,100 @@ local function run(files)
         check("[6] with no set items there is NO EQUIP section", anyEquip == false)
         check("[6] ...and the summary carries no equip token",
             not has(info2 and info2.summary, "equip"), info2 and tostring(info2.summary))
+    end
+
+    -- ================================================================== 6b
+    -- QM-256 rule 5: a row that carries no ROUTE carries no chip. EQUIP rows and
+    -- conjured rows are FLOORS (the row's reason says why), and the pool is
+    -- reused, so the chip must come back on a widget that drew one of them and
+    -- now draws a normal row. Without the `Show()` in FillRow's else branch a
+    -- whole list of reused widgets stays blank -- and nothing caught either half.
+    do
+        ITEMS[CONJ] = { name = "Conjured Spring Water", classID = 0, sub = 0, ilvl = 1,
+                        q = 1, sell = 25, bind = 0 }
+        -- Rows live under the scroll content and carry the entry they drew.
+        local function drawnRows()
+            local list = {}
+            local content = rawget(_G, "FacteurScrollContent")
+            for _, kid in ipairs((content and rawget(content, "__children")) or {}) do
+                if rawget(kid, "__shown") and rawget(kid, "__entry") ~= nil then
+                    list[#list + 1] = kid
+                end
+            end
+            return list
+        end
+        local function rowFor(id)
+            for _, w in ipairs(drawnRows()) do
+                if w.__entry and w.__entry.itemID == id then return w end
+            end
+        end
+        local function openWindow(ns, what)
+            local ok, err = pcall(function() ns.Main:Toggle() end)
+            check("[6b] the window builds over the " .. what .. " world", ok == true, tostring(err))
+            -- the equip section opens folded, like every section but STAY: a row
+            -- the player cannot see is not a row a chip pin can read.
+            local opened = _G.OpenEverySection(ns)
+            check("[6b] the folded sections open (the player's own click)",
+                type(opened) == "number", tostring(opened))
+        end
+
+        -- (a) EQUIP: the set is present. Two worlds on purpose -- the reuse test
+        -- below needs a widget whose NEXT row is a route, so the conjured row
+        -- (also chip-less) gets its own world instead of shifting the pool.
+        SETS = { [101] = { name = "Bulwark", items = { SET_A } } }
+        local ns = boot(files, { [0] = { SET_A, PLAIN_A, KEEP } })
+        openWindow(ns, "equip")
+        local equipW, keepW = rowFor(SET_A), rowFor(KEEP)
+        check("[6b] the equip and keep rows are both drawn",
+            equipW ~= nil and keepW ~= nil,
+            ("equip=%s keep=%s"):format(tostring(equipW ~= nil), tostring(keepW ~= nil)))
+        check("[6b] an EQUIP row draws no chip at all",
+            equipW and rawget(equipW.chip, "__shown") == false,
+            equipW and tostring(rawget(equipW.chip, "__shown")))
+        check("[6b] ...while the keep row beside it still wears STAY",
+            keepW and rawget(keepW.chip, "__shown") == true
+            and has(fsText(keepW.chip.label), "STAY"),
+            keepW and (tostring(rawget(keepW.chip, "__shown")) .. "/" .. fsText(keepW.chip.label)))
+
+        -- (b) the pool's reuse: the set is deleted, the same widgets draw normal
+        -- rows, and every chip that was hidden must be drawn again.
+        local was, reused, redrawn = {}, 0, 0
+        for _, w in ipairs(drawnRows()) do was[w] = w.__verdict end
+        SETS = {}
+        fireEvent("EQUIPMENT_SETS_CHANGED")
+        ns.Judge:Verdicts()
+        local refreshOk, refreshErr = pcall(function() ns.Main.Refresh() end)
+        check("[6b] the list redraws without the set", refreshOk == true, tostring(refreshErr))
+        local stillEquip = 0
+        for _, w in ipairs(drawnRows()) do
+            if w.__verdict == "equip" then stillEquip = stillEquip + 1 end
+            if was[w] == "equip" and w.__verdict ~= "equip" then
+                reused = reused + 1
+                if rawget(w.chip, "__shown") == true then redrawn = redrawn + 1 end
+            end
+        end
+        check("[6b] the equip verdict is gone from the list", stillEquip == 0, tostring(stillEquip))
+        check("[6b] the pool reuses an equip widget for a normal row", reused >= 1, tostring(reused))
+        check("[6b] ...and every reused widget draws its chip again", reused > 0 and redrawn == reused,
+            tostring(redrawn) .. "/" .. tostring(reused))
+
+        -- (c) CONJURED: a KEEP row that wears no chip -- the reason says why.
+        SETS = {}
+        local ns2 = boot(files, { [0] = { CONJ, KEEP } })
+        openWindow(ns2, "conjured")
+        local conjW, keepW2 = rowFor(CONJ), rowFor(KEEP)
+        check("[6b] the conjured row is drawn as a keep row with the conjured sentence",
+            conjW ~= nil and conjW.__verdict == "keep"
+            and conjW.__reason == ns2.Judge.CONJURED_KEEP_WHY,
+            conjW and (tostring(conjW.__verdict) .. "/" .. tostring(conjW.__reason)))
+        check("[6b] a conjured row draws no chip either",
+            conjW and rawget(conjW.chip, "__shown") == false,
+            conjW and tostring(rawget(conjW.chip, "__shown")))
+        check("[6b] ...and the keep row beside it still wears STAY",
+            keepW2 and rawget(keepW2.chip, "__shown") == true
+            and has(fsText(keepW2.chip.label), "STAY"),
+            keepW2 and (tostring(rawget(keepW2.chip, "__shown")) .. "/" .. fsText(keepW2.chip.label)))
+        ITEMS[CONJ] = nil
     end
 
     -- ================================================================== 7
