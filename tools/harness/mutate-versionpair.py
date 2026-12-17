@@ -43,6 +43,15 @@ SURVIVED = the mutated copy still passed a red expectation, or a green control
            went red -- the gate is not guarding what it claims.
 INVALID  = the pattern was not applied, or toccheck did not really run
            (exit 2, a crash with no FAIL line): nothing was proven.
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+This runner runs no harness suite -- it edits the version lines and drives
+toccheck.sh -- so there is no suite summary to reach. It imports no mutguard;
+tools/harness/test-mutguard.py skips it and proves the rule for every runner
+that does run one.
 """
 import os
 import re

@@ -3,6 +3,13 @@
 """
 -- anchors: UI/Stock.lua: RowWindow, FooterBox, UI.Draw
 -- anchors: UI/Main.lua: Main.HeaderButton
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
+tools/harness/test-mutguard.py proves it for every registered runner.
 """
 """mutate-qm227.py -- prove the QM-227 checks are not vacuous.
 
@@ -29,6 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import mutguard   # QM-253: a mutant run must reach its suite's end line to count
 
 REPO = "/home/pyrho/projects/facteur"
 SRC = os.environ.get("QM_SRC", REPO + "/src/Facteur")
@@ -77,7 +85,7 @@ def run_suite(addon_src, suite):
     r = subprocess.run(["node", "run.js", addon_src.replace("\\", "/"), "harness.lua", suite],
                        cwd=HARNESS, env=env(), capture_output=True, text=True, timeout=600,
                        encoding="utf-8", errors="replace")
-    text = r.stdout + r.stderr
+    text = mutguard.guard_out(r)
     lines = text.splitlines()
     return (sum(1 for l in lines if l.startswith("PASS")),
             sum(1 for l in lines if l.startswith("FAIL")), lines)

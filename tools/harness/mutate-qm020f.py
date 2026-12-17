@@ -17,8 +17,16 @@ mutant against THIS harness.
 CAUGHT only counts a real "FAIL <check name>" line. A LOAD/RUN error with no
 FAIL line is INVALID (that is how B6 looked: the suite died, nothing named).
 A 0 PASS / 0 FAIL run is NOT-RUN. Mutant copies land under QM_MUT.
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
+tools/harness/test-mutguard.py proves it for every registered runner.
 """
 import os, shutil, subprocess, sys
+import mutguard   # QM-253: a mutant run must reach its suite's end line to count
 
 IS_WIN = (os.name == "nt")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -88,7 +96,7 @@ M = [
 def run(harn, d, suite):
     r = subprocess.run([NODE, "run.js", d, "harness.lua", suite + ".lua"], cwd=harn, env=env,
                        capture_output=True, text=True)
-    lines = ((r.stdout or "") + (r.stderr or "")).splitlines()
+    lines = mutguard.guard_out(r).splitlines()
     fails = [l for l in lines if l.startswith("FAIL")]
     passes = sum(1 for l in lines if l.startswith("PASS"))
     errs = [l for l in lines if ("LOAD FAILED" in l or "RUN error" in l or "SYNTAX" in l) and "failures:" not in l]

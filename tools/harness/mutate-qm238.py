@@ -18,11 +18,20 @@ and the dot read as decoration. The behavioural suite is `orders.lua`, block
 Run:  python3 tools/harness/mutate-qm238.py [MA MB]
 CAUGHT   = the run printed real `FAIL  ` lines naming EVERY expected check.
 SURVIVED = PASS lines and no FAIL naming one of them.
-INVALID  = the suite never ran (no PASS/FAIL), or the pattern is not in the file
-           EXACTLY ONCE. An unappliable mutant is a RED (the sweep fails on
-           invalid > 0), never a skip.
+INVALID  = the suite never ran, or it stopped before its own end-of-suite
+           summary (a truncated run: this runner's own END check, below), or
+           the pattern is not in the file EXACTLY ONCE. An unappliable mutant
+           is a RED (the sweep fails on invalid > 0), never a skip.
 Env: QM_SRC (the addon dir to copy), QM_MUT (scratch root), QM_REPO, QM_HARNESS.
 -- anchors: UI/Orders.lua: PaintRow
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+This runner enforces the rule itself: the QM-252 `END` regex below refuses a
+truncated run. It imports no mutguard; tools/harness/test-mutguard.py still
+drives this file's real code and proves the behaviour.
 """
 import os
 import re

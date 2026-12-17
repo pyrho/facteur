@@ -30,8 +30,16 @@ INVALID  = a pattern is not in the file EXACTLY ONCE, or the suite did not run.
            An unappliable mutant is a RED, never a skip.
 -- anchors: Logic/Judge.lua: ApplyKeepCounts, ownFloor, capOwn, sentBy, ownPass, OwnFloorPass
 -- suite:   mailmoney.lua
+
+QM-253: a mutant run counts only when its SUITE reached its own end line. A run
+that printed PASS lines and then died -- a Lua error inside a check, a V8
+out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
+it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
+mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
+tools/harness/test-mutguard.py proves it for every registered runner.
 """
 import os, shutil, subprocess, tempfile
+import mutguard   # QM-253: a mutant run must reach its suite's end line to count
 
 REPO = os.environ.get("QM_REPO", os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 HARNESS = os.environ.get("QM_HARNESS", REPO + "/tools/harness")
@@ -96,7 +104,7 @@ def run(src):
     p = subprocess.run([NODE, HARNESS + "/run.js", src, HARNESS + "/harness.lua",
                         HARNESS + "/mailmoney.lua"],
                        cwd=HARNESS, env=env, capture_output=True, text=True, timeout=300)
-    out = p.stdout + p.stderr
+    out = mutguard.guard_out(p)
     return ([x for x in out.splitlines() if x.startswith("PASS")],
             [x for x in out.splitlines() if x.startswith("FAIL")], out)
 
