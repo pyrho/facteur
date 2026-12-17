@@ -26,6 +26,13 @@ The guard is deliberately ONE function, used by every registered runner:
   the needle test -- a crash that printed a few FAILs first can never score
   CAUGHT either.
 
+A runner that runs SEVERAL suites per mutant must ask `mutguard.is_complete(out)`
+rather than trusting "no PASS at all": the healthy suite's PASS lines survive and
+mask the dead one, so only an explicit read of the truncated suite reads INVALID.
+`is_complete()` is the boolean half of `complete()` and the ONLY reader of the
+tuple a runner should call -- `if not mutguard.complete(text):` is dead code,
+because `(False, why)` is still a truthy tuple (QM-253 review round 1).
+
 Why the summary is the right signal and not `run.js`'s exit code: run.js exits
 non-zero for a truncated run, but it ALSO exits non-zero for a suite that
 finished and then `error()`ed on its own failures -- the runners correctly count
@@ -104,6 +111,19 @@ def complete(out):
         return (False, "%d PASS/FAIL line(s) after the summary %r"
                 % (len(tail), lines[idx].strip()[:70]))
     return (True, lines[idx].strip())
+
+
+def is_complete(out):
+    """True when the suite reached its own end line -- the boolean half of complete().
+
+    This is the ONLY reader of complete()'s verdict that a runner should call.
+    `complete()` answers a `(ok, detail)` tuple, and a tuple is always truthy, so
+    `if not mutguard.complete(text):` is dead code that never fires: that exact
+    slip left mutate-qm195.py / mutate-qm196.py scoring a partial death as
+    SURVIVED (QM-253 review round 1). test-mutguard.py refuses a registered
+    runner that calls complete() directly, so the trap cannot come back.
+    """
+    return complete(out)[0]
 
 
 def _count(out, prefix):

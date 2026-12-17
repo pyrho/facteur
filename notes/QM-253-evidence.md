@@ -178,3 +178,101 @@ No full mutation sweep and no `countall.sh` were run (the card forbids both).
    platform where the pipe is truncated by the kill itself; the fixture proves the
    classifier side (no end line -> INVALID), the real-run proofs prove the pipe side for a
    Lua error. A V8 OOM abort was not reproduced here.
+
+## 8. Review round 2 — the multi-suite masking fix (blocking finding closed)
+
+The round-1 review found one blocking defect and it was real: `mutguard.complete()` answers
+`(ok, detail)`, so `if not mutguard.complete(text):` is dead code (a tuple is always truthy).
+`mutate-qm195.py:111` and `mutate-qm196.py:149` both tested the tuple, so their `cut` list never
+filled and the `if cuts:` INVALID branch they exist for could never fire.
+
+### What changed
+
+| file | change |
+|---|---|
+| `tools/harness/mutguard.py` | new `is_complete(out)` = the boolean half of `complete()`, documented as the ONLY reader a runner may call |
+| `tools/harness/mutate-qm195.py` | `complete(text)` -> `is_complete(text)`; header documents the multi-suite rule |
+| `tools/harness/mutate-qm196.py` | same fix; header documents the cut list |
+| `tools/harness/test-mutguard.py` | NEW one-suite case; NEW `run_groups()` attribution; NEW static rule `bare_complete_calls()` |
+
+The fixture now derives, from markers each faked `run.js` call writes into the runner's own
+capture, which suites THAT mutant ran. A run with one suite dead and another complete is the
+masking case: the healthy suite's PASS lines keep `if not passes` from firing, so only an explicit
+read of the dead suite can make the run INVALID. Only `mutate-qm195.py` has such runs (its
+`SUITES` list is `syndicator.lua` + `stockux.lua`); every other registered runner runs one suite
+per mutant, so it is not held to a case it cannot have. A first draft grouped by verdict LINE and
+wrongly flagged 15 runners whose verdict dialect puts the name first (`qm037`: `ux1 <verdict>`);
+grouping by contiguous call block removed all 15 — they were an artefact, not defects.
+
+### Red before green (the new case is discriminating)
+
+Fixture run against the UNFIXED runners (only `test-mutguard.py`'s new case added):
+
+```
+FAIL  mutguard :: mutate-qm195.py:111 reads mutguard.complete() directly …
+FAIL  mutguard :: mutate-qm196.py:149 reads mutguard.complete() directly …
+FAIL  mutate-qm195.py  only stockux.lua truncated still scored SURVIVED (5, allowed 0); only syndicator.lua truncated still scored SURVIVED (5, allowed 0)
+scripts: 2 run, 1 ok, 1 FAIL; mutguard unit checks: 2 problem(s)
+```
+
+`mutate-qm196.py` stayed green there because it has ONE suite: truncating it drops every PASS
+line, so its `if not passes` branch fires. Its dead guard is the same defect and is fixed, but it
+is not observable through the masking case. (The round-1 review reported 8/8 SURVIVED for qm196
+with its own canned subprocess; with that runner's real control flow — `guard_out` replaces a
+truncated run with one `RUN error:` line — the single-suite shape reads INVALID.)
+
+### Falsification on the fixed tree (scratch harness copies, `src` symlinked)
+
+1. revert `mutate-qm195.py` to `mutguard.complete(text)` -> **FAIL**: `a run with stockux.lua dead
+   and syndicator.lua complete still scored SURVIVED`, x10 over the two selective passes, plus the
+   static problem.
+2. `mutate-qm195.py` with `complete(text)[0]` -> behavioural case **green** (the fix is correct),
+   static rule **red**: `[0]` is refused as an idiom so the trap cannot return. The lint is a lint,
+   not a behaviour pin — stated here so nobody reads a red as a bug.
+3. (round 1, unchanged) reverting the guard in `mutate-qm243.py`, `mutate-stock.py` and
+   `mutate-qm037.py` each turns the fixture red.
+
+### Green after the fix
+
+```
+python3 tools/harness/test-mutguard.py
+scripts: 127 run, 127 ok, 0 FAIL; mutguard unit checks: 0 problem(s)
+ok    mutate-qm195.py  complete: PASS  truncated: 10/12 INVALID; one-suite: stockux.lua, syndicator.lua INVALID
+```
+
+Real runs (real node, real suites, 6 min of wall time):
+
+```
+python3 tools/harness/mutate-qm195.py   baseline 218 PASS / 0 FAIL
+  CAUGHT apifail0 / nochars0 / absent0 / norecordnil / ui0
+  caught=5 survived=0 invalid=0 of 5                          (2m03)
+python3 tools/harness/mutate-qm196.py   baseline 260 PASS / 0 FAIL
+  CAUGHT floorfrommin / floorfromstar / heldunknown0 / secondbook / mailgates / perstack / selfmail
+  INVALID autofill: mailmoney.lua stopped before its end line (nothing scoreable)
+  caught=7 survived=0 invalid=1 of 8                          (3m31)
+bash tools/harness/mutations.sh mutate-qm243.py mutate-qm037.py
+  qm243 caught=3 survived=0 invalid=0 (22s) | qm037 caught=4 survived=0 invalid=0 (65s)
+  mutations: caught=7, survived=0, invalid=0
+```
+
+Static gates (worktree src): `check.js` 36 ok / 0 failed (max upvalue 40), `compile51.sh`
+`compiled ok=36 FAIL=0`, `toccheck.sh` OK version pair 0.29.49, 36 files. `py_compile` clean on
+the four changed python files.
+
+### NEW red exposed, pre-existing, NOT fixed here (same class as QM-254)
+
+`mutate-qm196.py autofill` reads **INVALID** where main read **CAUGHT**. Reproduced directly: the
+mutation inserts `ns.Mail.Fill({...})` in the scan path and `mailmoney.lua` prints its needle FAIL
+(`[45] ...the scan itself mails nothing (one click, one fill)`) and then dies at
+`Logic/Mail.lua:409: attempt to index a nil value (local 'delivery')` — the mutation calls `Fill`
+without the delivery context it needs. The old runner scored that pre-crash FAIL as CAUGHT; the
+guard now classifies the unfinished run as INVALID, which is correct. The defect is the mutation's
+applicability (own card), not the guard. Until it is re-aimed the sweep reads `invalid=1` for this
+script, exactly like `qm184 purchase`.
+
+### Not proven
+
+- A V8 out-of-memory abort (same as round 1): a Lua error inside a check is proven end to end.
+- `test-mutguard.py` is still not wired into `qa-release.sh` / `mutations.sh` (PM call, 14 s).
+- The 7 QM-252 runners keep their inline end-line check (card says exclude them); the fixture
+  still drives them and they pass the same assertions.

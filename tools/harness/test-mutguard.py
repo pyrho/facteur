@@ -22,6 +22,17 @@ fast and deterministic:
              summary -- exactly the QM-252 shape. Every mutant must read INVALID
              (or the legacy SUITE-DID-NOT-RUN), never SURVIVED and never CAUGHT.
 
+  one-suite  a runner that runs MORE THAN ONE suite per mutant gets a third and
+             fourth pass with exactly ONE of those suites truncated and the
+             others complete. This is the masking case, and it is the only shape
+             that discriminates a runner which names the dead suite from one
+             whose INVALID merely fires because NO PASS line survived: a
+             multi-suite runner that drops the truncated suite's PASS lines still
+             holds the OTHER suite's PASS lines, so "no PASS at all" never
+             triggers and only an explicit cut-list can read INVALID. The
+             multi-suite set is DERIVED from the suites a mutant run actually
+             touches, so a new multi-suite runner is covered without an edit.
+
 It also runs mutguard's own unit check (complete/truncated/foreign-FAIL) and
 `self_check`, which refuses a suite whose summary format the guard's table does
 not know -- a new suite cannot reintroduce the hole by inventing a format.
@@ -63,6 +74,54 @@ BASELINE_WORDS = ("baseline", "unmutated", "BASE ")
 # Verdict words that mean "nothing was proven" across the sweep's dialects.
 INVALID_CLASS = ("INVALID", "SUITE-DID-NOT-RUN", "NOT-RUN", "RUN-ERROR")
 
+# Attribute each printed verdict to the suites THAT mutant ran: FakeNode writes
+# one marker per run.js call into the same buffer the runner prints to, and the
+# contiguous block of calls before a runner's next output is one mutant's run.
+MARK = "@@QM253"
+
+
+def run_groups(text):
+    """Split the fixture's capture into runs: [(printed text, cut suites, ok suites)].
+
+    A run is a contiguous block of suite calls (FakeNode's markers) plus whatever
+    the runner printed before the next block -- i.e. one mutant's own evidence,
+    whatever dialect its verdict line uses (`SURVIVED x: ...`, `x SURVIVED ...`,
+    `x RUN-ERROR ...`). Grouping by verdict LINE would mis-attribute the second
+    dialect and invent multi-suite runs that do not exist.
+
+    Limitation, stated so it is a decision: a runner that PRINTED something
+    between two suite calls of the same mutant would be read as two runs. No
+    registered runner does (they loop the suites, then print one verdict), and
+    the all-suite-truncated pass still covers such a runner; only the extra
+    one-suite case would be skipped.
+    """
+    groups = []
+    cut, ok, body, started = set(), set(), [], False
+
+    def close():
+        nonlocal cut, ok, body, started
+        if started:
+            groups.append(("\n".join(body), set(cut), set(ok)))
+        cut, ok, body, started = set(), set(), [], False
+
+    for line in text.splitlines():
+        if line.startswith(MARK):
+            if body:
+                close()          # text since the last call -> that run is over
+            kind, _, suite = line[len(MARK):].strip().partition(" ")
+            suite = suite.strip()
+            if kind == "CUT":
+                cut.add(suite)
+            elif kind == "OK":
+                ok.add(suite)
+            started = True
+            continue
+        if line.strip():
+            body.append(line)
+    close()
+    return groups
+
+
 # Mutants whose evidence is NOT a suite run -- a toccheck, the .toc/Core version
 # pair -- so truncation cannot touch them and their SURVIVED stands. The count is
 # asserted: a new non-suite mutant must be added here, never silently tolerated.
@@ -102,12 +161,19 @@ class FakeNode:
 
     VERDICT = ("SURVIVED", "CAUGHT", "INVALID", "SUITE-DID-NOT-RUN")
 
-    def __init__(self, truncate, buf, src):
+    def __init__(self, truncate, buf, src, cut_suites=None):
         self.truncate = truncate
+        # None = every mutant-run suite is truncated (the QM-252 shape); a set =
+        # only those suites are, the others answer a complete run -- the
+        # multi-suite masking case QM-253's review asked for.
+        self.cut_suites = set(cut_suites) if cut_suites else None
         self.buf = buf
         self.src = src
         self.calls = 0
         self.cut = 0
+        self.suites = []            # every suite name run.js was asked for
+        self.mutant_suites = set()  # suites a MUTANT run touched
+        self.complete_mutants = 0   # mutant-run suite calls that answered complete
         self.seen_lua = {}
         self.src_sig = None
 
@@ -188,12 +254,26 @@ class FakeNode:
         mutant_run = (not self.tree_is_pristine(addon)
                       or not self.lua_files_pristine(cmd)
                       or self.verdict_seen())
-        if self.truncate and mutant_run:
+        self.suites.append(suite)
+        if mutant_run:
+            self.mutant_suites.add(suite)
+        cut_here = (self.truncate and mutant_run
+                    and (self.cut_suites is None or suite in self.cut_suites))
+        # A marker per suite call, written to the runner's OWN stdout capture so
+        # it never reaches the runner's scoring. It lets the fixture attribute
+        # each printed verdict to the suites THAT mutant ran, which is the only
+        # way to tell a masking run (one suite died, another finished) from a
+        # mutant that simply used a different suite.
+        self.buf.write("\n%s %s %s\n" % (MARK, "BASE" if not mutant_run
+                                         else ("CUT" if cut_here else "OK"), suite))
+        if cut_here:
             self.cut += 1
             out = ("PASS  [QM-253 fixture] a check that ran before the suite died\n"
                    "PASS  [QM-253 fixture] another one\n"
                    "RUN error: attempt to index a nil value (field 'fixture')\n")
         else:
+            if mutant_run:
+                self.complete_mutants += 1
             sample = mutguard.summary_sample(HERE, suite) or "1 passed, 0 failure(s)"
             out = "PASS  [QM-253 fixture] a check with no bearing on the needle\n"
             if sample:
@@ -201,10 +281,14 @@ class FakeNode:
         return subprocess.CompletedProcess(cmd, 0, out, "")
 
 
-def drive(script, truncate, mut_root):
-    """Run one runner in-process with its suite calls canned. -> (stdout, calls, cut)"""
+def drive(script, truncate, mut_root, cut_suites=None):
+    """Run one runner in-process with its suite calls canned.
+
+    -> (stdout, suite calls, truncated calls, suites seen, suites a mutant touched,
+        mutant-run calls that answered complete)
+    """
     buf = io.StringIO()
-    fake = FakeNode(truncate, buf, os.path.join(REPO, "src", "Facteur"))
+    fake = FakeNode(truncate, buf, os.path.join(REPO, "src", "Facteur"), cut_suites)
     real_run = subprocess.run
     env_keys = {
         "QM_SRC": os.path.join(REPO, "src", "Facteur"),
@@ -239,7 +323,33 @@ def drive(script, truncate, mut_root):
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
-    return buf.getvalue(), fake.calls, fake.cut
+    return (buf.getvalue(), fake.calls, fake.cut, fake.suites,
+            fake.mutant_suites, fake.complete_mutants)
+
+
+def bare_complete_calls():
+    """A registered runner must read is_complete(), never complete() itself.
+
+    `complete()` answers `(ok, detail)` and a tuple is always truthy, so
+    `if not mutguard.complete(text):` silently never fires. That is not a
+    style rule: it is the QM-253 review-round-1 defect (mutate-qm195.py and
+    mutate-qm196.py scored a partial death as SURVIVED through a dead branch).
+    """
+    problems = []
+    for name in registered():
+        path = os.path.join(HERE, name)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            problems.append("%s: registered but not readable" % name)
+            continue
+        for i, line in enumerate(text.splitlines(), 1):
+            if "mutguard.complete(" in line:
+                problems.append("%s:%d reads mutguard.complete() directly -- it returns "
+                                "(ok, detail), a tuple is always truthy; use "
+                                "mutguard.is_complete()" % (name, i))
+    return problems
 
 
 def unit_checks():
@@ -257,6 +367,16 @@ def unit_checks():
         ok, detail = mutguard.complete(out)
         if ok != want:
             problems.append("%s: complete() said %s (%s)" % (name, ok, detail))
+        # is_complete() is the ONLY boolean a runner may read: a runner that
+        # tests complete() itself is testing a tuple, which is always truthy.
+        flag = mutguard.is_complete(out)
+        if not isinstance(flag, bool):
+            problems.append("%s: is_complete() returned %r, not a bool"
+                            % (name, type(flag).__name__))
+        if flag is not want:
+            problems.append("%s: is_complete() said %r, complete()[0] said %r"
+                            % (name, flag, ok))
+    problems += bare_complete_calls()
     if mutguard.guard(green) != green:
         problems.append("guard() rewrote a complete run -- it must be a no-op")
     if "RUN error" not in mutguard.guard(cut, "x.lua"):
@@ -285,8 +405,9 @@ def main():
             print("skip  %-28s no suite run (toccheck only): nothing to truncate" % name)
             continue
         mut = os.path.join(root, name)
-        complete_out, ccalls, _ = drive(script, False, mut)
-        trunc_out, tcalls, tcut = drive(script, True, mut)
+        complete_out, ccalls, _, _, _, _ = drive(script, False, mut)
+        (trunc_out, tcalls, tcut, _seen, mut_suites,
+         _done) = drive(script, True, mut)
         bad = []
         if "RUNNER CRASHED" in complete_out or "RUNNER CRASHED" in trunc_out:
             bad.append("the runner crashed under the fixture")
@@ -316,11 +437,49 @@ def main():
             bad.append("truncation hit the BASELINE (no mutant verdict was produced)")
         if tcut == 0:
             bad.append("truncation never engaged")
+        # ONE-SUITE (the masking case): for a runner whose mutant run touches
+        # MORE THAN ONE suite, truncate exactly ONE of them and leave the rest
+        # complete. The healthy suite's PASS lines survive, so the runner's "no
+        # PASS at all" branch cannot fire -- only an explicit read of the cut
+        # suite can make it INVALID. Whether a run is multi-suite is DERIVED
+        # from the markers FakeNode wrote during the complete pass, so a new
+        # multi-suite runner is covered without an edit, and a runner that runs
+        # one suite per mutant (most do) is not held to a case it cannot have.
+        multi = any(len(ok) > 1 for _line, _cut, ok in run_groups(complete_out))
+        selective = []
+        if multi:
+            masked = 0
+            for suite in sorted(mut_suites):
+                (sel_out, _scalls, scut, _ssuites, _smu, _sok) = drive(
+                    script, True, mut, {suite})
+                selective.append(suite)
+                if "RUNNER CRASHED" in sel_out:
+                    bad.append("the runner crashed with only %s truncated" % suite)
+                if scut == 0 and _sok == 0:
+                    bad.append("truncating only %s never engaged" % suite)
+                for body, cuts, oks in run_groups(sel_out):
+                    if not cuts or not oks:
+                        continue          # not a masking run
+                    masked += 1
+                    allowed_sel = NON_SUITE_MUTANTS.get(name, (0, ""))[0]
+                    if re.search(r"\bSURVIVED\b", body) and allowed_sel < 1:
+                        bad.append("a run with %s dead and %s complete still "
+                                   "scored SURVIVED" % (", ".join(cuts), ", ".join(oks)))
+                    if re.search(r"\bCAUGHT\b", body):
+                        bad.append("a run with %s dead and %s complete still "
+                                   "scored CAUGHT" % (", ".join(cuts), ", ".join(oks)))
+                    elif not any(tok in body for tok in INVALID_CLASS):
+                        bad.append("a masking run (%s dead, %s complete) printed no "
+                                   "INVALID-class verdict" % (", ".join(cuts), ", ".join(oks)))
+            if masked == 0:
+                bad.append("mutant runs are multi-suite but no selective pass "
+                           "produced a masking run -- the fixture proves nothing")
         if bad:
             failed += 1
             print("FAIL  %-28s %s" % (name, "; ".join(bad)))
-            print("        complete: %d suite call(s); truncated: %d call(s), %d cut"
-                  % (ccalls, tcalls, tcut))
+            print("        complete: %d suite call(s); truncated: %d call(s), %d cut%s"
+                  % (ccalls, tcalls, tcut,
+                     ("; one-suite passes: " + ", ".join(selective)) if selective else ""))
             for label, text in (("complete", complete_out), ("truncated", trunc_out)):
                 tail = [l for l in text.splitlines() if l.strip()][-6:]
                 for line in tail:
@@ -330,8 +489,9 @@ def main():
                 print(trunc_out)
         else:
             passed += 1
-            print("ok    %-28s complete: %-4s truncated: %d/%d INVALID"
-                  % (name, ("PASS" if "SURVIVED" in complete_out else "?"), tcut, tcalls))
+            print("ok    %-28s complete: %-4s truncated: %d/%d INVALID%s"
+                  % (name, ("PASS" if "SURVIVED" in complete_out else "?"), tcut, tcalls,
+                     ("; one-suite: %s INVALID" % ", ".join(selective)) if selective else ""))
             if verbose:
                 for line in trunc_out.splitlines():
                     if "INVALID" in line or "RUN error" in line:

@@ -44,6 +44,10 @@ out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
 it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
 mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
 tools/harness/test-mutguard.py proves it for every registered runner.
+
+THIS runner runs more than one suite per mutant, so it also names the dead
+suite itself (`mutguard.is_complete`): the OTHER suite's PASS lines would keep
+`if not passes` from firing, and a masking run must read INVALID too.
 """
 import os, shutil, subprocess, tempfile
 import mutguard   # QM-253: a mutant run must reach its suite's end line to count
@@ -108,7 +112,7 @@ def run(src):
         # evidence; the guard hands back one RUN error line and we name it here,
         # because `passes` also carries the OTHER suite's lines.
         text = mutguard.guard_out(p)
-        if not mutguard.complete(text):
+        if not mutguard.is_complete(text):
             cut.append(suite)
         out += text
         passes += [x for x in text.splitlines() if x.startswith("PASS")]
