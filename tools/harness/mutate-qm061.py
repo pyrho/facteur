@@ -10,8 +10,9 @@ QM-253: a mutant run counts only when its SUITE reached its own end line. A run
 that printed PASS lines and then died -- a Lua error inside a check, a V8
 out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
 it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
-mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
-tools/harness/test-mutguard.py proves it for every registered runner.
+This runner enforces the rule itself: the QM-252 `END` regex below refuses a
+truncated run. It imports no mutguard; tools/harness/test-mutguard.py still
+drives this file's real code and proves the behaviour.
 """
 """QM-061 mutation sweep: every mutant below must turn ctafit.lua red.
 

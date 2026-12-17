@@ -48,8 +48,10 @@ QM-253: a mutant run counts only when its SUITE reached its own end line. A run
 that printed PASS lines and then died -- a Lua error inside a check, a V8
 out-of-memory, a reclaimed job -- never printed the suite's summary, so nothing
 it printed is scoreable: it is INVALID, never SURVIVED and never CAUGHT.
-mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and
-tools/harness/test-mutguard.py proves it for every registered runner.
+This runner runs no harness suite -- it edits the version lines and drives
+toccheck.sh -- so there is no suite summary to reach. It imports no mutguard;
+tools/harness/test-mutguard.py skips it and proves the rule for every runner
+that does run one.
 """
 import os
 import re

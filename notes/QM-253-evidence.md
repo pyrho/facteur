@@ -276,3 +276,45 @@ script, exactly like `qm184 purchase`.
 - `test-mutguard.py` is still not wired into `qa-release.sh` / `mutations.sh` (PM call, 14 s).
 - The 7 QM-252 runners keep their inline end-line check (card says exclude them); the fixture
   still drives them and they pass the same assertions.
+
+## Round 3 (review round 2 -> changes_requested): header attribution is now true per file
+
+Round 2 pasted one header sentence into all 129 runners and it credited `mutguard.guard_out()` in
+**8 files that never import mutguard**: the seven that enforce the rule with their own inline
+`END` regex (`mutate-qm061/070/071/213/233/238/241.py`) and `mutate-versionpair.py`, which runs no
+harness suite at all (it edits the version lines and drives `toccheck.sh`). The same false credit sat
+in the four rewritten `INVALID` blocks (qm213:26, qm233:20, qm238:21, qm241:18 — "a truncated run --
+mutguard.py"). A reader who greps `guard_out` in those files finds nothing; the plausible next card
+then deletes the inline `END` on the belief the shared guard covers it, reopening QM-253's hole.
+
+**Fix (docstrings only, no code/fixture/mutguard change).** The rule paragraph's first four lines stay
+identical in every runner — the rule is the same everywhere. Only the "who enforces it" sentence now
+names the real mechanism, in three variants:
+
+| Class | Files | Header now says |
+|---|---|---|
+| imports `mutguard` | 121 | `mutguard.guard_out() (tools/harness/mutguard.py) enforces that here, and tools/harness/test-mutguard.py proves it for every registered runner.` (unchanged) |
+| own inline `END` regex | 7 | "This runner enforces the rule itself: the QM-252 `END` regex below refuses a truncated run. It imports no mutguard; tools/harness/test-mutguard.py still drives this file's real code and proves the behaviour." |
+| runs no suite | 1 (`mutate-versionpair.py`) | "This runner runs no harness suite -- it edits the version lines and drives toccheck.sh -- so there is no suite summary to reach. It imports no mutguard; tools/harness/test-mutguard.py skips it and proves the rule for every runner that does run one." |
+
+The four `INVALID` blocks now read "summary (a truncated run: this runner's own END check, below)".
+
+**Re-verified after the edit** (`grep` over `tools/harness/mutate-*.py`):
+
+```
+files carrying the guard_out sentence but NOT importing mutguard : 0
+files importing mutguard but NOT carrying the sentence           : 0
+"mutguard.py" left in a non-importing file's INVALID block       : 0
+  (the only remaining hits in those 8 files are the words
+   "tools/harness/test-mutguard.py", which name the fixture, not the guard)
+files carrying the sentence                                      : 121
+```
+
+Gates: `test-mutguard.py` **127 run, 127 ok, 0 FAIL; mutguard unit checks: 0 problem(s)** (the
+fixture drives the seven edited inline runners too, so the docstring edits are proven not to have
+broken a load); `check.js` 36 ok / 0 failed (max upvalue 40); `compile51.sh` `compiled ok=36
+FAIL=0`; `toccheck.sh` OK, version pair 0.29.49, 36 files; `py_compile` clean on all 8 changed files.
+
+**Not done, deliberately:** a doc-consistency lint in `test-mutguard.py` ("a header naming
+`guard_out` must come from a file that imports mutguard") — the round-3 instruction was no fixture
+change. Filed as a PM call in the handoff, 10 lines if he wants it.
